@@ -3,7 +3,7 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
-## 0.67.0
+## 0.67.0 — 2026-11-28
 
 An eval runs any tasks you pick from our benchmarks and `seq eval run --again <id>` runs one again,
 `pip install sequence-ai` brings sequence-cloud along, `chat()` takes a decision model, `seq check` a deployment's
@@ -13,7 +13,7 @@ name, `sequence_ai.speech()` and `seq speech` read text aloud, and `connect()` h
 
 - The console opens on Model APIs, its sidebar Model APIs, Policies, Benchmarks (your runs, each with Run again) and
   GPUs, with no Robots page.
-- Starter holds 3 policies and 5 GPU cards at once, with no limit on benchmarks.
+- Starter holds up to 3 policies and 5 GPU cards at once, with no limit on benchmarks.
 
 ### Removed
 

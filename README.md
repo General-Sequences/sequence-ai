@@ -5,10 +5,10 @@
   </picture>
 </p>
 
-<h3 align="center">Serve robot policies from GPUs anywhere</h3>
+<h3 align="center">Serve robot policies from GPUs anywhere scalable and fast</h3>
 
 <p align="center">
-| <a href="https://generalsequences.com/"><b>Platform</b></a> | <a href="https://generalsequences.com/docs/open-source/"><b>Documentation</b></a> | <a href="https://generalsequences.com/blog/"><b>Blog</b></a> | <a href="https://generalsequences.com/papers/scaling-robot-policies-over-wide-area-networks.pdf"><b>Paper</b></a> | <a href="https://x.com/generalsequence"><b>Twitter/X</b></a> |
+| <a href="https://generalsequences.com/"><b>Platform</b></a> | <a href="https://generalsequences.com/docs/open-source/"><b>Documentation</b></a> | <a href="https://generalsequences.com/blog/sequencelink-open-source/"><b>Blog</b></a> | <a href="https://generalsequences.com/papers/scaling-robot-policies-over-wide-area-networks.pdf"><b>Paper</b></a> | <a href="https://x.com/generalsequence/status/2124935044342890522"><b>Twitter/X</b></a> |
 </p>
 
 <p align="center">
@@ -35,6 +35,10 @@
   <a href="#documentation">Docs</a>
 </p>
 
+[General Sequences](https://generalsequences.com/) builds cloud inference for every robot. We run robot policies on GPUs
+near each robot, and SequenceLink is the open-source framework that serves them and connects the robots, the same code
+on your own GPUs as on ours.
+
 ## How it fits together
 
 <p align="center">
@@ -45,8 +49,9 @@
 </p>
 
 **`sequence_ai.network`** is the connection between a robot and the GPU its policy runs on. On the robot, `connect()`
-applies the client-side components to one connection. On the server, `one_write` and `ping` wrap a uvicorn or a WebSocket server. **`sequence_ai.engine`**
-is the inference layer on the GPU: `seq serve` serves a policy with the server's side of both layers on, `optimize`
+applies the client-side components to one connection. On the server, `one_write` and `ping` wrap a uvicorn or a WebSocket server.
+
+**`sequence_ai.engine`** is the inference layer on the GPU: `seq serve` serves a policy with the server's side of both layers on, `optimize`
 shortens one inference with the speed-ups that keep its outputs exactly the same, `batcher` and `slack` share a GPU among robots, and `replicas` runs one process per GPU. **`bench/`** measures a link before anything is added to it.
 
 ## Install
