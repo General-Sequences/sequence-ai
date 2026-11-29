@@ -7,7 +7,7 @@ that GPU in the same way.
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://ADDRESS:8000")     # the GPU's address
+policy_user = sequence_ai.connect("http://ADDRESS:8000", token="...")     # the GPU's address
 ```
 
 ## Why near
@@ -35,11 +35,11 @@ python examples/check_on_a_gpu.py        # the capture, checked against eager mo
 
 ## Before the robot connects
 
-- **The server listens on every address.** `127.0.0.1` is reachable from the GPU itself only. `seq serve` listens on
-  every address unless it is given `--host`.
+- **The server listens on every address.** `127.0.0.1` is reachable from the GPU itself only. `sequence serve` listens
+  on every address unless it is given `--host`.
 - **The port is open to the robot.** A GPU in a datacenter usually admits no one until you open a port. Open the
-  server's port to the address or range the robot connects from. If you open it to everyone, start the server with a
-  token, `SEQ_SERVE_TOKEN=... seq serve`, and `connect(url, token="...")` on the robot.
+  server's port to the address or range the robot connects from. If you open it to everyone, the token
+  `sequence serve` asks for is what keeps others out: `connect(url, token="...")` on the robot.
 
 ## Then measure
 
@@ -51,7 +51,7 @@ The measuring tool's server listens on port 9000 by default, so open that port t
 ## Tested
 
 The client side was tested against a server at another address of the same machine:
-`python quickstart_robot.py http://ADDRESS:8017` printed its first answer and played 48 steps at 15 a second.
+`python quickstart_robot.py http://ADDRESS:8017` printed its first answer and played 45 steps at 15 a second.
 
 ## See also
 

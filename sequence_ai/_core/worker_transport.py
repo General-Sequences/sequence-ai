@@ -265,16 +265,13 @@ class _WorkerTransport(StreamLink):
     """
 
     def __init__(self, worker_url: str, direct_secret: str, fingerprint: Optional[str],
-                 timeout_s: float, session: Optional[str] = None, teleop: Optional[Any] = None,
+                 timeout_s: float, session: Optional[str] = None,
                  lines: Optional[Any] = None, on_line_reopen: Optional[Callable[[str], None]] = None) -> None:
         self._base = worker_url.rstrip("/")
 
 
         self._lines, self.on_line_reopen = lines, on_line_reopen
         self._session = session
-
-
-        self.teleop = teleop
 
         self._timeout_s = timeout_s
 
@@ -330,6 +327,9 @@ class _WorkerTransport(StreamLink):
 
 
         self._latest: Optional[bool] = None
+
+
+        self._says_room = False
 
 
         self.frames_first: Optional[Callable[[Optional[str], float], bool]] = None
@@ -706,6 +706,7 @@ class _WorkerTransport(StreamLink):
         formats = _formats_of(said)
         self._resumes = _observe.RESUME_FORMAT in formats
         self._latest = _observe.LATEST_FORMAT in formats
+        self._says_room = _observe.ROOM_FORMAT in formats
 
     def _send_act(self, payload: dict, timeout_s: Optional[float], headers: Optional[dict], opened: Any, *,
                   answer_s: Optional[float] = None) -> Any:

@@ -1214,7 +1214,7 @@ def in_time(table: Table, play: Playback, outsides_ms: Sequence[float | None], *
     no start is the load more than LOAD_MAX. `excused`: robots whose own late responses are not counted (on_a_clock).
 
     WHY every start by default: a robot's phase is not its own to keep. Each episode a robot's loop starts its requests
-    from the moment it is called (network.loop.play asks at once), so a robot that runs many episodes a day draws its
+    from the moment it is called (the quickstart's asks at once), so a robot that runs many episodes a day draws its
     phase again each time, and robots on clocks of their own drift apart over a long run: a fleet in time over the
     starts on average can be in the start it is late in for a whole episode. Two robots on one machine 54 ms from a
     server whose batches of 1 and 2 took 235 and 304 ms (15 Hz, a 467 ms buffer), 2.3% late over the starts on

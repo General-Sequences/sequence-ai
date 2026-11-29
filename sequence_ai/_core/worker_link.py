@@ -1,5 +1,5 @@
 """
-The robot's stream as its worker transport keeps it:
+The robot's stream as its worker transport keeps it (worker_transport._WorkerTransport mixes this in):
 opened as the robot connects, its upgrade's answer saying what the worker takes; every request of the robot's waiting for
 it while it opens, and for the next one after it breaks; what stopped it said - a network that lets no WebSocket through,
 a worker built before it took one, a worker that cannot be reached - and its observation posts queued on it with no thread
@@ -8,12 +8,14 @@ worker_stream's; the transport's own state - its lock and what is on its way - i
 """
 from __future__ import annotations
 
+import json
 import logging
 import socket
 import ssl
 import threading
 import time
 from typing import Any, Callable, Optional
+from urllib.parse import urlencode
 
 import httpx
 
@@ -103,9 +105,7 @@ class StreamLink:
         def _open() -> None:
             began, tries = time.monotonic(), 0
             quiet_s, on_quiet = self.quiet if self.quiet is not None else (None, None)
-            headers, driven = dict(self._headers), self.teleop
-            if driven is not None:
-                headers.update(driven.headers())
+            headers = dict(self._headers)
             while True:
                 tries += 1
                 left = self._timeout_s - (time.monotonic() - began)
@@ -118,9 +118,7 @@ class StreamLink:
                     else:
                         stream = _stream.open_stream(self._base, self._verify, headers, timeout_s=max(0.001, bound),
                                                      options=self._stream_options,
-                                                     quiet_s=quiet_s, on_quiet=on_quiet,
-                                                     on_push=driven.push if driven is not None else None,
-                                                     trace=trace)
+                                                     quiet_s=quiet_s, on_quiet=on_quiet, trace=trace)
                 except Exception as exc:
                     took = time.monotonic() - began
                     if isinstance(exc, (TimeoutError, socket.timeout)) and bound < left and not self._closed:
@@ -156,8 +154,6 @@ class StreamLink:
             if closed:
                 stream.close()
                 return
-            if driven is not None:
-                driven.stream_opened(self.post_teleop)
             self._trace_opened(trace)
             self._trace_streamed(began)
 
@@ -227,9 +223,8 @@ class StreamLink:
     @property
     def latest_only(self) -> bool:
         """Whether, on the robot's stream, an observation a newer one stood behind before it was posted is left out: the
-        worker's policy reads each act's latest observation alone (x-seq-latest/1). Not for a teleop robot: its operators
-        watch every frame, and what it is driven by may read each."""
-        return self._latest is True and self.teleop is None
+        worker's policy reads each act's latest observation alone (x-seq-latest/1)."""
+        return self._latest is True
 
     def room(self, timeout_s: float = 0.0) -> bool:
         """Whether the robot's stream has room for another observation post (worker_stream.WorkerStream.room), waited
@@ -251,8 +246,8 @@ class StreamLink:
                        done: Callable[[Optional[BaseException], Optional[float]], None]) -> bool:
         """One observation post queued on the robot's stream now, behind every request handed over before it, never
         waiting (observe_stream queues them under its lock, in the order it picks them): True, and `done(error,
-        write_s)` called once it is taken - None, and how long its writing took - or refused or lost: what post_observe
-        raises. False while no stream is open: the post waits for one by post_observe."""
+        write_s)` called once it is taken - None - or refused or lost: what post_observe raises; and how long its
+        writing took, where it was written. False while no stream is open: the post waits for one by post_observe."""
         stream = self._stream
         if stream is None or not stream.alive:
             return False
@@ -262,6 +257,7 @@ class StreamLink:
         self._used_at = time.monotonic()
 
         def finished(pending: Any) -> None:
+            took = (pending.sent_at - pending.began_at) if pending.sent_at and pending.began_at else None
             try:
                 if pending.error is not None:
                     raise httpx.ReadError(f"the observations' post on the stream did not land: {pending.error}")
@@ -271,10 +267,9 @@ class StreamLink:
                                        request=httpx.Request("POST", f"{self._base}{_observe.PATH}"))
                     self._learn(r)
                     Transport._unwrap(r)
-                took = (pending.sent_at - pending.began_at) if pending.sent_at and pending.began_at else None
                 done(None, took)
             except Exception as exc:
-                done(exc, None)
+                done(exc, took)
             finally:
                 self._done()
 
@@ -298,18 +293,50 @@ class StreamLink:
             except _stream.StreamClosed:
                 pass
 
-    def post_teleop(self, message: dict) -> bool:
-        """What a robot a console drives tells its worker (teleop_robot.Driven): one message on the robot's stream, ahead
-        of everything waiting, as a heartbeat goes - True once handed to the stream, False with none open (the robot
-        keeps what it must say again)."""
+    @property
+    def says_room(self) -> bool:
+        """Whether its worker says whether it has room for an observation, so it is asked in place of sent one for
+        nothing (ask_room)."""
+        return self._says_room
+
+    def ask_room(self, episode: str, seq: int, size: int, said: Callable[[Optional[bool]], None]) -> bool:
+        """Ask the worker, on the robot's stream, whether it has room for observation `seq` of `episode`, `size` bytes
+        as it counts it, behind what was handed over before: True, and `said(its answer)` called once it comes, from the
+        stream's thread - None where it gave none. False, nothing asked, of a worker that does not say
+        (observe_stream.ROOM_FORMAT), or with no stream open."""
         stream = self._stream
-        if stream is None or not stream.alive:
+        if not self._says_room or stream is None or not stream.alive:
             return False
+
+        def answered(pending: Any) -> None:
+            room = None
+            if pending.answer is not None and pending.answer[0] == 200:
+                try:
+                    room = json.loads(pending.answer[2]).get("room")
+                except (ValueError, AttributeError):
+                    pass
+            said(room if isinstance(room, bool) else None)
+
+        path = f"{_observe.ROOM_PATH}?{urlencode({'episode_id': episode, 'seq': seq, 'bytes': size})}"
         try:
-            stream.send_message(message)
+            stream.submit("GET", path, [], b"", on_done=answered)
         except _stream.StreamClosed:
             return False
         return True
+
+    def end_episodes(self, episode_ids: list) -> list:
+        """Each episode's end queued on the robot's stream as it is open now, behind what was handed over before it: what
+        is set as each is answered, or cannot be (threading.Event) - for a program that ends (seat.end_open). None with
+        no stream open: opening one, its address looked up for it, would wait on a network that may be gone."""
+        stream, asked = self._stream, []
+        if stream is not None and stream.alive:
+            try:
+                for episode in episode_ids:
+                    asked.append(stream.submit("POST", "/act/episode_end", [["content-type", "application/json"]],
+                                               json.dumps({"episode_id": episode}).encode()).done)
+            except _stream.StreamClosed:
+                pass
+        return asked
 
     def post_heartbeat(self, body: dict) -> None:
         """The robot's SDK heard from (heartbeat.py): one message on the robot's stream, ahead of everything waiting - no

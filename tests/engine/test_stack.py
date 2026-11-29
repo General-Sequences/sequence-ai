@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 A @seq.concurrent policy's batch stacked by the server (sequence_ai/engine/stack.py): arrays along a new first axis,
-numbers too, text a list; a first axis that differs padded, its mask beside it; a key not every act sends a list with
-None where one sent none; and the answer split back one an act - a list taken as one an act, never one object handed to
-every act.
+numbers too, text a list; a window whose first axis differs padded, its mask beside it, and pictures of different sizes
+or types never one batch; a key not every act sends a list with None where one sent none; and the answer split back one
+an act - a list taken as one an act, never one object handed to every act. What a policy is then handed of each act is
+test_batch_acts.py's.
 
     python -m pytest -q tests/engine/test_stack.py
 """
@@ -29,6 +30,84 @@ def test_arrays_stack_along_a_new_first_axis_numbers_too_and_text_stays_a_list()
     assert b["state"].shape == (3, 3) and b["state"].dtype == np.float32
     assert b["step"].tolist() == [0, 1, 2] and b["prompt"] == ["pick 0", "pick 1", "pick 2"]
     assert "history_mask" not in b                 # every history as long: nothing padded, no mask
+
+
+def _front(shape, dtype=np.uint8):
+    return {"front": np.full(shape, 7, dtype)}
+
+
+SIZES = "cannot be one batch, as a picture is never padded: send pictures of one size"
+TYPES = "cannot be one batch, as a picture's type says what its values are: send pictures of one type"
+
+
+@pytest.mark.parametrize("one, other, said", [
+    (_front((180, 224, 3)), _front((224, 224, 3)),
+     rf"front, arrays of shapes \(180, 224, 3\), \(224, 224, 3\) {SIZES}"),
+    (_front((180, 224, 3), np.float32), _front((224, 224, 3), np.float32), SIZES),
+    (_front((8, 8, 3), np.float32), _front((9, 8, 3), np.float32), SIZES),                 # small ones too
+    (_front((224, 224, 6), np.float32), _front((180, 224, 6), np.float32), SIZES),         # any count of channels
+    (_front((3, 224, 224)), _front((4, 224, 224)), SIZES),                                 # channels first, one more
+    (_front((10, 20)), _front((11, 20)), SIZES),                                           # gray
+    (_front((24, 32), np.uint16), _front((30, 32), np.uint16), SIZES),                     # depth, small
+    (_front((24, 32), bool), _front((30, 32), bool), SIZES),                               # a mask, small
+    (_front((64, 64), np.float32), _front((65, 64), np.float32), SIZES),                   # depth
+    (_front((60, 96), np.float32), _front((100, 96), np.float32), SIZES),                  # only one tall enough
+    (_front((1, 5, 3), np.float32), _front((4, 5, 3), np.float32), SIZES),                 # a window of three axes
+    (_front((96, 96, 3)), _front((96, 96, 3), np.float32), f"arrays of float32, uint8 {TYPES}"),
+    (_front((96, 96), np.uint16), _front((96, 96), np.float32), f"arrays of float32, uint16 {TYPES}"),
+    (_front((2, 96, 96, 3)), _front((2, 96, 96, 3), np.float32), TYPES),                   # a window of pictures
+    (_front((1, 96, 96, 3)), _front((2, 96, 96, 3), np.float32), TYPES),
+], ids=["height", "float32", "small", "six channels", "channels first", "gray", "uint16", "bool", "depth",
+        "a shorter depth", "three axes",
+        "uint8 and float32", "uint16 and float32", "a window's types", "a shorter window's types"])
+def test_pictures_of_different_sizes_or_types_are_never_one_batch(one, other, said):
+    """Never padded, and never made another type's: each is answered as it is alone, or the error names what to do."""
+    for acts in ([one, other], [other, one, one]):
+        with pytest.raises(stack.Unstackable, match=f"{said}, or declare .*collate=False"):
+            stack.stack(acts)
+        with pytest.raises(stack.Unstackable, match=said.split("front, ")[-1]):
+            stack.stack([{"images": act} for act in acts])
+    assert stack.shape(one) != stack.shape(other)                  # so the acts of each are answered together
+    for act in (one, other):
+        alike = stack.stack([act, act])
+        assert alike["front"].dtype == act["front"].dtype and alike["front"].shape == (2, *act["front"].shape)
+        assert list(alike) == ["front"]                            # no mask
+
+
+@pytest.mark.parametrize("one, other", [
+    (_front((5,)), _front((7,))),                                  # a picture's encoded bytes
+    (_front((2, 7), np.float32), _front((3, 7), np.float32)),      # a history of states
+    (_front((50, 32), np.float32), _front((8, 32), np.float32)),   # what is left of a chunk
+    (_front((12, 4096), np.float32), _front((63, 4096), np.float32)),                      # a sentence's embeddings
+    (_front((1, 96, 96, 3)), _front((4, 96, 96, 3))),              # frames, the first of an episode fewer
+], ids=["bytes", "states", "actions", "embeddings", "frames"])
+def test_a_window_is_still_padded_and_masked(one, other):
+    lengths = [one["front"].shape[0], other["front"].shape[0]]
+    b = stack.stack([one, other])
+    assert b["front"].shape == (2, max(lengths), *one["front"].shape[1:]) and b["front"].dtype == one["front"].dtype
+    assert b["front_mask"].sum(axis=1).tolist() == lengths and b["front"][0, 0].min() == 7
+
+
+def test_numbers_of_different_types_that_are_no_picture_are_still_one_batch():
+    b = stack.stack([{"state": np.ones(7, np.float32), "gripper": 1, "history": np.ones((2, 7), np.float32)},
+                     {"state": np.ones(7), "gripper": 0.5, "history": np.ones((2, 7))}])
+    assert b["state"].dtype == b["history"].dtype == np.float64 and b["gripper"].tolist() == [1.0, 0.5]
+
+
+def test_tensors_are_held_to_the_same():
+    torch = pytest.importorskip("torch")
+    tall, short = torch.ones(224, 224, 3, dtype=torch.uint8), torch.ones(180, 224, 3, dtype=torch.uint8)
+    with pytest.raises(stack.Unstackable, match=SIZES):
+        stack.stack([{"front": tall}, {"front": short}])
+    with pytest.raises(stack.Unstackable, match=SIZES):
+        stack.stack([{"mask": torch.ones(24, 32, dtype=torch.bool)}, {"mask": torch.ones(30, 32, dtype=torch.bool)}])
+    for other in (tall.float(), np.ones((224, 224, 3), np.float32)):       # a tensor, or an array beside one
+        with pytest.raises(stack.Unstackable, match=f"arrays of float32, uint8 {TYPES}"):
+            stack.stack([{"front": tall}, {"front": other}])
+    b = stack.stack([{"front": tall, "window": torch.ones(1, 7)}, {"front": tall, "window": torch.ones(3, 7).double()}])
+    assert b["front"].dtype == torch.uint8 and b["front"].shape == (2, 224, 224, 3) and "front_mask" not in b
+    assert b["window"].dtype == torch.float64 and b["window_mask"].tolist() == [[True, False, False], [True] * 3]
+    assert stack.shape({"front": tall}) != stack.shape({"front": tall.float()})
 
 
 def test_a_first_axis_that_differs_is_padded_with_zeros_and_its_mask_says_what_is_real():

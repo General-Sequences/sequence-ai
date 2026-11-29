@@ -22,7 +22,8 @@ What it does, and why:
     an act's input     what latest() returns is the act's handle on its episode, not an observation: the adapter
                        hands the act function its episode's latest observation, or nothing beside an observe function
     no observation     an act of a policy that reads its latest observation, before any came, is refused as the data
-                       plane refuses one (409, no_observation)
+                       plane refuses one (400, no_observation); after one that failed, it is refused with which, before
+                       it waits for the policy or joins a batch
     an act of its own  an act that carries its observation (a robot that sends none apart, the warm-up's example) is an
                        episode of its own, "seq-once-<n>": begun, acted on and ended at once, on_episode run as for any
     the server's own   an episode whose id starts with "seq-" is the server's own, and nothing is planned for it
@@ -63,6 +64,9 @@ class _Act:
     def __init__(self, episode_id: str) -> None:
         self.episode_id = episode_id
 
+    def __deepcopy__(self, memo) -> "_Act":
+        return self                          # it names its episode and holds nothing of it: nothing to copy (owned.own)
+
     def __repr__(self) -> str:
         return f"<act of {self.episode_id}>"
 
@@ -79,15 +83,17 @@ class PolicyCopy:
                function called directly, as the platform tries a version's (seq serve's: seq.serve_local.checked_call);
                None: `call`. engine.optimize looks for a policy's torch modules a few attributes down from what its
                call holds, and `call` holds this copy, which holds the adapter, which holds the policy: a model the
-               policy keeps two attributes down (self.policy.model) is beyond its reach from `call`"""
+               policy keeps two attributes down (self.policy.model) is beyond its reach from `call`
+    checked_on   the examples `checked` is tried on; None: serve()'s observations"""
 
     def __init__(self, adapter: Any, *, executor: Optional[concurrent.futures.Executor] = None,
-                 checked: Optional[Callable[..., Any]] = None) -> None:
+                 checked: Optional[Callable[..., Any]] = None, checked_on: Optional[list] = None) -> None:
         self._adapter = adapter
         self._executor = executor
         # what serve()'s speed-ups are tried on, where not `call`; they change the policy's modules in place, so `call`
         # then runs what they kept
         self.checked: Optional[Callable[..., Any]] = checked
+        self.checked_on: Optional[list] = checked_on
         self.on_frame: Optional[Callable[[str, int, Any], None]] = None   # each frame as sent, in order: a recorder
         self._once = itertools.count()
         sizes = (adapter.batch or {}).get("sizes")
@@ -105,6 +111,23 @@ class PolicyCopy:
             self._clock.start()
             log.info("plans for each episode every %g s (%s)", adapter.plan_every_s,
                      "async" if adapter.plan_is_async else "a thread a plan")
+
+    @property
+    def takes_latest(self) -> bool:
+        """Whether its act reads its episode's newest observation alone: its policy has no observe function, so a robot
+        may leave out one a newer stands behind (serve.App's X-Seq-Act-Formats)."""
+        return bool(getattr(self._adapter, "takes_latest", False))
+
+    @property
+    def keeps_state(self) -> bool:
+        """Whether its policy keeps what it was handed of each episode (RegisteredAdapter.keeps_state): an episode this
+        copy has none of is answered from nothing of it."""
+        return bool(getattr(self._adapter, "keeps_state", False))
+
+    def has(self, episode_id: str) -> bool:
+        """Whether this copy holds `episode_id`: it began here, and has not ended."""
+        has = getattr(self._adapter, "has", None)
+        return bool(has(episode_id)) if has is not None else False
 
     @property
     def plays(self) -> dict:
@@ -154,6 +177,12 @@ class PolicyCopy:
                 self.on_frame(episode_id, seq, inputs)
         self._say_plans()
         answers = await self._on_policy_thread(self._observed, episode_id, frames)
+        if not all(took.get("ok") for took in answers):
+            from .data_plane import say_failed
+
+            error = self._adapter.failure(episode_id)
+            if error is not None:
+                say_failed(episode_id, error)
         if self._clock is not None and not episode_id.startswith(PLATFORM_EPISODES):
             wake_on = getattr(self._adapter, "plan_wake_on", None)
             for (seq, inputs), took in zip(frames, answers):
@@ -163,16 +192,17 @@ class PolicyCopy:
         return answers
 
     def latest(self, episode_id: str) -> Any:
-        """An act's input: a handle on its episode, which call() hands the adapter. obs_format.NoObservation for an act
-        of a policy that reads its latest observation when none came yet, as the data plane refuses one."""
+        """An act's input: a handle on its episode, which call() hands the adapter. Raises, for a policy that reads its
+        latest observation, where there is none to read: obs_format.NoObservation when none came yet, as the data plane
+        refuses one, and what the adapter raises of one that failed, or of an on_episode that raised as it began."""
         self._say_plans()
         if getattr(self._adapter, "takes_latest", False):
             try:
                 self._adapter.latest(episode_id)
             except ConversionError as exc:
-                if getattr(exc, "reason", None) == "no_observation":
-                    raise obs_format.NoObservation(str(exc)) from None
-                # a frame that failed: the act says it, from the adapter, when call() hands it the episode
+                if exc.reason == "no_observation":
+                    raise obs_format.NoObservation(episode_id) from None
+                raise
         return _Act(episode_id)
 
     def end(self, episode_id: str) -> None:
@@ -205,9 +235,6 @@ class PolicyCopy:
             elif kind == "plan.error":
                 log.warning("plan of episode %s raised (%s): %s; it plans again at its next tick, its acts unchanged",
                             env, ev.get("kind"), ev.get("error"))
-            elif kind == "plan.ask_human":
-                log.warning("plan of episode %s handed its robot to a person (seq.ask_human: %s): a server of your own "
-                            "has no one to take it, so nothing is kept", env, ev.get("reason"))
 
     # ── what serve() calls, on its policy thread ─────────────────────────────────────────────────────────────────────
     def _named_call(self) -> Callable[[Any], Any]:

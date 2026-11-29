@@ -24,6 +24,8 @@ from sequence_base.by_name import RESET_GONE  # noqa: E402
 from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 
 from sequence_ai.engine import adapter, record  # noqa: E402
+from sequence_ai.engine.convert import ConversionError  # noqa: E402
+from sequence_ai.engine.failed import SAID  # noqa: E402
 
 HOOKED = {SeqFlags.INFER: "act", SeqFlags.OBSERVE: "update", SeqFlags.ON_EPISODE: "on_episode"}
 
@@ -98,7 +100,7 @@ def test_an_episode_whose_hook_raises_as_it_begins_fails_alone_said_by_its_every
     _Hooked.broken = {"bad"}
     a = _adapter()
     said = "@seq.on_episode raised as the episode began: ValueError: no gripper"
-    assert a.observe({"x": 1}, episode_id="bad", seq=0) == {"ok": False, "error": said}
+    assert a.observe({"x": 1}, episode_id="bad", seq=0) == {"ok": False, "error": said, "reason": None}
     for _ in range(2):
         with pytest.raises(RuntimeError, match=f"^{said}$") as raised:
             a.infer(episode_id="bad")
@@ -112,6 +114,67 @@ def test_an_episode_whose_hook_raises_as_it_begins_fails_alone_said_by_its_every
     _Hooked.broken = set()
     assert a.observe({"x": 7}, episode_id="bad", seq=0) == {"ok": True}       # ended, it begins anew
     assert a.infer(episode_id="bad")["seen"] == [7]
+
+
+class _Latest:
+    """No observe function and no hook: its act function handed its episode's latest observation."""
+
+    def act(self, obs):
+        return {"seen": [obs["x"]]}
+
+
+class _Batch(_Hooked):
+    def act(self, episode):
+        return [{"seen": list(e.state["seen"])} for e in episode]
+
+
+@pytest.mark.parametrize("cls, bindings", [
+    (_Hooked, HOOKED), (_Latest, {SeqFlags.INFER: "act"}), (_Batch, HOOKED),
+], ids=["keeps its state from its observe function", "no observe function", "batches"])
+def test_an_episode_whose_frame_failed_answers_no_act_however_many_others_fail_after_it(cls, bindings):
+    """Why each failed is kept for as many episodes as a copy keeps observations of (64). An older episode let go of
+    was answered again: from its state, its later frames observed with that one missing - and its frames, from the next
+    on, as if none had failed. It is refused all the same, saying to start a new one, which is answered as ever."""
+    if cls is _Batch:
+        cls.act.__seq_concurrent__ = {"sizes": [1, 2], "collate": False}
+    a = _adapter(bindings, episodes="shared" if cls is not _Latest else None, cls=cls)
+    assert a.observe({"x": 1}, episode_id="older", seq=0) == {"ok": True}
+    for eid in ["older", *(f"newer-{n}" for n in range(70))]:
+        refused = a.observe({"x": 2, "seq.mine": 1}, episode_id=eid, seq=1)
+        assert refused["ok"] is False and refused["reason"] == "reserved_key"
+    assert a.observe({"x": 3}, episode_id="older", seq=2) == {"ok": False, "error": SAID, "reason": "observation"}
+    said = "frame 1 was refused: "
+    for eid, why in (("older", SAID), ("newer-69", said)):
+        with pytest.raises(ConversionError) as refused:
+            a.infer(episode_id=eid)
+        assert str(refused.value).startswith(why) and refused.value.reason == ("observation" if why is SAID else
+                                                                               "reserved_key")
+    assert a.observe({"x": 5}, episode_id="anew", seq=0) == {"ok": True}
+    if cls is _Batch:
+        older, anew = a.infer_batch(seeds=[None] * 2, episode_ids=["older", "anew"], params=[None] * 2)
+        assert str(older.error) == SAID and anew == {"seen": [5]}
+    else:
+        assert a.infer(episode_id="anew")["seen"] == [5]
+    a.episode_reset("newer-69")                                # its robot's end clears what is kept of one, as ever
+    assert a.observe({"x": 7}, episode_id="newer-69", seq=0) == {"ok": True}
+    # nothing of the refused one was observed past its failure, nor begun again
+    if cls is not _Latest:
+        assert [c[:2] for c in a._inst.calls if c[1] == "older"] in ([], [("start", "older")])
+
+
+def test_an_episode_pushed_out_of_its_copy_is_still_refused():
+    """The copy keeps as many as its server places on it: one pushed out by others, its end never having reached the
+    copy, may go on - and began again there, its failure forgotten."""
+    a = _adapter(episodes="shared")
+    a.observe({"x": 1}, episode_id="failed", seq=0)
+    assert a.observe({"x": 2, "seq.mine": 1}, episode_id="failed", seq=1)["ok"] is False
+    for eid in ("e1", "e2"):
+        a.observe({"x": 1}, episode_id=eid, seq=0)
+        a.infer(episode_id=eid, keep=2)
+    assert "failed" not in a._episodes                         # pushed out, its on_episode run as it ended
+    assert a.observe({"x": 3}, episode_id="failed", seq=2)["reason"] == "reserved_key"
+    with pytest.raises(ConversionError, match="frame 1 was refused"):
+        a.infer(episode_id="failed")
 
 
 def test_a_hook_that_raises_as_an_episode_ends_is_said_on_the_servers_log_and_the_episode_ends(capsys):
@@ -146,6 +209,58 @@ def test_an_episode_taken_on_from_its_saved_state_goes_on_without_a_start_its_lo
     assert a.infer(episode_id="e1")["seen"] == [1, 2, 3]
     a.episode_reset("e1")
     assert [c[:2] for c in a._inst.calls] == [("end", "e1")]
+
+
+class _Counts(_Hooked):
+    """No observe function, its acts together: counts them in its episode's state, which holds the server's record of
+    the robot's observations, and raises, that count written, where one says so."""
+
+    def act(self, obs, episode):
+        for e in episode:
+            e.state["acts"], e.local["cache"] = e.state.get("acts", 0) + 1, "warm"
+        if any(o.get("fail") for o in obs):
+            raise RuntimeError("this call does not run")
+        return [{"acts": e.state["acts"], "steps": sorted(e.state[record.OBSERVATIONS]), "local": sorted(e.local)}
+                for e in episode]
+
+
+_Counts.act.__seq_concurrent__ = {"sizes": [1, 2], "collate": False}
+
+
+def test_an_act_run_again_fresh_has_its_robots_record_and_plans_and_nothing_its_policy_kept():
+    """The call that raised at its first act wrote into what its policy keeps: begun anew, its hook run on an empty
+    state, as its first act found it. The server's record of the robot's observations, which come once, is there as it
+    was, and so are its plans, one finishing as the act runs again among them."""
+    a = _adapter({SeqFlags.INFER: "act", SeqFlags.ON_EPISODE: "on_episode"}, episodes="shared", cls=_Counts)
+
+    def act(ids: list, **more) -> list:
+        n = len(ids)
+        return a.infer_batch(seeds=[None] * n, episode_ids=ids, params=[None] * n, keeps=[4] * n, **more)
+
+    for step in range(3):
+        a.observe({"x": step}, episode_id="new", seq=step)
+    a.observe({"x": 0, "fail": True}, episode_id="bad", seq=0)
+    began = a._episodes["new"]
+    began.state[record.PLANS] = [{"step": 0, "value": "reach"}]
+    assert [failed.together for failed in act(["new", "bad"])] == [True, True]
+    planned = a.plan_episode("new")                          # a plan begun before the act runs again
+    assert act(["new"], fresh=[True]) == [{"acts": 1, "steps": [0, 1, 2], "local": ["cache", "history"]}]
+    planned.state[record.PLANS].append({"step": 2, "value": "grasp"})
+    assert [plan["value"] for plan in a._episodes["new"].state[record.PLANS]] == ["reach", "grasp"]
+    assert a._inst.calls == [("start", "new", {}, {}), ("start", "bad", {}, {}), ("start", "new", {}, {})]
+    a.observe({"x": 3}, episode_id="new", seq=3)
+    assert act(["new"]) == [{"acts": 2, "steps": [0, 1, 2, 3], "local": ["cache", "history"]}]
+    assert record.ACTIONS in began.state and a._episodes["new"].steps == 2
+
+
+def test_a_hook_that_raises_as_an_act_is_run_again_fresh_is_that_acts_error_and_every_later_ones():
+    a = _adapter({SeqFlags.INFER: "act", SeqFlags.ON_EPISODE: "on_episode"}, episodes="shared", cls=_Counts)
+    a.observe({"x": 0}, episode_id="e1", seq=0)
+    _Hooked.broken = {"e1"}
+    for _ in range(2):
+        [failed] = a.infer_batch(seeds=[None], episode_ids=["e1"], params=[None], keeps=[4], fresh=[True])
+        assert "@seq.on_episode raised as the episode began: ValueError: no gripper" in str(failed.error)
+    assert "e1" not in a._episodes
 
 
 def test_what_a_checkpoint_takes_of_an_episode_is_its_state_never_its_local():

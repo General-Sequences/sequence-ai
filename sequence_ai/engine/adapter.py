@@ -28,21 +28,27 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import os
 import sys
 import threading
 import time
 from collections import OrderedDict
+from functools import partial
 from typing import Any
 
 from sequence_base import ActionChunk, Observation, SeqFlags
 from sequence_base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE, plan_refused, wake_on_refused
 from sequence_base.episode import Episode, answered, at
 
-from . import convert, obs_format, plan_clock, record
+from . import convert, obs_format, plan_clock, record, stack
 from . import robot_view as robot
 from . import thumbnails as view
-from .convert import ConversionError
+from .batcher import Failed, output_of
+from .convert import ConversionError, refusal
+from .failed import LET_GO, SAID, FailedEpisodes
+from .owned import own
+from .stream import OBSERVATION_LEFT_OUT, OBSERVATION_LOST
 
 
 def io_mode_of(infer: Any) -> str:
@@ -140,6 +146,7 @@ class RegisteredAdapter:
 
     observes = False                 # whether it takes its inputs by observe, set once it is bound
     takes_latest = False             # whether a call hands its act function its episode's latest observation (_bind)
+    keeps_state = False              # whether it keeps what it was handed of each episode (_bind)
 
     def __init__(self, target: Any, reg: Any) -> None:
         registration = reg.registration
@@ -168,11 +175,15 @@ class RegisteredAdapter:
         # Each episode on this copy: its seq.Episode, the least recently used first - one beyond what the worker places
         # on this copy (an act's `keep`) going, an episode whose end never reached it; its decoders and latest
         # observation (obs_format); and the frame of it that failed - (its number, why), said by every act of the
-        # episode until it ends.
+        # episode until it ends, however many others fail (engine.failed).
         self._episodes: OrderedDict = OrderedDict()
         self._new_episode, self._answered = Episode, answered
         self._obs = obs_format.Observed(say=_say)
-        self._failed: OrderedDict = OrderedDict()
+        self._failed = FailedEpisodes(obs_format.EPISODES_KEPT)
+        # whether an act of an episode whose newest frame was left out (a gap in its video) is refused where it would be
+        # handed an older one (_latest_of): what a server sets that hands a copy an act's frames with it, before it
+        # hears what became of them. Any other has the act wait for them first (StreamStore.before).
+        self.holds_back = False
         # what it is until it is built (one built by its constructor at load): one act a call, its own I/O
         self._inst = None
         self.io_mode, self.batch, self.observes = "raw", None, False
@@ -218,6 +229,12 @@ class RegisteredAdapter:
             why = plan_refused(self._plan, infer_takes_episode="episode" in self._infer_kw and self._keeps_episodes)
             if why:
                 raise TypeError(why)                # in the SDK's words (sequence_base.by_name)
+        # Whether it keeps what it was handed of each episode: by its observe function, begun by its hook, in its plans,
+        # or in the Episode its act function is handed - its state, and the robot's record of it (seq.observations,
+        # seq.actions). A server that has none of an episode of such a policy cannot answer it (data_plane: one begun
+        # elsewhere is lost there); one that reads the newest observation alone, handed no episode, goes on anywhere.
+        self.keeps_state = (self._observe is not None or self._on_episode is not None or self._plan is not None
+                            or "episode" in self._infer_kw)
         # Handed its episodes by one of its functions: the robot's record is kept in each one's state, its observations
         # as they came and its acts' answers - none for a class that
         # never reads an Episode, which would only hold it.
@@ -297,6 +314,14 @@ class RegisteredAdapter:
         return sample_of(self._sample)
 
     @property
+    def called_with_its_latest(self) -> bool:
+        """Whether an act is its act function called with its episode's latest observation as it came, and nothing
+        else is run for it: no observe function and no @seq.on_episode hook, its observation handed whole, and neither
+        read as the robot-arm preset's nor made torch tensors (its load decides the last)."""
+        return (self._observe is None and self._on_episode is None and self._infer_by is None and self._convert is None
+                and self.io_mode == "raw")
+
+    @property
     def has_sample(self) -> bool:
         """Whether it names a sample episode (@seq.sample): what its server's ready word says, so nothing asks for one
         of a policy that names none."""
@@ -313,9 +338,9 @@ class RegisteredAdapter:
         # it several: one shape, whatever path an act comes by - a build check's sample, a robot's act alone - so its
         # code reads one batch, never a lone observation beside it.
         if self._collated:
-            return self.infer_batch(seeds=[seed], episode_ids=[episode_id], params=[params],
-                                    keeps=[keep] if self._keeps_episodes else None,
-                                    latest=None if latest is None else [latest])[0]
+            return output_of(self.infer_batch(seeds=[seed], episode_ids=[episode_id], params=[params],
+                                              keeps=[keep] if self._keeps_episodes else None,
+                                              latest=None if latest is None else [latest])[0])
         # its episode's Episode, kept on this copy for a policy that keeps its episodes - any other's an episode of its
         # own
         episode = self._episode_of(episode_id, keep) if self._keeps_episodes else None
@@ -346,23 +371,27 @@ class RegisteredAdapter:
         when it has one, now, off its act's path - an episode's first frame, which may come before any act, making its
         Episode and running its @seq.on_episode start.
         A frame that does not read, or that its observe function raises on, is kept and named by every act of the
-        episode until it ends, and later frames are observed no more: {"ok": False, "error": ...} tells the worker to
-        stop sending them. One whose video follows a gap in its stream and is no keyframe is left out (obs_format
-        DROPPED): {"ok": True, "dropped": True}, its observe function handed nothing, the episode going on. `params`:
-        the episode's inference parameters, of which its observe function is handed the ones it takes."""
+        episode until it ends, and later frames are observed no more: {"ok": False, "error", "reason"} (convert.refusal)
+        tells the server to stop sending them, and what its acts are refused with. One whose video follows a gap in its
+        stream and is no keyframe is left out (obs_format DROPPED): {"ok": True, "dropped": True, "gap": True}, its acts
+        waiting for the next that is read - but where it has an observe function, which would never be handed it, the
+        episode is lost. `params`: the episode's inference parameters, of which its observe function is handed the ones
+        it takes."""
         if self._inst is None:
             raise RuntimeError("the policy is not built yet: a frame came before its load")
         said = record.reserved_refused(frame)
         if said:
             # said by its next act, as any frame that does not read, and its later frames are not sent
-            failed = self._fail(episode_id, seq, ConversionError(said, "reserved_key"))
-            return {"ok": False, "error": self._said(*failed)}
+            self._fail(episode_id, seq, ConversionError(said, "reserved_key"))
+            return refusal(self.failure(episode_id))
+        if self._failed.get(episode_id) is LET_GO:
+            return refusal(self.failure(episode_id))          # nothing of it goes on here, nor begins again
         try:
             episode = self._episode_of(episode_id, None) if self._keeps_episodes else None
         except RuntimeError:
             # its @seq.on_episode raised as it began (_begin): this frame's answer, never the other episodes' frames
             # this call carries (op "frames")
-            return {"ok": False, "error": self._said(*self._failed[episode_id])}
+            return refusal(self.failure(episode_id))
         primed = self._primed.get(episode_id) if seq is not None else None
         if primed is not None:
             if int(seq) <= primed:
@@ -380,15 +409,20 @@ class RegisteredAdapter:
                 # its marked items (sequence_ai.Video, Depth, Tactile) back to the arrays the robot marked - the frame
                 # the robot built, item for item - kept as the episode's latest observation
                 frame = self._obs.take(episode_id, seq, frame)
+                if frame is obs_format.DROPPED and self._observe is None:
+                    return {"ok": True, "dropped": True, "gap": True}
                 if frame is obs_format.DROPPED:
-                    return {"ok": True, "dropped": True}
+                    self._fail(episode_id, seq, _Unseen(f"frame {seq}'s video follows a gap in its stream and is no "
+                                                        "keyframe, so the policy's observe function cannot be handed "
+                                                        "it"))
+                    return {"ok": False, "error": str(self.failure(episode_id)), "cause": OBSERVATION_LOST}
                 if self._observe is not None:
                     self._call(self._observe, self._observe_by, SeqFlags.OBSERVE, self._converted(frame),
                                {**self._at(episode_id, seq, episode), **self._observing(params)})
                 return {"ok": True}
             except Exception as exc:  # noqa: BLE001 - the robot's frame or the policy's own error, said by the next act
-                failed = self._fail(episode_id, seq, exc)
-        return {"ok": False, "error": self._said(*failed)}
+                self._fail(episode_id, seq, exc)
+        return refusal(self.failure(episode_id))
 
     def _act(self, latest, kwargs: dict, episode_id: str | None):
         """An act, which carries no data - every input came by observe: beside an observe function the act function is
@@ -399,8 +433,7 @@ class RegisteredAdapter:
         if self._observe is None:
             if latest is None:
                 latest = self._latest_of(episode_id)
-            inputs = self._convert.observation(latest) if self._convert is not None else latest
-            return self._call(self._infer, self._infer_by, SeqFlags.INFER, inputs, kwargs)
+            return self._call(self._infer, self._infer_by, SeqFlags.INFER, self._converted(latest), kwargs)
         try:
             sig = inspect.signature(self._infer)
         except (TypeError, ValueError):
@@ -419,8 +452,12 @@ class RegisteredAdapter:
 
     def _latest_of(self, episode_id: str | None):
         """Its episode's latest observation, for an act function with no observe function (an act of no data): the
-        frame that failed said first, and an episode with none yet the caller's (400)."""
+        frame that failed said first, and an episode with none yet the caller's (400) - as is, where it holds back
+        (holds_back), one whose newest was left out for a gap in its video, its latest being from before it."""
         self._raise_failed(episode_id)
+        if self.holds_back and self._obs.behind(episode_id):
+            raise ConversionError("the episode's newest observation was not read: its video follows a gap in its "
+                                  "stream, and is no keyframe", OBSERVATION_LEFT_OUT)
         try:
             return self._obs.latest(episode_id)
         except obs_format.NoObservation as exc:
@@ -430,17 +467,22 @@ class RegisteredAdapter:
         """`method` handed what an act or a frame carries: whole, or - `by_name`, a method that takes two or more
         arguments without a default - each key to its argument of that name; a key it needs missing, or one it takes
         no argument for, is the caller's (400), named."""
-        if by_name is None:
-            return method(handed, **kwargs)
-        try:
-            args, named = by_name.call(handed, self._what(flag))
-        except ValueError as exc:
-            raise ConversionError(str(exc)) from None
+        args, named = self._arguments(by_name, flag, handed)
         return method(*args, **named, **kwargs)
 
+    def _arguments(self, by_name, flag: SeqFlags, handed) -> tuple[list, dict]:
+        """What `handed` makes of its method's arguments (_call): those by position, and those by name."""
+        if by_name is None:
+            return [handed], {}
+        try:
+            return by_name.call(handed, self._what(flag))
+        except ValueError as exc:
+            raise ConversionError(str(exc)) from None
+
     def _converted(self, observation):
-        """`observation` as the policy's methods take it (torch tensors where annotated so, engine.convert)."""
-        return self._convert.observation(observation) if self._convert is not None else observation
+        """`observation` as the policy's methods take it (torch tensors where annotated so, engine.convert), a copy of
+        its own either way: what is kept is never handed out (engine.owned)."""
+        return self._convert.observation(observation) if self._convert is not None else own(observation)
 
     def _at(self, episode_id: str | None, step, episode) -> dict:
         """What its observe function is handed beside a frame: {"step": its step in the episode, from 0 - the frame's
@@ -461,41 +503,51 @@ class RegisteredAdapter:
             return {}
         return dict(params) if names is None else {k: v for k, v in params.items() if k in names}
 
-    def _fail(self, episode_id: str | None, seq, exc: BaseException) -> tuple:
-        """Its episode's frame `seq` failed: kept - the episodes kept no more than obs_format keeps - and said by every
-        act of the episode until it ends."""
-        failed = self._failed[episode_id] = (seq, exc)
-        while len(self._failed) > obs_format.EPISODES_KEPT:
-            self._failed.popitem(last=False)
-        return failed
+    def _fail(self, episode_id: str | None, seq, exc: BaseException) -> None:
+        """Its episode's frame `seq` failed: said by every act of the episode until it ends - the first of them, kept
+        for as many episodes as obs_format keeps. One let go of is refused all the same (SAID), and what it last saw
+        goes."""
+        for gone in self._failed.add(episode_id, (seq, exc)):
+            self._obs.end(gone)
 
     def _said(self, seq, exc: BaseException) -> str:
         """What an act says of its episode's frame that failed: one its observe function raised on, or one that did not
         read - or of its @seq.on_episode that raised as it began (_BEGAN)."""
         if seq is _BEGAN:
             return f"@seq.on_episode raised as the episode began: {type(exc).__name__}: {exc}"
+        if isinstance(exc, _Unseen):
+            return str(exc)
         return _frame_failed(seq, exc) if self._observe is not None else _unread(seq, exc)
 
-    def _raise_failed(self, episode_id: str | None) -> None:
-        """Its episode's frame that failed, said: one that did not hold what the policy reads, or a marked item that
-        does not decode, is the caller's (400); one its observe function raised on, its own."""
+    def failure(self, episode_id: str | None) -> BaseException | None:
+        """What every act of an episode one of whose frames failed is raised - a new one each time, as one raised again
+        keeps every traceback - or None: a frame that did not hold what the policy reads, or a marked item that does not
+        decode, is the caller's (400); one its observe function raised on, its own."""
         failed = self._failed.get(episode_id)
         if failed is None:
-            return
+            return None
+        if failed is LET_GO:
+            return ConversionError(SAID)
         seq, exc = failed
         caller = seq is not _BEGAN and (isinstance(exc, ConversionError) if self._observe is not None
                                         else isinstance(exc, ValueError))
-        if caller:
-            # the caller's, said with why the frame was refused: a key of the platform's (reserved_key), one that did
-            # not read as the policy reads it (observation)
-            raise ConversionError(self._said(seq, exc), getattr(exc, "reason", None)) from exc
-        raise RuntimeError(self._said(seq, exc)) from exc
+        # the caller's, said with why the frame was refused: a key of the platform's (reserved_key), one that did not
+        # read as the policy reads it (observation)
+        error = ConversionError(self._said(seq, exc), getattr(exc, "reason", None)) if caller \
+            else RuntimeError(self._said(seq, exc))
+        error.__cause__ = exc
+        return error
+
+    def _raise_failed(self, episode_id: str | None) -> None:
+        """Its episode's frame that failed, said (failure)."""
+        error = self.failure(episode_id)
+        if error is not None:
+            raise error
 
     def _forget(self, episode_id: str | None) -> None:
-        """An episode's latest observation and its decoders, its frame that failed, its step count and its record's,
-        gone with it."""
+        """An episode's latest observation and its decoders, its step count and its record's, gone with it - its frame
+        that failed stays until its robot ends it (episode_reset): one pushed out (_episode_of) may go on."""
         self._obs.end(episode_id)
-        self._failed.pop(episode_id, None)
         self._record.pop(episode_id, None)
         self._last_seq.pop(episode_id, None)
         self._primed.pop(episode_id, None)
@@ -535,7 +587,9 @@ class RegisteredAdapter:
             taken = self._obs.take(episode_id, seq, frame)
         except Exception:  # noqa: BLE001 - one that does not decode leaves its stream waiting for a keyframe
             taken = obs_format.DROPPED
-        return {"ok": True, "primed": True, **({"dropped": True} if taken is obs_format.DROPPED else {})}
+        if taken is not obs_format.DROPPED:
+            return {"ok": True, "primed": True}
+        return {"ok": True, "primed": True, "dropped": True, **({"gap": True} if self._observe is None else {})}
 
     def state_snapshot(self, episode_ids: list) -> dict:
         """What is saved of each of these episodes as it goes: {episode_id:
@@ -642,7 +696,7 @@ class RegisteredAdapter:
                 # on the clock's loop, where its plans after it run: a client the plan keeps is of that loop
                 got = self.clock.run(got) if self.clock is not None else asyncio.run(plan_clock._awaited(got))
             ms = round((time.perf_counter() - t0) * 1000)
-            if got is None or plan_clock.asks_human(got):
+            if got is None:
                 said = {"none": True, "ms": ms}
             else:
                 plan_clock._keep_plan(episode, step, got)
@@ -678,19 +732,25 @@ class RegisteredAdapter:
                     held: frozenset = frozenset()) -> Any:
         """The episode's seq.Episode on this copy: made at its first act or frame here - its @seq.on_episode start run
         then (_begin) - the same object after. An act sent with no episode is an episode of its own, kept nowhere.
-        `fresh`: made anew whatever is kept - the router's act again, alone, of a batch that raised at its episode's
-        first act, whose call may have written into the state it was handed; dropped, not ended, as its episode goes
-        on. `held`: the episodes of the batch it is in, which no new episode of that batch pushes out."""
+        `fresh`: begun anew, as its first act found it - the router's act again, alone, of a batch that raised at its
+        episode's first act, whose call may have written into the state it was handed; never ended, as its episode goes
+        on. What the server keeps in its state is there again once its hook has run, its robot's observations having
+        come once: its record, and its plans - the same object, as a plan of it may be in flight. `held`: the episodes
+        of the batch it is in, which no new episode of that batch pushes out."""
         if not episode_id:
             return self._new_episode("")
-        if fresh:
-            self._episodes.pop(episode_id, None)
+        again = self._episodes.pop(episode_id, None) if fresh else None
         episode = self._episodes.get(episode_id)
         if episode is not None:
             self._episodes.move_to_end(episode_id)
         else:
-            episode = self._new_episode(episode_id)
+            episode, servers = again or self._new_episode(episode_id), {}
+            if again is not None:
+                servers = record.servers_of(episode)
+                episode.state, episode.local = {}, {}
             self._begin(episode_id, episode)
+            for key, value in servers.items():
+                episode.state.setdefault(key, value)
             self._episodes[episode_id] = episode
         # (an episode its frames made, before any act said how many this copy keeps, counted at its first act)
         while keep and len(self._episodes) > keep:
@@ -706,10 +766,12 @@ class RegisteredAdapter:
             self._end(gone, dropped)                 # never raises: its own act does not fail for another's end
         return episode
 
-    def _episodes_of(self, episode_ids: list, keeps: list, fresh: list) -> list:
-        """A batch's episodes, one for each of its acts in order: each act's _episode_of, every episode of the batch
-        held first, so that a new one never pushes out another of the same batch. A batch holds one act of an episode at
-        most (the router sends an episode's acts one at a time): two would be handed the same state at once."""
+    def _episodes_of(self, episode_ids: list, keeps: list, fresh: list, acts: list) -> list:
+        """A batch's episodes, in a place each: the _episode_of of each of `acts`, the acts that go on (their places in
+        the batch) - Failed for one whose @seq.on_episode raised as it began - and None for the rest. Every episode of
+        the batch is held first, so that a new one never pushes out another of the same batch. A batch holds one act of
+        an episode at most (the router sends an episode's acts one at a time): two would be handed the same state at
+        once."""
         named = [e for e in episode_ids if e]
         if len(set(named)) != len(named):
             twice = sorted({e for e in named if named.count(e) > 1})
@@ -720,96 +782,194 @@ class RegisteredAdapter:
             if eid in self._episodes:
                 self._episodes.move_to_end(eid)
         keep = max((int(k) for k in keeps if k), default=0) or None
-        return [self._episode_of(eid, keep, fresh=bool(f), held=held) for eid, f in zip(episode_ids, fresh)]
+        episodes: list = [None] * len(episode_ids)
+        for i in acts:
+            try:
+                episodes[i] = self._episode_of(episode_ids[i], keep, fresh=bool(fresh[i]), held=held)
+            except Exception as exc:  # noqa: BLE001 - its hook's (_begin): this act's own failure
+                episodes[i] = Failed(exc)
+        return episodes
 
     def infer_batch(self, *, seeds: list, episode_ids: list, params: list, keeps: list | None = None,
                     fresh: list | None = None, latest: list | None = None) -> list:
-        """A whole batch (@seq.concurrent), answered one ActionChunk an act, in order. As its infer takes it:
-        collated - the default - one call for each set of inference parameters its acts share, its acts' inputs stacked
-        into one batch (_stacked); with collate=False, one call where every argument it declares receives a list, one
-        entry per request in order - the observations, the seeds, and each inference parameter (a request that did not
-        send one gets the infer's own default).
+        """A whole batch (@seq.concurrent), one for each act in order: its answer - an ActionChunk, or what its infer
+        answers - or, for one with none, Failed, the others answered all the same.
         Its acts carry no data: without an observe function each is handed its episode's latest observation, as one act
-        is (_act; `latest`, as its server read them, else read here); beside one, the observations went there and the
-        act function is called with its lists alone.
-        A policy handed its episodes gets them so too - `episode`, each act's seq.Episode (_episodes_of; `keeps` and
-        `fresh` its acts' _keep and _fresh) - each one step on once the call has answered them all; a call that raises
-        moves none, and the router decides what becomes of them (rerun alone fresh, or ended)."""
-        names = {n for n in (set().union(*(set(p or {}) for p in params)) if params else ())
-                 if self._infer_params is None or n in self._infer_params}
-        kwargs: dict = {name: [(p or {}).get(name, self._infer_defaults.get(name)) for p in params] for name in names}
-        if "seed" in self._infer_kw:
-            kwargs["seed"] = list(seeds)
-        observations = None
-        if self._observe is None:
-            observations = list(latest) if latest is not None else [self._latest_of(e) for e in episode_ids]
-            if self._convert is not None:  # each act's inputs as one act's are, and each answer - its list the batch
-                observations = [self._convert.observation(o, alone=False) for o in observations]
+        is (_act; `latest`, as its server read them - Failed for one it could not read - else read here); beside one,
+        the observations went there and the act function is called with its lists alone. What each act is handed, and
+        its episode, are had before infer is called for any of them (_handed, _episodes_of): an act that cannot be
+        answered - a frame of its episode refused, or that its observe function raised on, no observation yet, inputs
+        its infer does not take, an on_episode that raised - fails alone there, with its own error.
+        The rest go as their infer takes them: collated - the default - in one call for each set of inference parameters
+        they share, their inputs stacked into one batch, and apart where they do not stack (_stacked); with
+        collate=False, in one call where every argument it declares receives a list, one entry per act in order - the
+        observations, the seeds, and each inference parameter (an act that did not send one gets the infer's own
+        default).
+        A policy handed its episodes gets them so too - `episode`, each act's seq.Episode (`keeps` and `fresh` its acts'
+        _keep and _fresh) - each one step on once its call has answered; a call that raises moves none and fails its own
+        acts, `together` where it held several: whose error it is is not known, and the server decides what becomes of
+        them (each run again alone, fresh or not, or its episode ended)."""
         n = len(episode_ids)
-        episodes = None
-        if self.episodes == "shared":
-            episodes = self._episodes_of(list(episode_ids), list(keeps or [None] * n), list(fresh or [False] * n))
-            if "episode" in self._infer_kw:            # kept on the copy either way; handed only to an infer taking it
-                kwargs["episode"] = episodes
-        if self._observe is not None:
-            for episode_id in episode_ids:
-                self._raise_failed(episode_id)
-        if self._collated:
-            out = self._stacked(observations, kwargs, names, n)
-        elif observations is not None:
-            out = self._infer(observations, **kwargs)
-        else:
-            out = self._infer(**kwargs)
-        if not isinstance(out, (list, tuple)) or len(out) != n:
-            got = f"{type(out).__name__} of {len(out)}" if isinstance(out, (list, tuple)) else type(out).__name__
-            raise TypeError(f"a @seq.concurrent infer returns one ActionChunk per observation: {n} in, {got} out")
-        answers = [self._convert.answer(a, alone=False) for a in out] if self._convert is not None else list(out)
-        for eid, episode, answer in zip(episode_ids, episodes or (), answers):
-            if self._records:
-                record.answer(episode, self._rec(eid), answer)
-            self._answered(episode)
-        return answers
-
-    def _stacked(self, observations: list | None, kwargs: dict, names: set, n: int) -> list:
-        """A collated batch's answers, one an act: its acts grouped by the inference parameters they set, one call a
-        group, its acts' inputs stacked into one batch (stack.stack: (B, ...) a key, `<key>_mask` where a first axis
-        differs) - padded to the smallest size infer is called with that holds them, the last act's inputs and seed
-        again in the rows past its own, and those rows left out of the answer - each parameter one value, `seed` a list
-        of the batch's rows, and `episode` the group's acts' own episodes alone, never a stateful one handed twice. Its
-        answer is split back (stack.unstack). The batcher sends a listed size, so a batch whose acts all set the same
-        parameters is never padded. A policy with an observe function is handed no inputs: its `episode` list says whose
-        acts. Acts that do not stack raise in words, and the batcher runs them again one by one, each a batch of its
-        own."""
-        import json
-
-        from . import stack
-
-        sizes = sorted({int(s) for s in (self.batch or {}).get("sizes") or ()} | {1})
-        groups: dict[str, list[int]] = {}
-        for i in range(n):
-            # the values its infer would be handed, a parameter it did not send at the infer's default
-            key = json.dumps({name: kwargs[name][i] for name in sorted(names)}, sort_keys=True, default=repr)
-            groups.setdefault(key, []).append(i)
         out: list = [None] * n
-        for part in groups.values():
-            # its rows: the group's acts, then the last of them again up to a listed size (never past the batch's own)
-            size = min((s for s in sizes if s >= len(part)), default=len(part))
-            rows = part + [part[-1]] * (size - len(part))
-            kw = {name: kwargs[name][part[0]] for name in names}
-            if "seed" in kwargs:
-                kw["seed"] = [kwargs["seed"][i] for i in rows]
-            if "episode" in kwargs:
-                kw["episode"] = [kwargs["episode"][i] for i in part]
-            if observations is None:
-                got = self._infer(**kw)
-            else:
-                got = self._call(self._infer, self._infer_by, SeqFlags.INFER,
-                                 stack.stack([observations[i] for i in rows]), kw)
-            # a list of the group's own answers is taken as it is; anything else answers every row
-            answers = got if isinstance(got, list) and len(got) == len(part) else stack.unstack(got, size)
+        handed: list = [None] * n
+        for i, episode_id in enumerate(episode_ids):
+            try:
+                handed[i] = self._handed(episode_id, latest[i] if latest is not None else None)
+            except Exception as exc:  # noqa: BLE001 - this act's own failure
+                out[i] = Failed(exc)
+        episodes: list = [None] * n
+        if self.episodes == "shared":
+            episodes = self._episodes_of(episode_ids, keeps or [None] * n, fresh or [False] * n,
+                                         [i for i in range(n) if out[i] is None])
+            out = [episode if isinstance(episode, Failed) else failed for episode, failed in zip(episodes, out)]
+        acts = [i for i in range(n) if out[i] is None]
+        names = {name for i in acts for name in params[i] or {}
+                 if self._infer_params is None or name in self._infer_params}
+        lists: dict = {name: [(p or {}).get(name, self._infer_defaults.get(name)) for p in params] for name in names}
+        if "seed" in self._infer_kw:
+            lists["seed"] = list(seeds)
+        if "episode" in self._infer_kw and self.episodes == "shared":
+            lists["episode"] = episodes                # kept on the copy either way; handed only to an infer taking it
+        calls = self._stacked(acts, handed, lists, names, out) if self._collated else self._listed(acts, handed, lists)
+        for part, call in calls:
+            try:
+                answers = call()
+                if self._convert is not None:
+                    answers = [self._convert.answer(a, alone=False) for a in answers]
+            except Exception as exc:  # noqa: BLE001 - this call's acts' failure: the other calls' stand
+                for i in part:
+                    out[i] = Failed(exc, together=len(part) > 1)
+                continue
             for i, answer in zip(part, answers):
                 out[i] = answer
+                if self.episodes == "shared":
+                    if self._records:
+                        record.answer(episodes[i], self._rec(episode_ids[i]), answer)
+                    self._answered(episodes[i])
         return out
+
+    def _handed(self, episode_id: str | None, latest: Any) -> Any:
+        """What one act of a batch is handed, had before infer is called for any of them: its episode's latest
+        observation - `latest`, or read here - made what its infer takes (engine.convert; its list is the batch, so no
+        dimension of 1), and one it takes by name checked to hold its arguments, as stacked with another's a missing key
+        is None and an extra one is every act's; None beside an observe function. Raises what makes the act one that
+        cannot be answered: its own failure."""
+        if self._observe is not None:
+            self._raise_failed(episode_id)
+            return None
+        inputs = output_of(latest) if latest is not None else self._latest_of(episode_id)
+        if self._convert is not None:
+            inputs = self._convert.observation(inputs, alone=False)
+        elif not self._collated:
+            inputs = own(inputs)                     # a stacked batch is a copy already (stack.stack)
+        if self._collated:
+            self._arguments(self._infer_by, SeqFlags.INFER, inputs)
+        return inputs
+
+    def _sizes(self) -> list:
+        """The batch sizes its infer is called with: those it lists (@seq.concurrent), and 1."""
+        return sorted({int(s) for s in (self.batch or {}).get("sizes") or ()} | {1})
+
+    def _listed(self, acts: list, handed: list, lists: dict) -> list:
+        """With collate=False: the calls that answer `acts` (their places in the batch), each (its acts, the call) -
+        every argument of infer a list, one entry an act. A batch goes whole, as its server sent it; one some of whose
+        acts failed already, in the sizes infer is called with - the largest its acts fill, then the rest the same
+        way."""
+        parts, rest = [], acts
+        if acts and len(acts) == len(handed):
+            parts, rest = [acts], []
+        while rest:
+            size = max(s for s in self._sizes() if s <= len(rest))
+            parts.append(rest[:size])
+            rest = rest[size:]
+
+        def call(part: list) -> list:
+            kwargs = {name: [values[i] for i in part] for name, values in lists.items()}
+            out = self._infer(**kwargs) if self._observe is not None else \
+                self._infer([handed[i] for i in part], **kwargs)
+            if not isinstance(out, (list, tuple)) or len(out) != len(part):
+                got = f"{type(out).__name__} of {len(out)}" if isinstance(out, (list, tuple)) else type(out).__name__
+                raise TypeError(f"a @seq.concurrent infer returns one ActionChunk per observation: {len(part)} in, "
+                                f"{got} out")
+            return list(out)
+
+        return [(part, partial(call, part)) for part in parts]
+
+    def _stacked(self, acts: list, handed: list, lists: dict, names: set, out: list) -> list:
+        """The calls that answer a collated batch's `acts` (their places in it), each (its acts, the call), every one
+        made ready before any is called: the acts grouped by the inference parameters they set, a call a group, its
+        acts' inputs stacked into one batch (stack.stack: (B, ...) a key, `<key>_mask` where a first axis differs) -
+        padded to the smallest size infer is called with that holds them, the last act's inputs and seed again in the
+        rows past its own, and those rows left out of the answer - each parameter one value, `seed` a list of the
+        batch's rows, and `episode` the group's acts' own episodes alone, never a stateful one handed twice. Its answer
+        is split back (stack.unstack). The batcher sends a listed size, so a batch whose acts all set the same
+        parameters is never padded. Acts that do not stack, or not as infer takes them by name, go apart (_apart), and
+        one that does not alone is Failed in `out`. A policy with an observe function is handed no inputs: its `episode`
+        list says whose acts."""
+        groups: dict[str, list[int]] = {}
+        for i in acts:
+            # the values its infer would be handed, a parameter it did not send at the infer's default
+            key = json.dumps({name: lists[name][i] for name in sorted(names)}, sort_keys=True, default=repr)
+            groups.setdefault(key, []).append(i)
+
+        def call(part: list, size: int, seeded: list, args: list, named: dict) -> list:
+            kw = {name: lists[name][part[0]] for name in names}
+            if "seed" in lists:
+                kw["seed"] = [lists["seed"][i] for i in seeded]
+            if "episode" in lists:
+                kw["episode"] = [lists["episode"][i] for i in part]
+            got = self._infer(*args, **named, **kw)
+            # a list of the group's own answers is taken as it is; anything else answers every row
+            return got if isinstance(got, list) and len(got) == len(part) else stack.unstack(got, size)
+
+        calls, waiting = [], list(groups.values())
+        while waiting:
+            part = waiting.pop(0)
+            # its rows: the group's acts, then the last of them again up to a listed size (never past the batch's own)
+            size = min((s for s in self._sizes() if s >= len(part)), default=len(part))
+            rows = part + [part[-1]] * (size - len(part))
+            args, named = [], {}
+            if self._observe is None:
+                try:
+                    args, named = self._together([handed[i] for i in rows])
+                except Exception as exc:  # noqa: BLE001 - they do not go as one call
+                    if len(part) == 1:
+                        out[part[0]] = Failed(exc)
+                    else:
+                        waiting[:0] = self._apart(part, handed)
+                    continue
+            calls.append((part, partial(call, part, size, rows, args, named)))
+        return calls
+
+    def _together(self, inputs: list) -> tuple[list, dict]:
+        """What a collated infer is called with for several acts' inputs: stacked into one batch, then as it takes them
+        (_arguments). Raises for those that do not go as one call."""
+        return self._arguments(self._infer_by, SeqFlags.INFER, stack.stack(inputs))
+
+    def _apart(self, acts: list, handed: list) -> list:
+        """Acts that do not go as one call, as several that may: acts of one shape (stack.shape) together, and one
+        shape's with another's where the two go as one call, which one act of each says - so the acts that stack by
+        padding still do. Each act alone where that parts none of them."""
+        alike: dict = {}
+        for i in acts:
+            alike.setdefault(stack.shape(handed[i]), []).append(i)
+        calls: list[list[list[int]]] = []
+        for part in alike.values():
+            for call in calls:
+                try:
+                    self._together([handed[other[0]] for other in (*call, part)])
+                except Exception:  # noqa: BLE001 - not with these
+                    continue
+                call.append(part)
+                break
+            else:
+                calls.append([part])
+        parts = [sorted(i for part in call for i in part) for call in calls]
+        return parts if len(parts) > 1 else [[i] for i in acts]
+
+    def has(self, episode_id: str) -> bool:
+        """Whether `episode_id` began on this copy - its first act or frame here - and has not ended."""
+        return episode_id in self._episodes
 
     def episode_reset(self, episode_id: str) -> None:
         """Episode boundary: the policy's @seq.on_episode if declared (optional hook), handed the episode's seq.Episode,
@@ -818,6 +978,7 @@ class RegisteredAdapter:
         Its planning stops before anything of it ends (_stop_planning). Nothing of it is stored."""
         self._stop_planning(episode_id)
         self._forget(episode_id)
+        self._failed.end(episode_id)
         episode = self._episodes.pop(episode_id, None)
         if episode is not None:
             self._end(episode_id, episode)
@@ -829,7 +990,7 @@ class RegisteredAdapter:
         frame and every later one of the episode until it ends, its hook not run again - in an eval the episode is an
         error."""
         failed = self._failed.get(episode_id)
-        if failed is not None and failed[0] is _BEGAN:
+        if failed is LET_GO or failed is not None and failed[0] is _BEGAN:
             self._raise_failed(episode_id)
         if self._on_episode is None:
             return
@@ -884,6 +1045,10 @@ def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any) -> ob
     return build(cls, constructor, base_dir=base_dir, weights=weights)
 
 
+
+
+class _Unseen(RuntimeError):
+    """A frame its observe function can never be handed: the policy's state would go on without it."""
 
 
 def _frame_failed(seq, exc: BaseException) -> str:

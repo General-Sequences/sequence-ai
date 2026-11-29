@@ -5,7 +5,7 @@ component applies depends on the framework the policy runs in, not on its name:
 
 | Your policy | `optimize` | `batcher` and `slack` | `replicas` |
 |---|---|---|---|
-| A PyTorch policy with a denoising loop: GR00T, LeRobot's diffusion and flow policies, or your own | Applies: CUDA graphs of what repeats, measured on GR00T N1.7 | Apply where your model takes a batch | One replica per GPU |
+| A PyTorch policy with a denoising loop: GR00T, LeRobot's diffusion and flow policies, or your own | Tried: CUDA graphs of what repeats, kept only where acts are at least 10% faster. Of these, only GR00T N1.7 has a measured gain so far | Apply where your model takes a batch | One replica per GPU |
 | openpi's models under JAX (π0, π0.5) | Tried when you ask, `cuda_graphs=True, whole_graph=True`: XLA already compiles each jitted function whole, and π0.5 keeps its GPU 98% busy | Apply. Measured on π0.5's batched call, and `slack` in a test server around it | One replica per GPU |
 
 What follows is where each component goes and what was measured on the models themselves.
@@ -20,9 +20,9 @@ fast_user = sequence_ai.engine.optimize(infer_user, examples_user)    # 32 or mo
 print(fast_user.report["on"])                                          # for example ["cuda_graphs", "whole_graph"]
 ```
 
-`serve(infer_user, ...)` runs the same during its warm-up. Measured with `seq serve`: GR00T N1.7 on an L4, its diffusion
-transformer and the action encoder and decoder graphed, acts from 149.9 ms to 117.5 ms, with exactly the same outputs. The report says which modules were
-graphed and why any switch stayed off, and
+`serve(infer_user, ...)` runs the same during its warm-up. Measured with `sequence serve`: GR00T N1.7 on an L4, its
+diffusion transformer and the action encoder and decoder graphed, acts from 149.9 ms to 117.5 ms, with exactly the same
+outputs. The report says which modules were graphed and why any switch stayed off, and
 [`examples/check_on_a_gpu.py`](../examples/check_on_a_gpu.py) compares every output with eager mode's on your GPU. [How do I make a PyTorch robot policy faster without changing its
 outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md)
 
@@ -31,8 +31,8 @@ outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outpu
 openpi's policy server calls the model once for each request, with no batching across connections, and LeRobot 0.7's
 policy server holds one robot session (both verified in their source code:
 [the comparison page](comparison.md)). To
-serve several robots in one forward pass, the requests must reach the model as a batch. With `seq serve` that is one
-decorator, `@seq.concurrent`, and for an openpi policy `batched(policy)` of
+serve several robots in one forward pass, the requests must reach the model as a batch. With `sequence serve` that is
+one decorator, `@seq.concurrent`, and for an openpi policy `batched(policy)` of
 [`examples/serve_openpi_batched.py`](../examples/serve_openpi_batched.py) is the batched call:
 
 ```python
@@ -94,8 +94,9 @@ Run one replica per GPU: one copy of the model answers all its robots in one pas
 ## The connection to the robot
 
 The inference components run on the server. For the link between the robot and the GPU, serve the policy with
-`seq serve` and connect the robot with `sequence_ai.connect()`, and [what is on by default](what-is-on-by-default.md) is
-on that connection ([How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md)).
+`sequence serve` and connect the robot with `sequence_ai.connect()`, and [what is on by
+default](what-is-on-by-default.md) is on that connection ([How do I run π0 (openpi) on a remote
+GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md)).
 
 ## When it applies
 

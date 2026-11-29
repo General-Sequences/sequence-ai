@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-Quickstart, robot side: the robot's own loop. Each answer is played a step at a time at the policy's hz, the next asked
-for in the background at its replan step, so the robot never waits; the steps that passed on the way are skipped, and
-the arm is held still while the server cannot answer.
+Quickstart, robot side: the robot's own loop. Each answer is played a step at a time at the policy's hz, and the next is
+asked for in the background a few steps after the last one was, so the robot need not wait for it. As soon as it is in,
+the robot goes on with it from the step it has reached; and it is held still while the server cannot answer.
 
-    python quickstart_robot.py                       # against `seq serve examples/quickstart_policy` on this machine
+    export SEQ_SERVE_TOKEN=my-token_user             # on both sides: the token the server asks for
+    python quickstart_robot.py                       # against `sequence serve examples/quickstart_policy` here
     python quickstart_robot.py http://YOUR_GPU:8000  # against the same policy on your GPU
 
 An answer's first dimension is time: its row i is the step to play i steps after the observation it answers.
@@ -39,35 +40,41 @@ def hold_user() -> None:
     """Your robot here: hold still where it is."""
 
 
-def ask_user(policy_user) -> tuple:
-    """The next answer's valid steps, and when it was asked for."""
-    asked_user = time.monotonic()
-    return policy_user.act()["actions"][:VALID_USER], asked_user
+def ask_user(policy_user) -> np.ndarray:
+    """The next answer's valid steps."""
+    return policy_user.act()["actions"][:VALID_USER]
 
 
 with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as background_user:
     policy_user.wait_until_ready()                                         # once, before the robot moves
     policy_user.observe(observation_now_user())
-    chunk_user, asked_user = ask_user(policy_user)
+    chunk_user = ask_user(policy_user)
     print(f"the first answer: {len(chunk_user)} steps of {chunk_user.shape[1]} joints, the first {chunk_user[0, :3]}")
-    played_user = 0
+    row_user, since_user, played_user = 0, 0, 0            # the row to play next; steps since the last request; in all
+    next_user, asked_user = None, 0.0                      # the next answer, and when it was asked for
+    tick_user = time.monotonic()                           # when the next step is played
     while played_user < 3 * HZ_USER:                                       # 3 s of steps
-        started_user, next_user = time.monotonic(), None
-        for i_user, step_user in enumerate(chunk_user):
-            if i_user == REPLAN_AT_USER:
-                next_user = background_user.submit(ask_user, policy_user)  # 1. ask early, in the background
-            move_user(step_user)
-            played_user += 1
-            policy_user.observe(observation_now_user())                    # 2. the newest observation, each step
-            time.sleep(max(0.0, started_user + (i_user + 1) / HZ_USER - time.monotonic()))   # 3. on to the next step
-        try:
-            chunk_user, asked_user = (next_user or background_user.submit(ask_user, policy_user)).result()
-            chunk_user = chunk_user[int((time.monotonic() - asked_user) * HZ_USER):]       # 4. skip the steps passed
-        except Exception:                          # 5. a dropped link, a restarted server, the policy raising:
-            hold_user()                            #    hold still,
-            policy_user.wait_until_ready()         #    wait until the server answers again,
-            policy_user.observe(observation_now_user())
-            chunk_user, asked_user = ask_user(policy_user)                                  #    and go on from here
+        if next_user is None and row_user >= min(REPLAN_AT_USER, len(chunk_user)):
+            next_user = background_user.submit(ask_user, policy_user)      # 1. ask early, in the background
+            asked_user, since_user = time.monotonic(), 0
+        time.sleep(max(0.0, tick_user - time.monotonic()))                 # 2. until the next step's time
+        if next_user is not None and (next_user.done() or row_user >= len(chunk_user)):
+            try:
+                chunk_user, row_user = next_user.result(), since_user      # 3. it is in: on from the step reached
+                late_user = time.monotonic() - asked_user >= len(chunk_user) / HZ_USER
+            except Exception:                      #    (a dropped link, a restarted server, the policy raising)
+                late_user = True
+            if late_user:                          # 5. none, or one whose steps' time has passed:
+                hold_user()                        #    hold still,
+                policy_user.wait_until_ready()     #    wait until the server answers,
+                policy_user.observe(observation_now_user())
+                chunk_user, row_user = ask_user(policy_user), 0            #    and go on from a fresh answer
+            next_user, tick_user = None, max(tick_user, time.monotonic())  #    (after a wait, no hurry to catch up)
+            continue
+        move_user(chunk_user[row_user])
+        row_user, since_user, played_user = row_user + 1, since_user + 1, played_user + 1
+        tick_user += 1 / HZ_USER
+        policy_user.observe(observation_now_user())                        # 4. the newest observation, each step
     acts_user = policy_user.stats()["latency_us"]["act_us"]
     print(f"{played_user} steps played at {HZ_USER} a second; {acts_user['n']} answers, the slowest in "
           f"{acts_user['max'] / 1000:.1f} ms")

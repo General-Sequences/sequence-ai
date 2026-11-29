@@ -149,10 +149,11 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
     robots. Without it a worker serves one robot a copy, infer taking one observation, as ever. With it infer takes
     the acts that run together as one batch, in the sizes it lists alone (each 1 to 256, ascending, 1 first: what its
     own code is built for, which only its author knows; a JAX policy compiles each): their inputs stacked by the
-    platform - each array along a new first axis, numbers too, text a list, a first axis that differs padded with
-    `<key>_mask` beside it - each inference parameter one value (acts that set others go in calls of their own, each
-    padded to a listed size with its last act's inputs and seed, rows no act gets back), `seed` a list of the batch's
-    rows and `episode` of its acts' own episodes; it returns one batch, its arrays a row an act, or a list of answers in
+    platform - each array along a new first axis, numbers too, text a list, a window whose first axis differs padded
+    with `<key>_mask` beside it; a picture is never padded, and acts whose pictures differ in size or type go in calls
+    of their own - each inference parameter one value (acts that set others go in calls of their own, each padded to a
+    listed size with its last act's inputs and seed, rows no act gets back), `seed` a list of the batch's rows and
+    `episode` of its acts' own episodes; it returns one batch, its arrays a row an act, or a list of answers in
     the same order, and the platform splits it back. `collate=False` hands infer the acts as a list - each argument
     a list, one entry an act - for a policy that batches them in its own code. Its version's build check times each
     listed size, and the GPU memory it holds, on the class's sample episode (@seq.sample), which it needs; a worker on

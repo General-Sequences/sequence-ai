@@ -51,6 +51,27 @@ no risk; the second, of a call that just captured, is the one kept. Should it fa
 a clone of its state, and every whole graph drawing from the old one is dropped.
 WHY a call inside another graph's capture runs in eager mode: a whole call's capture records the kernels of the modules
 it calls, and a module graph replayed inside it would be a graph within a graph.
+WHY a capture keeps autocast from caching its casts: under torch.autocast, a float32 weight that requires gradients is
+cast once and the copy kept until the outermost autocast exits, which frees it, also under torch.no_grad (and, before
+torch 2.11, under torch.inference_mode). A graph that read those copies would later read memory that holds something
+else, and the check at its capture cannot tell, because the copies still exist then. Without the cache, the graph casts
+the weights themselves on every replay, which costs time. Measured on an L4 with torch 2.7.1, on a small float32 model
+under torch.no_grad and bfloat16 autocast: with the copies captured, 20 of 20 new inputs were answered wrongly; without
+them, none, at 1.41 ms an act instead of 1.10 (eager mode: 2.86).
+WHY a failed capture is cleaned up after (_recording): where a capture fails, torch raises before it goes back to the
+stream the process was on, and torch 2.12 and earlier before its allocator stops recording. Measured on an L4, after one
+capture that failed (a module whose code reads a value back): the process stayed on the capture's stream (torch 2.7.1 to
+2.14); with torch 2.7.1, torch.cuda.empty_cache() raised "captures_underway.empty() INTERNAL ASSERT FAILED" and nothing
+could be captured again; with 2.8, 2.10 and 2.11, it gave back nothing, and an allocation that needed the cached memory
+ran out of memory. With the cleanup, only that shape runs in eager mode, and the memory is given back. torch 2.11 and
+2.12 also record pinned memory, which Python cannot end: they go on asking the graph that failed whether its capture is
+under way, so it is kept (_FAILED), and they refuse its pool, which is not used again (Graphed's `_spoiled`).
+WHY a graph shares the memory of its module's kept graphs alone (_pool): torch refuses to capture into a pool whose
+graphs are gone while anything still holds memory in it ("use_count > 0 INTERNAL ASSERT FAILED"), and a whole call is
+captured twice, the first graph dropped before the second. Measured on an L4 on small float32 policies: sharing the
+first one's pool, the second capture failed in each of 3 workers of a policy whose check had kept its whole call (torch
+2.7.1), and in the check of one whose model runs its loop in one call, which kept nothing (2.7.1, 2.8, 2.10 and 2.11).
+With a pool of its own it was kept, and an act took 0.9 ms in place of 2.5 to 3.6.
 
 Standard library and torch only; torch is imported where it is used, so importing this costs nothing.
 """
@@ -77,6 +98,8 @@ WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
              "dropped": "a later capture on the generator failed, and the graphs drawing from it went with it"}
 # A thread's calls while one Graphed captures: run in eager mode, its own capture recording their kernels.
 _LOCAL = threading.local()
+# The graphs whose captures failed (_recording), kept for as long as the process runs (module notes).
+_FAILED: list = []
 # The whole graphs (Graphed's `bound`) whose replays draw from the GPU's generator's state: dropped together should a
 # capture on that state fail (_repair).
 _BOUND: "weakref.WeakSet" = weakref.WeakSet()
@@ -107,14 +130,38 @@ def _signature(value):
 
 
 def signature(args: tuple, kwargs: dict) -> Optional[tuple]:
-    """A call's key: its arguments' signatures and the modes it runs in (grad, inference, autocast); None when any
-    argument is of a type no graph is kept for."""
+    """A call's key: its arguments' signatures and the modes it runs in (grad, inference, autocast's dtype); None when
+    any argument is of a type no graph is kept for."""
     import torch
 
     sig = _signature((tuple(args), dict(kwargs)))
     if sig is None:
         return None
-    return sig, torch.is_grad_enabled(), torch.is_inference_mode_enabled(), torch.is_autocast_enabled()
+    return sig, torch.is_grad_enabled(), torch.is_inference_mode_enabled(), _autocast()
+
+
+def _autocast() -> Optional[str]:
+    """The dtype that CUDA's autocast casts to; None where it is off. torch 2.4 and later take the device's name, and
+    are asked for CUDA's: without a name, newer versions answer for the machine's accelerator."""
+    import torch
+
+    if hasattr(torch, "get_autocast_dtype"):
+        return str(torch.get_autocast_dtype("cuda")) if torch.is_autocast_enabled("cuda") else None
+    return str(torch.get_autocast_gpu_dtype()) if torch.is_autocast_enabled() else None
+
+
+@contextmanager
+def _live_weights() -> Iterator[None]:
+    """What runs here casts a model's own weights under autocast, never a copy that autocast keeps (module notes):
+    autocast's cache is off, and then as it was."""
+    import torch
+
+    kept = torch.is_autocast_cache_enabled()
+    torch.set_autocast_cache_enabled(False)
+    try:
+        yield
+    finally:
+        torch.set_autocast_cache_enabled(kept)
 
 
 def _mapping(value, items: dict):
@@ -293,6 +340,38 @@ def _drop_bound(say) -> None:
         say(f"cuda graphs: {dropped} whole-call shapes run in eager mode: {WHY_EAGER['dropped']}")
 
 
+@contextmanager
+def _recording(graph, pool) -> Iterator[None]:
+    """torch.cuda.graph(graph, pool), with the process put back as it was where the capture fails (module notes)."""
+    import torch
+
+    stream = torch.cuda.current_stream()
+    try:
+        with torch.cuda.graph(graph, pool=pool):
+            yield
+    except BaseException:
+        _FAILED.append(graph)
+        torch.cuda.set_stream(stream)
+        _end_recording(pool)
+        raise
+
+
+def _end_recording(pool) -> None:
+    """A failed capture's recording into `pool` ended, and its use of the pool given back, where torch left them."""
+    import torch
+
+    end = (getattr(torch._C, "_cuda_endAllocateToPool", None)
+           or getattr(torch._C, "_cuda_endAllocateCurrentStreamToPool", None))      # its name in earlier versions
+    if end is None:
+        return
+    device = torch.cuda.current_device()
+    try:
+        end(device, pool)
+    except RuntimeError:                                  # not recording: torch ended it, or it never began
+        return
+    torch._C._cuda_releasePool(device, pool)              # which a graph gives back only once its capture has ended
+
+
 class _Graph:
     """One shape's graph of a module: its input buffers, its output, and the graph that replays its kernels."""
 
@@ -303,12 +382,13 @@ class _Graph:
         self.args, self.kwargs = _static(tuple(args)), _static(dict(kwargs))
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(side):
-            inner(*self.args, **self.kwargs)                  # its first run on these buffers, outside the capture
-        torch.cuda.current_stream().wait_stream(side)
-        self.graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(self.graph, pool=self.pool):
-            self.out = inner(*self.args, **self.kwargs)
+        with _live_weights():
+            with torch.cuda.stream(side):
+                inner(*self.args, **self.kwargs)              # its first run on these buffers, outside the capture
+            torch.cuda.current_stream().wait_stream(side)
+            self.graph = torch.cuda.CUDAGraph()
+            with _recording(self.graph, self.pool):
+                self.out = inner(*self.args, **self.kwargs)
 
     def replay(self, args: tuple, kwargs: dict):
         _copy_into(self.args, tuple(args))
@@ -333,7 +413,7 @@ class Graphed:
         self.captures_s: list[float] = []
         self.unkeyed = 0                           # calls with an argument no graph is keyed on, run in eager mode
         self._capture = capture or _Graph
-        self._pool = None
+        self._spoiled: set = set()                 # the pools a capture failed in, which none is captured into again
         self._lock = threading.Lock()
         self._running = threading.local()          # .on while this thread runs its inner, eagerly or under capture
         if bound:
@@ -370,6 +450,12 @@ class Graphed:
                 self._running.on = False
                 _LOCAL.depth -= trying
 
+    def _pool(self):
+        """The memory its kept graphs share, for the next one to share too; None, a new one, while it keeps none or a
+        capture into theirs failed."""
+        pools = (getattr(graph, "pool", None) for graph in self.graphs.values())
+        return next((pool for pool in pools if pool is not None and pool not in self._spoiled), None)
+
     def _try(self, key, args: tuple, kwargs: dict, eager) -> None:
         """Capture a graph of this shape on this call's inputs and replay it on them: kept when its output equals
         eager's."""
@@ -378,12 +464,12 @@ class Graphed:
         except NoSwap as exc:
             self._eager(key, "torch", str(exc))
             return
-        started = time.perf_counter()
+        started, pool = time.perf_counter(), self._pool()
         try:
-            graph = self._capture(self.inner, args, kwargs, self._pool)
-            self._pool = getattr(graph, "pool", self._pool)
+            graph = self._capture(self.inner, args, kwargs, pool)
             replayed = graph.replay(args, kwargs)
         except Exception as exc:  # noqa: BLE001 (a failed capture only leaves this shape in eager mode)
+            self._spoiled.add(pool)
             self._eager(key, "failed", _error(exc))
             return
         finally:
@@ -402,11 +488,11 @@ class Graphed:
         except NoSwap as exc:
             self._eager(key, "torch", str(exc))
             return
-        started = time.perf_counter()
+        started, pool = time.perf_counter(), self._pool()
         try:
-            trial = self._capture(self.inner, args, kwargs, self._pool)
-            self._pool = getattr(trial, "pool", self._pool)
+            trial = self._capture(self.inner, args, kwargs, pool)
         except Exception as exc:  # noqa: BLE001 (captured on a clone: a failure leaves this shape in eager mode alone)
+            self._spoiled.add(pool)
             self._eager(key, "failed", _error(exc))
             return
         finally:
@@ -415,8 +501,9 @@ class Graphed:
         gen = _generator()
         spare = gen.clone_state() if gen is not None else None
         try:
-            graph = self._capture(self.inner, args, kwargs, self._pool)
+            graph = self._capture(self.inner, args, kwargs, pool)       # never the trial's own, whose graph is gone
         except Exception as exc:  # noqa: BLE001 (on the generator itself: it is given a clone of its state)
+            self._spoiled.add(pool)
             if gen is not None:
                 gen.graphsafe_set_state(spare)
                 _drop_bound(self.say)
@@ -648,6 +735,13 @@ class Census:
                           "ms": ms}
         self.acts.append(done)
         self._act.clear()
+
+    @contextmanager
+    def act(self) -> Iterator[None]:
+        """One run counted by itself, and ended: calls made since the last one, before it began, are left out."""
+        self._act.clear()
+        yield
+        self.end_act()
 
     def close(self) -> None:
         """Remove the counting hooks from the modules: the census is over."""

@@ -18,12 +18,15 @@ nothing needs neither, and this core stays 3.9 and httpx-only.
 from __future__ import annotations
 
 import collections
+import sys
 import threading
 import weakref
 from typing import Any, Callable, Optional
 
 from ..errors import InvalidRequest, MissingPackage
 from ..markers import _Marked
+from . import blocks as _blocks
+from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from .warn import warn
 
@@ -31,6 +34,12 @@ _EPISODES_KEPT = 8
 _NEEDS = ("the observation format's markers (sequence_ai.Video, Depth, Tactile) need Python 3.10 or later and their "
           "encoders")
 _INSTALL = "pip install -U sequence-ai, on Python 3.10 or later (3.11 or later on Windows on ARM)"
+
+
+
+_NO_ZSTD_FROM = (3, 15)
+_NO_ZSTD = ("use Python 3.10 to 3.14, which sequence-ai installs zstandard on - or, on this one, observe() the array "
+            "itself, not marked: the same values, and more to send")
 
 
 PICTURES = ("keyframes", "exact")
@@ -167,9 +176,10 @@ class Marked:
         self._epoch: dict = {}
         self._video: dict = {}
 
-    def encode(self, episode: str, value: Any) -> "tuple[Any, bool, int]":
-        """`value` with each marker replaced by its encoder's map; whether a video item is among them; and the
-        episode's epoch it was encoded at, which current() checks."""
+    def encode(self, episode: str, value: Any) -> "tuple[Any, bool, int, dict]":
+        """`value` with each marker replaced by its encoder's map; whether a video item is among them; the episode's
+        epoch it was encoded at, which current() checks; and, by its path, each marker whose map is decoded from the
+        frames before it, a copy of its picture in it (Shown)."""
         marked = _codec()
         with self._lock:
             encoders = self._encoders.get(episode)
@@ -182,7 +192,7 @@ class Marked:
             else:
                 self._encoders.move_to_end(episode)
             epoch = self._epoch.get(episode, 0)
-        video = []
+        video, pictures = [], {}
 
         def one(path: tuple, m: _Marked) -> Any:
             where = "/".join(str(p) for p in path) or "the observation"
@@ -199,13 +209,16 @@ class Marked:
             except ImportError as exc:
 
 
+                no_zstd = exc.name == "zstandard" and sys.version_info[:2] >= _NO_ZSTD_FROM
                 raise MissingPackage(f"observe(): {where}: a {m.kind} item is encoded with {exc.name or exc}, which "
-                                     "this machine lacks", hint=_INSTALL) from None
+                                     "this machine lacks", hint=_NO_ZSTD if no_zstd else _INSTALL) from None
             if wire.get("codec") == "h264" and not isinstance(m, _Picture):
                 video.append(path)
+                if not wire.get("kf"):
+                    pictures[path] = type(m)(_copy(m.value))
             return wire
 
-        return _replaced(value, (), one), bool(video), epoch
+        return _replaced(value, (), one), bool(video), epoch, pictures
 
     def current(self, episode: str, epoch: int) -> bool:
         """Whether no keyframe was forced for `episode` since `epoch`: a frame encoded before one goes again."""
@@ -250,21 +263,57 @@ def packed(conn: Any, inputs: Any, episode_id: str, squeeze: Any = None) -> "tup
     marks = of(conn)
     with conn._lock:
         episode = _worker_side(conn, episode_id)
-    encoded, video, epoch = marks.encode(episode, inputs)
+    encoded, video, epoch, pictures = marks.encode(episode, inputs)
     return (_observe.packed(encoded if squeeze is None else squeeze.apply(encoded)),
-            _Pending(marks, inputs, episode, video, epoch, squeeze, encoded))
+            _Pending(marks, inputs, episode, video, epoch, pictures, squeeze))
+
+
+def _copy(picture: Any) -> Any:
+    import numpy as np
+
+    return np.array(picture)
+
+
+class Shown:
+    """The robot's latest observation of an episode as observe() took it, for the episode to begin with should it go on
+    anew (again): as it was packed, the blocks its references name, and a copy of each picture whose frame is decoded
+    from those before it, which the new episode's worker has none of.
+    WHY not what the robot handed over: a robot that fills one buffer again for each frame had begun on its next - a
+    picture half written, joints it never observed - and that went. WHY no copy of the rest: what is packed is one
+    already.
+ """
+
+    __slots__ = ("_packed", "_contents", "_pictures")
+
+    def __init__(self, packed_frame: bytes, contents: dict, pictures: dict) -> None:
+        self._packed, self._contents, self._pictures = packed_frame, contents, pictures
+
+    def again(self) -> bytes:
+        """It packed for a new episode, whole: no block its worker would have to hold, and each such picture a keyframe
+        of an encoder of its own, which the episode's own frames, from encoders new to it, do not follow."""
+        frame = _blocks.whole(self._packed, self._contents) if self._contents else self._packed
+        if not self._pictures:
+            return frame
+        value = _msgpack.unpack(frame)
+        for path, m in self._pictures.items():
+            wire = _codec().encoder(m.kind).encode(m.value)
+            if not path:
+                value = wire
+                continue
+            at = value
+            for key in path[:-1]:
+                at = at[key]
+            at[path[-1]] = wire
+        return _observe.packed(value)
 
 
 class _Pending:
     """A marked observation encoded outside the connection's lock, settled under it once numbered (settle)."""
 
-    def __init__(self, marks: Marked, inputs: Any, episode: str, video: bool, epoch: int, squeeze: Any = None,
-                 encoded: Any = None) -> None:
+    def __init__(self, marks: Marked, inputs: Any, episode: str, video: bool, epoch: int, pictures: dict,
+                 squeeze: Any = None) -> None:
         self._marks, self._inputs, self._episode, self._video, self._epoch = marks, inputs, episode, video, epoch
-        self._squeeze = squeeze
-
-
-        self.encoded = encoded
+        self.pictures, self._squeeze = pictures, squeeze
 
     def settle(self, conn: Any, episode_id: str, number: int, packed_frame: bytes) -> bytes:
         """Under the connection's lock: the frame as it goes - encoded again when its episode moved on to another id or
@@ -272,8 +321,7 @@ class _Pending:
         noted."""
         episode = _worker_side(conn, episode_id)
         if episode != self._episode or not self._marks.current(episode, self._epoch):
-            encoded, self._video, _ = self._marks.encode(episode, self._inputs)
-            self.encoded = encoded
+            encoded, self._video, _, self.pictures = self._marks.encode(episode, self._inputs)
             packed_frame = _observe.packed(encoded if self._squeeze is None else self._squeeze.apply(encoded))
         self._marks.note(episode, number, self._video)
         return packed_frame
@@ -318,6 +366,15 @@ def force(conn: Any, episode: Optional[str] = None) -> None:
     marks = conn.__dict__.get("_marked")
     if marks is not None:
         marks.force(episode)
+
+
+def unsent(conn: Any, episode_id: str) -> None:
+    """An observation of the robot's `episode_id` was not sent: whatever its markers' encoders made of it, the episode's
+    next video frame is a keyframe."""
+    if conn.__dict__.get("_marked") is not None:
+        with conn._lock:
+            episode = _worker_side(conn, episode_id)
+        force(conn, episode)
 
 
 def _worker_side(conn: Any, episode_id: str) -> str:

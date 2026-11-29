@@ -21,8 +21,10 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from ..errors import AuthError, InvalidRequest, NotFound, PermissionDenied, Unavailable
+from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, SequencesError, StreamRefused,
+                      Unavailable)
 from .pinned_tls import build_pinned_ssl_context
+from .server_token import asked_for
 
 
 _ByDefaultRoute = type("_ByDefaultRoute", (), {"bind": None})()
@@ -124,12 +126,7 @@ class OwnGateway:
             refused = AuthError if r.status_code == 401 else PermissionDenied
             raise refused(f"the server at {self.base_url} refused this robot's ping ({r.status_code})",
                           status=r.status_code, retryable=False,
-                          hint=None if self._token else "it asks for its token: connect(url, token=...)")
-        if "x-seq-teleop" in r.headers:
-
-            raise InvalidRequest(f"the server at {self.base_url} is a teleop server (seq teleop serve), which had not "
-                                 "answered when connect() asked what it serves: connect() to it again, now that it "
-                                 "answers")
+                          hint=f"{asked_for(self._token)}: connect(url, token=...)")
         if not serve_said:
             raise InvalidRequest(f"the server at {self.base_url} is not one serve() runs: its /ping answered "
                                  f"{r.status_code} without saying what it is (X-Seq-Server) - connect() takes the address "
@@ -139,6 +136,19 @@ class OwnGateway:
             raise Unavailable(f"the server at {self.base_url} will not serve: {r.text.strip()[:500]}",
                               status=r.status_code, retryable=False, details={"reason": "worker_failed"})
         return {"ready": False, "status": "loading", "eta_s": None}
+
+    def stream_refused(self, status: Optional[int]) -> SequencesError:
+        """What a robot is told when its stream's upgrade was refused (`status`, 401 or 403): its ping's refusal, where
+        that is refused too - its token, which serve() refuses a stream for with a 403 and a ping with a 401. Where the
+        ping is answered the token is right, and something on the way lets no WebSocket through. Said at once either
+        way: a connect again would send the same token, where the platform's worker may have changed its secret."""
+        try:
+            self.get("/v1/act/ready")
+        except SequencesError as refused:
+            return refused
+        return StreamRefused(f"the server at {self.base_url} answers this robot, and its stream was refused ({status}): "
+                             "something between them lets no WebSocket through", status=status,
+                             hint="let WebSockets (GET /stream) through this network's proxy or firewall")
 
     def _take_play(self, r: Any) -> None:
         """What a 200 of the server's /ping says of how its robots play an answer, kept (_declared)."""

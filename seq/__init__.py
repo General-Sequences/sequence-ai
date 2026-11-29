@@ -53,7 +53,6 @@ from seq.errors import (
 )
 from seq.image import Image
 from seq.policy import concurrent, policy
-from seq.human import ask_human
 from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
@@ -97,7 +96,6 @@ __all__ = [
     "Camera",
     "Episode",
     "policy",
-    "ask_human",
     "concurrent",
     "infer",
     "observe",

@@ -1,22 +1,17 @@
 """
-A teleop connection's measures, read as one snapshot: counters, gauges, and latencies in microseconds - each latency's
-p50, p95 and p99 over its latest 256 samples.
+Measures read as one snapshot: counters, gauges, and latencies in microseconds - each latency's p50, p95 and p99 over
+its latest 256 samples.
 
-In one sentence: the transport counts what it sent, received, dropped and let expire (count), sets what holds now
-(gauge: the robot clock's offset), and times each latency it can (sample, or since a stamp) into that latency's window
-of the latest 256 → snapshot() reads them all at once - each counter, each gauge, and per latency its window's n, total,
-last, mean, max and nearest-rank p50 / p95 / p99, a percentile None until the window holds enough samples for it →
-reset() starts the counts and the windows over, leaving the gauges. A console's and a robot's measures are declared
-(CONSOLE, ROBOT) so each snapshot holds every one of them from the start; where a command's time goes is its legs, each
-a latency of its own: arrive_us (sent → the robot has it), actuate_us (→ act() hands it back), written_us (→ the robot's
-code wrote it to its motors), loop_us (the frame it answered, captured → act()).
+In one sentence: its caller counts what it sent, received, dropped and let expire (count), sets what holds now (gauge:
+a clock's offset, say), and times each latency it can (sample, or since a stamp) into that latency's window of the
+latest 256 → snapshot() reads them all at once - each counter, each gauge, and per latency its window's n, total, last,
+mean, max and nearest-rank p50 / p95 / p99, a percentile None until the window holds enough samples for it → reset()
+starts the counts and the windows over, leaving the gauges. The names given as it is made are in each snapshot from the
+start (a Policy's: acts, observations, act_us, worker_us, network_us).
 WHY microseconds, a window of 256 and a snapshot: LiveKit Portal's metrics (Apache-2.0), whose design this borrows
 
 
 
-
-WHY these names: the direct connection's own, which calls this module from its transport - shared by the console, the
-robot and the bench.
 
 WHY nearest-rank: the baseline the direct connection is measured against was computed so, and a percentile of ours
 reads against it only if it is the same one.
@@ -38,56 +33,6 @@ from typing import Dict, Iterable, List, Optional
 WINDOW = 256
 
 PERCENTILES = ((50, 2), (95, 20), (99, 100))
-
-
-
-
-COMMAND_US = "command_us"
-RTT_US = "rtt_us"
-FRAME_US = "frame_us"
-STATE_US = "state_us"
-INPUT_US = "input_us"
-
-
-ARRIVE_US = "arrive_us"
-ACTUATE_US = "actuate_us"
-LOOP_US = "loop_us"
-
-WRITTEN_US = "written_us"
-
-
-
-COMMANDS_SENT = "commands_sent"
-COMMANDS_UNANSWERED = "commands_unanswered"
-FRAMES_RECEIVED = "frames_received"
-FRAMES_DROPPED = "frames_dropped"
-
-FRAMES_EXPIRED = "frames_expired"
-STATES_RECEIVED = "states_received"
-COMMANDS_RECEIVED = "commands_received"
-COMMANDS_PLAYED = "commands_played"
-COMMANDS_SUPERSEDED = "commands_superseded"
-COMMANDS_DROPPED = "commands_dropped"
-COMMANDS_EXPIRED = "commands_expired"
-COMMANDS_NOT_DRIVING = "commands_not_driving"
-FRAMES_SENT = "frames_sent"
-
-CLOCK_OFFSET_US = "clock_offset_us"
-CLOCK_UNCERTAINTY_US = "clock_uncertainty_us"
-CONSOLES = "consoles"
-
-
-CONSOLE = {
-    "counters": (COMMANDS_SENT, COMMANDS_UNANSWERED, FRAMES_RECEIVED, FRAMES_DROPPED, FRAMES_EXPIRED, STATES_RECEIVED),
-    "gauges": (CLOCK_OFFSET_US, CLOCK_UNCERTAINTY_US),
-    "latencies": (COMMAND_US, RTT_US, FRAME_US, STATE_US, INPUT_US),
-}
-ROBOT = {
-    "counters": (COMMANDS_RECEIVED, COMMANDS_PLAYED, COMMANDS_SUPERSEDED, COMMANDS_DROPPED, COMMANDS_EXPIRED,
-                 COMMANDS_NOT_DRIVING, FRAMES_SENT, FRAMES_DROPPED),
-    "gauges": (CONSOLES,),
-    "latencies": (ARRIVE_US, ACTUATE_US, LOOP_US, WRITTEN_US),
-}
 
 
 def now_us() -> int:
@@ -167,8 +112,7 @@ class LatencyStats:
     loop writes while the caller reads - each call O(1) but snapshot().
 
     counters, gauges, latencies   names to hold from the start, a counter at 0, a gauge and each percentile at None;
-                                  any other name is taken as it first comes. LatencyStats(**CONSOLE) holds a teleop
-                                  console's, LatencyStats(**ROBOT) a teleop robot's.
+                                  any other name is taken as it first comes.
     """
 
     def __init__(self, counters: Iterable[str] = (), gauges: Iterable[str] = (), latencies: Iterable[str] = ()) -> None:

@@ -6,10 +6,10 @@ and the network layer in `sequence_ai/network/`, independent components of one f
 always a change to one of those files. [`llms.txt`](llms.txt) maps the files; each module's docstring is its reference.
 
 The rest of the package, `seq/` and the modules of `sequence_ai/` outside those two directories, holds what a policy is
-written with, `seq init`, `seq serve` and `seq weights get`, `chat()`, `check` and the code under the connection. It is
-developed in General Sequences' own repository and published here, as it ships, at each release: its files carry no
-comments and its tests are not here. Do not edit it in a pull request; propose the change in an issue. The client of
-General Sequences' hosted service is `sequence-cloud`, which is not in this repository.
+written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the
+connection. It is developed in General Sequences' own repository and published here, as it ships, at each release: its
+files carry no comments and its tests are not here. Do not edit it in a pull request; propose the change in an issue.
+The client of General Sequences' hosted service is `sequence-cloud`, which is not in this repository.
 
 ## Set up and test
 
@@ -32,9 +32,9 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
 - `sequence_ai/engine/serve.py` and `sequence_ai/engine/optimize.py` combine components; they are the only files that import other components, besides `fp8.py`, which applies its layers with
   `fused.py`'s patches. `optimize`'s switches are `cuda_graphs.py`, `xla.py`, `compiled.py`, `fused.py` and `fp8.py`.
 - `bench/`: the tool that measures a link. Standard library only; it imports nothing from the package.
-- `examples/`: `quickstart_policy/` and `quickstart_robot.py` are the quickstart, a policy served with `seq serve` and
-  the robot's own loop; `quickstart_batching.py` batches five robots; `pytorch_policy/` is a PyTorch model in a policy
-  class;
+- `examples/`: `quickstart_policy/` and `quickstart_robot.py` are the quickstart, a policy served with `sequence serve`
+  and the robot's own loop; `quickstart_batching.py` batches five robots; `pytorch_policy/` is a PyTorch model in a
+  policy class;
   `robot.py` and `server.py` use the network components together; `serve_with_replicas.py` uses three inference
   components together; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;
   `fleet_on_serve.py` runs four robots in front of `serve(hz=...)`.

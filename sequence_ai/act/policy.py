@@ -37,12 +37,15 @@ worker or a slow answer — the stop latency is never the service's.
 from __future__ import annotations
 
 import atexit
+import secrets
+import string
 import sys
 import math
 import threading
 import time
 import uuid
 import weakref
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable
@@ -77,6 +80,29 @@ from .types import Ready
 
 
 
+_OWN, _OWN_LEN = string.ascii_lowercase + string.digits, 12
+_NAME_MOST = 256 - 1 - _OWN_LEN
+
+_NAMES_KEPT = 256
+
+
+def _id_for(name: Any) -> str:
+    """The id of an episode opened under `name`, the robot's own: the name, "-" and random characters of its own.
+    InvalidRequest for a name no worker would take with them - never cut, which could make two names one.
+    WHY its own each time it is opened: a server keeps an episode by its id, each observation by its number, and one
+    whose number it has is one sent again. Under the name alone, a program started again - one that ended without
+    close(), or was killed - had its observations from 0 taken for the last program's, and its acts answered from the
+    last one of those until its numbers passed them; a second robot of that name acted on the first one's; all 200.
+
+
+
+    """
+    if not isinstance(name, str) or not 1 <= len(name) <= _NAME_MOST:
+        raise InvalidRequest(f"episode_id is a name of 1 to {_NAME_MOST} characters, not "
+                             + (f"one of {len(name)}" if isinstance(name, str) else f"{name!r:.80}"))
+    return f"{name}-{''.join(secrets.choice(_OWN) for _ in range(_OWN_LEN))}"
+
+
 def _default_warming_notice(waited_s: float, retry_s: float) -> None:
     """Say that a wait is happening, in the caller's terms rather than the wire's.
 
@@ -86,14 +112,15 @@ def _default_warming_notice(waited_s: float, retry_s: float) -> None:
     twenty-minute wait vanish -- exactly when a human most needs to see that something is
     still happening.
 
-    It says how long the wait has been and not how long is left: the platform sends no estimate
-    of a cold start, only when to ask again (`retry_s`, 2 s), and printed as "about 2s to go"
-    that read as nearly done for the whole of a 139 s wait. On stderr, because a robot's program
-    writes its own data to stdout.
+    It says that the machine is being started, and no time at all: not how long is left - the
+    platform sends no estimate of a cold start, only when to ask again (`retry_s`, 2 s), and printed
+    as "about 2s to go" that read as nearly done for the whole of a 139 s wait - nor how long it has
+    been, a number of seconds the user's rule keeps off everything a user reads; each line again
+    says it is still going. On stderr, because a robot's program writes its own data to stdout.
+
 
     """
-    print(f"[sequences] starting the model, which can take minutes "
-          f"(waited {waited_s:.0f}s so far)", file=sys.stderr, flush=True)
+    print("[sequences] starting the machine for the model, which can take minutes", file=sys.stderr, flush=True)
 
 
 
@@ -133,14 +160,15 @@ _OPEN: "weakref.WeakSet[Policy]" = weakref.WeakSet()
 
 def _end_reports(reason: str) -> None:
     """The process is ending - a signal its manager sent (seat._on_end_signal calls this first, "signal:SIGTERM"), or
-    its exit ("exit"): what each open Policy has waiting to be reported is sent now, as the reporter's next batch will
-    not come - its run under way first (late.py), as its close() would end it, under `reason`. Best effort, never
-    raises. SIGKILL ends a process before any of this runs.
+    its exit ("exit"): its open episodes end (seat.end_open), and what each open Policy has waiting to be reported is
+    sent now, as the reporter's next batch will not come - its run under way first (late.py), as its close() would end
+    it, under `reason`. Best effort, never raises. SIGKILL ends a process before any of this runs.
     WHY the run too: a robot whose script ended, or was stopped with Ctrl+C, without closing its Policy - run for less
     than RUN_REPORT_S, or ending no episode - had its acts reported and its run never, so `seq usage --policy` said its
     on-time share as "—".
 
     """
+    _seat.end_open()
     for policy in list(_OPEN):
         try:
             late = getattr(policy, "_late", None)
@@ -155,18 +183,6 @@ def _end_reports(reason: str) -> None:
 
 _seat.on_ending(_end_reports)
 atexit.register(_end_reports, "exit")
-
-
-def _reserved_keys(inputs: Any) -> None:
-    """Refuse, before anything is sent, an observation with a top-level key that starts with "seq.": those are the
-    platform's own ("seq.observations", "seq.actions", "seq.plans" in an episode's state), which the worker refuses too.
-    """
-    if not isinstance(inputs, dict):
-        return
-    for key in inputs:
-        if isinstance(key, str) and key.startswith("seq."):
-            raise InvalidRequest(f'"{key}" is the platform\'s: keys that start with "seq." cannot be observed, so name '
-                                 "it something else")
 
 
 class Policy(_Waits):
@@ -250,6 +266,10 @@ class Policy(_Waits):
 
         self._episode: str | None = None
         self._episode_lock = threading.Lock()
+
+
+        self._named: dict[str, str] = {}
+        self._names: OrderedDict[str, str] = OrderedDict()
 
 
 
@@ -338,36 +358,66 @@ class Policy(_Waits):
 
             policy.act(episode_id="e1")
             policy.label(success=gripper_holds_cup(), notes="")
+
+        `episode_id`: the name the robot gave it - the one open under that name, else the last that was - or its id.
         """
-        episode = episode_id or self._last_episode
+        episode = self._id_of(episode_id) if episode_id else self._last_episode
         if not episode:
             raise InvalidRequest("no episode to label: act() in one first, or pass episode_id=")
         label = getattr(self._t, "label_episode", None)
         if label is not None:
-            return label(episode, success=success, notes=notes) or episode
+            return label(episode, success=success, notes=notes, named=self._name_of(episode)) or episode
         self._t.post(f"/v1/deployments/{segment(self._model)}/episodes/{segment(episode)}/label",
                      {"success": bool(success), "notes": notes})
         return episode
 
     def _episode_for(self, episode_id: str | None) -> str:
-        """The episode a call goes under (L0): `episode_id` when it names one - this handle's current episode from now
-        on - else the current one, opened now by the first observe() or act() after none was, or after end_episode():
-        so its observations reach the policy's observe method, in order, before the act that follows them, with no
-        episode named."""
+        """The id of the episode a call goes under (L0): the one open under the name `episode_id`, or whose id that is -
+        opened now under the name where none is (_id_for), and this handle's current episode from now on - else the
+        current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
+        observations reach the policy's observe method, in order, before the act that follows them, with no episode
+        named."""
         with self._episode_lock:
             if episode_id is not None:
-                self._episode = episode_id
+                opened = self._open_as(episode_id)
+                if opened is None:
+                    opened = _id_for(episode_id)
+                    self._named[episode_id], self._names[opened] = opened, episode_id
+                self._episode = opened
             elif self._episode is None:
-                self._episode = uuid.uuid4().hex
+                opened = self._episode = uuid.uuid4().hex
+                self._named[opened] = self._names[opened] = opened
             return self._episode
+
+    def _open_as(self, episode_id: Any) -> str | None:
+        """Under _episode_lock: the id of the open episode the robot calls `episode_id`, or whose id that is - what
+        label() returns and on_stale says, of one it did not name."""
+        if not isinstance(episode_id, str):
+            return None
+        if episode_id in self._named:
+            return self._named[episode_id]
+        return episode_id if self._named.get(self._names.get(episode_id, "")) == episode_id else None
+
+    def _id_of(self, episode_id: str) -> str:
+        """The id of the episode the robot calls `episode_id`: the open one, else the last it called so, of those still
+        known (_NAMES_KEPT) - else `episode_id` itself, an id."""
+        with self._episode_lock:
+            return (self._open_as(episode_id)
+                    or next((i for i, name in reversed(self._names.items()) if name == episode_id), episode_id))
+
+    def _name_of(self, episode: str | None) -> str | None:
+        """What the robot calls the episode of id `episode`: the name it gave it, else the id."""
+        with self._episode_lock:
+            return self._names.get(episode, episode) if episode is not None else None
 
     def end_episode(self, episode_id: str | None = None) -> str | None:
         """End an episode on its worker now - this handle's current one (the one its observe() and act() calls go under
         when they name none, or the last they named), unless `episode_id` names another; the next call opens a new one -
         so a policy that keeps an episode's state frees it at once (its end runs) and its copy is free for the robot's
         next episode. close() ends the one left open.
-        Returns the id it ended - after a reset (its copy stopped, the robot moved) the new one it went on under, its
-        policy's episode.id; None when none was open. Never raises.
+        Returns the id it ended - its name first, where the robot gave it one; after a reset (its copy stopped, the
+        robot moved) the new one it went on under - which its policy's episode.id begins with; None when none was open.
+        Never raises.
 
             for episode in episodes:
                 for obs in episode.observations():
@@ -380,10 +430,17 @@ class Policy(_Waits):
         worker's idle time ran out: the next episode's first act waited for it.
 """
         with self._episode_lock:
-            episode = episode_id or self._episode or getattr(self._t, "open_episode", None)
+            episode = ((self._open_as(episode_id) or episode_id) if episode_id
+                       else self._episode or getattr(self._t, "open_episode", None))
             if episode_id is None or episode == self._episode:
 
                 self._episode = None
+
+            name = self._names.get(episode) if episode else None
+            if name is not None and self._named.get(name) == episode:
+                del self._named[name]
+            while len(self._names) > _NAMES_KEPT + len(self._named):
+                self._names.pop(next(i for i, n in self._names.items() if self._named.get(n) != i))
 
         late = getattr(self, "_late", None)
         if late is not None:
@@ -411,19 +468,24 @@ class Policy(_Waits):
         Unavailable at once) - and never a later one: one made while its worker restarts mid-episode is kept for the
         episode's next act, which waits for the worker and sends it.
 
-        `episode_id`: the episode's, else this handle's current one - opened by the first observe() or act() after none
-        was, or after end_episode() - which the next act() goes under too.
+        One that cannot be sent is refused (InvalidRequest) and takes no number: a key that starts with "seq.", a value
+        that is no plain value, bytes or numpy array, or - on the platform - a dict key that is not a string ({0: 0.1}:
+        write {"0": 0.1}). After it, or one not sent for another reason, act() raises until the episode's next one is
+        sent or the episode ends; after one its server refuses, until end_episode(). An act is never answered from an
+        observation older than the newest your robot made.
+
+        `episode_id`: a name of the robot's own for its episode, of 1 to 243 characters, else this handle's current one
+        - opened by the first observe() or act() after none was, or after end_episode() - which the next act() goes
+        under too. The episode opened under a name is its own: its id, and its policy's episode.id, begins with the name
+        and goes on with characters of its own, so another program or robot of that name never acts on its observations.
 
         WHY: an act was the only upload, so every frame between two acts waited for the next one - 24 frames, 1.3 MB and
         a read p50 of 425 ms from a robot at home."""
-        _reserved_keys(inputs)
-        driven = getattr(self._t, "teleop", None)
-        if driven is not None:
-            driven.check()
         episode = self._episode_for(episode_id)
         observe = getattr(self._t, "observe", None)
         if observe is None:
             raise InvalidRequest("this connection takes no observations one by one: send them with the act")
+        self._t.check(inputs, episode)
         first = getattr(self._t, "contract", None) is None
         if first and (self._startup_timeout_s is None or self._startup_timeout_s > 0):
 
@@ -554,7 +616,8 @@ class Policy(_Waits):
         for it on the closest GPU available, or puts it in line. In line, its connect asks for a seat again at the
         line's pace (the answer's `retry_after_s`), saying where it stands and why (`on_queue`), until it is seated or
         the platform's queue_timeout_s ends the line; while a worker starts for it, or its version builds, it only
-        polls.
+        polls, every `poll_s` - sooner while a worker starts, when the platform's answer says so (`retry_after_s`), as
+        when it is nearly up.
 
         Once it is seated, the connection to the worker is opened before it returns - the TLS handshake done and the
         worker's certificate checked - so an act sent at once waits for neither, and from then on the robot holds its
@@ -740,7 +803,9 @@ class Policy(_Waits):
 
 
 
-            asked = body.get("retry_after_s") if queued else None
+
+
+            asked = body.get("retry_after_s") if status in ("queued", "starting") else None
             wait = max(0.5, min(poll_s, asked or poll_s, wait_for.deadline - time.monotonic()))
             if self._interrupt.wait(wait):
                 raise Interrupted()
@@ -759,9 +824,10 @@ class Policy(_Waits):
         array.
 
 
-        `episode_id`: the episode the act belongs to - a policy that keeps an episode's state keeps it under that id;
-        end it with `end_episode()`. With none named it goes under this handle's current episode, the one observe()
-        goes under, so the observations handed over before the act reach the policy first.
+        `episode_id`: the episode the act belongs to, by the name the robot gave it (observe) - a policy that keeps an
+        episode's state keeps it under its id, which begins with that name; end it with `end_episode()`. With none named
+        it goes under this handle's current episode, the one observe() goes under, so the observations handed over
+        before the act reach the policy first.
 
         `seed`: the sampling seed the policy's act function is handed, for a reproducible answer - an eval's; None,
         none. Nothing else goes with an act: how many steps of an answer are valid, when the next is asked for and at
@@ -798,26 +864,13 @@ class Policy(_Waits):
 
 
             options["episode_id"] = self._episode_for(episode_id)
-            driven = getattr(self._t, "teleop", None)
-            asked = None
-            if driven is not None:
-
-
-                driven.check()
-                chunks = driven.chunks
-                here, out = driven.answer(self._teleop_place(options["episode_id"]))
-                if here:
-                    self._last_episode = options["episode_id"]
-                    self._driven_here(driven, chunks)
-                    return out
-                asked = driven.changes
             if not isinstance(self._t, _direct.DirectConnection):
                 raise InvalidRequest("act() calls the policy's act function on its worker, which only a direct "
                                      "connection reaches")
             self._last_episode = options["episode_id"]
-            return self._answer(options, asked)
+            return self._answer(options)
 
-    def _answer(self, options: dict[str, Any], asked: int | None = None) -> Any:
+    def _answer(self, options: dict[str, Any]) -> Any:
         """
         What one act returns: what the policy's act function returned, as it returned it
 . A worker that is starting - or a slot this robot waits in line for - is waited out
@@ -833,11 +886,6 @@ class Policy(_Waits):
         Before, only a policy's first call waited; a later one raised. With 0.35.0, a policy left open had its
         worker stopped 72 s after its last act, and its next call raised Unavailable "the worker is still starting"
         after 7.8 s.
-        A teleop robot's act that went while its model drove (`asked`, who drives as it went) is held to who drives as
-        its answer comes: stopped or taken by a person on its way, act() hands back what it would answer now - a
-        person's chunk, else hold - not the policy's answer, a release since included (_core/teleop_robot.py
-        Driven.after).
-
         """
         asked_us = now_us()
         body, done = self._arm_watched(options)
@@ -845,20 +893,9 @@ class Policy(_Waits):
         self._latency.count("acts")
         self._served_once = True
         self._took(body)
-        driven = getattr(self._t, "teleop", None)
-        if driven is not None:
-            driven.answered(body.get("outputs"))
-            if asked is not None:
-                chunks = driven.chunks
-                here, out = driven.after(asked, self._teleop_place(options.get("episode_id")))
-                if here:
-                    self._driven_here(driven, chunks, done)
-                    return out
         watch = getattr(self, "_stale", None)
-        if watch is not None:
-            watch.resume_owed()
-            if done is not None:
-                watch.resume(done)
+        if watch is not None and done is not None:
+            watch.resume(done)
         return body.get("outputs")
 
     def stats(self) -> dict:
@@ -877,34 +914,6 @@ class Policy(_Waits):
             out["lines"] = each() if callable(each) else [{"line": name, "open": False} for name in names]
         return out
 
-    def teleop_metrics(self) -> dict:
-        """A robot's side of how its consoles' commands came ("teleop" among its connect's names): {"latency_us": arrive_us (a
-        command sent → this robot got it), actuate_us (got → act() handed it back), loop_us (the step its console had
-        made it from, captured here → act() handed it back - this robot's clock alone), each {"n", "p50", "p95", "p99",
-        "max"} in microseconds; "counters": commands_received, commands_played, commands_superseded (a newer one came
-        before any act() took it), commands_dropped (no newer than one kept), commands_expired (made from a view too old
-        to play), commands_not_driving, frames_sent (steps sent straight to consoles); "gauges": consoles (connected
-        straight to it now)}. {} for a robot connected without "teleop"."""
-        driven = getattr(self._t, "teleop", None)
-        return driven.metrics() if driven is not None else {}
-
-    def _teleop_place(self, episode_id: Any) -> Any:
-        """Where an act a person's chunk answers is - its worker-side episode and step (direct_observe.teleop_place) -
-        for the chunk's record when it came straight (teleop_robot); None where the connection keeps no steps."""
-        place = getattr(self._t, "teleop_place", None)
-        return place(episode_id) if place is not None and episode_id else None
-
-    def _driven_here(self, driven: Any, chunks: int, done: Any = None) -> None:
-        """act() answered as a person or a stop says, not its model (`chunks`: a person's chunks handed back before it):
-        nothing of the policy's to watch, and a stretch with nothing to play that ends with it - under way, or `done` -
-        resumed only with a person's chunk in hand: the hold has nothing to play, so its on_resume waits for what does
-        (_core/stale.py StaleWatch.taken, resume_owed)."""
-        watch = getattr(self, "_stale", None)
-        if watch is not None:
-            watch.taken(done)
-            if driven.chunks != chunks:
-                watch.resume_owed()
-
     def _arm_watched(self, options: dict[str, Any]) -> tuple:
         """_predict_raw, the arm watched while it is on its way (_core/stale.py): asked while the answer the robot plays
         still has valid steps, it is watched to when that answer runs out, and its own answer after it - (its answer,
@@ -916,7 +925,7 @@ class Policy(_Waits):
             return self._predict_raw(options), None
         ends = chunk_ends()
         ahead = ends is not None and ends > time.monotonic()
-        watch.asking(ends, options.get("episode_id"))
+        watch.asking(ends, self._name_of(options.get("episode_id")))
         try:
             body = self._predict_raw(options)
         except BaseException:
@@ -1043,13 +1052,6 @@ class Policy(_Waits):
 
         return body
 
-    @property
-    def driver(self) -> str:
-        """Who drives this robot now: "model", "human" (a person, from their console: sequence_ai.teleop) or "stopped" -
-        for a robot with "teleop" among its connect's names, "model" for any other."""
-        driven = getattr(self._t, "teleop", None)
-        return driven.driver if driven is not None else "model"
-
     def _queue_wait_for(self, exc: Unavailable) -> float:
         """How long to wait before asking again for a place in line; one place for act() and observe()'s first
         connect."""
@@ -1109,6 +1111,7 @@ class Policy(_Waits):
 
 
 
+        getattr(self._t, "end_waits", lambda: None)()
         if self._pool is not None:
             self._pool.shutdown(wait=True)
             self._pool = None

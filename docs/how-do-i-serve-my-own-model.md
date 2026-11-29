@@ -1,7 +1,7 @@
 # How do I serve my own model?
 
 Write a class around it: load the model in `__init__` the way its own README does, call it in `@seq.infer`, and serve
-the class with `seq serve`. Nothing in the model changes. Below is Octo (`octo-base-1.5`, under JAX), written from Octo's
+the class with `sequence serve`. Nothing in the model changes. Below is Octo (`octo-base-1.5`, under JAX), written from Octo's
 README alone.
 
 ## On the GPU
@@ -41,7 +41,7 @@ class Octo_user:
 ```
 
 ```bash
-seq serve                    # in the policy's folder
+sequence serve               # in the policy's folder
 ```
 
 `@seq.sample` is played before the server answers its first robot, so JAX compiles the model then, not on a robot's
@@ -53,7 +53,7 @@ first request. The observation is the one Octo's README names: `image_primary` w
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000")
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 policy_user.wait_until_ready()
 prompt_user = "pick up the black block and put it in the box"
 policy_user.observe({"image": frame_user, "prompt": prompt_user})  # frame_user: the camera's

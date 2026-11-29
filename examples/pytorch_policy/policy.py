@@ -5,7 +5,7 @@ A PyTorch model as a policy: @seq.infer turns the robot's observation into the m
 returns reaches the robot as a numpy array. On the CPU where there is no GPU.
 
     pip install sequence-ai torch
-    seq serve examples/pytorch_policy               # then, on the robot: python examples/quickstart_robot.py
+    sequence serve examples/pytorch_policy               # then, on the robot: python examples/quickstart_robot.py
 """
 import numpy as np
 import torch

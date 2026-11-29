@@ -206,7 +206,7 @@ def test_served_with_batch_the_waiting_observations_reach_the_model_together(sta
                 await asyncio.sleep(0.01)
             rest = [asyncio.ensure_future(act(i)) for i in range(4)]
             # the four wait for the policy, each in the batcher before it is let go: a loaded machine hands them over
-            # slowly, and a fixed sleep let it go with three in (MARKET 11-20 saw them split 1, 2, 1)
+            # slowly, and a fixed sleep let it go with three in (they were seen split 1, 2, 1)
             while len(reached) < 5:
                 await asyncio.sleep(0.01)
             gate.set()

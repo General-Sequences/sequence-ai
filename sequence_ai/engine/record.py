@@ -4,9 +4,11 @@
 The robot's record in its episode: episode.state["seq.observations"] - {step: the observation as the robot sent it,
 its video, depth and tactile still compressed} - and episode.state["seq.actions"] - {step: what the act after that
 step's observation answered} - kept as the episode goes, for a policy whose functions are handed `episode`: about its
-last minute. A policy reads its own robot's recent history there; a frame of it is decoded with
-sequence_base.codec.marked.frames. A deployment's worker and a policy server of your own keep it alike, this one module
-in both.
+last minute. A policy reads its own robot's recent history there, and what it reads of it is a copy of its own
+(engine.owned): what it writes into one reaches neither the record nor any later read - but for the compressed `data`
+of its video, depth and tactile items, handed as it is kept, which is to be decoded and never written into. A frame of
+it is decoded with sequence_base.codec.marked.frames. A deployment's worker and a policy server of your own keep it
+alike, this one module in both.
 
 In one sentence: a frame reaches the server (an observation streamed) → frame() keeps it at its step and notes when → an
 act's answer → answer() keeps it at the step of the newest observation before it → trim() lets the steps kept longer
@@ -31,6 +33,8 @@ from collections import OrderedDict
 from typing import Any
 
 import numpy as np
+
+from .owned import Steps
 
 OBSERVATIONS, ACTIONS, PLANS = "seq.observations", "seq.actions", "seq.plans"
 # How long a step stays in the record: about the episode's last minute, its oldest steps going first.
@@ -67,10 +71,25 @@ def reserved_refused(value: Any) -> str | None:
     return None
 
 
+def servers_of(episode: Any) -> dict:
+    """What the server keeps in an episode's state, beside what its policy keeps there: the robot's record, its plans
+    and any key it adds."""
+    return {key: value for key, value in episode.state.items()
+            if isinstance(key, str) and key.startswith(RESERVED_PREFIX)}
+
+
+def _steps(episode: Any, key: str) -> Steps:
+    """The record at `key` of the episode's state - made, where it holds none or its policy's code put another there."""
+    kept = episode.state.get(key)
+    if type(kept) is not Steps:
+        kept = episode.state[key] = Steps(kept if isinstance(kept, dict) else ())
+    return kept
+
+
 def frame(episode: Any, rec: Record, step: int, value: Any) -> None:
     """An observation of the episode at `step`, as the robot sent it; a step sent again (the robot resends what a worker
     missed) keeps the newer, in its place."""
-    episode.state.setdefault(OBSERVATIONS, {})[step] = value
+    _steps(episode, OBSERVATIONS).put(step, value)
     rec.kept_at.setdefault(step, time.monotonic())
     rec.last_step = step if rec.last_step is None else max(rec.last_step, step)
     trim(episode, rec)
@@ -80,7 +99,7 @@ def answer(episode: Any, rec: Record, value: Any) -> None:
     """What an act of the episode answered, at the step of the newest observation before it (0 before any); a second act
     at one step keeps the newer answer."""
     step = rec.last_step if rec.last_step is not None else 0
-    episode.state.setdefault(ACTIONS, {})[step] = storable(value)[0]
+    _steps(episode, ACTIONS).put(step, storable(value)[0])
     rec.kept_at.setdefault(step, time.monotonic())
     trim(episode, rec)
 
@@ -91,10 +110,10 @@ def restored(episode: Any, rec: Record, observations: dict, actions: dict) -> No
     now = time.monotonic()
     for step in sorted(set(observations) | set(actions)):
         if step in observations:
-            episode.state.setdefault(OBSERVATIONS, {})[step] = observations[step]
+            _steps(episode, OBSERVATIONS).put(step, observations[step])
             rec.last_step = step if rec.last_step is None else max(rec.last_step, step)
         if step in actions:
-            episode.state.setdefault(ACTIONS, {})[step] = actions[step]
+            _steps(episode, ACTIONS).put(step, actions[step])
         rec.kept_at.setdefault(step, now)
 
 
@@ -121,7 +140,7 @@ def trim(episode: Any, rec: Record) -> None:
         if len(rec.kept_at) <= 1:
             return
         first = next(iter(rec.kept_at))
-        if not _mid_stream(episode.state.get(OBSERVATIONS, {}).get(first)):
+        if not _mid_stream(_steps(episode, OBSERVATIONS).kept(first)):
             return
         _drop(episode, rec, first)
 
@@ -138,24 +157,24 @@ def _mid_stream(value: Any) -> bool:
 
 
 def _drop(episode: Any, rec: Record, step) -> None:
-    episode.state.get(OBSERVATIONS, {}).pop(step, None)
-    episode.state.get(ACTIONS, {}).pop(step, None)
+    _steps(episode, OBSERVATIONS).drop(step)
+    _steps(episode, ACTIONS).drop(step)
     rec.kept_at.pop(step, None)
 
 
 def storable(value: Any, path: str = "") -> tuple[Any, list[str]]:
-    """`value` as storage carries it - JSON values, numpy arrays and bytes - and the paths of what it cannot carry, left
-    out: a torch tensor as a numpy array of its dtype (copied off its device once; bfloat16 and the float8 types as
-    float32, complex32 as complex64), a model's fields as a dict, a map's keys as strings; a model object, an open file
-    or anything else that is no data is skipped and named."""
+    """`value` as storage carries it - JSON values, numpy arrays and bytes, none of them in its memory - and the paths
+    of what it cannot carry, left out: a torch tensor as a numpy array of its dtype (copied once, wherever it is;
+    bfloat16 and the float8 types as float32, complex32 as complex64), a model's fields as a dict, a map's keys as
+    strings; a model object, an open file or anything else that is no data is skipped and named."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value, []
     if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value), []
+        return bytes(memoryview(value)), []         # bytes(value) of bytes is value itself, which torch writes into
     if isinstance(value, np.ndarray):
         return (np.array(value, copy=True), []) if value.dtype != object else (None, [path or "."])
     if isinstance(value, np.generic):
-        return value, []
+        return value.copy(), []
     torch = sys.modules.get("torch")
     if torch is not None and isinstance(value, torch.Tensor):
         t = value.detach()
@@ -163,6 +182,8 @@ def storable(value: Any, path: str = "") -> tuple[Any, list[str]]:
             t = t.float()
         elif t.dtype == getattr(torch, "complex32", None):
             t = t.to(torch.complex64)
+        elif t.device.type == "cpu":
+            t = t.clone()           # .cpu() of one already there is the same memory: a policy may answer in it again
         return t.cpu().numpy(), []
     dump = getattr(value, "model_dump", None)
     if callable(dump) and hasattr(type(value), "model_fields"):

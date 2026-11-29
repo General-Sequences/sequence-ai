@@ -11,7 +11,7 @@ MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of i
 worker does not hold, as both sides count it (Retention: what the last KEEP_OBSERVATIONS observations that used a block
 used), each compressed where that pays (compress.Squeeze) → the worker turns each frame back as its turn comes; one that
 lacks a block refuses the episode's next act from it (409 frames_missing), and the robot sends from there with every
-block.
+block. One whose blocks its worker would have no room for goes whole (Table).
 
 What a frame's references look like is codec.blocks': {"__seq__": "array", "v": 1, "type", "shape", "blocks": [id,
 ...]}, {"__seq__": "bytes", "v": 1, "blocks": [id]}, {"__seq__": "str", "v": 1, "blocks": [id]}.
@@ -32,6 +32,15 @@ ID_BYTES = 16
 MIN_BLOCK_BYTES = 16 * 1024
 SPLIT_MAX = 64
 KEEP_OBSERVATIONS = 8
+
+
+
+
+
+
+
+
+TABLE_BYTES = 48 * 1024 * 1024
 
 
 def block_id(data: bytes) -> bytes:
@@ -124,6 +133,65 @@ def inline(frame: bytes, contents: dict) -> bytes:
 
     f = _msgpack.unpack(frame)
     return _observe.frame(f["seq"], _observe.packed(decode(f["inputs"], contents)))
+
+
+def whole(inputs: bytes, contents: dict, squeeze: Any = None) -> bytes:
+    """An observation's packed inputs with each reference in them turned back, packed again: its large items compressed
+    where that pays (`squeeze`), as they go where nothing is cut."""
+    value = decode(_msgpack.unpack(inputs), contents)
+    return _msgpack.pack(value if squeeze is None else squeeze.apply(value))
+
+
+class Held:
+    """The blocks of an episode its robot counts on its worker holding: those its newest observation used, and those
+    the ones before it did, newest first, as far as they all come to TABLE_BYTES - of the last KEEP_OBSERVATIONS that
+    used any (Retention, the worker's own count). What it no longer counts on goes again with the next that names it.
+    WHY TABLE_BYTES: a worker that says whether it has room (observe_stream.ROOM_FORMAT) lets go of the blocks used
+    longest ago where new ones need theirs, past MAX_STREAM_BYTES, and these are used last - with as many bytes left as
+    may be on their way. One that named a block let go of was refused, its act with it, and sent again whole. A worker
+    that lets go of none holds at least these: Table keeps its robot to what it can hold."""
+
+    def __init__(self) -> None:
+        self._recent: deque = deque(maxlen=KEEP_OBSERVATIONS)
+
+    def held(self) -> "dict[bytes, int]":
+        out: dict = {}
+        for n, used in enumerate(reversed(self._recent)):
+            more = sum(size for bid, size in used.items() if bid not in out)
+            if n and sum(out.values()) + more > TABLE_BYTES:
+                break
+            out.update(used)
+        return out
+
+    def use(self, sizes: "dict[bytes, int]") -> None:
+        if sizes:
+            self._recent.append(sizes)
+
+    def copy(self) -> "Held":
+        out = Held()
+        out._recent.extend(self._recent)
+        return out
+
+
+class Table:
+    """How many bytes of an episode's blocks a worker that makes no room for new ones holds (Held says which does), as
+    Retention counts them, and whether an observation's go there too (takes): with room for them within TABLE_BYTES
+    beside the last KEEP_OBSERVATIONS observations' that used any, as its worker holds both while it takes it."""
+
+    def __init__(self) -> None:
+        self._recent: deque = deque(maxlen=KEEP_OBSERVATIONS)
+
+    def takes(self, contents: "dict[bytes, bytes]") -> bool:
+        """Whether the next observation's blocks go to its worker, and then counted as held there: False has it sent
+        whole, and moves nothing."""
+        held: dict = {}
+        for used in self._recent:
+            held.update(used)
+        new = sum(len(c) for b, c in contents.items() if b not in held)
+        if sum(held.values()) + new > TABLE_BYTES:
+            return False
+        self._recent.append({b: len(c) for b, c in contents.items()})
+        return True
 
 
 class Cut:

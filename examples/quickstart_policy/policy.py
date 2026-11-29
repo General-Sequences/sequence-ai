@@ -3,7 +3,7 @@
 """
 Quickstart, GPU side: a policy as a class. Put your model where `infer_user` returns.
 
-    seq serve examples/quickstart_policy        # every address of this machine, port 8000
+    sequence serve examples/quickstart_policy        # every address of this machine, port 8000
 
 @seq.policy says how its answers play: hz, the steps a second; action_chunk_valid_len, the steps of an answer the robot
 plays; action_chunk_replan_at, the step at which it asks for the next. @seq.sample is an episode as the robot plays it,

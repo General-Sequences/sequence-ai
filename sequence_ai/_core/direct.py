@@ -49,6 +49,7 @@ from ..errors import (
     NOT_THE_PLATFORM,
     AuthError,
     Conflict,
+    InvalidRequest,
     NewVersion,
     InternalError,
     SequencesError,
@@ -174,8 +175,7 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
     def __init__(self, gateway: Transport, model: str, *,
                  timeout_s: Optional[float] = None,
-                 max_reconnects: int = 5, teleop: Optional[Any] = None,
-                 lines: Optional[Any] = None, pictures: str = "keyframes") -> None:
+                 max_reconnects: int = 5, lines: Optional[Any] = None, pictures: str = "keyframes") -> None:
         self._gateway = gateway
         self._model = model
 
@@ -185,11 +185,6 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
 
         self._lines = lines
-
-
-        self.teleop = teleop
-        if teleop is not None:
-            teleop.bind(self)
 
 
         self._own_timeout_s = timeout_s
@@ -299,12 +294,18 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         self._numbers: dict[str, int] = {}
         self._held: dict[str, list] = {}
         self._last_seen: dict[str, Any] = {}
+        self._tables: dict[str, Any] = {}
+
+
+        self._unread: dict[str, tuple[int, int, str]] = {}
+        self._unsent: dict[str, tuple[int, str, bool]] = {}
         self._stream: Optional[_observe.ObserveStream] = None
         self._stream_to: Optional[_WorkerTransport] = None
 
 
         self._plays: dict = {}
         self._said_missing = False
+        self._ending = False
 
 
         self._keep = _observe.Keep()
@@ -330,7 +331,10 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
             raise SequencesError(f"DirectConnection does not route POST {path}")
         self._assert_open()
+        self._raise_refused(payload.get("episode_id"))
+        self._raise_unsent(payload.get("episode_id"), connected=False)
         self._ensure_connected()
+        self._raise_unsent(payload.get("episode_id"), connected=True)
         self._maybe_renew()
 
 
@@ -363,9 +367,12 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         payload["call"] = "act"
 
         own = self._own_act(asked) if asked is not None else None
+
+        room_until = deadline if deadline is not None else time.monotonic() + act_s
         resets = self.episode_resets
-        resent = False
+        resent = 0
         lost = 0
+        again = False
         busy_since: Optional[float] = None
         while True:
             worker = self._current_worker()
@@ -376,7 +383,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
                 own, resets = self._own_anew(asked), self.episode_resets
             if own is not None:
-                self._observed_act(payload, worker, own)
+                self._observed_act(payload, worker, own, asked, room_until, again=again)
+                again = True
 
             if self._params is not None:
                 payload["params"] = self._params
@@ -394,6 +402,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                 tried = time.monotonic()
                 answer = send(payload, timeout_s, rid=rid, metrics=metrics,
                               answer_s=None if timeout_s is not None else act_s)
+                if own is not None:
+                    self._raise_refused_by(asked, payload)
                 if self._resumed is not None:
                     self._resumed_answered()
                 if worker.resumes and not self._keep.s:
@@ -405,6 +415,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                     self._stream.served(payload["episode_id"], payload["seq"] - 1)
                 return answer
             except AuthError as exc:
+                if getattr(self._gateway, "own", False):
+                    raise self._gateway.stream_refused(exc.status) from None
 
 
 
@@ -426,7 +438,9 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                 if exc.waited_s is not None:
                     running_s = worker.act_running(exc.waited_s, rid=rid)
                     if running_s is not None:
-                        raise self._still_running(exc.waited_s, running_s) from None
+                        why = self._stream.no_room(payload["episode_id"]) if self._stream is not None else None
+                        raise (self._still_running(exc.waited_s, running_s) if why is None else
+                               self._no_room(worker, why)) from None
 
 
 
@@ -438,7 +452,24 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                                          "network lets it through",
                     ) from None
                 self._reconnect(worker, backoff_attempt=attempts, standby="could not be reached")
+            except InvalidRequest:
+
+                if own is not None:
+                    self._raise_refused(asked)
+                raise
             except Conflict as exc:
+
+
+
+                if own is not None:
+                    self._raise_refused(asked)
+
+
+
+                lacks = _observe.lacks_block(exc)
+                if (exc.details.get("reason") == _observe.FRAMES_MISSING and self._stream is not None and not lacks
+                        and self._stream.no_room(payload["episode_id"]) is not None):
+                    continue
 
 
 
@@ -451,14 +482,16 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                     continue
 
 
-                if (exc.details.get("reason") == _observe.FRAMES_MISSING and own is not None and not resent
+
+
+                if (exc.details.get("reason") == _observe.FRAMES_MISSING and own is not None and resent < 2
                         and self._stream is not None):
-                    resent = True
+                    resent += 1
                     first = exc.details.get("from")
                     first = first if isinstance(first, int) else 0
                     self._say_missing(time.monotonic() - tried, first)
                     _marked.force(self, payload["episode_id"])
-                    self._stream.resend(payload["episode_id"], first, act_s)
+                    self._stream.resend(payload["episode_id"], first, act_s, payload["seq"], block=lacks)
                     continue
 
 
@@ -681,12 +714,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
 
         with self._lock:
-
-            ending = [] if self._closed else [*([self._worker_episode] if self._episode_open else []), *self._observed()]
-            worker, self._episode_open = self._worker, False
-        for episode in dict.fromkeys(e for e in ending if e):
-            if worker is not None:
-                worker.post_episode_end(episode)
+            ending, worker, self._episode_open = self._open_episodes(), self._worker, False
+        for episode in ending if worker is not None else ():
+            worker.post_episode_end(episode)
         with self._lock:
             if self._closed:
                 return
@@ -703,8 +733,6 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         self._keepalive_stop.set()
         self._give_back()
         self._gateway.close()
-        if self.teleop is not None:
-            self.teleop.unbind()
 
     def _move_waits(self) -> bool:
         """Whether the platform told this robot to move and said nothing has room for it yet (its notice's `ready`
@@ -908,9 +936,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                    **({"again": True} if again else {}),
 
 
-                   **({"on_version": self._epoch} if self._epoch is not None else {}),
-
-                   **({"teleop": True} if self.teleop else {})}
+                   **({"on_version": self._epoch} if self._epoch is not None else {})}
 
         self._hold.sent = True
         _seat._guard_signals()
@@ -976,7 +1002,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             return
 
         new_worker = _WorkerTransport(worker_url, direct_secret, fingerprint, self._timeout_s, session=self._session,
-                                      teleop=self.teleop, lines=self._lines,
+                                      lines=self._lines,
                                       on_line_reopen=getattr(self._gateway, "on_line_reopen", None))
         new_worker.connect_ms = connect_ms
 
@@ -1169,7 +1195,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
     def note_outside(self, ms: float) -> None:
         """An act this robot's worker answered spent `ms` outside it (its time less the worker's handler_ms): into the
-        window of the worker's connection, which its next acts tell the worker."""
+        window of the worker's connection, which its next acts tell the worker (outside.Window)."""
         worker = self._worker
         if worker is not None:
             worker.note_outside(ms)
@@ -1202,8 +1228,6 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             return
         self._plays = {k: body[k] for k in ("hz", "action_chunk_valid_len", "action_chunk_replan_at",
                                             "max_wait_for_batch") if body.get(k)}
-        if getattr(self, "teleop", None) is not None:
-            self.teleop.learn(self._plays)
         self.contract = {}
 
     def _ensure_connected(self) -> None:
@@ -1416,24 +1440,25 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
     def _still_running(self, waited_s: float, running_s: float) -> Unavailable:
         """The act got no answer in `waited_s` and its worker still runs it (`running_s` so far): what to say instead of
-        sending it again, with what bounds the wait and how to lengthen it."""
+        sending it again, with what bounds the wait and how to lengthen it - in words with no number of seconds, a number
+        the user's rule keeps off everything a user reads; the seconds stay in `details`, for a program.
+        """
         allowed = self._request_timeout_s
         if allowed is not None and self._own_timeout_s is not None and allowed > self._own_timeout_s:
-            hint = (f"its deployment allows an act {allowed:g} s, and "
-                    f"connect(timeout_s={self._own_timeout_s:g}) waited less: connect without timeout_s waits that long")
+            hint = ("its deployment allows an act longer than connect(timeout_s=...) waited: connect without timeout_s "
+                    "waits as long as its deployment allows")
         elif allowed is not None:
-            hint = (f"its deployment allows an act {allowed:g} s and its worker answers 504 then - the platform's limit, "
-                    f"ten times the slowest p95 its version's check measured, never under 300 s nor over an hour")
+            hint = ("its deployment's limit on an act passed, and its worker answers 504 then - the platform's limit, set "
+                    "from the slowest acts its version's check measured")
         elif self._own_timeout_s is not None:
 
-            hint = (f"connect(timeout_s={self._own_timeout_s:g}) bounds each act: a larger timeout_s waits longer, none "
-                    f"waits {DEFAULT_TIMEOUT_S:g} s")
+            hint = "connect(timeout_s=...) bounds each act: a larger timeout_s waits longer"
         else:
-            hint = (f"its deployment says no request timeout, so an act waits {DEFAULT_TIMEOUT_S:g} s: connect(timeout_s="
-                    f"...) waits longer")
+            hint = ("its deployment says no request timeout, so an act waits the SDK's default: connect(timeout_s=...) "
+                    "waits longer")
         return Unavailable(
-            f"the act got no answer in {waited_s:.0f} s, and its worker is still running it ({running_s:.0f} s so far): "
-            f"it was not sent again, which would run it twice",
+            "the act got no answer in time, and its worker is still running it: it was not sent again, which would "
+            "run it twice",
             status=504, code="timeout", hint=hint,
             details={"reason": "act_still_running", "waited_s": round(waited_s, 1), "running_s": running_s,
                      "request_timeout_s": allowed})

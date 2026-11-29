@@ -202,9 +202,9 @@ def default_queue_notice(position: Optional[int], eta_s: Optional[float], waited
     On stderr: a robot's program writes its own data to stdout, and fifteen of these lines at the head of its JSON broke
     the parse."""
     where = f"position {position}" if position is not None else "in line"
-    eta = f", about {eta_s:.0f}s" if eta_s is not None and eta_s > 0 else ""
 
 
 
-    print(f"[sequences] queued for a seat: {where}{eta} — {queue_phrase(reason)} "
-          f"(waited {waited_s:.0f}s so far)", file=sys.stderr, flush=True)
+
+
+    print(f"[sequences] queued for a seat: {where} — {queue_phrase(reason)}", file=sys.stderr, flush=True)

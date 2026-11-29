@@ -259,10 +259,10 @@ def plan(fn: Any = None, *, every_s: Any = None, wake_on: Any = None) -> Callabl
     sent a new observation - handed `robot`: robot.id and robot.state, a read-only view of the robot's episode.state
     (the newest observation is robot.state["seq.observations"][-1]). What it returns is appended to the robot's
     episode.state["seq.plans"] as {"step", "value"}, which the act function reads on its next act; None changes
-    nothing, and seq.ask_human(...) hands the robot to a person instead. A plan that raises is noted in the worker's log
-    and called again at the next tick; the act never waits for a plan. `wake_on`: top-level keys of an observation or an
-    act's inputs whose arrival plans at once, the clock going on beside. The worker reads wake_on off the method, where
-    it is stashed as `__seq_plan_wake_on__`. A class has at most one.
+    nothing. A plan that raises is noted in the worker's log and called again at the next tick; the act never waits for
+    a plan. `wake_on`: top-level keys of an observation or an act's inputs whose arrival plans at once, the clock going
+    on beside. The worker reads wake_on off the method, where it is stashed as `__seq_plan_wake_on__`. A class has at
+    most one.
 
 
     WHY a separate binding from `@seq.infer`, never used bare: a plan's model call runs at a slow cadence and MUST NOT sit

@@ -4,9 +4,10 @@
 serve() as several processes, one model across them (sequence_ai/engine/ranks.py): the group a launcher's environment
 names (WORLD_SIZE, RANK, MASTER_ADDR, MASTER_PORT), or none; each call reaching every rank before rank 0 runs its own,
 and rank 0 answering with its own; a rank that raised where rank 0 did not, or left, halting the group, where a call
-that raised on every rank is the policy's own error; and, in processes of their own as torchrun starts them, a
-classifier-free-guidance policy split across two ranks over gloo answering a robot bit for bit as one process does,
-every rank running every call of a policy of numpy alone, and an act after a rank died refused with why.
+that raised on every rank is the policy's own error, and an act that failed alone on every rank its own; and, in
+processes of their own as torchrun starts them, a classifier-free-guidance policy split across two ranks over gloo
+answering a robot bit for bit as one process does, every rank running every call of a policy of numpy alone, and an act
+after a rank died refused with why.
 
     python -m pytest -q tests/engine/test_serve_ranks.py
 """
@@ -103,6 +104,35 @@ def test_a_rank_that_raised_where_rank_0_did_not_halts_the_group_and_a_call_ever
     assert isinstance(ranks.GroupHalted("x"), ranks.PoolHalted)       # as a pool with no replica left
 
 
+def test_acts_that_fail_on_every_rank_are_their_own_and_ones_that_fail_on_one_rank_alone_halt_the_group():
+    """Through serve()'s own call: an act of a batch that fails alone (Failed) fails on each rank, and rank 0's answers
+    are the batch's. Where rank 1 fails one rank 0 answers, its model went another way: the group halts."""
+    pytest.importorskip("sequence_base")                 # serve() takes each robot's stream, which needs sequence-base
+    from sequence_ai.engine.batcher import Failed
+    from sequence_ai.engine.serve import App
+
+    def answers(items: list) -> list:
+        return [Failed(ValueError("frame 1 was refused")) if item == "refused" else item.upper() for item in items]
+
+    app = App(answers, batch=[1, 2])
+
+    def run_one(op, args):
+        return ranks.whole(app._call_here(args[0]))
+
+    try:
+        app._group, _ = _pair(run_one)
+        refused, answered = (output for output, _ in app._call(["refused", "ok"]))
+        assert isinstance(refused, Failed) and str(refused.error) == "frame 1 was refused" and answered == "OK"
+        assert [output for output, _ in app._call(["a", "b"])] == ["A", "B"] and app._group.halted is None
+        app._call_here = lambda items: [(item, 0.0) for item in items]          # rank 0 answers what rank 1 fails
+        app._group, _ = _pair(lambda op, args: ranks.whole([(Failed(ValueError("frame 1 was refused")), 0.0)]))
+        with pytest.raises(ranks.GroupHalted, match="rank 1 raised where rank 0 did not: PartlyFailed: ValueError: "
+                                                    "frame 1 was refused"):
+            app._call(["refused"])
+    finally:
+        app.close()
+
+
 def test_a_rank_that_left_halts_the_group_saying_which():
     port = _free_port()
     leader = ranks.Group(0, 2, "127.0.0.1", port, join_s=10)
@@ -132,6 +162,7 @@ class _Servers:
         self.logs, self.procs = [], []
         base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT",
                                                                   ranks.RANKS_PORT_ENV, "LOCAL_RANK")}
+        base["HOME"] = str(tmp)                    # what a server keeps for its next start (engine.kept) is the test's
         for rank in range(world):
             ranked = {} if world == 1 else {"WORLD_SIZE": str(world), "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
                                             "MASTER_PORT": str(master), ranks.RANKS_PORT_ENV: str(rankport)}

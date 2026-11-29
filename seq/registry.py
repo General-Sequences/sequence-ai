@@ -777,6 +777,6 @@ def importable(cls: type) -> None:
 
 def default_name(class_name: str) -> str:
     """The name an adapter registers under when it gives none: its class name, lower-case with hyphens —
-    ToyAdapter → toy-adapter, _To_Arm → to-arm."""
+    ToyAdapter → toy-adapter, _To_Arm → to-arm (the rule a deployment's name follows)."""
     kebab = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", class_name.strip("_"))
     return re.sub(r"[_-]+", "-", kebab).lower()

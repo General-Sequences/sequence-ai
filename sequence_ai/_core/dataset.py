@@ -1,15 +1,14 @@
 """
 A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `seq data export` writes
-from recordings of your own - a teleop robot's Record (teleop_record.py), `seq robot record`'s files - and what
-sequence-cloud's `seq policy data export` writes from what it downloads of a deployment's.
+from recordings of your own - `seq robot record`'s files - and what sequence-cloud's `seq policy data export` writes
+from what it downloads of a deployment's.
 
 In one sentence: each recording's items, read in order (sequence_ai.read_record) → episodes_of: by episode, each
-observation an "observe" row and each act's answer - a person's chunk the robot played, or its policy's - an "act" row
-placed by its step, each label its episode's → write_steps: a frame for every step observed, its marked items (Video,
-Depth, Tactile) decoded as the worker decodes them, each camera frame an image `observation.images.<key>`, every other
-number an array `observation.<key>`, the action its act's answer gives that step, who drove it (`driver`), each episode's
-instruction its task and its label `next.success` on its last frame → _write_v30: as LeRobot's own writer lays a
-dataset out.
+observation an "observe" row and each act's answer an "act" row placed by its step, each label its episode's →
+write_steps: a frame for every step observed, its marked items (Video, Depth, Tactile) decoded as the worker decodes
+them, each camera frame an image `observation.images.<key>`, every other number an array `observation.<key>`, the action
+its act's answer gives that step, each episode's instruction its task and its label `next.success` on its last frame →
+_write_v30: as LeRobot's own writer lays a dataset out.
 WHY open: the robot's data is the robot's owner's, and turning it into a dataset needs nothing of the platform's.
 
 
@@ -120,7 +119,7 @@ def _write_v30(out: str, episodes: list[tuple[dict, dict]], features: dict, task
                robot_type: str, extra: dict | None = None) -> None:
     """The episodes - each (its columns, its meta) - as a LeRobot v3.0 dataset: their frames in data/chunk-NNN/file-NNN
     .parquet, whole episodes a file; meta/episodes/... a row an episode (where its frames are, its tasks, length and
-    stats, with what the platform knows of it - its id, label and operators - beside them); meta/tasks.parquet;
+    stats, with what the platform knows of it - its id and label - beside them); meta/tasks.parquet;
     meta/stats.json over every frame; meta/info.json. `extra`, what LeRobot has no field for, goes in meta/capture.json.
     As LeRobot 0.6.1's own writer lays a dataset out (LeRobotDataset.create, save_episode, finalize)."""
     import numpy as np
@@ -174,7 +173,7 @@ def _write_v30(out: str, episodes: list[tuple[dict, dict]], features: dict, task
                 rows[f"stats/{n}/{stat}"].append(value)
         rows["meta/episodes/chunk_index"].append(0)
         rows["meta/episodes/file_index"].append(0)
-        for key in ("episode_id", "success", "notes", "operators"):
+        for key in ("episode_id", "success", "notes"):
             rows[key].append(meta.get(key))
     flush()
     total = start
@@ -209,11 +208,6 @@ _TASK_WORDS = ("instruction", "task", "prompt")
 _ACTION_KEYS = ("actions", "action", "rows", "chunk")
 
 
-
-
-_DRIVER_CODE = {"model": 0, "human": 1, "stopped": 2}
-
-
 def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: str, *,
                 hz: float | None = None) -> dict:
     """The episodes kept a step at a time (the worker's "observe" and "act" lines) as a LeRobot v3.0 dataset: a frame
@@ -241,22 +235,20 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
                 marked = _marked()
                 streams = streams or marked.Streams()
                 value = marked.decode(value, streams)
-            frames.append((step, float(r.get("ts") or 0.0), value, r))
-        answers, human = [], []
+            frames.append((step, float(r.get("ts") or 0.0), value))
+        answers = []
         for r in sorted((r for r in rows if r.get("kind") == "act"), key=lambda r: (r.get("step") or 0, r.get("ts") or 0)):
             outputs = _untagged(r.get("outputs"))
             got = _rows_of(outputs)
             if got:
                 answers.append((max(int(r.get("step") or 0) - 1, 0), got))
-            if isinstance(outputs, dict) and isinstance(outputs.get("inputs"), dict):
-                human.append((max(int(r.get("step") or 0) - 1, 0), _human_pose(outputs["inputs"])))
         task = _task([_untagged(r.get("inputs")) for r in rows if r.get("kind") == "act" and "inputs" in r],
                      [fr[2] for fr in frames])
         if frames:
-            built.append((episode_id, frames, answers, task, human))
+            built.append((episode_id, frames, answers, task))
     leaves: dict[str, tuple[str, list]] = {}
-    for _, frames, _, _, _ in built:
-        for _, _, value, _ in frames:
+    for _, frames, _, _ in built:
+        for _, _, value in frames:
             for name, kind, shape in _leaves(value):
                 leaves.setdefault(name, (kind, shape))
     named = _feature_names(leaves)
@@ -266,12 +258,11 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
     in_state = [] if "observation.state" in named.values() else sorted(
         (n for n, (kind, shape) in leaves.items() if kind != "image" and len(shape or []) <= 1), key=named.get)
     state_names = _state_names(in_state, leaves, named)
-    action_dim = next((len(rows[0]) for _, _, answers, _, _ in built for _, rows in answers), 0)
-    with_human = any(human for *_, human in built)
+    action_dim = next((len(rows[0]) for _, _, answers, _ in built for _, rows in answers), 0)
     tasks: dict[str, int] = {}
     index = total = labelled = 0
     meta_episodes, meta_states, fps_seen, written = [], [], [], []
-    for e, (episode_id, frames, answers, task, human) in enumerate(sorted(built, key=lambda b: b[1][0][1])):
+    for e, (episode_id, frames, answers, task) in enumerate(sorted(built, key=lambda b: b[1][0][1])):
         task_index = tasks.setdefault(task, len(tasks))
         label = labels.get(episode_id)
         labelled += label is not None
@@ -279,8 +270,7 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
         if len(frames) > 1 and frames[-1][1] > t0:
             fps_seen.append((len(frames) - 1) / (frames[-1][1] - t0))
         cols: dict[str, list] = defaultdict(list)
-        ops: set[str] = set()
-        for i, (step, ts, value, rec) in enumerate(frames):
+        for i, (step, ts, value) in enumerate(frames):
             got = dict((name, leaf) for name, leaf in _leaf_values(value))
             for name, (kind, _) in leaves.items():
                 v = got.get(name)
@@ -295,8 +285,6 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
                     None if any(v is None for v in parts) else
                     np.concatenate([np.atleast_1d(np.asarray(v, dtype=np.float32)).ravel() for v in parts]).tolist())
             cols["action"].append(_action_at(step, answers))
-            if with_human:
-                cols["human_pose"].append(_human_at(step, human))
             cols["timestamp"].append(float(ts - t0))
             cols["frame_index"].append(i)
             cols["episode_index"].append(e)
@@ -305,16 +293,9 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
             last = i == len(frames) - 1
             cols["next.done"].append(last)
             cols["next.success"].append(bool(last and label and label.get("success")))
-
-
-            cols["driver"].append(_DRIVER_CODE.get(str(rec.get("driver") or "model"), 0))
-            op = rec.get("operator")
-            if op:
-                ops.add(str(op))
             index += 1
         total += len(frames)
         meta_episodes.append({"episode_index": e, "tasks": [task], "length": len(frames), "episode_id": episode_id,
-                              **({"operators": sorted(ops)} if ops else {}),
                               **({"success": bool(label.get("success")), "notes": label.get("notes") or ""}
                                  if label else {})})
         written.append((cols, meta_episodes[-1]))
@@ -336,13 +317,6 @@ def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: s
         "task_index": {"dtype": "int64", "shape": [1], "names": None},
         "next.done": {"dtype": "bool", "shape": [1], "names": None},
         "next.success": {"dtype": "bool", "shape": [1], "names": None},
-
-
-        "driver": {"dtype": "int64", "shape": [1], "names": ["model", "human", "stopped"]},
-
-
-        **({"human_pose": {"dtype": "float32", "shape": [len(HUMAN_POSE_NAMES)], "names": list(HUMAN_POSE_NAMES)}}
-           if with_human else {}),
     }
 
     observed = round(sum(fps_seen) / len(fps_seen), 1) if fps_seen else None
@@ -488,51 +462,6 @@ def _rows_of(outputs: Any) -> list[list[float]] | None:
     return None
 
 
-
-
-
-HUMAN_POSE_NAMES = (*(f"head.{a}" for a in ("x", "y", "z", "qx", "qy", "qz", "qw")),
-                    *(f"{side}.{a}" for side in ("left", "right")
-                      for a in ("tracked", "x", "y", "z", "qx", "qy", "qz", "qw", "trigger", "squeeze")))
-
-
-def _pose_row(pose: Any) -> list[float]:
-    pose = pose if isinstance(pose, dict) else {}
-    p, q = list(pose.get("p") or (0.0, 0.0, 0.0))[:3], list(pose.get("q") or (0.0, 0.0, 0.0, 1.0))[:4]
-    try:
-        return [float(v) for v in (*p, *q)]
-    except (TypeError, ValueError):
-        return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
-
-
-def _human_pose(inputs: dict) -> list[float]:
-    """`inputs` (a console's, as sequence_ai.retarget reads them) as HUMAN_POSE_NAMES' row."""
-    row = _pose_row(inputs.get("head"))
-    for side in ("left", "right"):
-        s = inputs.get(side)
-        if not isinstance(s, dict) or s.get("tracked") is False or "p" not in s:
-            row += [0.0] * 10
-            continue
-        try:
-            pressed = [float(s.get("trigger") or 0.0), float(s.get("squeeze") or 0.0)]
-        except (TypeError, ValueError):
-            pressed = [0.0, 0.0]
-        row += [1.0, *_pose_row(s), *pressed]
-    return row
-
-
-def _human_at(step: int, human: list) -> list:
-    """The person's inputs that held at `step`: the newest at or before it, the first before any."""
-    if not human:
-        return [0.0] * len(HUMAN_POSE_NAMES)
-    row = human[0][1]
-    for s, r in human:
-        if s > step:
-            break
-        row = r
-    return row
-
-
 def _action_at(step: int, answers: list) -> list:
     """The action an episode's answers give `step` (the module's rule): the newest answer that starts at or before it,
     its row for the step - its last past its end - or, before the first answer, that answer's first row."""
@@ -611,19 +540,15 @@ def _feature_names(leaves: dict) -> dict:
 
 
 
-def _row_of(kind: str, episode: str, step: Any, at: Any, item: dict, **value: Any) -> dict:
-    """One of write_steps' rows, as a worker's capture writes it: its kind, episode, step and time, and who drove."""
-    return {"kind": kind, "episode_id": episode, "step": step, "ts": at, **value,
-            **({"driver": item["driver"]} if item.get("driver") else {}),
-            **({"operator": item["operator"]} if item.get("operator") else {})}
+def _row_of(kind: str, episode: str, step: Any, at: Any, **value: Any) -> dict:
+    """One of write_steps' rows, as a worker's capture writes it: its kind, episode, step and time."""
+    return {"kind": kind, "episode_id": episode, "step": step, "ts": at, **value}
 
 
 def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str, dict]]:
     """A recording's items (sequence_ai.read_record) as write_steps takes them - by episode, in time order - with each
-    episode's label. A teleop robot's Record writes each observation as it was made ("observe") and each chunk of a
-    person's it played ("step", did "played"); `seq robot record` writes each act ("step") with the observations sent
-    since the one before it, and an episode's end with those after its last act. A chunk never played is no step the
-    robot took, and a gap or a change of who drives no row."""
+    episode's label: `seq robot record` writes each act ("step") with the observations sent since the one before it,
+    and an episode's end with those after its last act. A gap is no row."""
     episodes: dict[str, list[dict]] = defaultdict(list)
     labels: dict[str, dict] = {}
     for item in items:
@@ -634,21 +559,12 @@ def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str,
         if kind == "label":
             labels[episode] = {"episode_id": episode, "success": bool(item.get("success")),
                                "notes": item.get("notes") or ""}
-        elif kind == "observe":
-            episodes[episode].append(_row_of("observe", episode, item.get("step"), at, item,
-                                             observation=item.get("observation")))
         elif kind in ("step", "end"):
             for pair in item.get("observations") or ():
                 if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                    episodes[episode].append(_row_of("observe", episode, pair[0], at, item, observation=pair[1]))
-            if kind == "step" and item.get("did", "played") == "played" and item.get("action") is not None:
-                episodes[episode].append(_row_of("act", episode, item.get("step"), at, item,
-                                                 outputs=item.get("action")))
-        elif kind == "executed" and item.get("action") is not None:
-
-
-            episodes[episode].append(_row_of("act", episode, item.get("step"), at, item,
-                                             outputs={"actions": [item.get("action")]}))
+                    episodes[episode].append(_row_of("observe", episode, pair[0], at, observation=pair[1]))
+            if kind == "step" and item.get("action") is not None:
+                episodes[episode].append(_row_of("act", episode, item.get("step"), at, outputs=item.get("action")))
     for rows in episodes.values():
         rows.sort(key=lambda r: (r.get("ts") or 0.0, r["kind"] != "observe"))
     return dict(episodes), labels
@@ -656,7 +572,7 @@ def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str,
 
 def recordings(paths: Iterable[str]) -> list[str]:
     """Each recording a path names: a file as it is, a folder's *.msgpack files in name order - which a robot names by
-    its name and when it began (teleop_record: <robot>-<when>.msgpack)."""
+    its name and when it began (seq robot record: <robot>-<when>.msgpack)."""
     out: list[str] = []
     for path in paths:
         if os.path.isdir(path):
@@ -666,8 +582,8 @@ def recordings(paths: Iterable[str]) -> list[str]:
         else:
             raise InvalidRequest(f"{path}: no such file or folder")
     if not out:
-        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a .msgpack file a robot's Record or "
-                             "`seq robot record` wrote")
+        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a .msgpack file `seq robot record` "
+                             "wrote")
     return out
 
 

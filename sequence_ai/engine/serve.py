@@ -75,9 +75,10 @@ What each part does by default, and how to change it:
 
 Each robot's time and its seat (`hz`, with `action_chunk_valid_len` or `action_chunk_replan_at`, as @seq.policy declares
 them; `example` times the batches): the warm-up times each listed batch size (engine.slack.measure's rules: one untimed
-run, then slack.RUNS) → a robot's Policy takes them from /ping and names its robot on each act (X-Seq-Session), with the
-round trip its acts spend outside the server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks
-(X-Seq-Chunk-Left-Ms) → at a robot's first act it is seated if the robots seated and it are all answered in time
+run, then slack.RUNS) → a robot's Policy takes them from /ping and names its robot on each request (X-Seq-Session: a
+robot's episodes are its own by it, data_plane.kept_id), with, on each act, the round trip its acts spend outside the
+server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks (X-Seq-Chunk-Left-Ms) → at a robot's first
+act it is seated if the robots seated and it are all answered in time
 however their acts fall, each by its own round trip (slack.Seating, which runs them on a clock from every start), none
 of them put out for it; else that act is refused 503, unavailable, reason not_seated, with why, and so is each next one
 until there is room → each act of a seated robot waits for the others' only as long as its own answer leaves it time
@@ -125,6 +126,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from .._core.outside import HEADER as OUTSIDE_HEADER
 from .._core.outside import LEFT_HEADER
+from .._core.server_token import TOKEN_ENV, token_of
 from ..network import msgpack_io
 from ..network.loop import steps as _steps
 from . import ranks as _ranks
@@ -136,7 +138,8 @@ try:                                    # the platform's data plane, where seque
 except ImportError:                     # none: App() says what to install (_data_plane), and nothing raises this
     class _Refused(Exception):          # type: ignore[no-redef]
         """Never raised: with no data plane there is no App to refuse anything."""
-from .batcher import Batcher
+from .batcher import Batcher, Failed, output_of
+from .owned import own
 from .stream_intake import FORMAT as STREAM_FORMAT
 from .stream_intake import StreamIntake
 
@@ -147,7 +150,6 @@ log = logging.getLogger("sequence_ai.serve")
 NO_EXAMPLE = ("no example observation, so the policy is not warmed up and no speed-up is tried: add a @seq.sample "
               "method to the policy")
 
-TOKEN_ENV = "SEQ_SERVE_TOKEN"     # read where serve() is given no token, as the check command reads it for --token
 LIMIT = 64 << 20                  # the most bytes a request's body, and each item in it restored, may hold
 KEEP_ALIVE_S = 300                # how long an idle connection is kept open: a robot paused for minutes resumes on it
 RETRY_AFTER_S = 1                 # what a ping during the warm-up says to wait
@@ -169,10 +171,13 @@ _JSON = b"application/json"
 _SESSION = b"x-seq-session"
 _RID = b"x-seq-request-id"
 _SERVER = SERVER_HEADER.lower().encode()
-# What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, and that the policy
-# reads each act's newest observation alone, so a robot leaves out a frame a newer one stood behind before it was sent
-# (never a video's).
-LATEST_FORMAT = "x-seq-latest/1"
+# What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, that a robot may ask
+# whether there is room for an observation (GET /observe/room), and that the policy reads each act's newest observation
+# alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
+ROOM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-latest/1"
+# Each path answered, and the methods it is answered by.
+_METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/room": "GET",
+            "/act/episode_end": "POST", "/example": "GET"}
 _OUTSIDE, _LEFT = (name.lower().encode() for name in (OUTSIDE_HEADER, LEFT_HEADER))
 SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a longer one names no robot
 NOT_SEATED = 503           # the status of an act whose robot has no seat, with why in its body
@@ -373,11 +378,22 @@ def _plays(hz: Any, valid: Any, replan_at: Any, wait_s: Any) -> Optional[tuple]:
     return play, plays
 
 
-def _refusal(refused: Any) -> tuple:
-    """A refusal as an answer to send: (status, its ErrorBody, JSON, Retry-After where it says when to ask again)."""
+def _refused_for(e: BaseException) -> "_Refused":
+    """The refusal of an act that raised `e` (Refused.of), and the log's word of it: a line where the robot's
+    observations are not what the policy reads, else what was raised, with its traceback, which no robot is sent."""
+    refused = _Refused.of(e)
+    if refused.status < 500:
+        log.warning("refused an act: %s", refused)
+    else:
+        log.error("the policy raised on an observation", exc_info=e)
+    return refused
+
+
+def _refusal(refused: Any, robot: str = "") -> tuple:
+    """A refusal as an answer to `robot`: (status, its ErrorBody, JSON, Retry-After where it says when to ask again)."""
     extra = [(b"retry-after", str(max(1, int(-(-refused.retry_after_s // 1)))).encode())] \
         if refused.retry_after_s is not None else []
-    return refused.status, refused.body(), _JSON, extra
+    return refused.status, refused.body(robot), _JSON, extra
 
 
 def _sender(scope) -> Optional[tuple]:
@@ -452,9 +468,9 @@ def _robot(scope) -> Optional[str]:
 
 class App:
     """
-    The ASGI app serve() runs (the module's docstring has what each part does): GET /stream, POST /observe, POST /act,
-    POST /act/episode_end, GET /ping, GET /example, GET /record. The policy is warmed up when the server starts (its
-    lifespan) or, with no lifespan, at the first request. ImportError where sequence-base is not installed.
+    The ASGI app serve() runs (the module's docstring has what each part does): GET /stream, GET /record and each of
+    _METHODS. The policy is warmed up when the server starts (its lifespan) or, with no lifespan, at the first request.
+    ImportError where sequence-base is not installed.
 
     policy     a function: an observation in, the response's value out. With `batch`, a function from a list of
                observations to a list of outputs, one for each, in order
@@ -557,13 +573,15 @@ class App:
         self._window = _record.Window() if record else None
         if self._window is not None:
             self._plane.copy.on_frame = lambda episode, seq, frame: self._window.observe(
-                self._robots.get(episode, ""), episode, seq, frame)
-        self._robots: "collections.OrderedDict[str, str]" = collections.OrderedDict()   # episode -> its robot's session
+                *self._plane.whose(episode), seq, frame)
         # each act running by who sent it (_sender), and the answers acts were given (_Kept): an act runs once
         self._running: dict = {}
         self._running_began: dict = {}           # when each began, for a robot that asks after it (/ping?act=)
         self._kept = _Kept()
-        self._formats = f"{STREAM_FORMAT}, {LATEST_FORMAT}".encode()
+        # how a robot sends to it: on its stream - and that each act reads its episode's latest observation alone, so a
+        # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
+        latest = getattr(self._plane.copy, "takes_latest", False)
+        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
                                     carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"))
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
@@ -601,14 +619,19 @@ class App:
     def _call(self, items: list) -> list:
         """On the policy's thread: the policy's outputs for `items`, each with arrays of other libraries as numpy
         arrays, and how long that took, as [(output, seconds)] - on rank 0 of a group, `items` sent to every rank first,
-        each rank's policy called on them, and rank 0's outputs (engine.ranks: GroupHalted where a rank failed it)."""
+        each rank's policy called on them, and rank 0's outputs (engine.ranks: GroupHalted where a rank failed it). An
+        act of the batch the policy failed alone is Failed in its output's place (engine.batcher)."""
         if self._group is None:
             return self._call_here(items)
-        return self._group.run("call", [self._wire(items)], lambda: self._call_here(items))
+        try:
+            return self._group.run("call", [self._wire(items)], lambda: _ranks.whole(self._call_here(items)))
+        except _ranks.PartlyFailed as e:
+            return e.answered
 
     def _call_here(self, items: list) -> list:
         """_call, on this process's policy alone - rank 0's own part, and each other rank's when rank 0 sends it."""
         started = time.perf_counter()
+        items = [own(item) for item in items]  # this call's own, its run again's too: what is kept is never handed out
         if self._pp_split is not None:
             self._pp_split.begin()             # a new act: its first call of the blocks runs whole, on every rank
         if self._sizes is None:
@@ -627,13 +650,15 @@ class App:
         return [(output, took) for output in outputs]
 
     async def _run(self, items: list) -> list:
-        """The batcher's call: each item's (output, the policy's seconds, when its batch was dispatched, its size), the
-        forward pass into the times robots are held and seated by."""
+        """The batcher's call: each item's (output, the policy's seconds, when its batch was dispatched, its size) - or
+        Failed - the forward pass into the times robots are held and seated by, where it ran every item."""
         dispatched = time.perf_counter()
         answered = await asyncio.get_running_loop().run_in_executor(self._thread, self._call, items)
-        if self._fleet is not None:
+        got = [output if isinstance(output, Failed) else (output, took, dispatched, len(items))
+               for output, took in answered]
+        if self._fleet is not None and not any(isinstance(one, Failed) for one in got):
             self._fleet.table.add(len(items), answered[0][1] * 1000.0)
-        return [(output, took, dispatched, len(items)) for output, took in answered]
+        return got
 
     def _start(self) -> None:
         if self._state != "starting":
@@ -664,18 +689,19 @@ class App:
             self._state = "ready"
             log.info("ready")
             return
-        example = _own(msgpack_io.unpack(self._example_body))
+        example = msgpack_io.unpack(self._example_body)
         if self._trying and self._group is None:   # a group's ranks serve the policy as it is: a trial
             # runs it on rank 0 alone, where a model that exchanges with its other ranks would wait for them
             try:   # the speed-ups first, so the warm-up below runs, and times, what the robots will be served
-                examples = [_own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
+                tried_on = getattr(self._plane.copy, "checked_on", None) or self._examples
+                examples = [own(msgpack_io.unpack(msgpack_io.pack(example))) for example in tried_on]
                 self.optimized = await loop.run_in_executor(self._thread, self._optimize, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, as it would below)
                 self._fail(e)
                 return
         if self._speedups["cfg_parallel"]:         # its trial runs every call and every toggle on every rank
             try:
-                examples = [_own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
+                examples = [own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
                 tried = await loop.run_in_executor(self._thread, split_trials.cfg_trial, self, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, or a rank left)
                 self._fail(e)
@@ -683,7 +709,7 @@ class App:
             self.optimized = _with_tried(self.optimized, tried)
         if self._speedups["pipeline_parallel"]:    # its trial too: every call and every toggle on every rank
             try:
-                examples = [_own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
+                examples = [own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
                 tried = await loop.run_in_executor(self._thread, split_trials.pp_trial, self, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, or a rank left)
                 self._fail(e)
@@ -697,7 +723,7 @@ class App:
                     started = time.perf_counter()
                     answered = await loop.run_in_executor(self._thread, self._call, [example] * n)
                     for output, _ in answered:
-                        msgpack_io.pack(output)       # an output that cannot be sent fails here, not at a robot
+                        msgpack_io.pack(output_of(output))   # one that cannot be sent fails here, not at a robot
                     took.append(time.perf_counter() - started)
                     forward.append(answered[0][1])
                 what = "one observation" if self._sizes is None else f"a batch of {n}"
@@ -714,7 +740,10 @@ class App:
                 self._fleet.timed()
                 seats, _ = await self._fleet.count([])
                 self._fleet.capacity = seats
-                log.info("seats %d robot%s at a default round trip, then each robot by the round trip it reports",
+                # an estimate, and said to be one: count([]) has no robot on it, so it reads a default round trip and
+                # the warm-up's batch times, and it changes as robots connect and report theirs
+                log.info("seats about %d robot%s (an estimate: a default round trip, the warm-up's batch times); it "
+                         "changes as robots connect, each seated by the round trip it reports",
                          seats, "" if seats == 1 else "s")
         except Exception as e:  # noqa: BLE001 (whatever the policy raised: serve() raises it once the server stops)
             self._fail(e)
@@ -744,14 +773,16 @@ class App:
         """On the policy's thread: the speed-ups tried on `examples`, each read back from msgpack as a robot's
         observation is (engine.optimize), and its report. A copy of a @seq.policy class's (engine.episodes.PolicyCopy)
         names the call they are tried on, `checked`: its policy's act function called directly, as the platform tries
-        a version's. Its own call holds the policy further down than optimize looks for the policy's modules; they are
-        changed in place, so that call then serves what was kept."""
-        from .optimize import optimize
+        a version's, and may name what it is tried on (`checked_on`: the observations before each act, for a policy
+        that keeps its episodes). Its own call holds the policy further down than optimize looks for the policy's
+        modules; they are changed in place, so that call then serves what was kept. Checked once for the policy on this
+        machine: a later start puts in place what the check turned on (engine.kept.checked_once)."""
+        from .kept import checked_once
 
         speedups = {name: value for name, value in self._speedups.items()
                     if name not in ("cfg_parallel", "pipeline_parallel")}
-        said = optimize(self._checked(), examples, batch=self._sizes, say=lambda line: log.info("%s", line),
-                        **speedups)
+        said = checked_once(self._checked(), examples, batch=self._sizes, say=lambda line: log.info("%s", line),
+                            **speedups)
         return said.report
 
     def _checked(self) -> Any:
@@ -817,30 +848,21 @@ class App:
         if self._token is not None and not self._authorized(scope):
             await self._respond(send, 401, b"this server needs its token: Authorization: Bearer <token>",
                                 extra=[(b"www-authenticate", b"Bearer")])
+        elif path in _METHODS and method not in _METHODS[path].split(", "):
+            await self._respond(send, 405, f"{_METHODS[path].split(',')[0]} {path}".encode(),
+                                extra=[(b"allow", _METHODS[path].encode())])
         elif path == "/act":
-            if method == "POST":
-                await self._act(scope, receive, send)
-            else:
-                await self._respond(send, 405, b"POST /act", extra=[(b"allow", b"POST")])
+            await self._act(scope, receive, send)
         elif path == "/ping":
-            if method in ("GET", "HEAD"):
-                await self._ping(scope, send)
-            else:
-                await self._respond(send, 405, b"GET /ping", extra=[(b"allow", b"GET, HEAD")])
+            await self._ping(scope, send)
         elif path == "/observe":
-            if method == "POST":
-                await self._observe(scope, receive, send)
-            else:
-                await self._respond(send, 405, b"POST /observe", extra=[(b"allow", b"POST")])
+            await self._observe(scope, receive, send)
+        elif path == "/observe/room":
+            await self._room(scope, send)
         elif path == "/act/episode_end":
-            if method == "POST":
-                await self._episode_end(scope, receive, send)
-            else:
-                await self._respond(send, 405, b"POST /act/episode_end", extra=[(b"allow", b"POST")])
+            await self._episode_end(scope, receive, send)
         elif path == "/example":
-            if method != "GET":
-                await self._respond(send, 405, b"GET /example", extra=[(b"allow", b"GET")])
-            elif self._example_body is None:
+            if self._example_body is None:
                 await self._respond(send, 404, b"no example: this server was started without one (serve(example=...))")
             else:
                 await self._respond(send, 200, self._example_body, content_type=msgpack_io.MEDIA_TYPE.encode())
@@ -931,12 +953,23 @@ class App:
             await self._too_large(send)
             return
         kind = _header(scope, b"content-type").split(b";")[0].strip().lower().decode("latin-1")
+        robot = _robot(scope) or ""
         try:
-            through = await self._plane.observe(body, kind)
+            through = await self._plane.observe(body, kind, robot=robot)
         except _Refused as e:
-            await self._refuse(send, e)
+            await self._refuse(send, e, robot)
             return
         await self._respond(send, 200, json.dumps({"through": through}).encode(), content_type=_JSON)
+
+    async def _room(self, scope, send) -> None:
+        """GET /observe/room: {"room": whether an observation its robot was refused for want of it would be taken}."""
+        robot = _robot(scope) or ""
+        try:
+            room = self._plane.room(scope.get("query_string") or b"", robot=robot)
+        except _Refused as e:
+            await self._refuse(send, e, robot)
+            return
+        await self._respond(send, 200, json.dumps({"room": room}).encode(), content_type=_JSON)
 
     async def _act_call(self, scope, send, body: bytes, began: float, said: Optional[tuple] = None) -> None:
         """The platform's act (POST /act, JSON): {"call": "act", "episode_id", "seq"} - the policy on its episode's
@@ -995,7 +1028,7 @@ class App:
         except ValueError as e:
             return _refusal(_Refused("INVALID_REQUEST", f"the act does not read: {e}", details={"reason": "body"}))
         episode = call.get("episode_id")
-        robot = _header(scope, _SESSION).decode("latin-1")
+        robot = _robot(scope) or ""
         if self._group is not None and self._group.halted is not None:   # no rank answers alone: said before it waits
             return _refusal(_Refused("UNAVAILABLE", f"this server's ranks serve no more: {self._group.halted}",
                                      details={"reason": "crashed"}))
@@ -1005,16 +1038,13 @@ class App:
                 return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
         try:
             if call.get("call") == "act" and "inputs" not in call:     # the call alone, as the platform's worker
-                observation = _own(await self._plane.act(episode, call.get("seq")))
-                if isinstance(episode, str) and robot:
-                    self._robots[episode] = robot
-                    while len(self._robots) > 1024:
-                        self._robots.popitem(last=False)
+                observation = await self._plane.act(episode, call.get("seq"), robot=robot,
+                                                    resends=call.get("resends") is True)
             else:
                 raise _Refused("INVALID_REQUEST", 'an act\'s body is {"call": "act", "episode_id", "seq"}: it '
                                "carries no data, which goes by POST /observe", details={"reason": "call"})
-        except _Refused as e:
-            return _refusal(e)
+        except Exception as e:  # noqa: BLE001 (refused, or an observation of its episode failed: each act says which)
+            return _refusal(e if isinstance(e, _Refused) else _refused_for(e), robot)
         wants = msgpack_io.MEDIA_TYPE.encode() in _header(scope, b"accept").lower()
         status, payload, content_type = await self._policy_on(
             observation, robot=robot, episode=episode if isinstance(episode, str) else None, step=call.get("seq"),
@@ -1029,15 +1059,14 @@ class App:
         except (ValueError, AttributeError):
             episode = None
         try:
-            self._plane.end(episode)
+            self._plane.end(episode, robot=_robot(scope) or "")
         except _Refused as e:
             await self._refuse(send, e)
             return
-        self._robots.pop(episode, None)
         await self._respond(send, 200, json.dumps({"ok": True, "episode_id": episode}).encode(), content_type=_JSON)
 
-    async def _refuse(self, send, refused: Any) -> None:
-        await self._send_answer(send, _refusal(refused))
+    async def _refuse(self, send, refused: Any, robot: str = "") -> None:
+        await self._send_answer(send, _refusal(refused, robot))
 
     async def _policy_on(self, observation: Any, *, robot: str = "", episode: Optional[str] = None,
                          step: Optional[int] = None, binary: bool = True,
@@ -1062,14 +1091,13 @@ class App:
         """_policy_on's answer, the policy run on `observation` in its batch (the robot it is held for: `name`)."""
         try:
             output, model_s, dispatched, size = await self._batcher(observation, key=name)
+            self._plane.check(episode, robot=robot)    # an observation of it failed meanwhile: not answered
         except _ranks.GroupHalted as e:          # a rank left, or failed a call: no rank can answer alone
             refused = _Refused("UNAVAILABLE", f"this server's ranks serve no more: {e}", details={"reason": "crashed"})
             return refused.status, refused.body(), _JSON
         except Exception as e:  # noqa: BLE001 (whatever the policy raised: the robot is told, and the log has where)
-            log.exception("the policy raised on an observation")       # its traceback: here, never to the robot
-            refused = _Refused("POLICY_ERROR", f"the policy raised {_said(e)}",
-                               details={"exception": {"type": type(e).__name__, "message": str(e)}})
-            return refused.status, refused.body(), _JSON
+            refused = _refused_for(e)
+            return refused.status, refused.body(robot), _JSON
         perf = {"inference_ms": round(model_s * 1000, 3)}
         if began is not None:
             perf["handler_ms"] = round((time.perf_counter() - began) * 1000, 3)
@@ -1078,7 +1106,8 @@ class App:
             payload = msgpack_io.pack(answer) if binary else json.dumps(answer).encode()
         except (msgpack_io.MsgpackError, TypeError, ValueError) as e:
             log.error("the policy's output cannot be sent: %s", e)
-            refused = _Refused("POLICY_ERROR", f"the policy's answer cannot go back as msgpack: {e}"[:1000])
+            refused = _Refused("POLICY_ERROR", f"the policy's answer cannot go back as msgpack: {e}"[:1000],
+                               details={"reason": "msgpack"})
             return refused.status, refused.body(), _JSON
         if self._fleet is not None:
             self._fleet.answered(name, size, dispatched, model_s)
@@ -1087,8 +1116,8 @@ class App:
         return 200, payload, msgpack_io.MEDIA_TYPE.encode() if binary else _JSON
 
     async def _too_large(self, send) -> None:
-        await self._respond(send, 413, f"the body is over this server's limit of {self._limit} bytes".encode(),
-                            close=True)
+        refused = _Refused("PAYLOAD_TOO_LARGE", f"the body is over this server's limit of {self._limit} bytes")
+        await self._respond(send, refused.status, refused.body(), content_type=_JSON, close=True)
 
     async def _respond(self, send, status: int, body: bytes, *, content_type: bytes = _TEXT, close: bool = False,
                        extra: Iterable = ()) -> None:
@@ -1142,22 +1171,6 @@ def _with_tried(optimized: dict, tried: dict) -> dict:
     return {**optimized, **{k: v for k, v in tried.items() if k not in ("on", "switches")},
             "on": list(optimized.get("on") or []) + list(tried["on"]),
             "switches": {**(optimized.get("switches") or {}), **tried["switches"]}}
-
-
-def _own(value: Any) -> Any:
-    """`value` with each read-only numpy array in it - in dicts, lists and tuples - as a writable copy, the policy's
-    own.
-    WHY: msgpack hands out arrays that read the request's bytes in place, and torch.from_numpy warns about each of them
-    (and torch.as_tensor on the CPU), while a policy that writes into its observation fails; a copy costs a few
-    microseconds for a camera frame."""
-    if isinstance(value, dict):
-        return {key: _own(item) for key, item in value.items()}
-    if type(value) in (list, tuple):
-        return type(value)(_own(item) for item in value)
-    flags = getattr(value, "flags", None)
-    if flags is not None and hasattr(value, "copy") and not getattr(flags, "writeable", True):
-        return value.copy()
-    return value
 
 
 def _numpy(value: Any) -> Any:
@@ -1281,8 +1294,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     ImportError where sequence-base is not installed (Python 3.9); ValueError for hz, action_chunk_valid_len,
     action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer, or given with no example.
     """
-    if token is None:
-        token = os.environ.get(TOKEN_ENV) or None
+    token = token_of(token)
     app = App(policy, batch=batch, token=token, example=example, limit=limit, record=record, copy=copy, hz=hz,
               action_chunk_valid_len=action_chunk_valid_len, action_chunk_replan_at=action_chunk_replan_at,
               max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
@@ -1315,8 +1327,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     if token:
         log.info("a robot needs the token: connect(url, token=...)")
     elif not all(_loopback(sock) for sock in sockets):
-        log.warning("no token: anyone who can reach port %d can run the policy (seq serve --token TOKEN or $%s asks "
-                    "for one)", sockets[0].getsockname()[1], TOKEN_ENV)
+        log.warning("no token: anyone who can reach port %d can run the policy (a token given, or $%s, asks for one)",
+                    sockets[0].getsockname()[1], TOKEN_ENV)
     try:
         server.run(sockets=sockets)
     except KeyboardInterrupt:
@@ -1339,7 +1351,7 @@ def _follow(app: App, log_level: Optional[str]) -> None:
 
     def run_one(op: str, args: list) -> Any:
         if op == "call":                              # a batch of acts, or the warm-up's
-            return app._thread.submit(app._call_here, app._unwire(args[0])).result()
+            return _ranks.whole(app._thread.submit(app._call_here, app._unwire(args[0])).result())
         if op == "cfg_parallel":                      # the split put in place, or taken out, as on rank 0
             return app._thread.submit(split_trials.cfg_toggle, app, *args).result()
         if op == "pipeline_parallel":                 # the blocks' stages put in place, or taken out, as on rank 0

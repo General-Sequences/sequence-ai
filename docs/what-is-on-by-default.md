@@ -1,35 +1,36 @@
 # What is on by default, and how do I turn each part off?
 
-Everything on this page is on as soon as the GPU runs `seq serve` and the robot runs `sequence_ai.connect(url)`:
+Everything on this page is on as soon as the GPU runs `sequence serve` and the robot runs `sequence_ai.connect(url)`:
 nothing needs to be added. The last column of each table is how to change a part.
 
 ```bash
-seq serve                                                  # on the GPU, in the policy's folder
+sequence serve                                             # on the GPU, in the policy's folder
 ```
 
 ```python
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000")  # on the robot
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the robot
 ```
 
-## On the GPU: `seq serve`
+## On the GPU: `sequence serve`
 
 | Part | What it does by default | To change it |
 |---|---|---|
 | The policy's thread | The policy runs on one thread of its own, one call at a time. Acts that arrive meanwhile wait their turn, in order; pings and uploads are not held behind it | always on |
 | Batching | Off: one observation per call | `@seq.concurrent(sizes=[1, 2, 4, 8])` on `@seq.infer`: it takes the observations waiting, stacked, and returns a row for each |
 | Seats | With `hz` on `@seq.policy`: a robot is let in at its first act only where every robot let in is still answered in time; another robot's act is refused `503`, saying why | `@seq.policy` without `hz`: off |
-| Addresses | Every address of the machine: `0.0.0.0`, and `::` where it has IPv6 | `seq serve --host 127.0.0.1`: this machine only |
+| Addresses | Every address of the machine: `0.0.0.0`, and `::` where it has IPv6 | `sequence serve --host 127.0.0.1`: this machine only |
 | The robot's stream | Each robot's observations and acts on one WebSocket (`GET /stream`), each message answered as a request; `X-Seq-Act-Formats` names it on every response | always on |
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
-| Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `seq serve` from another program at its address | always on |
+| Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
 | Warm-up | With `@seq.sample`, the policy runs on its first observation twice at each batch size, four times when it declares `hz`, before `/ping` says ready; `GET /example` hands it out | leave out `@seq.sample` |
+| Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks neither again ([what it keeps](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
 | One write | Each response leaves the server in one write | always on |
 | Server time | Each act's answer says how long the server took (`perf`: `handler_ms` from the act's last byte to its answer, `inference_ms` the policy call's), so the robot does not count it as the link's | always on |
 | Recording | The last minute of the robots' steps kept in memory, for a recorder to read as they come (`GET /record`, `python -m sequence_ai.network.record`) | always on |
-| Token | None, unless `$SEQ_SERVE_TOKEN` is set | `seq serve --token …`, or `SEQ_SERVE_TOKEN=…`: every request and every robot's stream must carry `Authorization: Bearer …` |
+| Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python asks for `$SEQ_SERVE_TOKEN` or none) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
 | Idle connections | Kept open 5 minutes | always on |
 | Size | A request's body, or a message of a robot's stream, up to 64 MB | `limit=` |
 
@@ -42,7 +43,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000")  # on the robot
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as a video keyframe of its own, lossy, decoded alone | `pictures="exact"`: every byte as it is |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
-| Lost and refused | An observation the server lost is sent again; one it refused is left out, and the video's next frame is a keyframe | always on |
+| Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
 | Pings when idle | A ping on the stream after each 100 ms of idle time, from the first observation until 60 s after the last observation or act | always on |
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on, and one when the machine restarts its window after a pause | always on |

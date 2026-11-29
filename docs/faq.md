@@ -59,11 +59,11 @@ The first line is what `frames.resize_image` raises, the second what `frames.enc
 | You use | Install |
 |---|---|
 | `connect()` on the robot, `frames`, `window`, `ping`, `tcp_link`, `one_write` under uvicorn, `wifi_power`, `msgpack_io`, `latency_stats`, every inference component, numpy arrays in observations or responses | `sequence-ai`, nothing more |
-| `seq serve`, and the quick start's server | `sequence-ai`, on Python 3.10 or later |
+| `sequence serve`, and the quick start's server | `sequence-ai`, on Python 3.10 or later |
 | `sequence_ai.Video`, `Depth` and `Tactile`, and pictures sent as video keyframes, `connect()`'s default | `sequence-ai`, on Python 3.10 or later; on 3.9, pictures go as they are |
 | `bench/`, the measuring tool | a checkout of the repository; `client.py` and `server.py` are standard library only, `ws_bench.py` needs `websockets` and `zenoh_bench.py` `eclipse-zenoh` |
 
-Python 3.9 or later on the robot; 3.10 or later for `seq serve` and for video.
+Python 3.9 or later on the robot; 3.10 or later for `sequence serve` and for video.
 
 ## Connecting
 
@@ -73,7 +73,7 @@ Python 3.9 or later on the robot; 3.10 or later for `seq serve` and for video.
 
 1. The server is running, and its log shows the port you gave `connect()`.
 2. The server listens on an address the robot can reach. `127.0.0.1` is reachable from the same machine only.
-   `seq serve` listens on every address unless it is given `--host`.
+   `sequence serve` listens on every address unless it is given `--host`.
 3. The URL starts with `http://`, has the port, and its host name resolves: `connect("http://YOUR_GPU:8000")`. A
    misspelled name gives the same line.
 4. The GPU's firewall lets the robot's address in on that port: a closed one drops the robot's packets, and nothing
@@ -93,23 +93,44 @@ sequence_ai.errors.Unavailable: worker unreachable after 5 reconnect attempts: t
 
 ### `AuthError: the server at ... refused this robot's ping (401)`
 
-The server was started with a token, and the robot sent none or another. Connect with the server's token:
-`sequence_ai.connect(url, token="...")`, the one `seq serve` was given with `--token` or as `SEQ_SERVE_TOKEN` on the
-GPU. `wait_until_ready()` raises it at once: asking again changes nothing.
+The robot sent no token, or another than the server's. `sequence serve` asks for one by default: the one it printed as
+it started (a new one each time), or the one it was given with `--token` or as `SEQ_SERVE_TOKEN` on the GPU. Connect
+with it, `sequence_ai.connect(url, token="...")`, or set `SEQ_SERVE_TOKEN` on the robot. `wait_until_ready()` and
+`act()` raise it at once: asking again changes nothing.
 
 ```text
-sequence_ai.errors.AuthError: the server at http://127.0.0.1:8000 refused this robot's ping (401) (hint: it asks for its token: connect(url, token=...))
+sequence_ai.errors.AuthError: the server at http://127.0.0.1:8000 refused this robot's ping (401) (hint: it asks for its token, the one it printed as it started or was given: connect(url, token=...))
 ```
 
 ### `the policy raised ...`
 
 The policy raised on the observation the act was answered from. The server's log has the traceback, and the server
 goes on answering the next acts. A built-in exception, such as `KeyError`, comes back as itself; any other as
-`PolicyError`.
+`PolicyError`, whose `exception_type` names it with its module: `policy.GripperStuck`.
 
 ```text
 KeyError: "the policy raised KeyError: 'camera' (the server's log has the traceback)"
 ```
+
+### `InvalidRequest: ... takes its inputs by name (...), and these lack ...`
+
+The observation is not what the policy reads, and the message says how: change what the robot sends. The next act after
+an observation the policy reads is answered. A policy refuses an observation the same way by raising
+`sequence_ai.engine.convert.ConversionError`, as one that drives another robot does. An act before any observation is
+refused too: `observe()` before `act()`. These are reproduced on sequence-ai 0.67.1 and Python 3.11:
+
+```text
+sequence_ai.errors.InvalidRequest: MyPolicy_user.get_action takes its inputs by name (camera, state), and these lack 'camera'
+sequence_ai.errors.InvalidRequest: this policy drives an arx_x5, and the observation's robot is 'so101'
+sequence_ai.errors.InvalidRequest: episode cdd5eef451264f4a975ed7712a1e7fa3 has no observation yet: observe(x) before act()
+```
+
+`frame 3 was refused: ...` names an observation that did not read, or that the policy's `@seq.observe` function refused.
+The server takes no observation of that episode after it, so every act says so until the robot calls `end_episode()`.
+
+To a client that is not the SDK, each of these is a 400 whose `details.reason` is `observation`, `reserved_key` or
+`no_observation`. Before 0.67.1, an observation the policy does not read was a 500, and an act before any observation a
+409.
 
 ### `PolicyError: the policy's answer cannot go back as msgpack: ...`
 
@@ -131,19 +152,77 @@ sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - 
 sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - a numpy array of dtype object is not carried: only plain numeric, bool and string dtypes are
 ```
 
+An observation of more than about 64 MiB, before compression, is refused too: no server takes one. The message gives
+its size and the most. Send less at once, such as fewer frames of a window or fewer points.
+
+```text
+sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - it is 70.0 MB, and a server takes at most 63.9 MB of one
+```
+
+On a hosted deployment, every dict key in an observation must also be a string. The message names the key and what to
+write: `{"0": 0.1}` for `{0: 0.1}`. A server of your own takes int and bytes keys too.
+
+```text
+sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - note_user has a key 0 (int); keys are strings: write "0"
+```
+
+### `observation 1 of this episode was refused ...`, or `was not sent ...`
+
+`act()` raises this when it would act on an older observation than the newest one your robot made. What clears it
+depends on why that observation did not reach the policy:
+
+- **`observe()` refused it**: `observe()` the next one, or call `end_episode()`.
+- **The connection was down when you called `observe()`** (`was not sent`, an `Unavailable`): call `observe()` again.
+- **The server refused it**, such as one it could not read, or one larger than a smaller `limit=` you gave `serve()`:
+  call `end_episode()`. No later act of that episode is answered.
+
+```text
+sequence_ai.errors.InvalidRequest: observation 1 of this episode was refused (it cannot be sent: note_user has a key 0 (int); keys are strings: write "0"), so its acts are not answered: each would be answered from an older observation (hint: observe() one without what was refused, or end_episode())
+```
+
+### `Conflict: observation ... of episode ... was not taken ...`
+
+The server could not take your robot's newest observation, or could not read it after a gap in its video, so it refused
+the act rather than answer from an older one. Call `observe()` again, then `act()`. Over HTTP, this is a 409 whose
+`details.reason` is `observation_left_out`.
+
+```text
+sequence_ai.errors.Conflict: observation 1100 of episode cdd5eef451264f4a975ed7712a1e7fa3 was not taken, and no newer one came: observe() again, then act()
+```
+
+### `UserWarning: episode was reset: the server it is on has none of what the policy kept of it ...`
+
+The server was started again in the middle of the episode, so the policy there has nothing it kept of it: what its
+observe function saw, its `episode.state`, its plans. Your robot goes on in a new episode, with its newest observation
+as the first one, and acts as before. A policy that reads the newest observation alone, handed no `episode`, goes on
+in the same episode. Over HTTP, this is a 409 whose `details.reason` is `episode_lost` and `details.cause` is
+`not_saved`. A client of your own numbers an episode's observations from 0: where a server never had the episode, a
+first one past 0 is taken for one begun elsewhere, and the episode is lost in the same way.
+
+```text
+UserWarning: episode was reset: the server it is on has none of what the policy kept of it - the server was started again, or could not read the episode back - so the robot goes on in a new episode, its newest observation the first
+```
+
+### My policy's `episode.id` is not the `episode_id` my robot gave
+
+It begins with it. Each episode a robot opens under a name gets characters of its own after the name, and the server
+adds a mark of the robot after that, so two robots that use the same name, or a program that starts again, never share
+an episode. Never compare `episode.id` for equality: `episode.id == "left-arm"` is never true. `end_episode()` returns
+the id the episode went under, the one `episode.id` begins with.
+
 ## On the server
 
 ### `error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine`
 
-Another program has the port, often an earlier `seq serve` still running: `lsof -nP -iTCP:8000 -sTCP:LISTEN` names it.
-Stop it, or give the server and the robot another port:
+Another program has the port, often an earlier `sequence serve` still running: `lsof -nP -iTCP:8000 -sTCP:LISTEN` names
+it. Stop it, or give the server and the robot another port:
 
 ```bash
-seq serve --port 8001                                    # in the policy's folder
+sequence serve --port 8001                               # in the policy's folder
 python quickstart_robot.py http://127.0.0.1:8001
 ```
 
-`seq serve` prints, and exits with 5:
+`sequence serve` prints, and exits with 5:
 
 ```text
 error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier seq serve still running?); stop it, or give seq serve another --port
@@ -157,7 +236,7 @@ ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 800
 
 ### `ERROR: the policy failed on the example (KeyError: 'camera'): stopping`
 
-`seq serve` ran the policy on its sample's first observation before saying it is ready, and the policy raised: the
+`sequence serve` ran the policy on its sample's first observation before saying it is ready, and the policy raised: the
 server stops, and the traceback it raises is the policy's own. Give `@seq.sample` the keys and shapes your robot sends,
 or fix the policy. With a policy that reads a key its sample does not have (sequence-ai 0.64.1):
 
@@ -224,8 +303,8 @@ The README has the [results](../README.md#results).
 
 ## `optimize`
 
-`seq serve` tries the speed-ups during the warm-up and prints one line for each switch it tries. A switch that stays
-off says why; the model keeps running as it was.
+`sequence serve` tries the speed-ups during the warm-up and prints one line for each switch it tries. A switch that
+stays off says why; the model keeps running as it was.
 
 ### `optimize: nothing turned on - this machine has no CUDA GPU`
 
@@ -237,6 +316,11 @@ same line.
 
 The checks run the policy on the observations of its `@seq.sample` episode. Give it one, preferably of 32 or more of
 your robot's own observations.
+
+### `optimize: not tried - the policy raised on an observation with nothing turned on: ...`
+
+The policy raised its own error, after the colon, on an observation of its `@seq.sample` episode, before any switch was
+tried. Nothing was changed. Give `@seq.sample` the observations your robot sends, with the same keys and shapes.
 
 ### `optimize: cuda_graphs off - no module is called more than once a run with the same shapes`
 
@@ -263,7 +347,7 @@ line say `with cuda_graphs on in both`.
 ### `ValueError: torch_compile changes the policy's outputs: give tolerance=...`
 
 `torch_compile`, `fused_kernels`, `tensorrt`, `precision`, `cfg_parallel` and `pipeline_parallel` change the
-outputs, so each runs only with the difference you accept: `seq serve --tolerance 1e-3`, or
+outputs, so each runs only with the difference you accept: `sequence serve --tolerance 1e-3`, or
 `--tolerance max_abs=0.02,cosine=0.999`.
 
 ### Every switch stayed off: no faster

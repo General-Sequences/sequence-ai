@@ -287,6 +287,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     import httpx
 
     from . import _SCHEMELESS, connect
+    from ._core.server_token import token_of
     from ._core.worker_stream import FORMAT as STREAM_FORMAT
     from ._core.worker_transport import FORMATS_HEADER
     from .errors import AuthError, InvalidRequest, PermissionDenied, SequencesError, Unavailable
@@ -302,6 +303,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         return [Row("no", "server", f"--api-key is the platform's, and {target} is a server of your own: it is reached "
                                     "with its --token")], 2
     url: Optional[str] = target if name is None else None
+    token = token_of(token) if name is None else None
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     rows: List[Row] = []
     if name is None:
@@ -456,7 +458,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """The check's arguments on `parser`: the same on `seq check` as on `python -m sequence_ai.check`."""
     parser.add_argument("target", metavar="URL|NAME",
                         help="the server, e.g. http://<gpu>:8000, or a deployment's name on GS's platform")
-    parser.add_argument("--token", help="the server's token: sent to the address given, and nowhere else")
+    parser.add_argument("--token", help="the server's token (none given: $SEQ_SERVE_TOKEN): sent to the address given, "
+                                        "and nowhere else")
     parser.add_argument("--api-key", help="the platform's key, for a deployment by its name (else $SEQUENCES_API_KEY)")
     parser.add_argument("--observation", help="an observation to send: msgpack, .npz or .json")
     parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the server to be ready")

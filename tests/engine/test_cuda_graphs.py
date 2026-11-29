@@ -12,11 +12,16 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
   shapes that change;
   a module is graphed in place: the same object of the same class, its state_dict, parameters and other methods its
   own, its hooks run on each call; a forward that calls itself runs those calls within its own;
+  a graph captured inside torch.autocast reads the weights themselves, never autocast's copies of them, which are freed
+  as the autocast exits, and one captured for fp16 never answers for bf16;
+  a graph shares the memory of its module's kept graphs alone, never that of one that is gone, which torch refuses;
+  a capture that fails leaves the stream the process was on and torch's allocator as they were;
 
     python -m pytest -q tests/engine/test_cuda_graphs.py
 """
 from __future__ import annotations
 
+import contextlib
 import threading
 from types import SimpleNamespace
 
@@ -113,6 +118,278 @@ def test_each_shape_is_captured_separately_and_an_argument_no_graph_is_keyed_on_
     calls = g.inner.calls
     assert torch.equal(g(torch.ones(3), scale=_Same()), torch.full((3,), 2.0))
     assert g.inner.calls == calls + 1 and len(_Fake.made) == 3               # eager mode, nothing captured
+
+
+class _KernelReads(torch.utils._python_dispatch.TorchDispatchMode):
+    """Every tensor the kernels it is on for read that is neither `known` (by its storage) nor made by one of them."""
+
+    def __init__(self, known) -> None:
+        super().__init__()
+        self.known, self.made, self.others, self.kept = known, set(), set(), []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        from torch.utils._pytree import tree_leaves
+
+        def storage(t):
+            return t.untyped_storage()._cdata
+        read = [t for t in tree_leaves((args, kwargs or {})) if isinstance(t, torch.Tensor)]
+        self.others |= {storage(t) for t in read} - self.known - self.made
+        out = func(*args, **(kwargs or {}))
+        self.kept.extend(t for t in tree_leaves(out) if isinstance(t, torch.Tensor))   # kept, so no storage is reused
+        self.made |= {storage(t) for t in self.kept}
+        return out
+
+
+@pytest.fixture
+def cuda_names(monkeypatch):
+    """torch.cuda's names that _Graph captures a graph with, replaced by ones that do nothing but run `capture` around
+    the kernels captured: _Graph itself, whole, on the CPU."""
+    class Nothing:
+        def wait_stream(self, other):
+            """Nothing to wait for."""
+
+        def replay(self):
+            """Nothing to replay."""
+
+    state = SimpleNamespace(capture=contextlib.nullcontext)
+    monkeypatch.setattr(torch.cuda, "Stream", Nothing)
+    monkeypatch.setattr(torch.cuda, "CUDAGraph", Nothing)
+    monkeypatch.setattr(torch.cuda, "current_stream", Nothing)
+    monkeypatch.setattr(torch.cuda, "stream", lambda stream: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "graph", lambda graph, pool=None: state.capture())
+    monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: "pool")
+    return state
+
+
+@pytest.mark.parametrize("mode", [torch.no_grad, torch.inference_mode])
+def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copies_of_them(cuda_names, mode):
+    """Under torch.autocast a float32 weight is cast once and its copy kept until the autocast exits, which frees it: a
+    graph that read the copies would replay whatever came to hold that memory. _Graph, inside an autocast whose copies
+    the eager run before it made, reads the weights and its own inputs alone, and leaves autocast's cache as it was -
+    after a capture that fails too. [fails before the cache was turned off: under no_grad on every torch, under
+    inference_mode before 2.11]"""
+    model = torch.nn.Sequential(*(torch.nn.Linear(16, 16) for _ in range(4)))
+    x = torch.randn(2, 16)
+    storages = {t.untyped_storage()._cdata for t in model.parameters()}
+    captured = {}
+
+    @contextlib.contextmanager
+    def capture():
+        known = storages | {t.untyped_storage()._cdata for t in captured["graph"].args}
+        with _KernelReads(known) as reads:
+            yield
+        captured["reads"] = reads
+
+    class Graph(cuda_graphs._Graph):
+        def __init__(self, *args) -> None:
+            captured["graph"] = self
+            super().__init__(*args)
+
+    cuda_names.capture = capture
+    with mode(), torch.autocast("cpu", dtype=torch.bfloat16):
+        model(x)                                                       # eager mode first, as _try runs it: copies made
+        Graph(model, (x,), {}, None)
+        assert torch.is_autocast_cache_enabled()
+        assert not captured["reads"].others
+        with pytest.raises(RuntimeError, match="its first run"):
+            Graph(lambda *args: (_ for _ in ()).throw(RuntimeError("its first run")), (x,), {}, None)
+        assert torch.is_autocast_cache_enabled()
+
+
+def test_a_graph_captured_in_one_autocast_precision_never_answers_in_another():
+    """The key holds the precision CUDA's autocast casts to, or that it is off: one shape in bf16, in fp16 and without
+    autocast is three shapes. [fails before the key held it: bf16's graph answered for fp16]"""
+    if not hasattr(torch, "get_autocast_dtype"):
+        pytest.skip("this torch names no autocast by its device (before 2.4)")
+    on, dtype = torch.is_autocast_enabled("cuda"), torch.get_autocast_dtype("cuda")
+    keys = []
+    try:
+        for enabled, cast_to in ((False, torch.bfloat16), (True, torch.bfloat16), (True, torch.float16)):
+            torch.set_autocast_enabled("cuda", enabled)
+            torch.set_autocast_dtype("cuda", cast_to)
+            keys.append(cuda_graphs.signature((torch.zeros(2, 4),), {}))
+    finally:
+        torch.set_autocast_enabled("cuda", on)
+        torch.set_autocast_dtype("cuda", dtype)
+    assert len(set(keys)) == 3
+
+
+class _Pooled(_Fake):
+    """A graph that says which memory pool it was captured into: the one it was given, else a new one."""
+
+    given: list = []
+
+    def __init__(self, inner, args, kwargs, pool, **how) -> None:
+        _Pooled.given.append(pool)
+        self.pool = pool if pool is not None else f"pool {len(_Pooled.given)}"
+        super().__init__(inner, args, kwargs, pool, **how)
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_graph_is_captured_into_the_memory_of_its_modules_kept_graphs_and_never_of_one_that_is_gone(whole):
+    """torch refuses a pool whose graphs are gone. A whole call's first graph is gone before its second is captured,
+    and one that differed or failed is gone too: none of them hands its pool on, a kept one does - but not after a
+    capture into it failed, which torch 2.11 and 2.12 go on recording into. [fails before: a whole call's second
+    capture was given the first one's pool, and any next one a dropped graph's]"""
+    _Pooled.given, fails = [], {"differs": set(), "raises": set()}
+
+    def capture(inner, args, kwargs, pool):
+        n = args[0].shape[0]
+        return _Pooled(inner, args, kwargs, pool, answer=torch.zeros(1) if n in fails["differs"] else None,
+                       fail=RuntimeError("reads a value back") if n in fails["raises"] else None)
+
+    g = cuda_graphs.Graphed(_Double(), "head", say=lambda line: None, capture=capture, bound=whole)
+    tries = 2 if whole else 1                                # a whole call's captures of a shape
+    fails["differs"].add(1)
+    g(torch.ones(1))                                         # dropped
+    g(torch.ones(2))                                         # kept, in a pool of its own
+    kept = next(iter(g.graphs.values())).pool
+    assert _Pooled.given == [None] * 2 * tries and kept == f"pool {2 * tries}"
+    g(torch.ones(3))
+    assert _Pooled.given[2 * tries:] == [kept] * tries and len(g.graphs) == 2
+    fails["raises"].add(4)
+    g(torch.ones(4))                                         # fails at once, in the kept graphs' pool
+    g(torch.ones(5))
+    assert _Pooled.given[3 * tries:] == [kept] + [None] * tries and len(g.graphs) == 3
+    for n in (2, 3, 5):                                      # what was kept still answers
+        assert torch.equal(g(torch.full((n,), 2.0)), torch.full((n,), 4.0))
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_capture_that_fails_leaves_the_process_as_it_was(cuda_names, monkeypatch, ended):
+    """Where a capture fails, torch raises as the capture ends: before it returns to the stream the process was on, and
+    before its allocator stops recording (torch 2.12 and earlier; `ended`: a later torch, whose allocator is not
+    recording). Both are put back, the graph kept, the capture's own error raised, and another captured after it.
+    [fails before: nothing was put back]"""
+    done: list = []
+
+    class Stream:
+        def wait_stream(self, other):
+            """Nothing to wait for."""
+
+    default = Stream()
+
+    def end(device, pool):
+        done.append(("end", device, pool))
+        if ended:
+            raise RuntimeError("endAllocatePool: not currently recording to mempool_id")
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: default)
+    monkeypatch.setattr(torch.cuda, "set_stream", lambda stream: done.append(("stream", stream)))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 3)
+    monkeypatch.setattr(torch._C, "_cuda_endAllocateToPool", end, raising=False)
+    monkeypatch.setattr(torch._C, "_cuda_releasePool", lambda device, pool: done.append(("release", device, pool)),
+                        raising=False)
+    monkeypatch.setattr(cuda_graphs, "_FAILED", [], raising=False)
+
+    @contextlib.contextmanager
+    def capture():
+        yield
+        raise RuntimeError("operation failed due to a previous error during capture")
+
+    cuda_names.capture = capture
+    with pytest.raises(RuntimeError, match="a previous error during capture"):
+        cuda_graphs._Graph(lambda x: x * 2, (torch.ones(2),), {}, None)
+    put_back = [("stream", default), ("end", 3, "pool")] + ([] if ended else [("release", 3, "pool")])
+    assert done == put_back and len(cuda_graphs._FAILED) == 1
+    cuda_names.capture = contextlib.nullcontext
+    cuda_graphs._Graph(lambda x: x * 2, (torch.ones(2),), {}, None)
+    assert done == put_back                                  # one that does not fail changes nothing
+
+
+class _Cuda:
+    """torch.cuda's state as a capture that fails leaves it: each thread's stream, and the pools its allocator records
+    into, which no other capture can begin beside (torch 2.7.1)."""
+
+    def __init__(self) -> None:
+        self.thread, self.recording, self.lock = threading.local(), set(), threading.Lock()
+
+    def current_stream(self):
+        return getattr(self.thread, "stream", "default")
+
+    def set_stream(self, stream) -> None:
+        self.thread.stream = stream
+
+    def read_back(self) -> None:
+        """A value read back from the GPU: what a capture cannot record."""
+        self.thread.failed = True
+
+    @contextlib.contextmanager
+    def graph(self, graph, pool=None):
+        with self.lock:
+            if self.recording:
+                raise RuntimeError("captures_underway.empty() INTERNAL ASSERT FAILED")
+            self.recording.add(pool)
+        before, self.thread.failed = self.current_stream(), False
+        self.set_stream("the capture's")
+        yield
+        if self.thread.failed:                   # as torch raises here: before it ends the recording, or goes back
+            raise RuntimeError("operation failed due to a previous error during capture")
+        self.end(0, pool)
+        self.set_stream(before)
+
+    def end(self, device, pool) -> None:
+        with self.lock:
+            if pool not in self.recording:
+                raise RuntimeError("endAllocatePool: not currently recording to mempool_id")
+            self.recording.remove(pool)
+
+
+class _Recorded(_Fake):
+    """A graph recorded as _Graph records one, replayed by running its call again."""
+
+    def __init__(self, inner, args, kwargs, pool) -> None:
+        self.pool = pool if pool is not None else object()
+        recording = getattr(cuda_graphs, "_recording", None) or torch.cuda.graph
+        with recording(self, self.pool):
+            inner(*args, **kwargs)
+        super().__init__(inner, args, kwargs, pool)
+
+
+@pytest.mark.parametrize("threads", [1, 4])
+def test_after_a_capture_that_fails_every_call_is_eager_modes_and_other_modules_are_captured(monkeypatch, threads):
+    """A module whose every capture fails, beside one whose do not, called from one thread or several at once: each
+    call answers as eager mode does, on the stream its thread was on, and the other module's shapes are captured.
+    [fails before: the first capture that failed left its thread on the capture's stream and the allocator recording,
+    so nothing was captured after it]"""
+    cuda = _Cuda()
+    for name in ("current_stream", "set_stream", "graph"):
+        monkeypatch.setattr(torch.cuda, name, getattr(cuda, name))
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch._C, "_cuda_endAllocateToPool", cuda.end, raising=False)
+    monkeypatch.setattr(torch._C, "_cuda_releasePool", lambda device, pool: None, raising=False)
+    monkeypatch.setattr(cuda_graphs, "_FAILED", [], raising=False)
+
+    class Reads(torch.nn.Module):
+        def forward(self, x):
+            cuda.read_back()
+            return x * 2
+
+    class Plain(torch.nn.Module):
+        def forward(self, x):
+            return x + 1
+
+    holder = SimpleNamespace(reads=Reads(), plain=Plain())
+    got = cuda_graphs.install(holder, ["reads", "plain"], say=lambda line: None, capture=_Recorded)
+    right: list = []
+
+    def acts(k: int) -> None:
+        for n in range(8):
+            x = torch.full((1 + (n + k) % 3,), float(10 * k + n))
+            right.append(torch.equal(holder.reads(x), x * 2) and torch.equal(holder.plain(x), x + 1)
+                         and cuda.current_stream() == "default")
+
+    workers = [threading.Thread(target=acts, args=(k,)) for k in range(threads)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    assert right == [True] * 8 * threads and not cuda.recording
+    assert not got["reads"].graphs and len(got["reads"].eager) == 3
+    holder.plain(torch.ones(9))                              # a shape of its own, after every failure
+    assert cuda_graphs.signature((torch.ones(9),), {}) in got["plain"].graphs
+    if threads == 1:                                         # several at once may find another's capture under way
+        assert len(got["plain"].graphs) == 4
 
 
 def test_outputs_are_the_same_only_byte_for_byte():

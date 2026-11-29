@@ -1,5 +1,5 @@
 """
-A robot's requests to its own worker on one WebSocket: its observations' posts, its
+A robot's requests to its own worker on one WebSocket (GET /stream): its observations' posts, its
 acts and its episodes' ends, written in the order they were handed over - its acts ahead - and answered on the same
 connection. It is the one way a robot's requests reach its worker: there is no other to fall back on.
 
@@ -16,7 +16,7 @@ or answered (observe_stream, which waits for none).
 
 WHY one way alone:
  and a second way is a second thing to go wrong: a robot whose loop observed before its worker's first answer
-stayed on connections of its own for good, a teleop console refused it, and nothing said so.
+stayed on connections of its own for good, and nothing said so.
 WHY one connection: an act and the observations before it went on connections of their own, and the act often reached
 the worker first and waited - a session's first act about 4.5 round trips, an act waiting 8.6 s for a frame still on
 its way (plan 111 section 2). On one connection what the robot handed over first arrives first.
@@ -163,8 +163,8 @@ def open_stream(base_url: str, context: ssl.SSLContext, headers: dict, *, timeou
                 on_end: Optional[Callable[[str], None]] = None, trace: Any = None,
                 bind: Optional[str] = None) -> "WorkerStream":
     """Open the stream to the worker at `base_url`: its TCP connect with `options` (the worker transport's keepalive and
-    BBR) and TCP_NOTSENT_LOWAT, its TLS handshake checked by `context`, then the upgrade - GET `path` (/stream; a teleop
-    console's /teleop) with `headers` (the robot's secret, its session). StreamRefused when something answers it with
+    BBR) and TCP_NOTSENT_LOWAT, its TLS handshake checked by `context`, then the upgrade - GET `path` (/stream, or a
+    recorder's) with `headers` (the robot's secret, its session). StreamRefused when something answers it with
     anything but 101, StreamClosed when no answer came or it does not accept the key, and what the connect or handshake
     raised. `quiet_s`/`on_quiet`: its watch for a line gone silent; `on_push`/`on_end`: what the worker pushes and the
     stream's end (WorkerStream). `trace`: told as its TCP connect and TLS handshake begin and end, by httpcore's names
@@ -352,7 +352,7 @@ class WorkerStream:
     """One open stream (module docstring): requests in, answers out, one thread on the socket. `quiet_s`/`on_quiet`: the
     stream's watch for a line gone silent - `on_quiet()` is called once, on a thread of its own, when no act's answer
     came for `quiet_s` (from the opening, or the last act's answer), and again only after another came. `on_push`: each
-    whole message the worker pushes, {"t": ...} (a teleop robot's who drives and a person's chunks; a console's all),
+    whole message the worker pushes, {"t": ...} (a recorder's records: network/record.py, _core/recorder.py),
     called on the stream's own thread - it must not wait; `on_end(why)`: once, as the stream ends."""
 
     def __init__(self, sock: socket.socket, said: dict, rest: bytes = b"", *, quiet_s: Optional[float] = None,
@@ -466,8 +466,8 @@ class WorkerStream:
         self._wake()
 
     def send_message(self, message: dict) -> None:
-        """One whole message to the worker, {"t": ...} - a teleop console's - ahead of everything waiting: a stop never
-        waits behind a request. StreamClosed once the stream ended."""
+        """One whole message to the worker, {"t": ...} - a heartbeat (worker_link.post_heartbeat) - ahead of everything
+        waiting: it never waits behind a request. StreamClosed once the stream ended."""
         frame = client_frame(0x2, _msgpack.pack(message))
         with self._lock:
             if self._closed is not None:
@@ -608,8 +608,9 @@ class WorkerStream:
             self._deliver(message)
 
     def _deliver(self, message: bytes) -> None:
-        """One piece of an answer: once its last came, its request is answered - then every observation post it names
-        served counted taken (X-Seq-Stream-Through), a post's refusal having come before any answer that names it."""
+        """One piece of an answer: once its last came, its request is answered, and every observation post it names
+        served counted taken (X-Seq-Stream-Through) - after that, but before an act refused is told; a post's refusal
+        has come before any answer that names it."""
         piece = _msgpack.unpack(message)
         if isinstance(piece, dict) and "t" in piece and "i" not in piece:
 
@@ -631,16 +632,25 @@ class WorkerStream:
         del self._answers[number]
         status, headers, parts = got
         said = [(str(k), str(v)) for k, v in headers]
+        through = next((v for k, v in said if k.lower() == THROUGH_HEADER), None)
+        through = int(through) if through is not None and through.strip().lstrip("-").isdigit() else None
         with self._lock:
             pending = self._waiting.pop(number, None)
+
+
+
+
+
+        refused = pending is not None and not pending.silent and (status or 500) >= 400
+        if refused and through is not None:
+            self._taken(through)
         if pending is not None:
             pending.answer = (status or 500, said, b"".join(parts))
             if pending.control:
                 self._last_control, self._quiet_said = time.monotonic(), False
             pending._finish()
-        through = next((v for k, v in said if k.lower() == THROUGH_HEADER), None)
-        if through is not None and through.strip().lstrip("-").isdigit():
-            self._taken(int(through))
+        if not refused and through is not None:
+            self._taken(through)
 
     def _taken(self, through: int) -> None:
         """Every observation post up to request `through` the worker served, answered nothing: taken."""

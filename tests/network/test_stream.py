@@ -5,11 +5,11 @@ A robot's stream to serve() on a real port, through the platform's own client: s
 Policy a policy's name gives. Each observation goes as it is made and the act after it names how many came before
 it; the policy is handed the newest byte for byte; a Video item comes back close to what was sent; two robots at once
 are kept apart; a picture not marked goes as a video keyframe of its own, every byte of it with pictures="exact";
-an observation the server lost is sent again, one it refused is left out and the video's next frame is a
-keyframe; a stream that broke is opened again with nothing lost; act() takes no observation, as the platform's
-workers do; the robots' steps read from GET /record into a file whose video plays, frame for frame; and a robot's
-stream over two lines carries each act on both, the first answer used, a line that broke opening again while the other
-carries the acts.
+an observation the server lost is sent again, and so is one it had no room for, none left out (one refused for good
+ends its episode's answers: test_refused.py); a stream that broke is opened again with nothing lost; act() takes no
+observation, as the platform's workers do; the robots' steps read from GET /record into a file whose video plays, frame
+for frame; and a robot's stream over two lines carries each act on both, the first answer used, a line that broke
+opening again while the other carries the acts.
 
     python -m pytest -q tests/network/test_stream.py
 """
@@ -31,6 +31,7 @@ pytest.importorskip("sequence_base")
 import sequence_ai  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
 from sequence_ai.engine import stream as stream_module  # noqa: E402
+from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.network import record  # noqa: E402
 
 
@@ -160,6 +161,43 @@ def test_a_policy_that_raises_is_said_with_its_type_and_its_words_and_the_next_a
     assert getattr(raised.value, "remote_traceback", None) is None   # the traceback stays in the server's log
 
 
+def test_an_observation_its_policy_refuses_raises_invalid_request_with_its_reason_and_the_next_act_goes_on():
+    """As connected to a policy on the hosted platform: InvalidRequest, said in the policy's own words, with nothing of
+    the server's log, which holds nothing more of it."""
+    def policy(observation):
+        if int(observation["k"]) == 1:
+            raise ConversionError("`robot` is 'so101', not 'arx_x5'")
+        return int(observation["k"])
+
+    with _serving(serving.App(policy)) as url:
+        policy_user = sequence_ai.connect(url)
+        policy_user.observe({"k": np.int64(1)})
+        with pytest.raises(sequence_ai.InvalidRequest) as raised:
+            policy_user.act()
+        policy_user.observe({"k": np.int64(2)})
+        assert policy_user.act() == 2
+        policy_user.close()
+    assert raised.value.status == 400 and raised.value.details == {"reason": "observation"}
+    assert str(raised.value).startswith("`robot` is 'so101', not 'arx_x5'")
+    assert "log" not in str(raised.value) and "the policy raised" not in str(raised.value)
+
+
+def test_a_policys_own_exception_is_named_with_its_module():
+    class GripperStuck(Exception):
+        pass
+
+    def policy(observation):
+        raise GripperStuck("the gripper is stuck")
+
+    with _serving(serving.App(policy)) as url:
+        policy_user = sequence_ai.connect(url)
+        policy_user.observe({"k": np.int64(1)})
+        with pytest.raises(sequence_ai.PolicyError) as raised:
+            policy_user.act()
+        policy_user.close()
+    assert raised.value.exception_type == f"{__name__}.{GripperStuck.__qualname__}"
+
+
 def test_two_robots_at_once_are_each_answered_from_their_own():
     app = serving.App(lambda o: {"who": str(o["who"]), "k": int(o["k"])})
     wrong = []
@@ -205,7 +243,8 @@ def test_an_observation_the_server_lost_is_sent_again_and_the_act_reads_the_newe
     assert lost and answers == list(range(6))
 
 
-def test_a_refused_observation_is_left_out_and_the_videos_next_frame_is_a_keyframe():
+def test_a_video_frame_the_server_had_no_room_for_goes_again_and_its_video_is_whole():
+    """Nothing is left out, and no keyframe is forced: every act reads the newest, whose video decodes all the same."""
     pytest.importorskip("av")
     app = serving.App(lambda o: int(o["k"]))
     put, refused, keyframes = app._plane.store.put, [], []
@@ -228,8 +267,8 @@ def test_a_refused_observation_is_left_out_and_the_videos_next_frame_is_a_keyfra
             policy.observe({"cam": sequence_ai.Video(_scene(k)), "k": np.int64(k)})
             got.append(policy.act())
         policy.close()
-    assert refused and keyframes[0] == 0 and any(5 <= s <= 6 for s in keyframes[1:])
-    assert got[-1] == 9 and 4 not in got
+    assert refused == [4] and sorted(set(keyframes)) == [0]
+    assert got == list(range(10))
 
 
 def test_a_stream_that_broke_is_opened_again_and_nothing_is_lost():

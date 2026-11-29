@@ -12,7 +12,6 @@ Client side (the robot):
     wifi_power      detects Wi-Fi power saving and reports how to disable it
     bind            a connection that leaves by one network interface, whatever the default route: each of a robot's
                     lines (connect(url, lines=["eth0", "wwan0"]))
-    loop            play(): a robot's control loop that plays each answer's steps while it asks for the next one
     record          a server's robots' steps read as they come (GET /record) into a file, and a camera's video out of it
 
 Server side (the GPU), for a uvicorn server:
@@ -30,10 +29,6 @@ Both sides:
 `python -m sequence_ai.check http://<gpu>:8000` says what is on between your robot and your server, and bench/ (beside
 this package) measures your own link.
 """
-from .loop import play
-
-__all__ = ["play"]
-
 # Each component, imported as first used: sequence_ai.network.frames without importing it first.
 _COMPONENTS = ("bind", "frames", "latency_stats", "msgpack_io", "one_write", "ping", "record", "tcp_link",
                "websocket", "wifi_power", "window")

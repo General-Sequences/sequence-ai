@@ -46,20 +46,27 @@ def _free_port() -> int:
 
 
 def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
-    """README.md's Quick start: its policy class saved as my_policy_user/policy.py and served with `seq serve`, on a
-    free port where it says 8000, and its robot's lines run against it get a chunk of 10 steps of 7 joints."""
+    """README.md's Quick start, your own policy - after the toy policy it opens with: its policy class
+    saved as my_policy_user/policy.py and served with `sequence serve`, on a free port where it says 8000, and its
+    robot's lines run against it, the token the server printed where they leave it out ("..."), get a chunk of 10 steps
+    of 7 joints."""
     for need in ("uvicorn", "httpx", "numpy", "sequence_base", "av"):
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
     quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
-    policy, robot = re.findall(r"```python\n(.*?)```", quick, re.S)[:2]
+    # the policy's block and its robot's: the blocks after the toy policy's, which test_first_action_no_key holds
+    blocks = re.findall(r"```python\n(.*?)```", quick, re.S)
+    policy = next(b for b in blocks if "@seq.policy" in b)
+    robot = blocks[blocks.index(policy) + 1]
     assert "@seq.sample" in policy and "gpu=" not in policy and "wait_until_ready()" in robot
     (tmp_path / "my_policy_user").mkdir()
     (tmp_path / "my_policy_user" / "policy.py").write_text(policy)
     port = _free_port()
-    (tmp_path / "robot.py").write_text(robot.replace("8000", str(port)))
+    assert 'token="..."' in robot
+    # what it keeps for its next start (sequence_ai.engine.kept) goes in the test's own folder
     server = subprocess.Popen([sys.executable, "-m", "seq", "serve", "my_policy_user", "--port", str(port)],
-                              cwd=tmp_path, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                              cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
     try:
         deadline = time.time() + 30
         while time.time() < deadline and server.poll() is None:
@@ -72,6 +79,10 @@ def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
             if "requires gpu=" in said:
                 pytest.xfail("@seq.policy without gpu= is served by a release in which gpu= is optional")
             raise AssertionError(said[-2000:])
+        # what a reader copies from it: the token in the line that says how to connect, printed before its port opened
+        line = next(line for line in iter(server.stdout.readline, "") if line.startswith("serving "))
+        token = re.search(r'token="([^"]+)"', line).group(1)
+        (tmp_path / "robot.py").write_text(robot.replace("8000", str(port)).replace('token="..."', f'token="{token}"'))
         done = subprocess.run([sys.executable, str(tmp_path / "robot.py")], capture_output=True, text=True,
                               timeout=60, cwd=tmp_path, env=ENV)
         assert done.returncode == 0, done.stderr[-2000:]

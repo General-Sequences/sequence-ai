@@ -76,8 +76,8 @@ _SENT: dict = {}                                 # (app, episode): the observati
 
 async def _act(app: App, robot=None, outside=None, left=None):
     """An act as the platform's client sends it to serve(): its episode's next observation posted (POST /observe),
-    then the act on it (POST /act), naming its robot, its round trip and what is left of its chunk, each if given -
-    the act's (status, headers, body). A robot keeps one episode; an act that names none, an episode of its own."""
+    then the act on it (POST /act), both naming its robot, the act its round trip and what is left of its chunk, each
+    if given - the act's (status, headers, body). A robot keeps one episode; an act that names none, one of its own."""
     pytest.importorskip("sequence_base")
     headers = [(name, str(value)) for name, value in (("X-Seq-Session", robot), ("X-Seq-Outside-Ms", outside),
                                                       ("X-Seq-Chunk-Left-Ms", left)) if value is not None]
@@ -85,7 +85,9 @@ async def _act(app: App, robot=None, outside=None, left=None):
     seq = _SENT.get((id(app), episode), 0)
     _SENT[(id(app), episode)] = seq + 1
     post = json.dumps({"episode_id": episode, "frames": [{"seq": seq, "inputs": OBSERVATION}]}).encode()
-    status, _, said = await _request(app, "POST", "/observe", post, headers=[("Content-Type", "application/json")])
+    named = [("X-Seq-Session", str(robot))] if robot is not None else []
+    status, _, said = await _request(app, "POST", "/observe", post,
+                                     headers=[*named, ("Content-Type", "application/json")])
     assert status == 200, said
     call = json.dumps({"call": "act", "episode_id": episode, "seq": seq + 1}).encode()
     return await _request(app, "POST", "/act", call, headers=headers + [("Content-Type", "application/json"),
@@ -261,8 +263,13 @@ def test_the_seats_and_a_robot_that_reports_no_round_trip_are_said_at_a_default_
     with caplog.at_level("INFO", logger="sequence_ai.serve"):
         a, b = _run(go())
     said = [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
+    # the seats said as it starts are an estimate, which changes as robots connect and report their round trips: said
+    # so, in the quickstart's sample output too
     seats = [line for line in said if line.startswith("seats ")]
-    assert seats == ["seats 1 robot at a default round trip, then each robot by the round trip it reports"]
+    assert seats == ["seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes "
+                     "as robots connect, each seated by the round trip it reports"]
+    quickstart = pathlib.Path(__file__).resolve().parents[2] / "docs" / "quickstart.md"
+    assert f"INFO:     {seats[0]}\n" in quickstart.read_text()
     assert a[0] == 200
     words = _refusal(b)
     assert ("however their requests fall, with this robot at a default round trip, having reported none (a batch "

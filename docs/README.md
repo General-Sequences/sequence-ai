@@ -1,7 +1,7 @@
 # SequenceLink documentation
 
 SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks: on the
-GPU, a policy written as a class and `seq serve`; on the robot, `sequence_ai.connect(address)`. Its inference layer
+GPU, a policy written as a class and `sequence serve`; on the robot, `sequence_ai.connect(address)`. Its inference layer
 (`sequence_ai.engine`) and network layer (`sequence_ai.network`) also work in a policy server you already run. You can
 serve a policy on a GPU of your own, or deploy it to [General Sequences](https://generalsequences.com/docs/deploy/).
 Each page here answers one question, starts with the answer and its code, and can be read independently.
@@ -10,20 +10,18 @@ Each page here answers one question, starts with the answer and its code, and ca
 
 - [What is open source, and what does General Sequences host?](what-is-open-source-and-what-is-hosted.md).
   What runs on your machines and what General Sequences runs, and how versions change.
-- [Quickstart: a policy and a robot](quickstart.md). A policy as a class, `seq serve`, and the robot's own loop, every
-  step's output.
+- [Quickstart: a policy and a robot](quickstart.md). A policy as a class, `sequence serve`, and the robot's own loop,
+  every step's output.
 - [What is on by default, and how do I turn each part off?](what-is-on-by-default.md). Both sides, every part, and the
   command that says which are on.
 - [Parts for a server you already run](parts-for-a-server-you-already-run.md). `cuda_graphs`, batching, `slack` and
   replicas, a file each.
 - [Quickstart: batching and replicas](quickstart-inference.md). Two commands, one short file, every step's output.
 - [FAQ: errors you may see, and what to do next](faq.md). Each error as the code prints it.
-- [How do I drive a robot from a console, and record what I do?](how-do-i-drive-a-robot-from-a-console.md).
-  `seq teleop serve`, the robot's loop, the page and `sequence_ai.teleop()`, and `seq data export`.
 
 ## By model
 
-The code is the same wherever the GPU comes from: `seq serve` on it, `connect(...)` on the robot.
+The code is the same wherever the GPU comes from: `sequence serve` on it, `connect(...)` on the robot.
 
 | You have | Read | Runnable example |
 |---|---|---|
@@ -36,9 +34,9 @@ The code is the same wherever the GPU comes from: `seq serve` on it, `connect(..
 ## Inference layer: `sequence_ai.engine`
 
 - [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md): a policy as a
-  class and `seq serve`, and any model in it
+  class and `sequence serve`, and any model in it
 - [How do I make a policy faster without changing its outputs, and what does each switch change?](how-do-i-make-a-policy-faster-without-changing-its-outputs.md):
-  what `seq serve` tries, and each switch
+  what `sequence serve` tries, and each switch
 - [How do I load a policy's weights faster?](how-do-i-load-a-policys-weights-faster.md)
 - [How do I make a PyTorch robot policy faster without changing its outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md)
 - [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md)
@@ -67,7 +65,7 @@ The code is the same wherever the GPU comes from: `seq serve` on it, `connect(..
 
 - [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md). Any GPU the robot can reach works, and
   the robot's code changes in one line.
-- [How do I run a template on my own GPU?](how-do-i-run-a-template-on-my-own-gpu.md). `seq serve` in the folder `seq init`
+- [How do I run a template on my own GPU?](how-do-i-run-a-template-on-my-own-gpu.md). `sequence serve` in the folder `sequence init`
   made: the policy built as a deployment builds it, the template's weights downloaded with your key.
 
 ## Measurements

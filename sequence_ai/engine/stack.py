@@ -6,23 +6,37 @@ for an infer that does not say collate=False (engine.adapter RegisteredAdapter.i
 a policy server of your own alike.
 
 In one sentence: stack(items) walks the acts' inputs side by side → a mapping key by key, a list as one more axis, each
-array, tensor or number stacked along a new first axis (B, ...), text and anything else kept as a list of B → arrays
-whose first axis differs padded with zeros to the longest, `<key>_mask` beside them, (B, L) and True where real, a
-key not every act sends a list with None where one sent none → unstack(out, n) splits the answer along its first
-axis into the n acts' answers.
+array, tensor or number stacked along a new first axis (B, ...), text and anything else kept as a list of B → windows
+whose first axis differs padded with zeros to the longest, `<key>_mask` beside them, (B, L) and True where real, and
+pictures of different sizes or types never one batch, a key not every act sends a list with None where one sent none →
+unstack(out, n) splits the answer along its first axis into the n acts' answers.
 
 WHY the server's, not the policy author's: an author writes the batched model once and is handed the batch stacked,
 unless the infer says @seq.concurrent(collate=False), which hands it the list. A batch goes in a size @seq.concurrent
 lists, and acts of one that set other inference parameters go in a call of their own, padded to a listed size by the
-adapter (RegisteredAdapter._stacked). WHY masked, not refused, where a first axis differs: a window is shorter at an
-episode's start, and a model compiled for fixed shapes takes one shape a batch - a model whose requests may lack a
-camera masks it the same way, True where real.
+adapter (RegisteredAdapter._stacked). WHY masked, not refused, where a window's first axis differs: a window is
+shorter at an episode's start, and a model compiled for fixed shapes takes one shape a batch - a model whose requests
+may lack a camera masks it the same way, True where real.
+
+WHY a picture is never padded, nor stacked with one of another type: a policy reads all of it, as it reads one act's
+alone. Its first axis is its height or its channels, never time: padded, the shorter of two pictures of one width was
+handed to the model with black rows under it, and one of three channels with an empty fourth, with no error. And a
+policy tells by its type what a picture's values are - uint8's are divided by 255, uint16's depth is in millimeters -
+and stacking it with a picture of another type changes the type and not the values. Acts that do not stack are answered
+apart, each as it is alone (RegisteredAdapter._apart).
 """
 from __future__ import annotations
 
 import sys
 from collections.abc import Mapping
 from typing import Any
+
+from .owned import own
+
+# How long each side of an array of two axes is, at the least, for it to be taken for a picture whatever its type
+# (_picture): a window of vectors, or a sentence's embeddings, has a shorter side. A smaller picture of floats, which
+# its shape cannot tell from a window, is one once its channel is an axis too: (height, width, 1).
+PICTURE_SIDE = 64
 
 # The words every refusal ends with: what an author does about acts that do not stack.
 _ESCAPE = ("or declare @seq.concurrent(sizes=[...], collate=False) and the policy's infer is handed the acts as a "
@@ -36,8 +50,9 @@ class Unstackable(ValueError):
 def stack(items: list) -> Any:
     """The acts' inputs as one batch: a mapping key by key, a list as one more axis, each array, tensor or number
     stacked along a new first axis (B, ...) - tensors on the first one's device - and text or anything else kept as a
-    list of B. Arrays whose first axis differs are padded with zeros to the longest, with `<key>_mask` beside them:
-    (B, L), True where the row is real."""
+    list of B. Windows whose first axis differs - arrays that are no picture (_picture) - are padded with zeros to the
+    longest, with `<key>_mask` beside them: (B, L), True where the row is real. Raises Unstackable for acts that cannot
+    be one batch, as pictures, or windows of them, of different sizes or types cannot."""
     rows = list(items)
     if not rows:
         raise Unstackable("a batch of no acts")
@@ -46,6 +61,19 @@ def stack(items: list) -> Any:
         raise Unstackable(f"the acts are arrays whose first axis differs and which have no key a mask could stand "
                           f"beside: send each act's inputs as a dict, {_ESCAPE}")
     return batch
+
+
+def shape(value: Any) -> tuple:
+    """What of an act's inputs decides which others they stack with - the keys of its mappings, the lengths of its lists
+    and the shapes of its arrays, a number an array of none, with the types of its pictures - to compare and to hash:
+    acts of one shape stack together, unless none of them stacks at all."""
+    if isinstance(value, Mapping):
+        return "mapping", frozenset((key, shape(item)) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return "list", tuple(shape(item) for item in value)
+    if not _numeric(value):
+        return "other", ()
+    return "array", _axes(value), str(value.dtype) if _pictures(value) else ""
 
 
 def unstack(out: Any, n: int) -> list:
@@ -91,7 +119,7 @@ def _stack(rows: list, where: str) -> tuple[Any, list[int] | None]:
         return _stack_lists(rows, where)
     if _numeric(first):
         return _stack_arrays(rows, where)
-    return list(rows), None
+    return [own(r) for r in rows], None         # the batch's own, as what is stacked is: each act's is its server's
 
 
 def _stack_mappings(rows: list, where: str) -> dict:
@@ -105,7 +133,7 @@ def _stack_mappings(rows: list, where: str) -> dict:
     out: dict = {}
     for key in keys:
         if any(key not in r for r in rows):
-            out[key] = [r.get(key) for r in rows]
+            out[key] = [own(r.get(key)) for r in rows]
             continue
         value, lengths = _stack([r[key] for r in rows], f"{where}.{key}" if where else str(key))
         out[key] = value
@@ -120,7 +148,7 @@ def _stack_mappings(rows: list, where: str) -> dict:
 
 def _stack_lists(rows: list, where: str) -> tuple[Any, list[int] | None]:
     """Each act's list as one more axis: its entries stacked along a first axis of their own - alike in shape within one
-    act - then the acts' stacks side by side, a shorter list padded as any first axis is."""
+    act - then the acts' stacks side by side, as arrays of that shape are."""
     inner = []
     for r in rows:
         if not isinstance(r, (list, tuple)):
@@ -133,13 +161,36 @@ def _stack_lists(rows: list, where: str) -> tuple[Any, list[int] | None]:
                               f"length may differ between acts: {_ESCAPE}")
         inner.append(value)
     if isinstance(inner[0], list):                  # text and the like: each act's list as it was
-        return [list(r) for r in rows], None
+        return [list(own(r)) for r in rows], None
     return _stack(inner, where)
 
 
 def _numeric(v: Any) -> bool:
     """A number, or an array or tensor (anything with a shape and a dtype): what stacks."""
     return isinstance(v, (bool, int, float, complex)) or (hasattr(v, "shape") and hasattr(v, "dtype"))
+
+
+def _axes(value: Any) -> tuple:
+    """An array's shape; none for a number."""
+    return tuple(getattr(value, "shape", ()))
+
+
+def _picture(value: Any) -> bool:
+    """Whether an array may be one picture, its first axis its height or its channels: three axes of any type - color
+    or not, channels last or first - or two, where its type is a gray or a depth picture's or a mask's - unsigned, or
+    bool - or each side is PICTURE_SIDE or more. One axis, and two of other types and sizes, are vectors and windows of
+    them; four or more, windows of pictures, their first axis time or the camera. A window of three axes is taken for a
+    picture too: where it is shorter, its act is answered apart, never padded."""
+    axes = _axes(value)
+    if len(axes) != 2:
+        return len(axes) == 3
+    kind = str(value.dtype).rpartition(".")[2]                          # numpy's "uint16", torch's "torch.uint16"
+    return kind.startswith(("uint", "bool")) or min(axes) >= PICTURE_SIDE
+
+
+def _pictures(value: Any) -> bool:
+    """Whether an array may hold pictures: one (_picture), or a window of them."""
+    return len(_axes(value)) > 3 or _picture(value)
 
 
 def _torch(values: list) -> Any:
@@ -157,10 +208,6 @@ def _stack_arrays(rows: list, where: str) -> tuple[Any, list[int] | None]:
     if torch is not None:
         device = next(r.device for r in rows if isinstance(r, torch.Tensor))
         arrays = [r if isinstance(r, torch.Tensor) else torch.as_tensor(r, device=device) for r in rows]
-        dtype = arrays[0].dtype
-        for a in arrays[1:]:
-            dtype = torch.promote_types(dtype, a.dtype)
-        arrays = [a.to(device=device, dtype=dtype) for a in arrays]
         joined = torch.stack
     else:
         import numpy as np
@@ -168,12 +215,25 @@ def _stack_arrays(rows: list, where: str) -> tuple[Any, list[int] | None]:
         arrays = [np.asarray(r) for r in rows]
         joined = np.stack
     shapes = [tuple(a.shape) for a in arrays]
+    if len(set(shapes)) > 1:
+        listed = ", ".join(str(s) for s in sorted(set(shapes)))
+        if any(_picture(a) for a in arrays):
+            raise Unstackable(f"{_at(where)}arrays of shapes {listed} cannot be one batch, as a picture is never "
+                              f"padded: send pictures of one size, {_ESCAPE}")
+        if any(len(s) != len(shapes[0]) or not s or s[1:] != shapes[0][1:] for s in shapes):
+            raise Unstackable(f"{_at(where)}arrays of shapes {listed} cannot be one batch, as only their first axis "
+                              f"may differ (padded, with a mask beside it): {_ESCAPE}")
+    if any(a.dtype != arrays[0].dtype for a in arrays) and any(_pictures(a) for a in arrays):
+        types = ", ".join(sorted({str(a.dtype).removeprefix("torch.") for a in arrays}))
+        raise Unstackable(f"{_at(where)}arrays of {types} cannot be one batch, as a picture's type says what its "
+                          f"values are: send pictures of one type, {_ESCAPE}")
+    if torch is not None:
+        dtype = arrays[0].dtype
+        for a in arrays[1:]:
+            dtype = torch.promote_types(dtype, a.dtype)
+        arrays = [a.to(device=device, dtype=dtype) for a in arrays]
     if len(set(shapes)) == 1:
         return joined(arrays), None
-    if any(len(s) != len(shapes[0]) or not s or s[1:] != shapes[0][1:] for s in shapes):
-        listed = ", ".join(str(s) for s in sorted(set(shapes)))
-        raise Unstackable(f"{_at(where)}arrays of shapes {listed} cannot be one batch, as only their first axis may "
-                          f"differ (padded, with a mask beside it): {_ESCAPE}")
     longest = max(s[0] for s in shapes)
     return joined([_pad(a, longest, torch) for a in arrays]), [s[0] for s in shapes]
 

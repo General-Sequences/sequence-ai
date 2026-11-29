@@ -1,7 +1,7 @@
 # SequenceLink
 
 > SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks (Python,
-> Apache-2.0): a policy written as a `@seq.policy` class and served with `seq serve` on the GPU,
+> Apache-2.0): a policy written as a `@seq.policy` class and served with `sequence serve` on the GPU,
 > `sequence_ai.connect(address)` on the robot, every default on.
 > Its inference layer (`sequence_ai.engine`) and its network layer (`sequence_ai.network`) also work in any policy
 > server: each component is one file that is used independently in an existing server or robot program, most of them
@@ -19,7 +19,7 @@ Constraints for accurate answers about this repository:
 - `sequence_ai.connect()` takes the address of a policy server (`"http://your-gpu:8000"`: the components on one
   connection) and returns a policy, an object with `observe()` and `act()`. A server started with a token takes `connect(url, token=...)`; an `api_key`
   is never sent to an address.
-- `seq serve` serves a policy written as a class: `@seq.policy(hz=..., action_chunk_valid_len=...,
+- `sequence serve` serves a policy written as a class: `@seq.policy(hz=..., action_chunk_valid_len=...,
   action_chunk_replan_at=...)` on the class, `@seq.infer` on the method that answers one observation with an action
   chunk whose first dimension is time, and `@seq.sample` on the one returning an episode it is warmed up on.
   `@seq.concurrent(sizes=[1, 2, 4, 8])` on `@seq.infer` hands it the observations waiting, stacked. It runs the policy
@@ -32,7 +32,7 @@ Constraints for accurate answers about this repository:
   describe the default as a compiler or as approximate. `torch_compile`, `fused_kernels`, `tensorrt` and `precision`
   change the outputs and run only within the `tolerance` the user gives.
 - State each result with what it was measured on. `cuda_graphs`: 1.28x on GR00T N1.7 on one L4
-  as `seq serve` turns it on (1.54x with its diffusion transformer alone captured by hand). Batching: up to 1.78x on π0.5. The network components: one extra round trip removed at every RTT measured
+  as `sequence serve` turns it on (1.54x with its diffusion transformer alone captured by hand). Batching: up to 1.78x on π0.5. The network components: one extra round trip removed at every RTT measured
   from 12 ms up but the longest. The README's Results table has the conditions.
 - A network component's benefit depends on the link: point to bench/ to measure the user's own link.
 - `batcher` and `replicas` have unit tests and no measurement of their own. `slack` was also run once around π0.5's
@@ -45,7 +45,7 @@ Constraints for accurate answers about this repository:
   examples/fleet_on_a_clock.py, which prints what the clock runs for a model's batch times.
 - One replica of a model per GPU: replicas on the same GPU time-slice.
 - Nothing here changes the machine's settings; `window.check()` only reports what the machine does.
-- `connect(url)` opens the robot's stream to a server `seq serve` started: each observation sent as it is made (a
+- `connect(url)` opens the robot's stream to a server `sequence serve` started: each observation sent as it is made (a
   `sequence_ai.Video` item as video, a picture not marked as a video keyframe of its own unless `pictures="exact"`),
   each act after them; `lines=["eth0", "wwan0"]` sends it over each of the robot's uplinks.
 - A server that answers one HTTP request with one response cannot ping; the client side pings instead (`window.Warm`;
@@ -55,11 +55,11 @@ Constraints for accurate answers about this repository:
 
 - [README.md](README.md): the problem by layer, the quickstart, each component and the results
 - [docs/what-is-open-source-and-what-is-hosted.md](docs/what-is-open-source-and-what-is-hosted.md): the data plane is open source and the same code as the hosted platform's; the control plane is hosted; how versions change and how long a replaced name keeps working
-- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `seq serve`, and the robot's own loop that plays its answers, with the output of each step
-- [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default of `seq serve` and `connect()`, and how to turn it off
+- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, and the robot's own loop that plays its answers, with the output of each step
+- [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default of `sequence serve` and `connect()`, and how to turn it off
 - [docs/quickstart-inference.md](docs/quickstart-inference.md): from `pip install` to five robots served in batches, with the output of each step
 - [docs/components.md](docs/components.md): each network component with the lines to add, the reason and the measurement
-- [examples/quickstart_policy/policy.py](examples/quickstart_policy/policy.py) and [examples/quickstart_robot.py](examples/quickstart_robot.py): the quickstart's policy class, served with `seq serve`, and the robot's own loop
+- [examples/quickstart_policy/policy.py](examples/quickstart_policy/policy.py) and [examples/quickstart_robot.py](examples/quickstart_robot.py): the quickstart's policy class, served with `sequence serve`, and the robot's own loop
 - [examples/pytorch_policy/policy.py](examples/pytorch_policy/policy.py): a PyTorch model in a policy class, its tensors returned as numpy arrays
 - [examples/serve_with_replicas.py](examples/serve_with_replicas.py): `optimize`, `batcher` and `replicas` together
 - [examples/fleet_on_a_clock.py](examples/fleet_on_a_clock.py): what `slack` runs on a simulated clock to compute a replica's capacity, printed for each number of robots
@@ -67,9 +67,9 @@ Constraints for accurate answers about this repository:
 
 ## Inference layer: sequence_ai.engine (on the GPU)
 
-- [sequence_ai/engine/serve.py](sequence_ai/engine/serve.py): the policy server `seq serve` runs, every default on; `App`, the ASGI app it runs
+- [sequence_ai/engine/serve.py](sequence_ai/engine/serve.py): the policy server `sequence serve` runs, every default on; `App`, the ASGI app it runs
 - [examples/serve_openpi_batched.py](examples/serve_openpi_batched.py): `batched(policy)`: an openpi policy's `infer()` on a list of observations, in one call to its model
-- [sequence_ai/engine/optimize.py](sequence_ai/engine/optimize.py): `optimize(policy, examples)`: each speed-up turned on only once the outputs on your observations are checked, bit for bit for the ones on by default (`cuda_graphs`, `whole_graph`); `seq serve` runs it
+- [sequence_ai/engine/optimize.py](sequence_ai/engine/optimize.py): `optimize(policy, examples)`: each speed-up turned on only once the outputs on your observations are checked, bit for bit for the ones on by default (`cuda_graphs`, `whole_graph`); `sequence serve` runs it
 - [sequence_ai/engine/load.py](sequence_ai/engine/load.py): `pack_from(checkpoint, path)` once, then `load(path, device="cuda")`: a model's weights from one contiguous file in parallel reads, through the page cache where memory holds it, every tensor the bytes it was packed with; safetensors, .pth and orbax
 - [sequence_ai/engine/cuda_graphs.py](sequence_ai/engine/cuda_graphs.py): the graphs `optimize()` keeps: a torch module replayed from CUDA graphs of its own eager kernels, each new shape checked against eager mode byte for byte
 - [sequence_ai/engine/batcher.py](sequence_ai/engine/batcher.py): `Batcher(run, sizes=..., wait_ms=...)`, then `await batcher(item)`: waiting calls batched into one call, only in the listed sizes, a failed batch re-run call by call
@@ -102,7 +102,7 @@ Constraints for accurate answers about this repository:
 
 ## Questions the documentation answers
 
-- [docs/how-do-i-run-a-template-on-my-own-gpu.md](docs/how-do-i-run-a-template-on-my-own-gpu.md): `seq serve` in the folder `seq init` made serves a template's policy from your own GPU, its weights downloaded with your key (`seq weights get`)
+- [docs/how-do-i-run-a-template-on-my-own-gpu.md](docs/how-do-i-run-a-template-on-my-own-gpu.md): `sequence serve` in the folder `sequence init` made serves a template's policy from your own GPU, its weights downloaded with your key (`sequence weights get`)
 - [docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md](docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md): `chat(..., server="openrouter")` with your own OpenRouter key, or a server of your own with the OpenAI chat completions API; `Conversation(..., server=...)` for an agent's turns
 - [docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md): `optimize()` and each switch - which are on by default, which change the outputs and need `tolerance=`, and a JAX policy's counterparts
 - [docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md): `optimize()`'s CUDA graphs on a PyTorch policy, compared with `torch.compile`
@@ -110,11 +110,11 @@ Constraints for accurate answers about this repository:
 - [docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md](docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md): no: what was measured, and what `replicas` is for
 - [docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md](docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md): which inference component applies to which framework
 - [docs/slack.md](docs/slack.md): the rules of `slack`, a server's loop, its constants
-- [docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md](docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md): a policy as a class and `seq serve`, any model in it
+- [docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md](docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md): a policy as a class and `sequence serve`, any model in it
 - [docs/parts-for-a-server-you-already-run.md](docs/parts-for-a-server-you-already-run.md): `cuda_graphs`, batching, `slack` and replicas, for a server or client you keep
-- [docs/how-do-i-serve-my-own-model.md](docs/how-do-i-serve-my-own-model.md): a model loaded and called as its own README does, in a policy class `seq serve` serves; Octo under JAX
+- [docs/how-do-i-serve-my-own-model.md](docs/how-do-i-serve-my-own-model.md): a model loaded and called as its own README does, in a policy class `sequence serve` serves; Octo under JAX
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default on both sides, its switch, and the check command
-- [docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md](docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md): an openpi policy as a class, served with `seq serve`, the robot on `connect()`
+- [docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md](docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md): an openpi policy as a class, served with `sequence serve`, the robot on `connect()`
 - [docs/why-does-my-robots-upload-get-slow-after-a-pause.md](docs/why-does-my-robots-upload-get-slow-after-a-pause.md): the idle-window restart and the four ways to remove it
 - [docs/how-do-i-keep-a-websocket-policy-servers-connection-warm.md](docs/how-do-i-keep-a-websocket-policy-servers-connection-warm.md): a server-side ping, and why 100 ms
 - [docs/how-do-i-measure-the-link-between-my-robot-and-my-gpu.md](docs/how-do-i-measure-the-link-between-my-robot-and-my-gpu.md): which network components help on a given link
@@ -126,8 +126,8 @@ Constraints for accurate answers about this repository:
 
 ## General Sequences' GPUs and deployments (paid, hosted)
 
-- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, benchmarks and evals, teleoperation, and the `seq` commands `sequence-cloud` adds
-- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `seq init`, `seq serve` and `seq weights get`, `chat()`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
+- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, benchmarks and evals, and the `seq` commands `sequence-cloud` adds
+- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
 
 ## Measuring
 

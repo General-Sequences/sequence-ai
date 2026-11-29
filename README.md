@@ -21,7 +21,7 @@
 <p align="center">
   <a href="https://github.com/General-Sequences/sequence-ai/actions/workflows/tests.yml"><img alt="tests" src="https://github.com/General-Sequences/sequence-ai/actions/workflows/tests.yml/badge.svg"></a>
   <img alt="pip install sequence-ai" src="https://img.shields.io/badge/pip%20install-sequence--ai-15775C?style=flat-square">
-  <img alt="Python 3.9 or later" src="https://img.shields.io/badge/python-3.9%2B-15775C?style=flat-square">
+  <img alt="Python 3.10 or later" src="https://img.shields.io/badge/python-3.10%2B-15775C?style=flat-square">
   <a href="https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE"><img alt="license: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-15775C?style=flat-square"></a>
 </p>
 
@@ -51,7 +51,7 @@ on your own GPUs as on ours.
 **`sequence_ai.network`** is the connection between a robot and the GPU its policy runs on. On the robot, `connect()`
 applies the client-side components to one connection. On the server, `one_write` and `ping` wrap a uvicorn or a WebSocket server.
 
-**`sequence_ai.engine`** is the inference layer on the GPU: `seq serve` serves a policy with the server's side of both layers on, `optimize`
+**`sequence_ai.engine`** is the inference layer on the GPU: `sequence serve` serves a policy with the server's side of both layers on, `optimize`
 shortens one inference with the speed-ups that keep its outputs exactly the same, `batcher` and `slack` share a GPU among robots, and `replicas` runs one process per GPU. **`bench/`** measures a link before anything is added to it.
 
 ## Install
@@ -61,11 +61,37 @@ pip install sequence-ai
 ```
 
 The same package goes on the GPU and on the robot: Python 3.10 or later, on Linux or macOS (a robot can `connect()` from
-3.9). The speed-ups use your model's own torch (2.4 or later) or JAX.
+3.9). The speed-ups use your model's own torch (2.4 or later) or JAX (0.4.30 or later).
+
+`sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
+General Sequences' platform, under a proprietary license: only the platform needs it.
 
 ## Quick start
 
-**On the GPU**, save this as `policy.py` in a folder of its own:
+No account, no key, no GPU: serve the toy policy on this machine and get an action from it.
+
+```bash
+sequence serve toy-policy
+```
+
+```text
+serving toy-policy on port 8000: a robot connects with sequence_ai.connect("http://<this machine>:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
+```
+
+It makes a token each time it starts, so nobody else who can reach the port runs the policy. Then, in a second terminal,
+with the token it printed:
+
+```python
+import sequence_ai
+
+with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:   # the token it printed
+    policy_user.observe({"state": [0.0], "target": [0.5]})   # where the arm is, and where it should go
+    print(policy_user.act())                                   # {'delta': [0.1]}: one step toward the target
+```
+
+`SEQ_SERVE_TOKEN` set in both terminals gives them one of your own, and neither is told it again.
+
+**Your own policy**: on the GPU - a CPU serves this one too - save this as `policy.py` in a folder of its own:
 
 ```python
 import numpy as np
@@ -88,11 +114,11 @@ class QuickstartPolicy_user:
 Then serve it from that folder:
 
 ```bash
-seq serve
+sequence serve
 ```
 
 ```text
-serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot connects with sequence_ai.connect("http://<this machine>:8000")
+serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot connects with sequence_ai.connect("http://<this machine>:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
 ```
 
 **On the robot**:
@@ -101,7 +127,7 @@ serving quickstart-policy-user on port 8000, each robot held and seated by its t
 import numpy as np
 import sequence_ai
 
-with sequence_ai.connect("http://127.0.0.1:8000") as policy_user:     # your GPU's address
+with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:   # your GPU's address, its token
     policy_user.wait_until_ready()                                     # once, before the robot moves
     frame_user = np.zeros((224, 224, 3), dtype=np.uint8)               # your camera's frame, streamed as video
     policy_user.observe({"image": sequence_ai.Video(frame_user), "state": np.zeros(7, dtype=np.float32)})
@@ -112,9 +138,9 @@ The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (
 the next chunk at step 5 (`action_chunk_replan_at`). [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names ending in
 `_user` are yours to change.
 
-- **An official template**: `seq init pi05-libero my_pi05_user`, then `seq serve` in that folder
+- **An official template**: `sequence init pi05-libero my_pi05_user`, then `sequence serve` in that folder
   ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)).
-- **Both halves on one machine**: in a clone of this repository, `seq serve examples/quickstart_policy & python examples/quickstart_robot.py`.
+- **Both halves on one machine**: in a clone of this repository, `export SEQ_SERVE_TOKEN=my-token_user`, then `sequence serve examples/quickstart_policy & python examples/quickstart_robot.py`.
 - **A server you already run**: [its parts](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md), one file each.
 - **What is on by default**: [each part, and how to turn it off](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md).
 - **GPUs run for you**: deploy the same folder to [General Sequences](https://generalsequences.com/docs/deploy/).
@@ -149,8 +175,8 @@ slack an action chunk leaves. Getting a GPU near the robot is the routing layer,
 
 | Component | What it does | To add it | Requires |
 |---|---|---|---|
-| [`seq serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@seq.policy` class to robots elsewhere: on a thread of its own, pings answered at once, a warm-up on its `@seq.sample`, pictures and compressed arrays restored, a `@seq.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
-| [`optimize`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/optimize.py) | Makes a policy faster on its GPU: each speed-up is kept only when its outputs on your observations stay exactly the same and acts are at least 10% faster. `seq serve` runs it on the `@seq.sample` episode. The speed-ups that change the outputs run with the difference you accept. | nothing with `seq serve`, else one call | torch 2.4 or later and a CUDA GPU, or JAX |
+| [`sequence serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@seq.policy` class to robots elsewhere: on a thread of its own, pings answered at once, a warm-up on its `@seq.sample`, pictures and compressed arrays restored, a `@seq.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
+| [`optimize`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/optimize.py) | Makes a policy faster on its GPU: each speed-up is kept only when its outputs on your observations stay exactly the same and acts are at least 10% faster. `sequence serve` runs it on the `@seq.sample` episode. The speed-ups that change the outputs run with the difference you accept. | nothing with `sequence serve`, else one call | torch 2.4 or later and a CUDA GPU, or JAX |
 | [`load`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/load.py) | Reads a model's weights onto the GPU from one contiguous file in parallel reads, through the page cache where memory holds it: in about 60% of the time of a checkpoint read tensor by tensor from a cold disk, every tensor the bytes it was packed with. | one call to pack, one to load | torch for a GPU, or JAX |
 | [`batcher`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/batcher.py) | Batches the calls waiting for a model into one call, in the batch sizes the model lists. | one object, one `await` | nothing |
 | [`replicas`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/replicas.py) | Runs replicas of a model, each in its own process on the GPU assigned to it, and replaces one that dies. | one object, one `await` | nothing |
@@ -219,7 +245,7 @@ Combined, and for clients you may already use:
 |---|---|---|---|
 | [`connect`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/__init__.py) | client | `sequence_ai.connect(url)`: the same policy a deployed one's name gives, on the robot's stream to your own server: each observation as it is made, a `sequence_ai.Video` item as video, each act after them. | nothing |
 | [`lines`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/_core/lines_stream.py) | client | `connect(url, lines=["eth0", "wwan0"])`: the robot's stream over each of its uplinks, each line bound to its own network interface, every observation and act on every line and the first answer used. | Linux 5.7 or macOS |
-| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `seq check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `seq` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
+| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `sequence check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `seq` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
 | [`bench/`](https://github.com/General-Sequences/sequence-ai/tree/main/bench/) | both | Measures your own link: what a pause, a ping and a camera stream cost on it. | nothing |
 
 [What does each component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md) gives the lines to add, the reason and the measurement for each
@@ -278,11 +304,11 @@ sequence_ai/
                    both:   msgpack_io · latency_stats
   chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
-seq/             seq init, seq serve and seq weights get, and the decorators a policy is written with
+seq/             sequence init, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
-examples/        the quick starts, and one runnable file per component
+examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component
 docs/            one page per question, the measurements, the FAQ
-tests/           the components' tests: Python 3.9 to 3.12, on a machine with no GPU
+tests/           the components' tests, on a machine with no GPU
 tools/           writes llms-full.txt
 ```
 
@@ -334,7 +360,7 @@ uv pip install -e ".[dev]"
 .venv/bin/ruff check sequence_ai/engine sequence_ai/network tests examples bench tools
 ```
 
-The tests are the components', and run on Python 3.9 to 3.12 on a machine with no GPU. Each release is published here
+The tests are the components', and run on every Python the package takes, on a machine with no GPU. Each release is published here
 from General Sequences' own repository: [CONTRIBUTING.md](https://github.com/General-Sequences/sequence-ai/blob/main/CONTRIBUTING.md) has what that means for a pull request.
 
 ## Contributing
@@ -360,5 +386,5 @@ If you use SequenceLink in research, please cite it:
 
 ## License
 
-[Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE). Copyright 2026 General Sequences Company. Parts of five components and one example are adapted from three other
+The framework, `sequence-ai`, is [Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE); `sequence-cloud`, the platform's client it is installed with, is proprietary. Copyright 2026 General Sequences Company. Parts of five components and one example are adapted from three other
 projects: [THIRD_PARTY_NOTICES.md](https://github.com/General-Sequences/sequence-ai/blob/main/THIRD_PARTY_NOTICES.md).

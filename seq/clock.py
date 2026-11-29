@@ -91,8 +91,8 @@ def stamp(value: Any, *, unit: str = "minute", day: str = "auto", zone: bool = T
           now: datetime | None = None, utc: bool = False) -> str:
     """`value` (as `instant` reads it) on this machine's clock - in UTC with `utc`: the time of day to the `unit`
     ("minute" 14:05, "second" 14:05:09, "milli" 14:05:09.149; 2:05 PM on a 12-hour clock, use), after the date when `day`
-    asks for it
-, and the zone's abbreviation (EDT, UTC) unless `zone` is False - for a table whose heading names the zone
+    asks for it ("auto": when it is not today here, "always", "short": its month and day alone when not today,
+    "never"), and the zone's abbreviation (EDT, UTC) unless `zone` is False - for a table whose heading names the zone
     once. '—' for no time; the value as it came when it is not one."""
     t = instant(value, ms=ms, utc=utc)
     if t is None:

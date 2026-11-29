@@ -37,9 +37,10 @@ import time
 from typing import Any, Callable, Mapping, Optional
 
 from ..network import msgpack_io
+from .batcher import Failed
 from .replicas import PoolHalted
 
-__all__ = ["GroupHalted", "Group", "Mirrored", "from_env", "RANKS_PORT_ENV", "JOIN_S"]
+__all__ = ["GroupHalted", "Group", "Mirrored", "PartlyFailed", "from_env", "whole", "RANKS_PORT_ENV", "JOIN_S"]
 
 RANKS_PORT_ENV = "SEQ_SERVE_RANKS_PORT"   # the port rank 0 takes the other ranks on, where MASTER_PORT + 1 is not free
 JOIN_S = 600.0                            # how long rank 0 waits for every rank, and a rank for rank 0: a model's load
@@ -50,6 +51,24 @@ _LENGTH = struct.Struct("!Q")             # each message: its length, then its m
 class GroupHalted(PoolHalted):
     """A rank of the group left, or its call raised where rank 0's did not: the group answers no more - as a pool with
     no replica left (engine.replicas), told apart by its rank and why."""
+
+
+class PartlyFailed(Exception):
+    """A call that failed some of its acts (engine.batcher.Failed) and answered the rest, raised on each rank as any
+    call that raised is, so that one whose ranks failed differently halts the group; `answered`: what it gave, which
+    rank 0 goes on with (whole)."""
+
+    def __init__(self, answered: list, error: BaseException) -> None:
+        super().__init__(f"{type(error).__name__}: {error}")
+        self.answered = answered
+
+
+def whole(answered: list) -> list:
+    """A call's outputs, each with its time, where none of its acts failed; PartlyFailed with them where one did."""
+    failed = next((output.error for output, _ in answered if isinstance(output, Failed)), None)
+    if failed is not None:
+        raise PartlyFailed(answered, failed)
+    return answered
 
 
 def from_env(environ: Mapping[str, str] = os.environ) -> Optional["Group"]:

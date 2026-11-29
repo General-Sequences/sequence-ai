@@ -12,7 +12,8 @@ The fix is to keep the window through the pause. On the robot, `connect()` does 
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000")  # BBR where the machine allows it, and a ping while idle
+# BBR where the machine allows it, and a ping while idle
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 ```
 
 Or change one setting on the robot, as root, and keep your own client:

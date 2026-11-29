@@ -1,7 +1,7 @@
 """
 `seq serve [folder]`: a @seq.policy served from this machine's GPU - the class its folder declares, built as the platform
 builds it, with its template's own weights read with your key - to robots that connect to this machine with
-`sequence_ai.connect("http://<this machine>:8000")`.
+`sequence_ai.connect("http://<this machine>:8000", token="...")`, the token it prints as it starts.
 
 In one sentence: the folder's class, found and imported as `seq deploy` finds it (seq.loading) → each of its weights
 parts a folder here: an official template's fetched by weights_get, an hf:// repo downloaded by huggingface_hub, or the
@@ -22,14 +22,22 @@ declares none calls a model service of its own with sequence_ai.chat(server=...)
 """
 from __future__ import annotations
 
+import contextlib
 import errno
+import functools
 import inspect
+import itertools
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from seq.errors import PolicyDefinitionError
+
+
+
+CHECKED_ACTS = 8
 
 
 @dataclass
@@ -148,8 +156,10 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
 
 
 
-    copy = PolicyCopy(adapter, checked=_checked(adapter._inst)[0])
-    examples = _observed(adapter.sample())
+    checked, _ = _checked(adapter._inst)
+    sample = adapter.sample()
+    examples = _observed(sample)
+    copy = PolicyCopy(adapter, checked=checked, checked_on=_examples(sample, checked))
     return Served(spec.name, copy.call, copy.batch, examples[0] if examples else None, adapter.shutdown, copy,
                   examples, _plays(spec))
 
@@ -171,32 +181,68 @@ def _names(models: list[str]) -> list[str]:
     return [m.rsplit("/", 1)[-1] for m in models]
 
 
-def _observed(sample: list | None) -> list:
+def _observed(sample: Any) -> list:
     """The observations of the class's sample episode (@seq.sample), in its order: the first is what the server warms
     on before it says it is ready, and all of them what its speed-ups are checked on. [] for a class without one."""
-    return [call[1] for call in sample or [] if isinstance(call, (list, tuple)) and len(call) >= 2 and call[0] == "observe"]
+    return [call[1] for call in sample or [] if _is(call, "observe") and len(call) >= 2]
+
+
+def _is(call: Any, kind: str) -> bool:
+    return isinstance(call, (list, tuple)) and bool(call) and call[0] == kind
+
+
+def _examples(sample: Any, call: Callable) -> list:
+    """What `call` (_checked's) is checked on, from the class's sample episode (@seq.sample): each of its observations;
+    or, for a call that plays an episode for each act (_Episodes), what was observed before each of the sample's acts,
+    in order, of its first CHECKED_ACTS: {"frames": [...]}. [] for a class without one."""
+    if not hasattr(call, "around_act"):
+        return _observed(sample)
+    frames: list = []
+    out: list = []
+    for made in sample or []:
+        if _is(made, "observe") and len(made) >= 2:
+            frames.append(made[1])
+        elif _is(made, "act") and (not out or len(out[-1]["frames"]) < len(frames)):
+            out.append({"frames": list(frames)})
+    return out[:CHECKED_ACTS]
 
 
 def checked_call(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None, list]:
-    """What an instance of a @seq.policy class is served and checked by: the call (one act's observation in, its answer
-    out; with batch sizes, a batch's acts), its batch sizes (None: one act a call), and its sample episode's
-    observations - the call and the observations sequence_ai.engine.optimize checks its speed-ups with, alike under
-    `seq serve` and on the platform, where a hosted version's check runs it in its worker and each worker of the version
-    applies what it kept (sequence_ai.engine.optimize.apply) to the call built the same way."""
+    """What an instance of a @seq.policy class is checked by: the call (one act's example in, its answer out; with
+    batch sizes, a batch's acts), its batch sizes (None: one act a call), and the examples of its sample episode - what
+    sequence_ai.engine.optimize checks its speed-ups with, alike under `seq serve` and on the platform, where a hosted
+    version's check runs it in its worker and each worker of the version applies what it kept
+    (sequence_ai.engine.optimize.apply) to the call built the same way."""
     from sequence_base.contract import SeqFlags
 
     from seq.registry import registration
 
     call, sizes = _checked(instance)
-    return call, sizes, _examples(instance, registration(type(instance)).bindings.get(SeqFlags.SAMPLE))
+    sample = registration(type(instance)).bindings.get(SeqFlags.SAMPLE)
+    return call, sizes, _examples(getattr(instance, sample)() if sample else None, call)
 
 
 def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     """checked_call's call and batch sizes, its sample episode left unread: seq serve's copy is handed the call
-    (PolicyCopy's `checked`), and has read its observations through its adapter already."""
+    (PolicyCopy's `checked`), and reads the sample through its adapter.
+
+    A policy whose act function is handed one observation as it came, and no episode, is called directly. Any other -
+    one with an observe function or a @seq.on_episode hook, one whose act function takes its episode, its observation
+    by name, as torch tensors or as the robot-arm preset's - is called as a deployment calls it, through the platform's
+    own adapter, each act in an episode of its own (_Episodes).
+
+    WHY an episode for each act: the same observations are then answered from the same state every time, which the
+    checks compare bit for bit - and one act alone in it, because a policy that answers from a queue runs its model in
+    the act that fills it and not in the ones that follow.
+    WHY `named`, the name the act function is held by: engine.optimize names a policy's modules by it, a version's
+    check keeps those names and its workers look for them - "self" for the act function itself, "infer" for a call made
+    around it (_call) - so the same policy's modules have the same names whichever way it is called here."""
+    from types import SimpleNamespace
+
     from sequence_base.contract import SeqFlags
 
     from seq.registry import registration
+    from sequence_ai.engine.adapter import RegisteredAdapter
 
     reg = registration(type(instance))
     spec = reg.spec
@@ -204,56 +250,115 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     declared = getattr(getattr(type(instance), reg.bindings[SeqFlags.INFER]), "__seq_concurrent__", None) or {}
     sizes = list(spec.concurrency.sizes) if spec.concurrency and spec.concurrency.sizes else None
     parameters = inspect.signature(infer).parameters
-    call = _call(infer, sizes, bool(declared.get("collate", True)), "seed" in parameters, "episode" in parameters)
+    seeded, episodic = "seed" in parameters, "episode" in parameters
+    adapter = RegisteredAdapter(instance, SimpleNamespace(registration=reg))
+    adapter.load(None)
+    if adapter.called_with_its_latest and not episodic:
+        return _call(infer, sizes, bool(declared.get("collate", True)), seeded), sizes
+    episodes = _Episodes(adapter, sizes)
+    named = "self" if sizes is None and not seeded and not episodic else "infer"
+    call = functools.partial(_played, **{named: infer}, episodes=episodes)
+    call.around_act = episodes.around_act
     return call, sizes
 
 
-def _call(infer: Callable, sizes: list[int] | None, collate: bool, seeded: bool,
-          episodic: bool = False) -> Callable[[Any], Any]:
-    """What serve() calls (sequence_ai.engine.serve): one act's observation in, its answer out; or, with batch sizes,
-    the acts that run together - stacked into one batch the platform's way (collate), or as a list (collate=False) -
-    their answers out one an act. A robot's act has no seed, as on the platform; a policy whose infer takes one is also
-    given `seed=` when sequence_ai.engine.optimize checks its speed-ups, so its noise is the same from one run to the
-    next. A policy whose infer takes `episode` is given none - None, or None for each act - since an act served here
-    belongs to no episode the platform keeps.
-
-"""
-    extra = {"episode": None} if episodic else {}
+def _call(infer: Callable, sizes: list[int] | None, collate: bool, seeded: bool) -> Callable[[Any], Any]:
+    """The act function called directly (_checked): one act's observation in, its answer out; or, with batch sizes,
+    the acts that run together - stacked into one batch as a deployment's are (collate; each alone where they do not
+    stack), or as a list (collate=False) - their answers out one an act. A robot's act has no seed, as on the platform;
+    a policy whose infer takes one is also given `seed=` when sequence_ai.engine.optimize checks its speed-ups, so its
+    noise is the same from one run to the next."""
     if sizes is None:
-        if not seeded and not episodic:
-            return infer
         if not seeded:
-            def bare(observation: Any) -> Any:
-                return infer(observation, **extra)
-
-            return bare
+            return infer
 
         def one(observation: Any, seed: int | None = None) -> Any:
-            return infer(observation, seed=seed, **extra)
+            return infer(observation, seed=seed)
 
         return one
 
-    from seq import _stack
+    from sequence_ai.engine import stack
 
     def batch(observations: list, seed: list | None = None) -> list:
         n = len(observations)
-        kwargs = {"seed": list(seed) if seed is not None else [None] * n} if seeded else {}
-        if episodic:
-            kwargs["episode"] = [None] * n
-        if collate:
-            return _stack.unstack(infer(_stack.stack(observations), **kwargs), n)
-        return list(infer(list(observations), **kwargs))
+        seeds = list(seed) if seed is not None else [None] * n
+        kwargs = {"seed": seeds} if seeded else {}
+        if not collate:
+            return list(infer(list(observations), **kwargs))
+        try:
+            together = stack.stack(observations)
+        except stack.Unstackable:
+            if n == 1:
+                raise
+            return [batch([one], [own])[0] for one, own in zip(observations, seeds)]
+        return stack.unstack(infer(together, **kwargs), n)
 
     return batch
 
 
-def _examples(instance: Any, sample: str | None) -> list:
-    """The observations of the class's sample episode (@seq.sample), in its order: the first is what the server warms
-    on before it says it is ready, and all of them what its speed-ups are checked on. None for a class without one."""
-    if not sample:
-        return []
-    return [call[1] for call in getattr(instance, sample)() or []
-            if isinstance(call, (list, tuple)) and len(call) >= 2 and call[0] == "observe"]
+class _Begun:
+    """Episodes begun, their observations handed over, for the acts that answer them: what _played is called with."""
+
+    def __init__(self, ids: list[str]) -> None:
+        self.ids = ids
+
+
+class _Episodes:
+    """Each act of a policy answered in an episode of its own, by the platform's adapter (sequence_ai.engine.adapter):
+    the episode begun (its @seq.on_episode, phase "start"), its observations handed over in order - to its observe
+    function, or kept as the latest - one act answered, and the episode ended (phase "end"). The act alone is what
+    sequence_ai.engine.optimize times: the rest is `around_act` (that module's notes)."""
+
+    def __init__(self, adapter: Any, sizes: list[int] | None) -> None:
+        self._adapter, self._sizes, self._number = adapter, sizes, itertools.count()
+
+    @contextlib.contextmanager
+    def around_act(self, item: Any) -> Iterator[_Begun]:
+        """One act's episode, or a batch's, each with its example's observations handed over; ended after the act."""
+        begun = _Begun([])
+        try:
+            for example in [item] if self._sizes is None else item:
+                episode = f"seq-checked-{next(self._number)}"
+                begun.ids.append(episode)
+                for step, frame in enumerate(example["frames"]):
+                    self._adapter.observe(frame, episode_id=episode, seq=step)
+            yield begun
+        finally:
+            for episode in begun.ids:
+                self._adapter.episode_reset(episode)
+
+    def act(self, begun: _Begun, seed: Any) -> Any:
+        """The act of each episode begun: one's answer, or a batch's, one an act - or what one of them failed with,
+        raised."""
+        from sequence_ai.engine.batcher import output_of
+
+        ids = begun.ids
+        if self._sizes is None:
+            return self._adapter.infer(seed=seed, episode_id=ids[0], latest=self._latest(ids[0]))
+        latest = [self._latest(episode) for episode in ids]
+        answers = self._adapter.infer_batch(seeds=list(seed) if seed is not None else [None] * len(ids),
+                                            episode_ids=ids, params=[None] * len(ids),
+                                            latest=None if None in latest else latest)
+        return [output_of(answer) for answer in answers]
+
+    def _latest(self, episode: str) -> Any:
+        """The episode's latest observation as its server reads it for a robot-arm preset's act function; None for any
+        other, which the adapter reads."""
+        if self._adapter.io_mode == "raw" or not self._adapter.takes_latest:
+            return None
+        from sequence_base import Observation
+
+        return Observation.model_validate(self._adapter.latest(episode))
+
+
+def _played(item: Any, seed: Any = None, *, episodes: _Episodes, **_named: Any) -> Any:
+    """What _checked makes of a policy that keeps its episodes: an example in (_examples) - with batch sizes, a list
+    of them - and its answer out, or theirs. Within `around_act`, it is handed the episodes that made begun.
+    `_named`: the policy's act function, held by the name its modules are found under (_checked)."""
+    if isinstance(item, _Begun):
+        return episodes.act(item, seed)
+    with episodes.around_act(item) as begun:
+        return episodes.act(begun, seed)
 
 
 def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | None = None, port: int = 8000,
@@ -264,9 +369,12 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           pipeline_parallel: bool = False) -> int:
     """`seq serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
     says it is ready, the speed-ups that keep its answers the same are tried on its sample episode's observations and
-    kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried.
+    kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried. What
+    JAX compiles, and what those checks turned on, are kept on disk for the next start (sequence_ai.engine.kept).
     torch_compile, fused_kernels, tensorrt, precision, cfg_parallel (two processes, torchrun --nproc-per-node 2) and
     pipeline_parallel (two or more) change the answers, and are tried only with `tolerance`."""
+    from sequence_ai._core.server_token import token_of
+    from sequence_ai.engine.kept import jax_cache
     from sequence_ai.engine.optimize import check_switches
     from sequence_ai.engine import ranks as _ranks
     from sequence_ai.engine.serve import answered_at, serve as engine_serve
@@ -282,23 +390,34 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     group = _ranks.from_env()
     if group is not None:
         _ranks.own_card()
-    if group is None or group.leads:
+    leads = group is None or group.leads
+    if leads:
         try:
             answered_at(host, port)
         except OSError as taken:
             raise Conflict(taken.strerror or str(taken)) from None
+    jax_cache()
     served = build(folder, name, weights=weights, api_key=api_key, base_url=base_url)
     plays = served.plays or {}
     if plays and served.example is None:
         print(f"{served.name} declares how its answers play, and has no @seq.sample to time its batches on: its robots "
               "are not held or seated by their time")
         plays = {}
+
+
+
+
+
+    made = secrets.token_urlsafe(16) if token is None and leads and token_of(None) is None else None
+    token = made or token
+    asks = f', token="{made or "..."}"' if token_of(token) else ""
     print(f"serving {served.name} on port {port}"
           + (f", in batches of {served.batch}" if served.batch else "")
           + (f", planning each episode every {served.copy.plan_every_s:g} s"
              if served.copy is not None and served.copy.plan_every_s else "")
           + (f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
-          + f": a robot connects with sequence_ai.connect(\"http://<this machine>:{port}\")")
+          + (f": a robot connects with sequence_ai.connect(\"http://<this machine>:{port}\"{asks})" if leads else ""),
+          flush=True)
     try:
         engine_serve(served.call, host=host, port=port, batch=served.batch, example=served.example, token=token,
                      examples=served.examples, cuda_graphs=cuda_graphs, whole_graph=whole_graph,

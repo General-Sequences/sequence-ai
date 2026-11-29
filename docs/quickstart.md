@@ -50,28 +50,30 @@ class QuickstartPolicy_user:
 In the policy's folder:
 
 ```bash
-seq serve
+sequence serve
 ```
 
 It prints:
 
 ```text
-serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot connects with sequence_ai.connect("http://<this machine>:8000")
+serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot connects with sequence_ai.connect("http://<this machine>:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
 INFO:     serving QuickstartPolicy_user.infer_user on http://0.0.0.0:8000 and http://[::]:8000 (GET /stream, POST /observe, POST /act, GET /ping, GET /example, GET /record); one observation per call
 INFO:     holds and seats each robot by its own time: 15 Hz, 8 valid steps, the next asked for at step 5
-WARNING:  no token: anyone who can reach port 8000 can run the policy (seq serve --token TOKEN or $SEQ_SERVE_TOKEN asks for one)
+INFO:     a robot needs the token: connect(url, token=...)
 INFO:     Started server process [68489]
 INFO:     Waiting for application startup.
 INFO:     optimize: nothing turned on - the policy holds no torch module
 INFO:     Application startup complete.
 INFO:     warm-up: one observation took 0.3 ms, then 0.3 ms at the median of 3
-INFO:     seats 1 robot at a default round trip, then each robot by the round trip it reports
+INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
 INFO:     ready
 ```
 
 It listens on every address of this machine, and ran the policy on the sample's first observation before it said
-`ready`. The warning is about the token: [Put your own model and robot in](#put-your-own-model-and-robot-in) has what
-to do before a robot depends on it.
+`ready`. It asks every robot for the token it made and printed, so nobody else who can reach the port runs the policy:
+the robot sends it, `connect(url, token="...")`, or reads it from `SEQ_SERVE_TOKEN`, as below. A server started again
+makes another; one of your own stays the same, `SEQ_SERVE_TOKEN=... sequence serve` or `--token`, which
+[Put your own model and robot in](#put-your-own-model-and-robot-in) has for a robot that depends on it.
 
 ## 4. Run the robot's loop
 
@@ -107,35 +109,41 @@ def hold_user() -> None:
     """Your robot here: hold still where it is."""
 
 
-def ask_user(policy_user) -> tuple:
-    """The next answer's valid steps, and when it was asked for."""
-    asked_user = time.monotonic()
-    return policy_user.act()["actions"][:VALID_USER], asked_user
+def ask_user(policy_user) -> np.ndarray:
+    """The next answer's valid steps."""
+    return policy_user.act()["actions"][:VALID_USER]
 
 
 with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as background_user:
     policy_user.wait_until_ready()                                         # once, before the robot moves
     policy_user.observe(observation_now_user())
-    chunk_user, asked_user = ask_user(policy_user)
+    chunk_user = ask_user(policy_user)
     print(f"the first answer: {len(chunk_user)} steps of {chunk_user.shape[1]} joints, the first {chunk_user[0, :3]}")
-    played_user = 0
+    row_user, since_user, played_user = 0, 0, 0            # the row to play next; steps since the last request; in all
+    next_user, asked_user = None, 0.0                      # the next answer, and when it was asked for
+    tick_user = time.monotonic()                           # when the next step is played
     while played_user < 3 * HZ_USER:                                       # 3 s of steps
-        started_user, next_user = time.monotonic(), None
-        for i_user, step_user in enumerate(chunk_user):
-            if i_user == REPLAN_AT_USER:
-                next_user = background_user.submit(ask_user, policy_user)  # 1. ask early, in the background
-            move_user(step_user)
-            played_user += 1
-            policy_user.observe(observation_now_user())                    # 2. the newest observation, each step
-            time.sleep(max(0.0, started_user + (i_user + 1) / HZ_USER - time.monotonic()))   # 3. on to the next step
-        try:
-            chunk_user, asked_user = (next_user or background_user.submit(ask_user, policy_user)).result()
-            chunk_user = chunk_user[int((time.monotonic() - asked_user) * HZ_USER):]       # 4. skip the steps passed
-        except Exception:                          # 5. a dropped link, a restarted server, the policy raising:
-            hold_user()                            #    hold still,
-            policy_user.wait_until_ready()         #    wait until the server answers again,
-            policy_user.observe(observation_now_user())
-            chunk_user, asked_user = ask_user(policy_user)                                  #    and go on from here
+        if next_user is None and row_user >= min(REPLAN_AT_USER, len(chunk_user)):
+            next_user = background_user.submit(ask_user, policy_user)      # 1. ask early, in the background
+            asked_user, since_user = time.monotonic(), 0
+        time.sleep(max(0.0, tick_user - time.monotonic()))                 # 2. until the next step's time
+        if next_user is not None and (next_user.done() or row_user >= len(chunk_user)):
+            try:
+                chunk_user, row_user = next_user.result(), since_user      # 3. it is in: on from the step reached
+                late_user = time.monotonic() - asked_user >= len(chunk_user) / HZ_USER
+            except Exception:                      #    (a dropped link, a restarted server, the policy raising)
+                late_user = True
+            if late_user:                          # 5. none, or one whose steps' time has passed:
+                hold_user()                        #    hold still,
+                policy_user.wait_until_ready()     #    wait until the server answers,
+                policy_user.observe(observation_now_user())
+                chunk_user, row_user = ask_user(policy_user), 0            #    and go on from a fresh answer
+            next_user, tick_user = None, max(tick_user, time.monotonic())  #    (after a wait, no hurry to catch up)
+            continue
+        move_user(chunk_user[row_user])
+        row_user, since_user, played_user = row_user + 1, since_user + 1, played_user + 1
+        tick_user += 1 / HZ_USER
+        policy_user.observe(observation_now_user())                        # 4. the newest observation, each step
     acts_user = policy_user.stats()["latency_us"]["act_us"]
     print(f"{played_user} steps played at {HZ_USER} a second; {acts_user['n']} answers, the slowest in "
           f"{acts_user['max'] / 1000:.1f} ms")
@@ -149,21 +157,30 @@ It prints:
 
 ```text
 the first answer: 8 steps of 7 joints, the first [128. 128. 128.]
-49 steps played at 15 a second; 8 answers, the slowest in 53.6 ms
+45 steps played at 15 a second; 9 answers, the slowest in 42.9 ms
 ```
 
-The loop is yours, and its five steps keep the robot moving at 15 steps a second, and still when it cannot:
+The loop is yours. Its five steps keep the robot moving at 15 steps a second while each answer comes within 4 steps
+(0.27 s) of being asked for, and hold it still when it has none to play:
 
-1. **It asks early, in the background.** At step 5 of the 8 it asks for the next answer on a thread of its own, so the
-   answer comes while it plays the last three.
-2. **It hands over the newest observation each step**, so the next answer starts from where the robot is.
-3. **It sleeps to the next step** rather than for a fixed time, so a slow `move_user` does not slow the steps down.
-4. **It skips the steps that passed while the answer was on its way.** An answer's row `i` is for `i` steps after the
-   observation it answered, so the rows the robot has already lived through are dropped.
-5. **It holds still while the server cannot answer.** A dropped link, a restarted server or the policy raising makes
-   the answer raise: the loop holds the arm, waits until the server answers again, and goes on from a fresh answer.
-   The connection comes back by itself; there is nothing to connect again. With the server stopped for 2 seconds in
-   the middle of a 10-second run, the loop held once, at step 35, and played on when the server was back.
+1. **It asks early, in the background.** 5 steps after it last asked, just after handing over an observation, it asks
+   for the next answer on a thread of its own, which comes while it plays the steps it has.
+2. **It sleeps to the next step's time** rather than for a fixed time, so a slow `move_user` does not slow the steps
+   down. After a wait it keeps its pace, and does not hurry to catch up.
+3. **It goes on with an answer as soon as it is in, from the step it has reached.** An answer's row `i` is for `i` steps
+   after the observation it answered, so it leaves out as many rows as it has played since it asked, and no row plays
+   twice. If its rows run out first, it stands still until the answer comes. So an answer has 4 steps to come in: the 8
+   it may play, less the 5 before the robot asks for the next, and the step it asks in.
+4. **It hands over the newest observation each step**, so each answer starts from where the robot is. That sends 5 times
+   as many observations as one an answer would, and 8 times for a policy asked every 8 steps. Where that is too much for
+   your link, call `observe()` in `ask_user` instead, just before `act()`: one an answer, which then waits for its
+   observation to arrive. A policy with an observe function (`@seq.observe`) reads every observation you hand over.
+5. **It holds still when it has no answer to play, and goes on from a fresh one.** An answer raises when the link drops,
+   the server restarts or the policy raises; and one that comes after its 8 steps' time (0.53 s) is for a moment already
+   past, so the loop never plays it. Either way it holds the arm, waits until the server answers, hands over a new
+   observation and plays that answer from its first row, as the arm has not moved since. The connection comes back by
+   itself; there is nothing to connect again. With the server stopped for 2 seconds in the middle of a 10-second run,
+   twice, the loop held once each time, at step 78, and played on when the server was back.
 
 The stand-in policy returns the mean of the frame it was sent, and the frame is all 128. On Linux, with Wi-Fi power
 saving on, it also prints one warning first: power saving can hold a robot's packets back.
@@ -207,8 +224,8 @@ On the robot, `connect()` did what your code would otherwise have to do:
 | Sent the rest as msgpack, its bytes as they are | JSON carries bytes as base64, a third larger on the wire | [`msgpack_io`](../sequence_ai/network/msgpack_io.py) |
 | Timed every act | `policy.stats()` gives p50, p95 and p99 once there are enough samples | [`latency_stats`](../sequence_ai/network/latency_stats.py) |
 
-On the server, `seq serve` built the class, warmed it up on its sample, and ran it on a thread of its own; it answered
-each ping at once, turned the keyframe back into the array the policy reads, put each response in one write
+On the server, `sequence serve` built the class, warmed it up on its sample, and ran it on a thread of its own; it
+answered each ping at once, turned the keyframe back into the array the policy reads, put each response in one write
 ([`one_write`](../sequence_ai/network/one_write.py)) and told the robot in each answer how long it took (`perf`). It
 names the robot's stream (`X-Seq-Act-Formats`) and what it is (`X-Seq-Server`) on every response.
 
@@ -228,11 +245,12 @@ the README's [results](../README.md#results).
 4. **Two machines.** The server already listens on every address; on the robot, give the GPU's address:
 
    ```bash
-   seq serve                                             # on the GPU, in the policy's folder
+   sequence serve                                        # on the GPU, in the policy's folder
    python quickstart_robot.py http://YOUR_GPU:8000       # on the robot
    ```
-5. **A token.** Before a robot depends on it, start the server with one, `SEQ_SERVE_TOKEN=... seq serve`, and connect
-   with `sequence_ai.connect(url, token=...)`. Open the port only to your robot as well.
+5. **A token of your own.** The one it prints changes each time it starts. Before a robot depends on it, start the
+   server with one that stays, `SEQ_SERVE_TOKEN=... sequence serve`, and set the same `SEQ_SERVE_TOKEN` on the robot, or
+   connect with `sequence_ai.connect(url, token=...)`. Open the port only to your robot as well.
 6. **Measure the link.**
    [How do I measure the link between my robot and my GPU?](how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
    tells you which components help on it.

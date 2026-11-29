@@ -106,7 +106,7 @@ Wi-Fi power saving is on: no (or this is not Linux, or not Wi-Fi)
 ```python
 import sequence_ai
 
-with sequence_ai.connect("http://your-gpu:8000") as policy_user:       # seq serve at that address
+with sequence_ai.connect("http://your-gpu:8000", token="...") as policy_user:       # sequence serve at that address
     policy_user.wait_until_ready()
     policy_user.observe({"image": sequence_ai.Video(frame_user), "state": state_user})
     actions_user = policy_user.act()["actions"]
@@ -123,11 +123,11 @@ in, from the newest. What it does by default:
 | video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost | - |
 | pictures | a picture you did not mark (H×W×3 uint8, each side 32 pixels or more) goes as a video keyframe of its own | `pictures="exact"` |
 | large arrays | compressed where that saves upload time | - |
-| lost and refused | an observation the server lost is sent again; one it refused is left out, and the video's next frame is a keyframe | - |
+| lost and refused | an observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | - |
 | lines | one line, by the default route | `lines=["eth0", "wwan0"]` |
 | token | none | `token="..."` |
 
-Your server is `seq serve`: it takes the robot's stream, and says so on every answer
+Your server is `sequence serve`: it takes the robot's stream, and says so on every answer
 (`X-Seq-Act-Formats`). `python -m sequence_ai.check http://your-gpu:8000` reaches it as the robot does and says what is
 on.
 

@@ -1,7 +1,7 @@
 # Parts for a server you already run
 
 Each part below is one file that goes into a policy server you already run, or next to a client you already use,
-without changing the rest of it. A policy written as a class and served with `seq serve` has all but `replicas` on already, its robot sending the
+without changing the rest of it. A policy written as a class and served with `sequence serve` has all but `replicas` on already, its robot sending the
 pings: the [Quickstart](quickstart.md) starts there. These are for the code you keep.
 
 ## On the GPU
@@ -29,10 +29,10 @@ says which of them applies to which framework.
 ## In a server of your own
 
 Keep it, and give the robots a port of their own. `connect()` speaks the robot's stream: one WebSocket (`GET /stream`)
-carrying each observation as it is made and each act after them, which `seq serve` answers. A route of your own that
-takes a whole observation per request is not what `connect()` sends. Inside an ASGI app of your own, `App(model_user)`
-from `sequence_ai.engine.serve` is the app `seq serve` runs: a function, an observation in and its output out, under an
-ASGI server that runs WebSockets.
+carrying each observation as it is made and each act after them, which `sequence serve` answers. A route of your own
+that takes a whole observation per request is not what `connect()` sends. Inside an ASGI app of your own,
+`App(model_user)` from `sequence_ai.engine.serve` is the app `sequence serve` runs: a function, an observation in and
+its output out, under an ASGI server that runs WebSockets.
 
 ## In a client of your own
 

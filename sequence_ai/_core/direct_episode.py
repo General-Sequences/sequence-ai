@@ -8,6 +8,7 @@ connection, its worker and its lock are DirectConnection's (direct.py), whose mo
 """
 from __future__ import annotations
 
+import os
 import sys
 import time
 import uuid
@@ -33,6 +34,9 @@ _EPISODE_LOST = "episode_lost"
 
 _BATCH_FAILED = "batch_failed"
 _STATE_GONE = _COPY_STOPPED | {_BATCH_FAILED}
+
+
+_NOT_SAVED = "not_saved"
 
 
 
@@ -90,8 +94,11 @@ class _Episodes:
             self._numbers.pop(episode_id, None)
             self._held.pop(episode_id, None)
             self._last_seen.pop(episode_id, None)
+            self._tables.pop(episode_id, None)
             if self._stream is not None and wid:
                 self._stream.end(wid)
+            self._unread.pop(episode_id, None)
+            self._unsent.pop(episode_id, None)
             moving = worker is not None and self._rotate is not None and _ready(self._rotate)
         told = None
         if worker is not None and wid:
@@ -140,6 +147,23 @@ class _Episodes:
                     told.join(2 * _EPISODE_END_S)
         return wid
 
+    def end_open(self, until: float) -> list:
+        """Its program ends without close() (seat.end_open): the end of each episode it has open queued on the robot's
+        stream, its observations not yet sent dropped - what is set as each is answered (worker_link.end_episodes). Never
+        raises; none past `until` (monotonic) with its lock held elsewhere, with no stream open, or in a process forked
+        from the one that connected, whose stream it is."""
+        if os.getpid() != self._hold.pid or not self._lock.acquire(timeout=max(0.0, until - time.monotonic())):
+            return []
+        try:
+            ending, worker, self._episode_open = self._open_episodes(), self._worker, False
+            if worker is None or not ending:
+                return []
+            for episode in ending if self._stream is not None else ():
+                self._stream.end(episode)
+            return worker.end_episodes(ending)
+        finally:
+            self._lock.release()
+
     def _room_within(self, hold_s: float) -> bool:
         """At an episode boundary, told a worker with room for this robot is coming up soon (_hold_s): ask the platform
         every _MOVE_HOLD_ASK_S, for up to `hold_s`, whether a move would take it off its worker now - True once one would,
@@ -163,15 +187,19 @@ class _Episodes:
                 return False
             time.sleep(min(_MOVE_HOLD_ASK_S, left))
 
-    def label_episode(self, episode_id: str, *, success: bool, notes: str = "") -> str:
+    def label_episode(self, episode_id: str, *, success: bool, notes: str = "", named: Optional[str] = None) -> str:
         """How the robot's episode went, sent with its steps - a recorder of them reads it, a "label" item (`seq robot
         record <name>`, sequence_ai.record): written for the id the workers saw it under — and every id it carried after
         a reconnect moved it. Raises on failure. Returns the last of them, the one it went on under (end_episode).
+
+        `named`: what the robot calls it (Policy._name_of), said to the platform in place of its first id.
+        WHY the name there: the platform checks what it is told and keeps none of it, and takes at most 64 characters -
+        a name of 52 to 64 and what goes after it in the id (Policy._id_for) are more, and its label was refused.
         """
         with self._lock:
             ids = [episode_id, *self._aliases.get(episode_id, [])]
             worker = None if self._closed else self._worker
-        for wid in ids:
+        for wid in [named or episode_id, *ids[1:]]:
 
             self._gateway.post(f"/v1/deployments/{segment(self._model)}/episodes/{segment(wid)}/label",
                                {"success": bool(success), "notes": notes})
@@ -224,6 +252,7 @@ class _Episodes:
             if standby is not None:
                 warn(f"this robot's act went to {standby}")
             return None
+        self._note_refusals()
         left = self._worker_episode
         self._worker_episode = uuid.uuid4().hex
         self._aliases.setdefault(self._caller_episode, []).append(self._worker_episode)
@@ -235,6 +264,11 @@ class _Episodes:
         if standby is not None:
             warn(f"this robot's act went to {standby}; its episode goes on there as a new one, and what the policy kept "
                  "of the last one did not carry over")
+            return left
+        if stopped == _NOT_SAVED:
+            warn("episode was reset: the server it is on has none of what the policy kept of it - the server was "
+                 "started again, or could not read the episode back - so the robot goes on in a new episode, its "
+                 "newest observation the first")
             return left
         if stopped == _BATCH_FAILED:
             warn("episode was reset: a batch it was in failed, so what the policy kept of it may be half changed and was "

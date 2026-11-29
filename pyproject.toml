@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sequence-ai"
-version = "0.67.0"
+version = "0.67.2"
 description = "SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks (WANs)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -34,7 +34,7 @@ dependencies = [
     "httpx>=0.24,<1",
     "pydantic>=2; python_version >= '3.10'",
     "sequence-base>=0.8.15,<0.9; python_version >= '3.10'",
-    "sequence-cloud~=0.67.0; python_version >= '3.10' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
+    "sequence-cloud~=0.67.2; python_version >= '3.10' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
     "pillow>=10",
     "uvicorn>=0.30,<1",
     "numpy>=1.24",
@@ -43,8 +43,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-teleop = ["aiortc>=1.16,<1.17; python_version >= '3.11'", "aioice>=0.13,<0.14; python_version >= '3.11'"]
-moq = ["moq-rs==0.5.2; python_version >= '3.10'", "moq-ffi==0.4.27; python_version >= '3.10'"]
 data = ["pyarrow>=14"]
 dev = [
     "pytest>=7",
@@ -60,15 +58,11 @@ dev = [
     "jax>=0.4.30; python_version >= '3.10'",
     "eclipse-zenoh>=1.10,<2",
     "ruff>=0.6,<1",
-    "aiortc>=1.16,<1.17; python_version >= '3.11'",
-    "aioice>=0.13,<0.14; python_version >= '3.11'",
-    "opencv-python-headless>=4.8",
     "pyarrow>=14",
-    "moq-rs==0.5.2; python_version >= '3.10'",
-    "moq-ffi==0.4.27; python_version >= '3.10'",
 ]
 
 [project.scripts]
+sequence = "seq_launch:main"
 seq = "seq_launch:main"
 
 [project.urls]

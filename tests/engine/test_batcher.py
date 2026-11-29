@@ -5,9 +5,10 @@ The calls waiting for a model batched into one call to it (sequence_ai/engine/ba
 once and a short one after its wait; the waiting calls are dispatched in the largest listed size they fill, and the
 remainder as the next batch; while the model is busy they accumulate and are dispatched together as soon as it is
 free; each call gets its own element back; a batch in which the model raised is re-run call by call, so only the call
-that fails by itself fails; a plain function runs off the event loop; and, given `hold` and `first`, a batch waits as
-long as hold says for its calls' keys, asked again as each call arrives and as the model frees, and the calls first
-names go apart.
+that fails by itself fails; a call the model fails alone (Failed) fails alone, the rest keeping their outputs, and
+those it failed together are the ones re-run; a plain function runs off the event loop; and, given `hold` and `first`, a
+batch waits as long as hold says for its calls' keys, asked again as each call arrives and as the model frees, and the
+calls first names go apart.
 
     python -m pytest -q tests/engine/test_batcher.py
 """
@@ -19,7 +20,7 @@ import time
 
 import pytest
 
-from sequence_ai.engine.batcher import Batcher
+from sequence_ai.engine.batcher import Batcher, Failed, output_of
 
 
 def _model(seen: list, *, gate: asyncio.Event | None = None, bad=()):
@@ -99,6 +100,57 @@ def test_a_batch_the_model_raised_in_is_run_again_call_by_call_so_only_its_own_c
     assert seen == [[0, 1, 2, 3], [0], [1], [2], [3]] and reruns == 1
     assert got[:2] == [0, 10] and got[3] == 30
     assert isinstance(got[2], RuntimeError) and "cannot do [2]" in str(got[2])
+
+
+def test_a_call_the_model_fails_alone_raises_its_own_error_and_the_rest_keep_their_outputs():
+    """The model says which call it could not take (Failed): that caller gets its very error, the others their outputs
+    from the one call - nothing is re-run, so a model that keeps state steps once."""
+    refused = ValueError("call 2 was refused")
+
+    async def go():
+        seen: list = []
+
+        def run(items: list) -> list:
+            seen.append(list(items))
+            return [Failed(refused) if item == 2 else item * 10 for item in items]
+
+        batcher = Batcher(run, sizes=[1, 2, 4], wait_ms=10_000)
+        got = await asyncio.gather(*(batcher(i) for i in range(4)), return_exceptions=True)
+        return seen, got, batcher.reruns
+
+    seen, got, reruns = asyncio.run(go())
+    assert seen == [[0, 1, 2, 3]] and reruns == 0
+    assert got == [0, 10, refused, 30] and got[2] is refused
+
+
+def test_only_the_calls_the_model_failed_together_are_run_again_each_by_itself():
+    """A model that took its batch as several calls of its own failed one of them: the calls in that one are re-run
+    each by itself - whose error it was is not known - and the rest keep their outputs."""
+    async def go():
+        seen: list = []
+
+        def run(items: list) -> list:
+            seen.append(list(items))
+            if len(items) == 4:
+                both = Failed(RuntimeError("the second half does not run"), together=True)
+                return [items[0] * 10, items[1] * 10, both, both]
+            return [Failed(ValueError("cannot do 3")) if item == 3 else item * 10 for item in items]
+
+        batcher = Batcher(run, sizes=[1, 2, 4], wait_ms=10_000)
+        got = await asyncio.gather(*(batcher(i) for i in range(4)), return_exceptions=True)
+        return seen, got, batcher.reruns
+
+    seen, got, reruns = asyncio.run(go())
+    assert seen == [[0, 1, 2, 3], [2], [3]] and reruns == 1
+    assert got[:3] == [0, 10, 20] and isinstance(got[3], ValueError) and str(got[3]) == "cannot do 3"
+
+
+def test_output_of_hands_an_output_on_and_raises_what_a_failed_call_failed_with():
+    refused = ValueError("refused")
+    assert output_of({"actions": [1]}) == {"actions": [1]} and output_of(None) is None
+    with pytest.raises(ValueError) as raised:
+        output_of(Failed(refused))
+    assert raised.value is refused
 
 
 def test_a_call_that_fails_alone_raises_what_the_model_raised_and_a_wrong_count_is_an_error():

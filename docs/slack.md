@@ -86,8 +86,8 @@ the margin before that.
 
 ## In a server
 
-`seq serve` runs this loop for you, in the policy's folder. Declare how a robot plays an answer, list the batch sizes,
-and give the policy a sample to time the batches on:
+`sequence serve` runs this loop for you, in the policy's folder. Declare how a robot plays an answer, list the batch
+sizes, and give the policy a sample to time the batches on:
 
 ```python
 @seq.policy(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8)

@@ -10,8 +10,8 @@ time with no answer in hand the arm has nothing valid to play: stale - "late" wh
 the last one raised, "not asked" when the robot's loop asked for none in time (the loop's heartbeat: one that hangs
 mid-run is said as surely as a late answer) → the next answer ends it, with how long the arm went without one.
 Not watched: a robot that asks only once the answer before ran out (it waits for every answer, its loop's own pace, as
-late.py holds none of it), an episode ended (end_episode()), a closed Policy, a teleop robot while a person drives it,
-and a policy that declares no valid length or no hz.
+late.py holds none of it), an episode ended (end_episode()), a closed Policy, and a policy that declares no valid
+length or no hz.
 WHY: the docs told a robot's code to keep a watchdog of its own, and the deadline it needs - when the answer it plays
 runs out - is the SDK's to know. It is no emergency stop: a physical one stays between this library and the motors.
 
@@ -70,7 +70,7 @@ class StaleState:
 
 class StaleWatch:
     """One Policy's arm, watched (see the module): asking() as an act goes, trying() for each try of it, answered() as
-    its answer comes, failed() as it raises, ended() as its episode ends or a person drives, close() with the Policy.
+    its answer comes, failed() as it raises, ended() as its episode ends, close() with the Policy.
     `thread` False: no watcher of its own - check() is the step it takes, a test's to call."""
 
     def __init__(self, on_stale: Optional[Callable[[Stale], None]] = None,
@@ -93,7 +93,6 @@ class StaleWatch:
         self._events = 0
         self._stale_s = 0.0
         self._last: Optional[Stale] = None
-        self._owed: Optional[Stale] = None
         self._thread: Optional[threading.Thread] = None
         self._closed = False
 
@@ -140,8 +139,8 @@ class StaleWatch:
             self._cond.notify()
 
     def ended(self) -> None:
-        """Nothing of the policy's to watch - its episode ended, or a person drives the robot: a stretch under way ends
-        with no resume, no answer having come."""
+        """Nothing of the policy's to watch - its episode ended: a stretch under way ends with no resume, no answer
+        having come."""
         with self._cond:
             self._ends, self._asked, self._rid, self._failed = None, False, None, False
             done = self._end()
@@ -163,30 +162,6 @@ class StaleWatch:
             due = self._due()
         if due is not None:
             self._say(due)
-
-    def taken(self, done: Optional[Stale] = None) -> None:
-        """A person drives the robot, or it is stopped (teleop_robot.Driven): nothing of the policy's is watched, and
-        the stretch that ends with it - the one under way, or `done`, ended by an answer no one plays - is not resumed:
-        on_resume would tell the robot's code its arm has something to play, and it has none. It is owed that resume
-        (resume_owed)."""
-        with self._cond:
-            self._ends, self._asked, self._rid, self._failed = None, False, None, False
-            done = self._end() or done
-            if done is not None:
-                self._owed = done
-            self._cond.notify()
-        if done is not None:
-            _log.info("the arm's stretch with nothing to play ended after %.0f ms with no answer to play: a person "
-                      "took the robot, or stopped it (%s)", (done.stale_s or 0.0) * 1000.0, done.reason)
-
-    def resume_owed(self) -> None:
-        """The arm has something to play again - a person's chunk, or its model's answer once it drives again: the
-        stretch taken() ended is resumed now, once, on the act's own thread. Never resumed, a robot's code that held the
-        arm in on_stale would keep it held for good."""
-        with self._cond:
-            done, self._owed = self._owed, None
-        if done is not None:
-            self.resume(done)
 
     def resume(self, done: Stale) -> None:
         """The stretch `done` ended with an answer: logged, and on_resume called, on the act's own thread."""

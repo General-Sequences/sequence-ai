@@ -25,7 +25,7 @@ from sequence_ai._core.plugins import first, needs_cloud
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "weights", "teleop", "data", "check")
+_OWN = ("init", "serve", "weights", "data", "check")
 
 
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
@@ -161,21 +161,6 @@ def _dispatch(args: argparse.Namespace) -> int:
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
                                  pipeline_parallel=args.pipeline_parallel)
-    if args.cmd == "teleop":
-        import os
-
-        from sequence_ai._core import teleop_serve
-
-        token = args.token if args.token is not None else os.environ.get(teleop_serve.TOKEN_ENV)
-        secret = args.turn_secret or os.environ.get(teleop_serve.TURN_SECRET_ENV)
-        if args.turn and not secret:
-            raise InvalidRequest(f"--turn needs its server's shared secret: --turn-secret, or ${teleop_serve.TURN_SECRET_ENV}")
-        if args.moq and args.moq_port is not None:
-            raise InvalidRequest("--moq names a MoQ relay of your own and --moq-port serves one here: one of the two")
-        return teleop_serve.serve(args.host, args.port, token=token, robot=args.robot, record=args.record,
-                                  turn=args.turn or (), turn_secret=secret,
-                                  turn_ttl_s=args.turn_ttl or teleop_serve.TURN_TTL_S, moq=args.moq,
-                                  moq_port=args.moq_port)
     if args.cmd == "data":
         from sequence_ai._core import dataset
 
@@ -338,7 +323,7 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
         after = (f"; on the robot, see {' and '.join(filter(None, (readme, client)))}" if client
                  else f"; see {readme}" if readme else "")
         print(f"next: `seq serve {dest}` serves it from this machine - a robot connects with "
-              f'sequence_ai.connect("http://<this machine>:8000"){after}')
+              f'sequence_ai.connect("http://<this machine>:8000", token="...") and the token it prints{after}')
         if template_fetch.weights_from_gs(dest, entry):
             print("its weights download with a General Sequences key: seq serve reads it from "
                   + ("`seq login` or " if cloud else "") + "SEQUENCES_API_KEY")

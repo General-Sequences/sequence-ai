@@ -69,6 +69,10 @@ _ENDING_SIGNALS = ("SIGTERM", "SIGHUP")
 
 
 
+_END_OPEN_S = 0.3
+
+
+
 _GIVE_BACK_WAIT_S = 5.0
 
 
@@ -84,6 +88,27 @@ def on_ending(hook: Callable[[str], None]) -> None:
 
 _guarded = False
 _guard_lock = threading.Lock()
+
+
+def end_open() -> None:
+    """Each episode open in this process ended on its worker, as the process ends without close() - at its exit
+    (act/policy._end_reports, which a signal calls too) - on the streams open now, _END_OPEN_S at most for all of them:
+    no connection and no thread made, which Python allows no more as it ends (3.12). Best effort, never raises.
+    WHY: its seat went back as it ended, and its episodes did not end, so a policy of one copy kept the robot's next
+    program waiting for it until the episode had had no act for 300 s - and a robot that gave its episode the same name
+    each time, as that took it at once, was answered from the last program's observations (act/policy._id_for).
+    
+
+"""
+    until = time.monotonic() + _END_OPEN_S
+    asked: list = []
+    for conn in list(_LIVE):
+        try:
+            asked += conn.end_open(until)
+        except Exception:
+            continue
+    for answered in asked:
+        answered.wait(max(0.0, until - time.monotonic()))
 
 
 def _guard_signals() -> None:

@@ -7,7 +7,7 @@ that drops leaves everything to the other.
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000", lines=["eth0", "wwan0"])  # a stream by each interface
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", lines=["eth0", "wwan0"])  # one by each
 policy_user.wait_until_ready()
 policy_user.observe(observation_user)                        # sent on both lines
 action_user = policy_user.act()                              # asked on both lines; the first answer
@@ -15,8 +15,8 @@ print(policy_user.stats()["lines"])                          # each line's acts,
 ```
 
 `lines=` names two or more of the robot's network interfaces, one uplink each, for a policy server at an address, one
-started with `seq serve`. `ip link` lists a Linux machine's interfaces, and `ifconfig` a Mac's; a name the machine does
-not have is refused with the names it has, before anything is opened.
+started with `sequence serve`. `ip link` lists a Linux machine's interfaces, and `ifconfig` a Mac's; a name the machine
+does not have is refused with the names it has, before anything is opened.
 
 ## What it does
 
@@ -26,7 +26,7 @@ not have is refused with the names it has, before anything is opened.
 - **The first answer is used.** The others are read when they come, and `stats()["lines"]` says how much later. An act
   fails only when every line has failed.
 - **The policy runs once on a hosted worker.** The copies of an act carry one request id, `X-Seq-Request-Id`, and a
-  hosted worker runs the act once and gives each copy that answer; `seq serve` runs it for each copy. An observation that
+  hosted worker runs the act once and gives each copy that answer; `sequence serve` runs it for each copy. An observation that
   comes by both lines is kept once.
 - **A line that stops answering collects no queue.** A line still carrying the act before is not given the next one.
 - **A line that drops opens again by itself.** The other lines carry everything meanwhile; the robot's stream ends only
@@ -43,7 +43,7 @@ A deployed policy is reached at the address the platform gives, so for one reach
 
 A cellular or satellite line's public IPv4 address is usually shared by many of its provider's customers
 (carrier-grade NAT): a port opened to it is open to them all. Where the GPU has an IPv6 address, connect to that, and
-start the server with a token either way (`SEQ_SERVE_TOKEN=... seq serve`).
+keep the token `sequence serve` asks for either way.
 
 ## What it costs
 

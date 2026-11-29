@@ -63,13 +63,11 @@ class _Feed:
 class Recorder:
     """A recorder of one robot's steps (module docstring) - from sequence_ai.record(), not made directly. Use it as a
     context manager, or close() it. `robot` its name as the platform says it; `connected` whether the robot was
-    connected at the platform's newest answer, and `teleop_only` whether to teleop alone then - which no worker serves,
-    so none of its steps come here: its own SDK writes them to a file on its machine (teleop_record)."""
+    connected at the platform's newest answer."""
 
     def __init__(self, gateway: Any, robot: Optional[str], *, timeout_s: float = _OPEN_S) -> None:
         self.robot = robot
         self.connected = False
-        self.teleop_only = False
         self._gateway = gateway
         self._timeout_s = timeout_s
         self._lock = threading.Lock()
@@ -97,7 +95,6 @@ class Recorder:
         with self._lock:
             self.robot = str(answer.get("robot") or self.robot or "") or None
             self.connected = bool(answer.get("connected", bool(listed)))
-            self.teleop_only = bool(answer.get("teleop_only"))
             self._refresh_s = float(answer.get("refresh_s") or _REFRESH_S)
             for label, entry in listed.items():
                 feed = self._feeds.get(label)
@@ -185,19 +182,10 @@ class Recorder:
             "step"   one act: {"robot" (its name), "session", "episode", "step",
                      "observations": [[step, observation], ...] - each the robot sent since its last act, as it sent
                      it (a Video, Depth or Tactile item as its map, never decoded) - "action" (what the act answered),
-                     "params" (the inference parameters it ran with), "driver" ("model", or "human" through teleop,
-                     with "operator"), "path" (the way its action reached the robot: "worker", or "direct" - a person's
-                     chunk sent straight from their console), "at" (the epoch second its worker had it), "worker", "n"
-                     (the worker's number of it); a person's chunk the robot said what became of also "did" - "played",
-                     or why it never was: "superseded" (a newer one came before any act took it), "old", "stale",
-                     "not_driving" - and "command" (its "id", "sent_us" by its console's clock, "ref_us" and "ref_n"
-                     the step it was made from, "got_us" and "played_us" by the robot's, in microseconds)}
+                     "params" (the inference parameters it ran with), "at" (the epoch second its worker had it),
+                     "worker", "n" (the worker's number of it)}
             "label"  how a robot said its episode went (policy.label): {"robot", "episode", "success", "notes", "at"}
             "end"    a robot ended its episode: {"robot", "episode", "at", "observations": those after its last act}
-            "driver" who drives a robot from now, through teleop: {"robot", "episode", "driver" ("model", "human" or
-                     "stopped"), "by" (the operator's name), "event" ("take", "release", "stop" or "timeout"), "at"}
-            "help"   a robot's plan asked for a person (seq.ask_human): {"robot", "episode", "id", "reason", "hold",
-                     "asked_at", "frame" (its newest frame as a JPEG, or None)}
             "gap"    a worker let records go before this recorder read them: {"worker", "count" (None when it cannot be
                      told: the worker ended), "why"} - or, its "count" None, steps of an episode that came to its worker
                      while its Record was not on there yet (it comes on within a minute of being turned on), never
@@ -243,7 +231,7 @@ class Recorder:
                     yield {"kind": "gap", "worker": label, "count": first - 1,
                            "why": "the worker kept them for a minute and this recorder reached it after"}
                 continue
-            if kind not in ("observe", "act", "label", "end", "driver", "help"):
+            if kind not in ("observe", "act", "label", "end"):
                 continue
             session, episode = record.get("session"), record.get("episode")
             if kind == "observe":
@@ -252,25 +240,13 @@ class Recorder:
             base = {"robot": self.robot, "session": session, "episode": episode,
                     "at": record.get("at"), "worker": label, "n": record.get("n")}
             if kind == "act":
-                seen = pending.pop(episode, []) if record.get("driver") != "human" else []
+                seen = pending.pop(episode, [])
                 if "observation" in record:
                     seen.append([record.get("step"), record["observation"]])
                 yield {"kind": "step", **base, "step": record.get("step"), "observations": seen,
-                       "action": record.get("action"), "params": record.get("params"),
-                       "driver": record.get("driver") or "model",
-
-                       "path": record.get("path") or "worker",
-                       **({"operator": record["operator"]} if record.get("operator") else {}),
-
-                       **{k: record[k] for k in ("did", "command") if record.get(k) is not None}}
+                       "action": record.get("action"), "params": record.get("params")}
             elif kind == "label":
                 yield {"kind": "label", **base, "success": record.get("success"), "notes": record.get("notes")}
-            elif kind == "driver":
-                yield {"kind": "driver", **base, "driver": record.get("driver"), "by": record.get("by"),
-                       "event": record.get("event")}
-            elif kind == "help":
-                yield {"kind": "help", **base, "id": record.get("id"), "reason": record.get("reason"),
-                       "hold": record.get("hold"), "asked_at": record.get("asked_at"), "frame": record.get("frame")}
             else:
                 yield {"kind": "end", **base, "observations": pending.pop(episode, [])}
 

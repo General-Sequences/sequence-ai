@@ -22,6 +22,7 @@ however busy the machine, so a switch that saves nothing is never kept by a slow
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import sys
@@ -556,6 +557,61 @@ def test_a_policy_that_takes_seed_is_given_each_runs_so_its_fresh_noise_repeats(
 
     fast = optimize(policy, _examples(), capture=_Replay, whole_graph=False, say=lambda line: None)
     assert fast.on == ["cuda_graphs"], fast.report["switches"]["cuda_graphs"]
+
+
+def test_what_a_policy_has_around_its_act_is_neither_timed_nor_counted():
+    """A policy that keeps its episodes does more than its act (around_act: its observations handed over before it):
+    each run's item is given to it, and the act takes what it gives. Its time is not the act's, and its modules'
+    calls, in which the encoder is called three times with one shape, make no candidate of it."""
+    model, around = _Flow().eval(), []
+
+    @contextlib.contextmanager
+    def around_act(item):
+        _clock.CLOCK.wait(1.0)
+        with torch.no_grad():
+            features = [model.encoder(torch.as_tensor(item["state"])[None]) for _ in range(3)]
+        around.append("begun")
+        yield {"features": sum(features)}
+        _clock.CLOCK.wait(1.0)
+        around.append("ended")
+
+    def policy(begun):
+        assert around[-1] == "begun"
+        x = torch.randn(1, 8)
+        with torch.no_grad():
+            for _ in range(4):
+                x = model.dit(x + begun["features"])
+        return {"actions": x[0]}
+
+    policy.around_act = around_act
+    fast = optimize(policy, _examples(), capture=_Replay, whole_graph=False, say=lambda line: None)
+    switch = fast.report["switches"]["cuda_graphs"]
+    assert switch["on"] and switch["modules"] == ["model.dit"]
+    assert switch["act_ms"]["before"] == pytest.approx(4 * SLEEP_S * 1e3, abs=0.1)
+    assert around == ["begun", "ended"] * (len(around) // 2)
+
+
+def test_a_policy_that_raises_with_nothing_turned_on_is_not_tried():
+    """Its answers cannot be compared, so nothing is captured or changed, and it is said as not tried, never as a
+    switch that did not help; the random states are put back as after any check. [fails before: optimize() raised]"""
+    model, said = _Flow().eval(), []
+
+    def policy(observation):
+        if observation["state"][0] > 0.15:
+            raise KeyError("wrist")
+        return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
+
+    torch.manual_seed(3)
+    want = torch.rand(2)
+    torch.manual_seed(3)
+    fast = optimize(policy, _examples(), capture=_Replay, say=said.append)
+    why = "the policy raised on an observation with nothing turned on: KeyError: 'wrist'"
+    assert fast.on == [] and fast.report["tried"] is False and fast.report["switches"]["cuda_graphs"]["why"] == why
+    assert said == [f"optimize: not tried - {why}"] and "forward" not in vars(model.dit)
+    assert torch.equal(torch.rand(2), want)
+    assert optimize(policy, None, capture=_Replay, say=said.append).report["tried"] is False        # nothing to try on
+    tried = optimize(_policy_of(_Flow().eval()), _examples(), capture=_Slowly, say=said.append)
+    assert tried.on == [] and "tried" not in tried.report                   # tried, and no faster
 
 
 def test_apply_puts_what_a_check_kept_on_the_policy_built_again_without_checking_it_again():

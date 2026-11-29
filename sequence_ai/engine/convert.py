@@ -6,10 +6,10 @@ is handed an act's inputs, the first after its code answers - a deployment's wor
 alike, this one module in both.
 
   * an observation its infer - or its observe method, where it has one - annotates torch.Tensor, alone or in a dict or a
-    list (wants_tensors): each array reaches it as a torch tensor on the device it runs on - float64 as float32, any
-    other dtype as it is - with a batch dimension of 1 first; each tensor it answers with goes back as an array, that
-    dimension taken off. A @seq.concurrent policy's acts are a batch already, its list: each is handed, and answers,
-    without that dimension, and its batch is stacked by engine.stack.
+    list (wants_tensors): each array reaches it as a torch tensor on the device it runs on, in memory of its own
+    (engine.owned) - float64 as float32, any other dtype as it is - with a batch dimension of 1 first; each tensor it
+    answers with goes back as an array, that dimension taken off. A @seq.concurrent policy's acts are a batch already,
+    its list: each is handed, and answers, without that dimension, and its batch is stacked by engine.stack.
   * Every policy's answer, declared or not (`arrays`): each torch tensor in it, at any depth of its dicts and lists,
     leaves as a numpy array of its dtype - bfloat16 and the float8 kinds as float32, complex32 as complex64, which numpy
     has no dtype for and which hold each of their values exactly - so an act answered in msgpack carries an array, one
@@ -31,7 +31,10 @@ import re
 import sys
 from typing import Any
 
-__all__ = ["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "tensor_array", "wants_tensors"]
+from .owned import own
+
+__all__ = ["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "refusal", "tensor_array",
+           "wants_tensors"]
 
 
 class InputsRejected(ValueError):
@@ -50,6 +53,12 @@ class InputsRejected(ValueError):
 class ConversionError(InputsRejected):
     """An observation that does not hold what its policy declares it reads, said by key and why: the caller's error
     (400), as inputs that are not the robot-arm preset's Observation are."""
+
+
+def refusal(error: BaseException) -> dict:
+    """A frame's answer where it failed, `error` being what every act of its episode is raised: why, and the `reason`
+    its refusal gives - None for one that is not its robot's to put right (engine.stream's StreamStore.fail)."""
+    return {"ok": False, "error": str(error), "reason": error.reason if isinstance(error, InputsRejected) else None}
 
 
 # A method's first parameter annotated a torch tensor: `torch.Tensor`, alone or in a generic (`dict[str, torch.Tensor]`,
@@ -122,13 +131,15 @@ class Conversions:
             return {k: self._tensors(v, f"{where}.{k}", alone) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
             return type(value)(self._tensors(v, f"{where}[{i}]", alone) for i, v in enumerate(value))
-        return value
+        return own(value)
 
     def _tensor(self, array: Any, where: str, *, alone: bool = True) -> Any:
         torch = self._torch
+        # a tensor on the CPU of a dtype it keeps would share the array's memory, which is the server's; every other is
+        # a copy already (the device's, float32), and one read off the wire is read-only, which torch warns of
+        shares = self._device.type == "cpu" and array.dtype != "float64"
         try:
-            # an array read off the wire is read-only, and a tensor on the CPU would share its memory
-            t = torch.from_numpy(array if array.flags.writeable else array.copy())
+            t = torch.from_numpy(array.copy() if shares or not array.flags.writeable else array)
         except TypeError as exc:
             raise ConversionError(f"{where}: an array of {array.dtype} has no torch tensor ({exc})") from None
         t = t.to(self._device)                                      # a frame crosses as uint8, a quarter of its floats

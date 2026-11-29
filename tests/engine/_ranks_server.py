@@ -116,7 +116,7 @@ def serve_class(port: int) -> None:
     folder = pathlib.Path(os.environ["SEQ_TEST_FOLDER"]) / os.environ.get("RANK", "0")
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "policy.py").write_text(COUNTING)
-    serve_local.serve(folder, host="127.0.0.1", port=port)
+    serve_local.serve(folder, host="127.0.0.1", port=port, token="")     # its test's robots send none
 
 
 if __name__ == "__main__":

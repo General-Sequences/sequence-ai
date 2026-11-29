@@ -54,7 +54,10 @@ class Recorder:
     def __init__(self, url: str, *, token: Optional[str] = None, robot: Optional[str] = None,
                  after: Optional[int] = None, timeout_s: float = OPEN_S) -> None:
         from .._core import worker_stream
+        from .._core.server_token import asked_for, token_of
+        from ..errors import AuthError
 
+        token = token_of(token)
         self._ws_mod = worker_stream
         self._items: queue.Queue = queue.Queue()
         self._ended = threading.Event()
@@ -66,8 +69,14 @@ class Recorder:
             query.append(f"robot={quote(robot)}")
         path = PATH + ("?" + "&".join(query) if query else "")
         context = ssl.create_default_context() if urlsplit(url).scheme == "https" else None
-        sock, said, rest = worker_stream.open_websocket(url.rstrip("/"), context, headers, timeout_s=timeout_s,
-                                                        path=path)
+        try:
+            sock, said, rest = worker_stream.open_websocket(url.rstrip("/"), context, headers, timeout_s=timeout_s,
+                                                            path=path)
+        except worker_stream.StreamRefused as refused:
+            if refused.status not in (401, 403):
+                raise
+            raise AuthError(f"the server at {url} refused this recorder ({refused})", status=refused.status,
+                            retryable=False, hint=f"{asked_for(token)}: token=, or --token") from None
         self._stream = worker_stream.WorkerStream(sock, said, rest, on_push=self._items.put, on_end=self._end)
 
     def _end(self, why: str) -> None:
@@ -209,9 +218,15 @@ def _main(argv: Optional[list] = None) -> int:
     ap.add_argument("path")
     ap.add_argument("--seconds", type=float, default=None, help="stop after this long (default: until Ctrl-C)")
     ap.add_argument("--robot", default=None, help="one robot's records alone")
-    ap.add_argument("--token", default=None, help="the server's token, where it asks for one")
+    ap.add_argument("--token", default=None, help="the server's token (none given: $SEQ_SERVE_TOKEN)")
     a = ap.parse_args(argv)
-    n = save(a.url, a.path, seconds=a.seconds, token=a.token, robot=a.robot)
+    from ..errors import AuthError
+
+    try:
+        n = save(a.url, a.path, seconds=a.seconds, token=a.token, robot=a.robot)
+    except AuthError as refused:
+        print(refused, file=sys.stderr)
+        return 1
     print(f"{n} records written to {a.path}", file=sys.stderr)
     return 0
 

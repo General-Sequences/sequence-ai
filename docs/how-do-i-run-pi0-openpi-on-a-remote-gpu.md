@@ -1,8 +1,8 @@
 # How do I run π0 (openpi) on a remote GPU?
 
-Write the policy as a class in openpi's environment on the GPU, serve it there with `seq serve`, and connect the robot
-with `sequence_ai.connect()`. π0 and π0.5 are the models; openpi is the repository that loads them. openpi's own policy
-server and client still work as openpi's guide describes; this package adds nothing to them.
+Write the policy as a class in openpi's environment on the GPU, serve it there with `sequence serve`, and connect the
+robot with `sequence_ai.connect()`. π0 and π0.5 are the models; openpi is the repository that loads them. openpi's own
+policy server and client still work as openpi's guide describes; this package adds nothing to them.
 
 On the GPU, in openpi's environment, with sequence-ai installed beside openpi (`pip install sequence-ai`). openpi's
 `download.maybe_download` fetches the `pi05_droid` checkpoint once, from the address openpi's README gives for it, into
@@ -34,7 +34,7 @@ class Pi05Droid_user:
 ```
 
 ```bash
-seq serve                    # in the policy's folder
+sequence serve               # in the policy's folder
 ```
 
 On the robot, the observation keeps openpi's keys, and `act()` returns what openpi's `infer()` returns:
@@ -42,7 +42,7 @@ On the robot, the observation keeps openpi's keys, and `act()` returns what open
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000")
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 # observation["observation/exterior_image_1_left"]: the frame
 policy_user.observe(observation_user)
 action_chunk_user = policy_user.act()["actions"]

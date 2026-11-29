@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 An openpi policy served in batches: batched(policy), its infer() for a list of observations in one call to its model,
-called from a policy class whose @seq.infer `seq serve` hands the acts that wait, together.
+called from a policy class whose @seq.infer `sequence serve` hands the acts that wait, together.
 
     pip install sequence-ai                               # beside openpi, in openpi's environment
     cp examples/serve_openpi_batched.py my_policy_user/   # beside policy.py
-    seq serve my_policy_user
+    sequence serve my_policy_user
 
 In policy.py:
 

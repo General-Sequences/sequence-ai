@@ -78,12 +78,19 @@ WHY at least 10% faster: a speed-up within the noise of the timing is no reason 
 kernels.
 WHY the random states are put back afterwards: the checks draw from the global generators, and the policy's own draws
 after them should be what they would have been.
+WHY a policy may have something around its act (its call's `around_act`: a context manager that takes a run's item and
+gives what the call is handed in its place): a policy that keeps its robots' episodes answers from what came before.
+Each run is then an episode of its own, begun and handed its observations before the act and ended after it (as
+`seq serve`'s call does), so every run starts from the same state. Only the act itself is timed, and only its modules'
+calls counted.
+WHY a policy that raises with nothing turned on is reported as not tried (`report["tried"]` False, and why): its answers
+cannot be compared, and nothing was captured or changed, so it runs as it did.
 
 Standard library only at import; torch, where the policy uses it, is imported when the checks run.
 """
 from __future__ import annotations
 
-import copy
+import contextlib
 import hashlib
 import inspect
 import math
@@ -204,7 +211,8 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
                                                   # on an L4
 
     policy         the function serve() calls: an observation in, its output out; with `batch`, a list of
-                   observations in and a list of outputs out, one for each
+                   observations in and a list of outputs out, one for each. What it needs done around each act,
+                   untimed, its `around_act` does (the module's docstring)
     examples       observations to check the outputs on: a list (32 or more of your robot's own are best), or one
     batch          the batch sizes serve() calls a batch function with: each is checked, its graphs captured here
     cuda_graphs, whole_graph   None: tried on a PyTorch policy, not on a JAX one (JAX_GRAPHS); True: tried; False:
@@ -233,11 +241,13 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     sizes = None if batch is None else sorted({int(n) for n in batch})
     report: dict = {"on": [], "switches": {}, "examples": len(examples)}
 
-    def off_all(why: str) -> Optimized:
+    def off_all(why: str, said: str = "nothing turned on") -> Optimized:
+        """Nothing tried, and why: the policy as it is."""
+        report["tried"] = False
         for name in SWITCHES:
             report["switches"][name] = {"on": False, "why": why if on[name] or on[name] is None else "turned off"}
         if any(on[name] or on[name] is None for name in SWITCHES):
-            say(f"optimize: nothing turned on - {why}")
+            say(f"optimize: {said} - {why}")
         return Optimized(policy, report)
 
     if not any(on[name] or on[name] is None for name in SWITCHES):
@@ -273,7 +283,10 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     kept_rng = _states()
     try:
         trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples))
-        trial.baseline(roots, graphs)
+        try:
+            trial.baseline(roots, graphs)
+        except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
+            return off_all(_raised(exc), "not tried")
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
         if on["cuda_graphs"] and gpu and trial.exact_why is None:
@@ -390,6 +403,10 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
     return Optimized(policy, out)
 
 
+def _raised(exc: Exception) -> str:
+    return f"the policy raised on an observation with nothing turned on: {type(exc).__name__}: {str(exc)[:160]}"
+
+
 def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, report: dict, off_all,
          options: dict) -> Optimized:
     """optimize() for a JAX policy: each switch's counterpart in XLA (xla.py), judged as a torch switch is."""
@@ -436,7 +453,10 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
     trial = _Trial(policy, runs, options["budget_s"], options["min_speedup"], say, limits, _digest(examples),
                    seed_with=found.seed)
     try:
-        trial.baseline(None, None)
+        try:
+            trial.baseline(None, None)
+        except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
+            return off_all(_raised(exc), "not tried")
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
         if cast:
@@ -490,6 +510,8 @@ class _Trial:
     def __init__(self, policy, runs: list[_Run], budget_s: float, min_speedup: float, say, limits, key: str,
                  seed_with: Optional[Callable[[int], Any]] = None) -> None:
         self.policy, self.runs, self.budget_s, self.min_speedup, self.say = policy, runs, budget_s, min_speedup, say
+        # what the policy has around its act (the module's notes): given a run's item, it gives what the call takes
+        self.around: Callable[[Any], Any] = getattr(policy, "around_act", None) or contextlib.nullcontext
         self.limits, self.key, self.seed_with = limits, key, seed_with     # seed_with: a JAX policy's keys, each run
         self.takes_seed = _takes_seed(policy)    # a policy that takes seed=: given each run's, its noise from it
         self.eager: list = []
@@ -508,21 +530,25 @@ class _Trial:
         self._reference_why: Any = False
 
     # ── running ─────────────────────────────────────────────────────────────────────────────────────────────────────
-    def play(self, run: _Run) -> tuple[Any, float]:
-        """The policy on one run: its output, as the robot would get it, and the act's milliseconds."""
-        try:
-            item = copy.deepcopy(run.item)        # each call its own observation: a policy may write into it
-        except Exception:  # noqa: BLE001 (an observation holding what cannot be copied is passed as it is)
-            item = run.item
+    def play(self, run: _Run, counted: Callable[[], Any] = contextlib.nullcontext) -> tuple[Any, float]:
+        """The policy on one run: its output, as the robot would get it, and the act's milliseconds - what it has
+        around its act neither timed nor `counted` (a context the act alone runs in)."""
+        from .owned import own
+
+        # each call its own observation: a policy may write into it, and into its bytes, which copy.deepcopy keeps - the
+        # runs compared would not all be of one observation
+        item = own(run.item)
         _seed_all(run.seed)
         if self.seed_with is not None:
             self.seed_with(run.seed)
         kwargs = {}
         if self.takes_seed:                       # a batch function's acts each their own seed, as an eval's are
             kwargs["seed"] = [run.seed * 1000 + j for j in range(len(item))] if isinstance(item, list) else run.seed
-        started = time.perf_counter()
-        out = _host(self.policy(item, **kwargs))  # copied off the GPU, so its time is in the act's
-        return out, (time.perf_counter() - started) * 1e3
+        with self.around(item) as handed, counted():
+            started = time.perf_counter()
+            out = _host(self.policy(handed, **kwargs))  # copied off the GPU, so its time is in the act's
+            took = (time.perf_counter() - started) * 1e3
+        return out, took
 
     def baseline(self, roots: dict, graphs) -> None:
         """Eager mode's outputs on every run, its modules' calls counted the while; then every run again: a value
@@ -534,13 +560,11 @@ class _Trial:
             self.census, self.calls = graphs.Census(roots), graphs.Calls(roots)
             try:
                 for run in self.runs:
-                    self.eager.append(self.play(run)[0])
-                    self.census.end_act()
+                    self.eager.append(self.play(run, self.census.act)[0])
             finally:
                 self.census.close()
             for run in self.runs[:2]:
-                with self.calls.run():
-                    self.play(run)
+                self.play(run, self.calls.run)
         varying: set = set()
         for run, first in zip(self.runs, self.eager):
             varying |= _varying(first, self.play(run)[0])

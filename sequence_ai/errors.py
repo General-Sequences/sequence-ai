@@ -292,7 +292,7 @@ def from_response(status: int, body: Any = None, *, text: Optional[str] = None,
                   headers: Optional[Mapping[str, str]] = None) -> BaseException:
     """
     The exception for one non-2xx response — from the gateway, a worker, or any `seq` call. The only
-    place the SDK maps a server error to a class.
+    place the SDK maps a server error to a class (code first, status only without one).
 
     `body` is the parsed JSON (anything else is treated as no body), `text` the raw response, `headers`
     the response headers (any mapping with `.get`, such as httpx's).

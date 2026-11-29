@@ -47,9 +47,9 @@ lowered the batch size, and with it the capacity, of every near robot on the sam
 ## Using it
 
 The policy says its buffer: `@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)` is 15 steps a
-second, the first 8 of each chunk played, the next asked for at the 5th. With `seq serve`, batching is one decorator:
-`@seq.concurrent(sizes=[1, 2, 4, 8])` on the `@seq.infer` method hands it the observations waiting, stacked, through the
-`Batcher` below, and each robot gets its own row back ([How do I serve a robot policy from my own
+second, the first 8 of each chunk played, the next asked for at the 5th. With `sequence serve`, batching is one
+decorator: `@seq.concurrent(sizes=[1, 2, 4, 8])` on the `@seq.infer` method hands it the observations waiting, stacked,
+through the `Batcher` below, and each robot gets its own row back ([How do I serve a robot policy from my own
 GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md#your-model-in-a-class)). In a server of your own:
 
 ```python

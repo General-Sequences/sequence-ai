@@ -43,7 +43,8 @@ def _run(coroutine, timeout: float = 10.0):
 
 async def _request(app: App, method: str, path: str, body: bytes = b"", *, headers=(), chunks=None,
                    length: bool = True):
-    """One request through the ASGI app: (status, headers, body)."""
+    """One request through the ASGI app, its query after a "?" in `path`: (status, headers, body)."""
+    path, _, query = path.partition("?")
     parts = list(chunks) if chunks is not None else [body]
     sent: list = []
 
@@ -58,7 +59,8 @@ async def _request(app: App, method: str, path: str, body: bytes = b"", *, heade
     given = [(k.lower().encode(), v.encode()) for k, v in headers]
     if length and chunks is None:
         given.append((b"content-length", str(len(body)).encode()))
-    await app({"type": "http", "method": method, "path": path, "headers": given}, receive, send)
+    scope = {"type": "http", "method": method, "path": path, "query_string": query.encode(), "headers": given}
+    await app(scope, receive, send)
     start, *rest = sent
     return (start["status"], {k.decode(): v.decode() for k, v in start["headers"]},
             b"".join(m.get("body", b"") for m in rest))
@@ -220,8 +222,10 @@ def test_every_response_says_it_is_serve_and_the_ping_says_more():
     version = serving._version()
     for _, headers, _ in answers:
         assert headers["x-seq-server"] == f"sequence-ai/{version}"
-        # and how a robot sends to it: on its stream, the policy reading each act's newest observation
-        assert headers["x-seq-act-formats"] == f"{serving.STREAM_FORMAT}, {serving.LATEST_FORMAT}"
+        # and how a robot sends to it: on its stream, asking whether there is room, the policy reading each act's
+        # newest observation
+        formats = [serving.STREAM_FORMAT, serving.ROOM_FORMAT, serving.LATEST_FORMAT]
+        assert headers["x-seq-act-formats"] == ", ".join(formats)
     (_, _, refused_body), (status, headers, body) = answers[0], answers[1]
     said = json.loads(body)
     assert status == 200 and headers["content-type"] == "application/json"
@@ -450,7 +454,7 @@ def test_an_act_sent_twice_under_its_request_id_runs_once_and_each_is_handed_its
         try:
             for episode, k in (("e-twice", 1), ("e-other", 2), ("e-refused", 3)):
                 status, _, said = await _request(app, "POST", "/observe", _observed(episode, {"k": k}),
-                                                 headers=_OBSERVE)
+                                                 headers=[*_OBSERVE, ("X-Seq-Session", "robot-a")])
                 assert status == 200, said
             first, second = await asyncio.gather(
                 _request(app, "POST", "/act", _act_call("e-twice"), headers=sent_as("rid00001")),
@@ -815,6 +819,38 @@ def test_the_warm_up_tries_the_speed_ups_on_the_policys_thread_on_the_examples_a
                       {"cuda_graphs": None, "whole_graph": False, "torch_compile": False, "fused_kernels": False,
                        "tensorrt": False, "precision": None, "tolerance": None})]
     assert example_status == 200 and np.array_equal(msgpack_io.unpack(example_body)["image"], picture)
+
+
+def test_the_warm_up_takes_what_an_earlier_start_checked(monkeypatch):
+    """The speed-ups go through engine.kept, so a start after a checked one puts in place what that check turned on
+    (tests/engine/test_kept.py)."""
+    import importlib
+
+    from sequence_ai.engine.optimize import Optimized
+
+    asked = []
+
+    def stand_in(policy, examples, *, batch=None, say=print, **switches):
+        asked.append((len(examples), batch, switches["whole_graph"]))
+        return Optimized(policy, {"on": ["cuda_graphs"], "switches": {}, "applied": True})
+
+    monkeypatch.setattr(importlib.import_module("sequence_ai.engine.kept"), "checked_once", stand_in)
+
+    async def go():
+        app = App(lambda o: {"actions": np.zeros(2)}, example={"x": np.zeros(2)}, whole_graph=False)
+        try:
+            await _request(app, "GET", "/ping")
+            for _ in range(200):
+                if app.ready:
+                    break
+                await asyncio.sleep(0.01)
+            return await _request(app, "GET", "/ping")
+        finally:
+            app.close()
+
+    status, _, body = _run(go())
+    assert status == 200 and json.loads(body)["optimized"] == ["cuda_graphs"]
+    assert asked == [(1, None, False)]
 
 
 def test_a_server_with_no_speed_up_on_says_so_in_its_ping():

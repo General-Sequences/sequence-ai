@@ -182,6 +182,15 @@ def _through(ipv4: bool, local_address: str | None = None, interface: str | None
     return httpx.HTTPTransport(local_address=src)
 
 
+def form_body(fields: dict[str, Any], files: dict[str, tuple[str, bytes, str]]) -> tuple[bytes, str]:
+    """A multipart form as it is sent (Transport.post_form): its bytes and its Content-Type, its boundary in it.
+    `fields` are text values - a list sends its field once for each, None none -, `files` each (its name, its bytes,
+    its media type)."""
+    sent = {k: v for k, v in fields.items() if v is not None}
+    request = httpx.Request("POST", "http://form.invalid/", data=sent, files=files)
+    return request.read(), request.headers["content-type"]
+
+
 class Transport:
     """
     A thin wrapper over one long-lived `httpx.Client`.
@@ -202,7 +211,6 @@ class Transport:
         login: bool = False,
         person: bool = False,
         robot_of: str | None = None,
-        own: bool = False,
         ipv4: bool = False,
         local_address: str | None = None,
         interface: str | None = None,
@@ -214,11 +222,8 @@ class Transport:
 
         from sequence_ai._core.signin import PERSON_REFUSAL, auth_of, login_for
 
-
-
-
-        key = api_key if own else None if person else (api_key or os.environ.get("SEQUENCES_API_KEY"))
-        signed_in = login_for(self._base) if not own and (person or (login and not key)) else None
+        key = None if person else (api_key or os.environ.get("SEQUENCES_API_KEY"))
+        signed_in = login_for(self._base) if person or (login and not key) else None
         if person and signed_in is None:
             raise AuthError(PERSON_REFUSAL, details={"reason": "person_only"})
 
@@ -229,13 +234,12 @@ class Transport:
 
 
 
-        if not key and signed_in is None and require_key and not own:
+        if not key and signed_in is None and require_key:
             raise AuthError(_no_key(login, robot_of))
 
 
 
         self.answered = False
-        self.own = own
         self._client = httpx.Client(
             base_url=self._base,
 
@@ -328,6 +332,21 @@ class Transport:
             self._answer(r)
         self.answered = True
         return r
+
+    def post_form(self, path: str, body: bytes, content_type: str, timeout_s: float | None = None) -> dict[str, Any]:
+        """POST a form `form_body` made - POST /v1/audio/transcriptions' audio: its JSON, or the typed error `post()`
+        raises for the answer (`_answer`). Sent as it was made, so what the caller held to a size is what goes; and
+        under its own Content-Type, the client's (application/json) standing over it otherwise, so that no form is
+        read."""
+        kwargs: dict[str, Any] = {} if timeout_s is None else {"timeout": timeout_s}
+        headers = {"Content-Type": content_type}
+        try:
+            r = self._past_strangers(lambda: self._client.post(path, content=body, headers=headers, **kwargs))
+        except httpx.TimeoutException as exc:
+            raise Unavailable(f"request timed out after {timeout_s or self._client.timeout.read}s") from exc
+        except httpx.TransportError as exc:
+            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+        return self._answer(r)
 
     def get(self, path: str) -> dict[str, Any]:
         """GET `path`: its JSON, or its typed error. A read the platform's database did not answer in time, or its key

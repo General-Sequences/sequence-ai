@@ -50,8 +50,8 @@ import threading
 import time
 from typing import Any, Awaitable, Callable, Protocol
 
-__all__ = ["FORGET_AFTER_S", "PLANS", "PlanClock", "PlannerAuthError", "PlannerError", "asks_human",
-           "classify_plan_error", "described", "drain_events", "redact", "unrecoverable"]
+__all__ = ["FORGET_AFTER_S", "PLANS", "PlanClock", "PlannerAuthError", "PlannerError", "classify_plan_error",
+           "described", "drain_events", "redact", "unrecoverable"]
 
 
 def redact(text: str) -> str:
@@ -175,11 +175,6 @@ def drain_events() -> list[dict]:
     return out
 
 
-def asks_human(value: Any) -> bool:
-    """Whether what a plan returned is the mark seq.ask_human returns: hand the robot to a person."""
-    return isinstance(value, dict) and value.get("__seq__") == "ask_human"
-
-
 def _failed(env_id: str, exc: BaseException) -> None:
     """One episode's plan raised: noted as plan.error (env, kind, error) for the server's log, and nothing else - the
     episode keeps its newest plan and its next tick calls plan again. Masked here (redact), where a host's secrets are
@@ -195,8 +190,7 @@ def _failed(env_id: str, exc: BaseException) -> None:
 def _planned(env_id: str, value: Any, ms: int) -> None:
     """One episode's plan returned: noted as plan.done (env, ms, step - what it returned as a short text, absent when it
     returned None and the episode's plans stay as they were)."""
-    said = (f"ask_human: {value.get('reason')}" if asks_human(value)
-            else value if isinstance(value, str) else _SAID.repr(value))
+    said = value if isinstance(value, str) else _SAID.repr(value)
     _EVENTS.append({"ev": "plan.done", "env": env_id, "ms": ms,
                     "step": redact(said)[:120] if value is not None else None})
 
@@ -207,13 +201,7 @@ PLANS = "seq.plans"
 
 def _keep_plan(episode, step: int | None, value: Any) -> None:
     """Append what one plan returned to its episode's plans, as it returned it: the one place they are written. Called
-    under the clock's lock, so nothing is appended once the episode's end has reached PlanClock.forget. The mark
-    seq.ask_human returns is never kept: it goes to the robot's operators, where its host has any (the event
-    plan.ask_human)."""
-    if asks_human(value):
-        _EVENTS.append({"ev": "plan.ask_human", "env": episode.id, "reason": value.get("reason"),
-                        "hold": value.get("hold") is not False})
-        return
+    under the clock's lock, so nothing is appended once the episode's end has reached PlanClock.forget."""
     episode.state.setdefault(PLANS, []).append({"step": step, "value": value})
 
 

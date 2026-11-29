@@ -11,7 +11,8 @@ The calls waiting for a model, batched into one call to it.
 In one sentence: a call joins the open batch → the batch is dispatched to the model as soon as it reaches its largest
 size, or `wait_ms` after its first call arrived while the model is free → the model is called ONCE with a list and
 returns a list → each call gets its own element back. A batch in which the model raised is re-run call by call, so
-only a call that fails by itself fails.
+only a call that fails by itself fails. A model that knows which of its calls failed returns Failed(error) in that
+call's place: it fails alone, and the others keep their outputs.
 
 How long a batch that is not full waits, and which of its calls go first, can be decided for each call instead:
 
@@ -49,6 +50,27 @@ import asyncio
 import collections
 import inspect
 from typing import Any, Callable, Iterable, Optional
+
+
+class Failed:
+    """A call that has no output, in its place in the list the model returns: its caller is raised `error`, and the
+    other calls keep their outputs. `together`: the model raised `error` while it ran this call with others, so whose
+    error it is is not known, and Batcher re-runs it by itself."""
+
+    __slots__ = ("error", "together")
+
+    def __init__(self, error: BaseException, *, together: bool = False) -> None:
+        self.error, self.together = error, together
+
+    def __repr__(self) -> str:
+        return f"Failed({self.error!r}{', together=True' if self.together else ''})"
+
+
+def output_of(value: Any) -> Any:
+    """A call's output as the model returned it; or, of one that failed (Failed), its error raised."""
+    if isinstance(value, Failed):
+        raise value.error
+    return value
 
 
 class Batcher:
@@ -155,18 +177,21 @@ class Batcher:
             try:
                 outputs = await self._call([item for item, _, _ in batch])
             except Exception as exc:  # noqa: BLE001 (any error: re-running each call by itself shows whose it is)
-                if len(batch) == 1:
-                    _settle(batch[0][1], error=exc)
-                    return
-                self.reruns += 1
-                for item, future, _ in batch:
-                    try:
-                        _settle(future, value=(await self._call([item]))[0])
-                    except Exception as own:  # noqa: BLE001
-                        _settle(future, error=own)
-                return
-            for (_, future, _), value in zip(batch, outputs):
-                _settle(future, value=value)
+                outputs = [Failed(exc, together=len(batch) > 1)] * len(batch)
+            again = []
+            for (item, future, _), value in zip(batch, outputs):
+                if not isinstance(value, Failed):
+                    _settle(future, value=value)
+                elif value.together:
+                    again.append((item, future))
+                else:
+                    _settle(future, error=value.error)
+            self.reruns += bool(again)
+            for item, future in again:
+                try:
+                    _settle(future, value=output_of((await self._call([item]))[0]))
+                except Exception as own:  # noqa: BLE001
+                    _settle(future, error=own)
         finally:
             self._running -= 1
             if self._open:

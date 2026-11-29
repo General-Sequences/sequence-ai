@@ -3,6 +3,38 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.67.2 — 2026-11-29
+
+`sequence_ai.transcribe()` and `sequence transcribe` turn speech into text.
+
+### Added
+
+- `sequence_ai.transcribe(model, file)` returns an audio file's text and what it cost, with its segments and words
+  under `response_format="verbose_json"`.
+- `sequence transcribe FILE --model ID` prints the text and its cost, or the whole answer with `--json`.
+
+## 0.67.1 — 2026-11-29
+
+The command is `sequence` (`seq` still works, though `--version` now prints `sequence 0.67.1` and help
+`usage: sequence`), CUDA graphs no longer give wrong actions under autocast, and `sequence serve` starts sooner the
+second time and gives `@seq.observe` every observation and its speed-ups.
+
+### Changed
+
+- `sequence serve` makes and prints a token (or takes `--token`) that robots must give `connect(token=)`, and answers
+  400, as the platform does, to observations it cannot use.
+
+### Fixed
+
+- `sequence serve` now starts `@seq.observe` policies on a GPU, and a served function no longer acts on an older
+  observation after one it cannot read.
+
+### Removed
+
+- Teleoperation is no longer offered (`seq teleop`, `sequence_ai.teleop()`, `Teleop`, `TeleopHandle`,
+  `connect(hold=)`, `seq.ask_human()`, the dataset's `driver` and `human_pose` columns), nor is
+  `sequence_ai.network.play()`: write your robot's loop on `connect()`.
+
 ## 0.67.0 — 2026-11-28
 
 An eval runs any tasks you pick from our benchmarks and `seq eval run --again <id>` runs one again,

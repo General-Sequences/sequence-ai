@@ -1,7 +1,7 @@
 # How do I serve a robot policy from my own GPU?
 
-Write the policy as a class, serve it with `seq serve`, and call it from the robot with `connect()`. Everything here is
-open source and runs on a GPU you already have: no account and no service of ours is involved.
+Write the policy as a class, serve it with `sequence serve`, and call it from the robot with `connect()`. Everything
+here is open source and runs on a GPU you already have: no account and no service of ours is involved.
 
 On the GPU, `policy.py` in a folder of its own:
 
@@ -24,7 +24,7 @@ class MyPolicy_user:
 ```
 
 ```bash
-seq serve                                                         # in the policy's folder: port 8000, every address
+sequence serve                                                   # in the policy's folder: port 8000, every address
 ```
 
 On the robot:
@@ -32,7 +32,7 @@ On the robot:
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000")
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 policy_user.wait_until_ready()                                    # once, before the robot moves
 policy_user.observe({"image": frame_user, "state": state_user})
 actions_user = policy_user.act()["actions"]
@@ -49,7 +49,7 @@ step. Run between two addresses of one machine, its robot printed:
 
 ```text
 the first answer: 8 steps of 7 joints, the first [128. 128. 128.]
-49 steps played at 15 a second; 8 answers, the slowest in 6.3 ms
+45 steps played at 15 a second; 9 answers, the slowest in 6.0 ms
 ```
 
 ## Your model, in a class
@@ -124,6 +124,18 @@ or graphed for: a batch of an unlisted size is never sent to it. Batching serves
 passes; one robot's request is no faster for it.
 [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md) has what it gained on one model.
 
+Robots need not all send the same sizes:
+
+- **Pictures are never padded or converted.** Acts whose pictures differ in size or in type (`uint8` beside `float32`)
+  run in separate calls, each answered as it would be alone. Separate calls take longer than one batch, so send
+  pictures of one size and type where you can. An array counts as a picture when it has three axes. One with two axes
+  counts when it is unsigned (`uint8`, `uint16`) or `bool`, or when both sides are at least 64. To make a smaller
+  `float32` picture count, add a channel axis: `depth[..., None]`.
+- **Windows are padded.** A history of states, or of frames (four axes, time first), can be shorter at an episode's
+  start. It is padded with zeros to the longest, and `<key>_mask`, `(batch, length)`, is `True` where a row is real.
+- **`collate=False`** hands your method the acts as a list instead, each as its robot sent it, to batch in your own
+  code.
+
 A server or a client you already run keeps its code: its parts are one file each, in
 [Parts for a server you already run](parts-for-a-server-you-already-run.md).
 
@@ -146,9 +158,9 @@ shows how to get the same numbers for your own link.
 
 ## Before a robot depends on it
 
-- **A token.** `seq serve` with no token runs the policy for anyone who can reach its port, and says so when it starts.
-  Start it with one, `SEQ_SERVE_TOKEN=... seq serve`, and connect with `sequence_ai.connect(url, token="...")`; open
-  the port only to your robot's address as well.
+- **A token of your own.** `sequence serve` makes one each time it starts and prints it: a server started again asks for
+  another. Start it with one that stays, `SEQ_SERVE_TOKEN=... sequence serve`, and set the same `SEQ_SERVE_TOKEN` on the
+  robot, or connect with `sequence_ai.connect(url, token="...")`; open the port only to your robot's address as well.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
   the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
   unless `connect(timeout_s=...)` says longer.
@@ -158,7 +170,7 @@ shows how to get the same numbers for your own link.
 
 ## Plans and episodes
 
-`@seq.plan` (one that declares no `models=`), `@seq.observe` and `@seq.on_episode` run on `seq serve` as on a deployment: each robot's episodes are its
+`@seq.plan` (one that declares no `models=`), `@seq.observe` and `@seq.on_episode` run on `sequence serve` as on a deployment: each robot's episodes are its
 own, `on_episode` gets `phase="end"` when one ends, and a plan never holds up an act.
 
 ## See also

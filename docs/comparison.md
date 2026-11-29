@@ -6,7 +6,7 @@ the connection underneath, and you use it in one of two ways:
 
 | You run | You keep | On the connection |
 |---|---|---|
-| a policy as a class, openpi's or LeRobot's model in it | your model, called in `@seq.infer` | `seq serve` on the GPU and `sequence_ai.connect(url)` on the robot, with [what is on by default](what-is-on-by-default.md) |
+| a policy as a class, openpi's or LeRobot's model in it | your model, called in `@seq.infer` | `sequence serve` on the GPU and `sequence_ai.connect(url)` on the robot, with [what is on by default](what-is-on-by-default.md) |
 | your own server | your model and your handler | `window` and `frames` on the robot; `one_write`, `ping`, `msgpack_io`, `tcp_link` on the server |
 
 openpi's and LeRobot's own servers and clients are left as they are: no component is added to them.
@@ -51,8 +51,8 @@ in [`bench/`](../bench/) or the servers named there. None is tested on openpi's 
 
 ## Which should I use?
 
-- **You serve an openpi model (π0, π0-FAST, π0.5).** Write it as a class and serve it with `seq serve`, the robot on
-  `connect()`: [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) Or keep
+- **You serve an openpi model (π0, π0-FAST, π0.5).** Write it as a class and serve it with `sequence serve`, the robot
+  on `connect()`: [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) Or keep
   openpi's own server and client, as openpi's guide describes.
 - **You serve a LeRobot policy.** Write it as a class the same way, its PyTorch module in `@seq.infer`:
   [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md) Or keep LeRobot's

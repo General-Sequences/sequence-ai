@@ -15,8 +15,9 @@ In one sentence: a frame comes in (its episode and its step) → take() turns it
 decoders (sequence_base.codec.marked.Streams) - the rest of it untouched, the same objects - and keeps it as the
 episode's latest observation → latest() is that observation, for the act function; end() drops both. A frame one of
 whose video items follows a gap in its stream and is no keyframe is left out (DROPPED) until that stream's next
-keyframe: nothing before it to decode it from - frames the robot left out, a post the server refused - and its episode
-goes on.
+keyframe: nothing before it to decode it from - frames the robot left out, a post the server refused. Until then the
+episode's latest is from before the gap (behind): its acts wait for that keyframe, never answered from before it
+(engine.stream), and an episode whose policy has an observe function, which would never see those frames, is lost.
 
 WHY the latest alone: the server keeps the one observation an act needs and nothing more - what a policy wants of the
 ones before it, it keeps itself (episode.state).
@@ -110,6 +111,11 @@ class Observed:
             out = frame
         ep[1] = out
         return out
+
+    def behind(self, episode_id: Optional[str]) -> bool:
+        """Whether the episode's newest frame was left out (DROPPED), its latest being from before the gap."""
+        ep = self._episodes.get(episode_id)
+        return ep is not None and ep[2] > 0
 
     def latest(self, episode_id: Optional[str]) -> Any:
         """The episode's newest observation, as its observe function would be handed it. NoObservation for an episode

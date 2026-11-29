@@ -16,6 +16,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Callable
 
+from .batcher import output_of
+
 log = logging.getLogger("sequence_ai.serve")      # the server's own log: these lines are its warm-up's
 
 
@@ -29,8 +31,8 @@ def _caller(app: Any) -> Callable[[Any], Any]:
     batched = app._sizes is not None
 
     def call(item: Any) -> Any:
-        got = app._call(list(item) if batched else [item])
-        return [output for output, _ in got] if batched else got[0][0]
+        got = [output_of(output) for output, _ in app._call(list(item) if batched else [item])]
+        return got if batched else got[0]
 
     return call
 

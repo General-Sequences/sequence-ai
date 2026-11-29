@@ -1,14 +1,14 @@
 # How do I make a PyTorch robot policy faster without changing its outputs?
 
 Replay the module your policy calls many times per run, its denoiser, from CUDA graphs captured from its own eager
-kernels. `seq serve` does that by default while it warms the policy up: it finds the modules, captures them, and keeps
-the graphs only when the outputs on its `@seq.sample` episode equal eager mode's byte for byte and acts are at least
-10% faster. On GR00T N1.7 on an L4, `seq serve` graphed its diffusion transformer and the action encoder and
+kernels. `sequence serve` does that by default while it warms the policy up: it finds the modules, captures them, and
+keeps the graphs only when the outputs on its `@seq.sample` episode equal eager mode's byte for byte and acts are at
+least 10% faster. On GR00T N1.7 on an L4, `sequence serve` graphed its diffusion transformer and the action encoder and
 decoder beside it, and acts went from 149.9 ms to 117.5 ms (1.28 times faster) with exactly the same actions. It gains nothing on a model that already fuses and graphs its
 kernels.
 
 ```bash
-seq serve my_policy_user     # its warm-up prints a line for each switch it tries: on or off, the modules, why
+sequence serve my_policy_user     # its warm-up prints a line for each switch it tries: on or off, the modules, why
 ```
 
 Nothing else in your code changes. Each graphed module stays where it is in your model, the same object of the same
@@ -38,14 +38,15 @@ model and GPU:
 GR00T N1.7 on one L4, 2026-11-01: its DiT alone captured by hand, each approach timed against eager mode in the same
 process.
 
-`seq serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with fixed
-random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for byte. After
-that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only if the
-two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported once.
+`sequence serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with
+fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
+byte. After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is
+kept only if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which
+is reported once.
 
 ## Which modules it graphs
 
-Each module called more than once per run with the same shapes. `seq serve` counts the calls each module gets while
+Each module called more than once per run with the same shapes. `sequence serve` counts the calls each module gets while
 the episode runs, graphs those that repeat, the outermost and slowest first, and then tries `whole_graph`: the
 run's whole call into the model as one graph, its denoising loop and the noise it draws included. Its `cuda_graphs`
 line names the modules, and its `whole_graph` line the call.
