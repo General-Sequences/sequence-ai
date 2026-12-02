@@ -3,6 +3,24 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.67.3 — 2026-12-02
+
+`sequence policy rm` asks before it deletes, `connect()` says when what answers is no policy server, and commands of
+removed features say so.
+
+### Changed
+
+- `sequence policy rm` lists what goes and asks first, and a script passes `--yes`.
+
+### Fixed
+
+- `connect()` to a port another program holds says so, where it said to redeploy an old worker.
+
+### Removed
+
+- `sequence robot`, `gpu follow` and `gpu follow-token` are off `--help` and say their features were removed from the
+  platform.
+
 ## 0.67.2 — 2026-11-29
 
 `sequence_ai.transcribe()` and `sequence transcribe` turn speech into text.
@@ -15,19 +33,19 @@ https://generalsequences.com/docs/changelog/.
 
 ## 0.67.1 — 2026-11-29
 
-The command is `sequence` (`seq` still works, though `--version` now prints `sequence 0.67.1` and help
+The command is `sequence` (`seq` still works, though `--version` prints `sequence 0.67.1` and help
 `usage: sequence`), CUDA graphs no longer give wrong actions under autocast, and `sequence serve` starts sooner the
-second time and gives `@seq.observe` every observation and its speed-ups.
+second time and runs `@seq.observe` on a GPU with every observation and its speed-ups.
 
 ### Changed
 
-- `sequence serve` makes and prints a token (or takes `--token`) that robots must give `connect(token=)`, and answers
-  400, as the platform does, to observations it cannot use.
+- `sequence serve` asks robots for the token it prints (or `--token`) in `connect(token=)`, and answers 400 to an
+  observation it cannot use, never acting on an older one.
 
 ### Fixed
 
-- `sequence serve` now starts `@seq.observe` policies on a GPU, and a served function no longer acts on an older
-  observation after one it cannot read.
+- A policy that changes its observation in place no longer changes what later acts read, as each call gets its own
+  copy: upgrade a 0.67.0 `sequence serve`.
 
 ### Removed
 

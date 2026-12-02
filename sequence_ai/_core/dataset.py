@@ -1,7 +1,7 @@
 """
 A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `seq data export` writes
-from recordings of your own - `seq robot record`'s files - and what sequence-cloud's `seq policy data export` writes
-from what it downloads of a deployment's.
+from recordings of your own - the files a policy server of your own's recorder saved (sequence_ai.network.record.save) -
+and what sequence-cloud's `seq policy data export` writes from what it downloads of a deployment's.
 
 In one sentence: each recording's items, read in order (sequence_ai.read_record) → episodes_of: by episode, each
 observation an "observe" row and each act's answer an "act" row placed by its step, each label its episode's →
@@ -571,8 +571,7 @@ def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str,
 
 
 def recordings(paths: Iterable[str]) -> list[str]:
-    """Each recording a path names: a file as it is, a folder's *.msgpack files in name order - which a robot names by
-    its name and when it began (seq robot record: <robot>-<when>.msgpack)."""
+    """Each recording a path names: a file as it is, a folder's *.msgpack files in name order."""
     out: list[str] = []
     for path in paths:
         if os.path.isdir(path):
@@ -582,8 +581,8 @@ def recordings(paths: Iterable[str]) -> list[str]:
         else:
             raise InvalidRequest(f"{path}: no such file or folder")
     if not out:
-        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a .msgpack file `seq robot record` "
-                             "wrote")
+        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a .msgpack file a recorder saved "
+                             "(sequence_ai.network.record.save)")
     return out
 
 

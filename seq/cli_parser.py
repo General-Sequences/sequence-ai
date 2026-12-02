@@ -42,8 +42,25 @@ _SAME = {"delete": "rm", "remove": "rm", "list": "ls"}
 
 
 
-_CLOUD_COMMANDS = frozenset(("deploy eval policy robot key benchmark adapter volume secret login logout profile "
+_CLOUD_COMMANDS = frozenset(("deploy eval policy key benchmark adapter volume secret login logout profile "
                              "audit models gpus gpu account billing storage usage").split())
+
+
+
+
+
+_REMOVED = {
+    "robots": "Robots and their keys were removed from the platform: connect to a policy with your account's API key.",
+    "recording": "Recording was removed from the platform.",
+    "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
+              "(PUT /v1/gpus/{id}/allow).",
+    "benchmarks": "Registering your own benchmark was removed from the platform: evaluate your policy on the "
+                  "platform's benchmarks.",
+}
+
+_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
+         **{f"benchmark {verb}": "benchmarks" for verb in (
+             "register", "create", "upgrade", "source", "logs", "shell", "status", "cancel", "rm")}}
 
 
 def _meant(prog: str, value: str, choices: list[str]) -> list[str]:
@@ -89,7 +106,12 @@ class _Parser(argparse.ArgumentParser):
 
     def _check_value(self, action: argparse.Action, value: Any) -> None:
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
-            if self.prog == PROG and value in _CLOUD_COMMANDS:
+            gone = _GONE.get(f"{self.prog[len(PROG):]} {value}".strip())
+            if gone is not None:
+
+                self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {_REMOVED[gone]}\n")
+            if self.prog == PROG and value in _CLOUD_COMMANDS and not loaded("seq.commands"):
+
 
                 self.exit(2, f"error[invalid_request]: {needs_cloud(f'`{PROG} {value}`')}\n")
             meant = _meant(self.prog, value, list(action.choices))
@@ -246,10 +268,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     dsub = _group(ap, sub, "data", "A robot's recordings on this machine as a dataset.")
     p = dsub.add_parser("export", help="a robot's recordings as a LeRobot v3.0 dataset, or JSON lines",
-                        description="Write the recordings named - .msgpack files, or folders of them, that `sequence "
-                                    "robot record` wrote - as one LeRobot v3.0 dataset: a frame for every step "
-                                    "observed, each camera an image column, every other number an array, the action "
-                                    "each step was given, each episode's instruction its task and its label "
+                        description="Write the recordings named - .msgpack files, or folders of them, that a recorder "
+                                    "of your own policy server saved (python -m sequence_ai.network.record) - as one "
+                                    "LeRobot v3.0 dataset: a frame for every step observed, each camera an image "
+                                    "column, every other number an array, the action each step was given, each "
+                                    "episode's instruction its task and its label "
                                     "next.success. --format jsonl writes every item as a line of JSON instead, a file "
                                     "a recording. The LeRobot format needs pyarrow: pip install 'sequence-ai[data]'.")
     p.add_argument("recordings", nargs="+", help="the recordings: .msgpack files, or folders holding them")

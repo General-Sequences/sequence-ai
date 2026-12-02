@@ -8,6 +8,7 @@ worker_stream's; the transport's own state - its lock and what is on its way - i
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import socket
@@ -15,7 +16,7 @@ import ssl
 import threading
 import time
 from typing import Any, Callable, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -70,18 +71,67 @@ def _built_before() -> InvalidRequest:
                           hint="`seq deploy` the same code again")
 
 
-def _refused(exc: _stream.StreamRefused) -> Optional[Exception]:
-    """What a robot is told when its stream's upgrade was answered `exc.status`: its secret turned away (AuthError: a new
-    worker epoch, DirectConnection connects again) - or a proxy's refusal, which reads the same; a worker built before it
-    took a stream; a worker in front of which something answered for it (5xx: None - a worker not reached, as any); anything
-    else, a network that lets no WebSocket through."""
+
+
+_PING_STATUS = frozenset(("not-ready", "failed", "draining", "healthy", "error", "loading"))
+_PING_BESIDE = ("policy", "load_error", "oldest_act_s")
+
+_WHO_S = 3.0
+
+
+def _is_local(host: str) -> bool:
+    """Whether `host`, an address's, is this machine's own: localhost, or a loopback address."""
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
+
+
+def _no_worker(base: str, verify: Any) -> Optional[InvalidRequest]:
+    """What a robot is told where a program that is no policy worker of Sequence's answers at `base`: asked its GET
+    /ping - with no token, whose answer names a worker: 200 for a platform worker's, whoever asks, 401 from serve() - it
+    says neither X-Seq-Server, which serve() says on every answer, nor a worker's status beside what it serves
+    (PingAnswer). None where it is a worker, or where nothing said who it is: what is said of one then stands. A
+    robot's own address, on this machine, is named; one further away never is, as a worker's never is.
+
+
+ """
+    try:
+        answer = httpx.get(f"{base}/ping", timeout=_WHO_S, verify=verify if verify is not None else True)
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        return None
+    if "x-seq-server" in answer.headers:
+        return None
+    try:
+        said = answer.json()
+    except ValueError:
+        said = None
+    if (isinstance(said, dict) and said.get("status") in _PING_STATUS and any(key in said for key in _PING_BESIDE)):
+        return None
+    at = urlsplit(base)
+    there = "what answers there"
+    if at.hostname and _is_local(at.hostname):
+        there = f"what answers at {at.hostname}:{at.port or (443 if at.scheme == 'https' else 80)}"
+    return InvalidRequest(f"{there} is not a Sequence policy worker: another program may hold the port",
+                          hint="serve the policy on another port, or stop that program")
+
+
+def _refused(exc: _stream.StreamRefused, base: str, verify: Any) -> Optional[Exception]:
+    """What a robot is told when its stream's upgrade was answered `exc.status`: its secret turned away (AuthError: a
+    new worker epoch, DirectConnection connects again) - or a proxy's refusal, which reads the same; a worker in front of
+    which something answered for it (5xx: None - a worker not reached, as any); a program that is no worker of
+    Sequence's (_no_worker); a worker built before it took a stream (404); anything else, a network that lets no
+    WebSocket through."""
     if exc.status in (401, 403):
         return AuthError(f"the worker refused this robot's stream ({exc})", status=exc.status,
                          hint=_MAY_BE_THE_NETWORK)
-    if exc.status == 404:
-        return _built_before()
     if exc.status >= 500:
         return None
+    other = _no_worker(base, verify)
+    if other is not None:
+        return other
+    if exc.status == 404:
+        return _built_before()
     return StreamRefused(f"{_NO_WEBSOCKET}: the answer was \"{exc}\"", status=exc.status or None,
                          hint="let wss to the policy's workers through this network's proxy or firewall")
 
@@ -124,7 +174,8 @@ class StreamLink:
                     if isinstance(exc, (TimeoutError, socket.timeout)) and bound < left and not self._closed:
                         continue
                     self._stream_error = (exc if isinstance(exc, CertPinError)
-                                          else _refused(exc) if isinstance(exc, _stream.StreamRefused)
+                                          else _refused(exc, self._base, self._verify)
+                                          if isinstance(exc, _stream.StreamRefused)
                                           else CertPinError("worker certificate is not valid for the name it was "
                                                             "given; refusing to connect") if _gone_cert(exc) else None)
                     self._warm_failed = (str(self._stream_error) if self._stream_error is not None else
@@ -136,7 +187,7 @@ class StreamLink:
             said = stream.said.get("x-seq-act-formats")
             if _stream.FORMAT not in {part.strip().lower() for part in (said or "").split(",")}:
                 stream.close()
-                self._stream_error = _built_before()
+                self._stream_error = _no_worker(self._base, self._verify) or _built_before()
                 self._warm_failed = str(self._stream_error)
                 _log.debug("the connection to its worker: its stream did not open: %s", self._warm_failed)
                 return

@@ -147,14 +147,15 @@ def read_again_wait(response: httpx.Response) -> Optional[float]:
 
 
 def _no_key(login: bool, robot_of: Optional[str]) -> str:
-    """What a call with no key is told: a robot's (connect(), `robot_of` the policy it connects to), how its robot key is
-    made - a robot never uses your seq login sign-in; any other, where a key is set or made.
-    
+    """What a call with no key is told: a robot's (connect(), `robot_of` the policy it connects to), that it connects
+    with the account's API key - a robot never uses your seq login sign-in; any other, where a key is
+    set or made. (A robot's own key went with robots, #708: the platform says "connect to a policy with your account's
+    API key".)
 """
     if robot_of:
-        return ("no API key. A robot connects with its own robot key, which `seq robot create <name>` makes (and "
-                "prints once): set SEQUENCES_API_KEY to it or pass api_key=... (a seq login sign-in is yours, never a "
-                "robot's)")
+        return ("no API key. A robot connects with your account's API key: set SEQUENCES_API_KEY to it or pass "
+                "api_key=... (a seq login sign-in is yours, never a robot's). Create a key at "
+                "https://app.generalsequences.com/")
     return ("no API key. Set SEQUENCES_API_KEY or pass api_key=..." + (", or sign in with seq login" if login else "")
             + ". Create a key at https://app.generalsequences.com/")
 

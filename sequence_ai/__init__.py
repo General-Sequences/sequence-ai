@@ -51,8 +51,8 @@ checking and an e-stop belong between this library and your motors. connect(on_s
 the moment the arm runs out of answer, so that you can hold it; it is no emergency stop, which stays physical.
 
 ── On GS's platform ──────────────────────────────────────────────────
-A deployment by its name - connect("my_policy_user") - the platform's recorder, models - text to speech and speech to
-text among them, speech() and transcribe() - your account, GPUs, billing and usage are
+A deployment by its name - connect("my_policy_user") - models - text to speech and speech to text among them, speech()
+and transcribe() - your account, GPUs, billing and usage are
 sequence-cloud's, GS's client for its platform, which `pip install sequence-ai` installs with it on Python 3.10 or
 later, your key in SEQUENCES_API_KEY.
 """
@@ -377,9 +377,9 @@ def _name_of(url: str) -> str:
 
 def read_record(path: str) -> Iterator[dict[str, Any]]:
     """
-    The items a recording file holds - what `seq robot record` wrote - in order, each as Recorder.steps() gave it: one
-    msgpack map after another, which any msgpack reader reads too (its first map the file's header, "kind"
-    "recording"). Read a chunk at a time, so a file of hours is never held whole.
+    The items a recording file holds - what a recorder saved (sequence_ai.network.record.save) - in order, each as
+    Recorder.steps() gave it: one msgpack map after another, which any msgpack reader reads too (its first map the
+    file's header, "kind" "recording"). Read a chunk at a time, so a file of hours is never held whole.
     """
     from ._core import recorder as _recorder
 
