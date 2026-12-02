@@ -3,6 +3,16 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.67.4 — 2026-12-02
+
+Your account's first 100 GB of storage are free, and what names a storage price counts only what is past them.
+
+### Changed
+
+- `sequence gpus`, a deploy's estimate and `sequence storage` (`seq.storage()`) count only what you keep past your
+  account's free storage.
+- `sequence volume ls` and `sequence volume show` say `not billed` on what the platform bills nothing of.
+
 ## 0.67.3 — 2026-12-02
 
 `sequence policy rm` asks before it deletes, `connect()` says when what answers is no policy server, and commands of
