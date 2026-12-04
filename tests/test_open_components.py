@@ -12,9 +12,11 @@ import pkgutil
 import pytest
 
 import sequence_ai.engine
+import sequence_ai.eval
 import sequence_ai.network
 
-MODULES = sorted(f"{package.__name__}.{m.name}" for package in (sequence_ai.engine, sequence_ai.network)
+MODULES = sorted(f"{package.__name__}.{m.name}"
+                 for package in (sequence_ai.engine, sequence_ai.network, sequence_ai.eval)
                  for m in pkgutil.iter_modules(package.__path__) if not m.name.startswith("_"))
 
 

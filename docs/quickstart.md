@@ -34,7 +34,7 @@ class QuickstartPolicy_user:
     @seq.infer
     def infer_user(self, observation_user):
         frame_user = observation_user["image"]                       # your model here: the next 10 steps, 7 joints each
-        return {"actions": np.full((10, 7), float(frame_user.mean()), dtype=np.float32)}
+        return np.full((10, 7), float(frame_user.mean()), dtype=np.float32)        # 10 actions, one a step
 ```
 
 - **`@seq.policy`** says how its answers play: 15 steps a second (`hz`), the first 8 steps of each answer
@@ -42,8 +42,9 @@ class QuickstartPolicy_user:
   before the 8 are played.
 - **`@seq.sample`** is an episode as your robot plays it: observations and acts, in order. The server warms the model up
   on its first observation before it says it is ready; without a sample, the first robot's act is the model's first.
-- **`@seq.infer`** answers the latest observation with a chunk of actions. Its first dimension is time: row `i` is the
-  step to play `i` steps after the observation it answers. Without the decorator, a method named `infer` is used.
+- **`@seq.infer`** answers the latest observation with its actions, one a step: an array whose first dimension is
+  time, row `i` the step to play `i` steps after the observation it answers. The same answer plays in an eval. Without
+  the decorator, a method named `infer` is used.
 
 ## 3. Serve it
 
@@ -111,7 +112,7 @@ def hold_user() -> None:
 
 def ask_user(policy_user) -> np.ndarray:
     """The next answer's valid steps."""
-    return policy_user.act()["actions"][:VALID_USER]
+    return policy_user.act()[:VALID_USER]
 
 
 with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as background_user:

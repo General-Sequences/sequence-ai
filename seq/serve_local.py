@@ -361,12 +361,72 @@ def _played(item: Any, seed: Any = None, *, episodes: _Episodes, **_named: Any) 
         return episodes.act(begun, seed)
 
 
+
+TIMED_CALLS = 100
+
+
+def time_acts(folder: str | os.PathLike, name: str | None = None, *, weights: list[str] | None = None,
+              api_key: str | None = None, base_url: str | None = None, runs: int = TIMED_CALLS,
+              cuda_graphs: bool | None = None, whole_graph: bool | None = None, torch_compile: bool = False,
+              fused_kernels: bool = False, tensorrt: bool = False, precision: str | None = None,
+              tolerance: Any = None) -> int:
+    """`seq serve --time`: the folder's policy built as `seq serve` builds it and warmed up as it warms up - the
+    speed-ups that keep its answers the same tried, and kept where faster - then timed on its sample episode on this
+    machine: each batch size's first call (a compile in it) and the p50, p95 and p99 of `runs` more, the speed-ups kept
+    and the GPU memory held. Nothing is served: what a robot's act would take here, known before deploying it."""
+    from sequence_ai.engine.optimize import check_switches
+    from sequence_ai.engine.serve import time_policy
+
+    import time as _clock
+
+    speedups = dict(cuda_graphs=cuda_graphs, whole_graph=whole_graph, torch_compile=torch_compile,
+                    fused_kernels=fused_kernels, tensorrt=tensorrt, precision=precision, tolerance=tolerance)
+    check_switches(**speedups)
+    began = _clock.perf_counter()
+    served = build(folder, name, weights=weights, api_key=api_key, base_url=base_url)
+    load_s = _clock.perf_counter() - began
+    try:
+        if served.example is None:
+            print(f"{served.name} has no @seq.sample: --time times the policy on its sample episode's observations")
+            return 2
+        said = time_policy(served.call, runs=runs, batch=served.batch, example=served.example,
+                           examples=served.examples, copy=served.copy, **(served.plays or {}), **speedups)
+    finally:
+        served.shutdown()
+    print(_times(served.name, {**said, "load_s": load_s}, runs, batched=served.batch is not None))
+    return 0
+
+
+def _times(name: str, said: dict, runs: int, *, batched: bool) -> str:
+    """What `seq serve --time` prints of time_policy's measure: a line each batch size, the speed-ups and the memory."""
+    import math
+
+    from sequence_ai.engine.serve import _duration
+
+    lines = [f"{name}: its @seq.sample on this machine, warmed up as it is served, then {runs} calls of each batch "
+             "size", "",
+             f"  {'load':<13} {_duration(said['load_s'])}   (its code imported, its class built, its weights read)",
+             f"  {'warm-up':<13} {_duration(said['warm_s'])}   (the speed-ups tried - a capture or a compile in it - "
+             "and each batch size's first call)"]
+    for n, t in said["sizes"].items():
+        ms = t["ms"]
+        at = [ms[min(len(ms) - 1, max(0, math.ceil(q * len(ms)) - 1))] for q in (0.50, 0.95, 0.99)]
+        what = f"batch {n}" if batched else "one act"
+        lines.append(f"  {what:<13} p50 {at[0]:.1f} ms   p95 {at[1]:.1f} ms   p99 {at[2]:.1f} ms")
+    lines.append(f"  {'speed-ups on':<13} {', '.join(said['on']) or 'none'}")
+    card, held = said["card_bytes"], said["torch_bytes"]
+    lines.append(f"  {'GPU memory':<13} " + (f"{card / 1e9:.1f} GB in use on its card, {held / 1e9:.1f} GB of it torch's"
+                                              if card is not None else
+                                              "not read: the policy put nothing on a GPU through torch"))
+    return "\n".join(lines)
+
+
 def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | None = None, port: int = 8000,
           weights: list[str] | None = None, token: str | None = None, api_key: str | None = None,
           base_url: str | None = None, cuda_graphs: bool | None = None, whole_graph: bool | None = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: str | None = None, tolerance: Any = None, cfg_parallel: bool = False,
-          pipeline_parallel: bool = False) -> int:
+          pipeline_parallel: bool = False, eval: bool = False) -> int:
     """`seq serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
     says it is ready, the speed-ups that keep its answers the same are tried on its sample episode's observations and
     kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried. What
@@ -415,7 +475,8 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           + (f", in batches of {served.batch}" if served.batch else "")
           + (f", planning each episode every {served.copy.plan_every_s:g} s"
              if served.copy is not None and served.copy.plan_every_s else "")
-          + (f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
+          + (", for an eval: each round of acts batched together, no robot held or seated by its time" if eval
+             else f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
           + (f": a robot connects with sequence_ai.connect(\"http://<this machine>:{port}\"{asks})" if leads else ""),
           flush=True)
     try:
@@ -423,7 +484,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
                      examples=served.examples, cuda_graphs=cuda_graphs, whole_graph=whole_graph,
                      torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
                      precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-                     pipeline_parallel=pipeline_parallel, copy=served.copy, **plays)
+                     pipeline_parallel=pipeline_parallel, copy=served.copy, eval=eval, **plays)
     except OSError as failed:
         if failed.errno != errno.EADDRINUSE:
             raise

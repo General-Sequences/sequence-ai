@@ -51,4 +51,4 @@ class TorchPolicy_user:
     def infer_user(self, observation_user):
         image_user = torch.as_tensor(observation_user["image"], device=DEVICE_user).permute(2, 0, 1)[None].float() / 255
         state_user = torch.as_tensor(observation_user["state"], device=DEVICE_user)[None]
-        return {"actions": self.model_user(image_user, state_user)[0]}   # a tensor: it reaches the robot as numpy
+        return self.model_user(image_user, state_user)[0]   # a tensor: it reaches the robot as numpy

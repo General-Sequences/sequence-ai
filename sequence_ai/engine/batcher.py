@@ -38,6 +38,14 @@ listed.
 WHY it helps: on one GPU a policy measured 68.1 ms at batch 1 and 39.6 ms per sample at batch 16 (1.72x), because the
 GPU is already near its compute limit at batch 1.
 
+An eval's calls can name their round - `await batcher(observation, round=("r12", 4))`, X-Seq-Round's id and how many
+of that round's calls come: the open batch then goes the moment every call in it named its round and each of those
+rounds has all its calls in, and else waits for them, at most `settle_ms` after it began gathering; a round some calls
+of which never came is forgotten after a minute. A call that names no round is batched as above, as ever.
+
+WHY a round: an eval sends its worlds' acts at once, and they reach the server a few milliseconds apart - guessed at,
+a batch goes before the rest of its round; counted, it goes as one, as GS's platform batches an eval's rounds.
+
 `run` may be a plain function or an async one. A plain one runs on a thread, so a forward pass never blocks the
 server's event loop. `runners` is how many batches may run concurrently: one per replica of the model.
 
@@ -49,7 +57,10 @@ from __future__ import annotations
 import asyncio
 import collections
 import inspect
+import time
 from typing import Any, Callable, Iterable, Optional
+
+_ROUND_FORGOTTEN_S = 60.0          # a round some calls of which never came, forgotten after this
 
 
 class Failed:
@@ -83,7 +94,7 @@ class Batcher:
 
     def __init__(self, run: Callable[[list], Any], *, sizes: Iterable[int] = (1, 2, 4, 8), wait_ms: float = 2.0,
                  runners: int = 1, hold: Optional[Callable[[list], float]] = None,
-                 first: Optional[Callable[[list, bool], Optional[list]]] = None) -> None:
+                 first: Optional[Callable[[list, bool], Optional[list]]] = None, settle_ms: float = 250.0) -> None:
         self._sizes = sorted({int(n) for n in sizes})
         if not self._sizes or self._sizes[0] != 1:
             raise ValueError(f"sizes {sorted(self._sizes)} must include 1: a call that waits alone is a batch of 1, "
@@ -97,13 +108,25 @@ class Batcher:
         self._tasks: set[asyncio.Task] = set()
         self.sent: collections.Counter = collections.Counter()
         self.reruns = 0
+        # rounds (an eval's): each round's calls still to come and when it was first seen, each open call's round,
+        # and when the open batch of named calls began gathering
+        self._settle_s = max(0.0, settle_ms) / 1000.0
+        self._expect: dict[str, tuple[int, float]] = {}
+        self._round_of: dict[int, str] = {}
+        self._anchor: Optional[float] = None
 
-    async def __call__(self, item: Any, key: Any = None) -> Any:
+    async def __call__(self, item: Any, key: Any = None, round: Optional[tuple] = None) -> Any:
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
         self._open.append((item, future, key))
+        rid = self._count_off(round)
+        if rid is not None:
+            self._round_of[id(future)] = rid
         if len(self._open) >= self._max:
             self._send()                       # full: dispatched now, or as soon as the model is free
+        elif self._round_of:
+            if self._running < self._runners:
+                self._settle()                 # asked again as each call arrives: a round in whole goes at once
         elif self._hold is not None:
             if self._running < self._runners:
                 self._held()                   # asked again as each call arrives, which can end the wait
@@ -113,6 +136,45 @@ class Batcher:
 
     def _keys(self) -> list:
         return [key for _, _, key in self._open]
+
+    def _count_off(self, round: Optional[tuple]) -> Optional[str]:
+        """One more call of `round` (its id, how many of its calls come) has arrived: its id; None for one that names
+        none."""
+        if not round:
+            return None
+        rid, n = str(round[0]), int(round[1])
+        now = time.monotonic()
+        for old in [r for r, (_, seen) in self._expect.items() if now - seen > _ROUND_FORGOTTEN_S]:
+            self._expect.pop(old)              # a round some calls of which never came
+        left, seen = self._expect.get(rid, (n, now))
+        if left > 1:
+            self._expect[rid] = (left - 1, seen)
+        else:
+            self._expect.pop(rid, None)
+        return rid
+
+    def _complete(self) -> bool:
+        """Every open call named its round, and none of those rounds has a call still to come."""
+        rids = [self._round_of.get(id(future)) for _, future, _ in self._open]
+        return bool(rids) and all(r is not None for r in rids) and not any(r in self._expect for r in rids)
+
+    def _settle(self) -> None:
+        """With rounds open: the open batch dispatched now when its rounds are whole, else a timer for when it may wait
+        no longer - settle_ms after it began gathering, and for a call that named no round no later than it waits
+        alone."""
+        if self._complete():
+            self._send()
+            return
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if self._anchor is None:
+            self._anchor = now
+        cap = max(0.0, self._anchor + self._settle_s - now)
+        named = all(id(future) in self._round_of for _, future, _ in self._open)
+        alone = self._hold(self._keys()) if self._hold is not None else self._wait_s
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = loop.call_later(cap if named else min(cap, max(0.0, alone)), self._due)
 
     def _held(self) -> None:
         """With `hold`: the open batch dispatched now, or a timer set for when it may wait no longer."""
@@ -137,6 +199,9 @@ class Batcher:
             self._timer = None
         while self._open and self._running < self._runners:
             batch, apart = self._take()
+            self._anchor = None                # what is left gathers afresh
+            for _, future, _ in batch:
+                self._round_of.pop(id(future), None)
             self._running += 1
             self.sent[len(batch)] += 1
             task = asyncio.ensure_future(self._answer(batch))
@@ -151,7 +216,7 @@ class Batcher:
 
     def _take(self) -> tuple[list, bool]:
         """The next batch of the open calls, and whether it went first, apart from the rest (`first`)."""
-        if self._first is not None:
+        if self._first is not None and not all(id(f) in self._round_of for _, f, _ in self._open):
             picked = self._first(self._keys(), self._running + 1 < self._runners)
             going = {i for i in picked or () if 0 <= i < len(self._open)}
             if going and len(going) in self._sizes and len(going) < len(self._open):
@@ -195,7 +260,9 @@ class Batcher:
         finally:
             self._running -= 1
             if self._open:
-                if self._hold is not None and len(self._open) < self._max:
+                if self._round_of and len(self._open) < self._max:
+                    self._settle()             # rounds open: whole, they go now; else they wait on, to the cap
+                elif self._hold is not None and len(self._open) < self._max:
                     self._held()               # what accumulated meanwhile may still wait for the rest
                 else:
                     self._send()               # the model is free again: dispatch what accumulated meanwhile, as one

@@ -9,7 +9,7 @@ package is all there is, and a name of the platform's says how to get it.
     seq.api            a module whose __all__ are its names on `seq` (seq.deploy, seq.benchmark, ...)
     sequence_ai.api    a module whose __all__ are its names on `sequence_ai` (sequence_ai.models, ...), with
                        by_name(name, *more, **options) for connect() by a name - the connection after it the open
-                       Policy - and follow(token, url, base_url) for a rented GPU's allow list
+                       Policy
     sequence_ai.signin a module with login_for(base), auth_of(login) and is_login(value)
 
 

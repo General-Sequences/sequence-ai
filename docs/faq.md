@@ -104,12 +104,13 @@ sequence_ai.errors.AuthError: the server at http://127.0.0.1:8000 refused this r
 
 ### `the policy raised ...`
 
-The policy raised on the observation the act was answered from. The server's log has the traceback, and the server
-goes on answering the next acts. A built-in exception, such as `KeyError`, comes back as itself; any other as
+The policy raised on the observation the act was answered from. Its traceback is on the error, `remote_traceback`, and
+in the log of the server that answered, under the request id the message names; the server goes on answering the next
+acts. A built-in exception, such as `KeyError`, comes back as itself; any other as
 `PolicyError`, whose `exception_type` names it with its module: `policy.GripperStuck`.
 
 ```text
-KeyError: "the policy raised KeyError: 'camera' (the server's log has the traceback)"
+KeyError: "the policy raised KeyError: 'camera' (its traceback: this error's remote_traceback, and the log of the server that answered, under request r-9)"
 ```
 
 ### `InvalidRequest: ... takes its inputs by name (...), and these lack ...`

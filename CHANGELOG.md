@@ -3,6 +3,22 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.68.0 — 2026-12-04
+
+From this release an arm is a thing of its own: a policy names the arm it was made for, and a robot the arm it is
+(`connect(arm=)`).
+
+### Added
+
+- `@seq.arm` and `sequence arm check` make an arm of your own from its GS arm URDF, and `sequence arm ls` lists every
+  arm.
+
+### Changed
+
+- `@seq.policy(arm="franka-panda")` takes the place of `robot=`.
+- `sequence volume rm`, `sequence secret rm`, `sequence gpu remove`, `sequence gpu saved remove` and
+  `sequence key revoke` ask before they delete, and a script without `--yes` is refused (exit code 2).
+
 ## 0.67.4 — 2026-12-02
 
 Your account's first 100 GB of storage are free, and what names a storage price counts only what is past them.

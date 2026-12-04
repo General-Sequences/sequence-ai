@@ -61,7 +61,7 @@ class _PartialFunction:
         """
         raise PolicyDefinitionError(
             f"{getattr(self.raw_fn, '__name__', self.raw_fn)!r} is a @seq.* lifecycle stub; it only works "
-            "as a method of a class decorated with @seq.policy, @seq.benchmark or @seq.adapter"
+            "as a method of a class decorated with @seq.policy or @seq.benchmark"
         )
 
 
@@ -70,7 +70,7 @@ _KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar("seq_refusals_kept"
 
 @contextlib.contextmanager
 def refusals_kept() -> Iterator[None]:
-    """While seq imports a user's file (seq.loading: `seq deploy`, its dry run, `seq eval`, `seq adapter check`), a
+    """While seq imports a user's file (seq.loading: `seq deploy`, its dry run, `seq eval`), a
     class whose declaration @seq.policy or @seq.benchmark refuses keeps its refusal (Refused) instead of raising it
     into the import - the file's other classes are defined, and the refusal is raised where that class is used."""
     token = _KEPT.set(True)
@@ -228,13 +228,6 @@ shutdown = _lifecycle(SeqFlags.SHUTDOWN)
 reset = _lifecycle(SeqFlags.RESET)
 step = _lifecycle(SeqFlags.STEP)
 
-
-
-
-
-
-observation = _lifecycle(SeqFlags.OBSERVE)
-action = _lifecycle(SeqFlags.ACTION)
 
 def _validate_every_s(every_s: Any) -> float:
     """`@seq.plan(every_s=..)` cadence must be a positive number; reject non-numeric / <=0 at decoration.

@@ -19,12 +19,13 @@ class MyPolicy_user:
         return [("observe", observation_user), ("act",)] * 3     # an episode as your robot plays it
 
     @seq.infer
-    def infer_user(self, observation_user):                       # the latest observation in, an action chunk out
-        return {"actions": self.model_user(observation_user["image"], observation_user["state"])}
+    def infer_user(self, observation_user):                       # the latest observation in, its actions out
+        return self.model_user(observation_user["image"], observation_user["state"])   # one a step, time first
 ```
 
 ```bash
 sequence serve                                                   # in the policy's folder: port 8000, every address
+sequence serve --time                                            # first, if you like: how fast each act runs here, serving nothing
 ```
 
 On the robot:
@@ -35,7 +36,7 @@ import sequence_ai
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 policy_user.wait_until_ready()                                    # once, before the robot moves
 policy_user.observe({"image": frame_user, "state": state_user})
-actions_user = policy_user.act()["actions"]
+actions_user = policy_user.act()
 ```
 
 Both sides' defaults are on: the robot sends each picture as a video keyframe and compresses large arrays where that
@@ -87,7 +88,7 @@ class TorchPolicy_user:
     def infer_user(self, observation_user):
         image_user = torch.as_tensor(observation_user["image"], device=DEVICE_user).permute(2, 0, 1)[None].float() / 255
         state_user = torch.as_tensor(observation_user["state"], device=DEVICE_user)[None]
-        return {"actions": self.model_user(image_user, state_user)[0]}   # a tensor: it reaches the robot as numpy
+        return self.model_user(image_user, state_user)[0]   # a tensor: it reaches the robot as numpy
 ```
 
 An openpi policy, its checkpoint downloaded by openpi's own `download.maybe_download` (once, into `~/.cache/openpi`, from

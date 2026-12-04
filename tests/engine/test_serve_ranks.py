@@ -4,10 +4,11 @@
 serve() as several processes, one model across them (sequence_ai/engine/ranks.py): the group a launcher's environment
 names (WORLD_SIZE, RANK, MASTER_ADDR, MASTER_PORT), or none; each call reaching every rank before rank 0 runs its own,
 and rank 0 answering with its own; a rank that raised where rank 0 did not, or left, halting the group, where a call
-that raised on every rank is the policy's own error, and an act that failed alone on every rank its own; and, in
-processes of their own as torchrun starts them, a classifier-free-guidance policy split across two ranks over gloo
-answering a robot bit for bit as one process does, every rank running every call of a policy of numpy alone, and an act
-after a rank died refused with why.
+that raised on every rank is the policy's own error, and an act that failed alone on every rank its own; rank 0's stop
+reaching each rank after a call under way and each rank's word on it, and no call running after it; and, in processes
+of their own as torchrun starts them, a classifier-free-guidance policy split across two ranks over gloo answering a
+robot bit for bit as one process does, every rank running every call of a policy of numpy alone, and an act after a
+rank died refused with why.
 
     python -m pytest -q tests/engine/test_serve_ranks.py
 """
@@ -125,6 +126,7 @@ def test_acts_that_fail_on_every_rank_are_their_own_and_ones_that_fail_on_one_ra
         assert isinstance(refused, Failed) and str(refused.error) == "frame 1 was refused" and answered == "OK"
         assert [output for output, _ in app._call(["a", "b"])] == ["A", "B"] and app._group.halted is None
         app._call_here = lambda items: [(item, 0.0) for item in items]          # rank 0 answers what rank 1 fails
+        app._group.close()                  # the first group closed here: app.close() closes the one it holds alone
         app._group, _ = _pair(lambda op, args: ranks.whole([(Failed(ValueError("frame 1 was refused")), 0.0)]))
         with pytest.raises(ranks.GroupHalted, match="rank 1 raised where rank 0 did not: PartlyFailed: ValueError: "
                                                     "frame 1 was refused"):
@@ -150,6 +152,58 @@ def test_a_rank_that_never_joined_is_said_once_the_wait_is_over():
     leader.listen()
     with pytest.raises(ranks.GroupHalted, match="ranks 1, 2 of 3 did not join rank 0"):
         leader.wait_joined()
+
+
+def test_a_call_once_rank_0_stopped_runs_on_no_rank():
+    """A call that comes once rank 0's server stopped - an episode's end a robot sent as it left, still on the policy's
+    thread at Ctrl-C - runs on no rank: rank 0 alone in it would hold what the others do not, and would wait forever in
+    a collective of its model."""
+    seen = []
+    leader, thread = _pair(lambda op, args: seen.append(op))
+    leader.close()
+    thread.join(5)
+    assert not thread.is_alive()
+    ran = []
+    with pytest.raises(ranks.GroupHalted, match="the server stopped"):
+        leader.run("end", ["episode-1"], lambda: ran.append("rank 0"))
+    assert ran == [] and seen == []
+
+
+@pytest.mark.parametrize("rank_1_raises", [False, True], ids=["ran", "raised"])
+def test_a_stop_while_a_call_runs_reaches_each_rank_after_the_call_and_its_word_on_it(rank_1_raises):
+    """The server stopping while a call runs: the call finishes on every rank, rank 0 hearing each rank's word on it -
+    answering with its own, or saying the rank that raised where it did not, as at any other time - and each rank is
+    told the server stopped after it."""
+    ops, had = [], threading.Event()
+
+    def run_one(op, args):
+        ops.append(op)
+        had.set()
+        if rank_1_raises:
+            raise RuntimeError("CUDA error: out of memory")
+
+    leader, thread = _pair(run_one)
+    rank_0_on, answered = threading.Event(), []
+
+    def local():
+        assert rank_0_on.wait(5)
+        return "rank 0's"
+
+    def call():
+        try:
+            answered.append(leader.run("end", ["episode-1"], local))
+        except ranks.GroupHalted as e:
+            answered.append(str(e))
+
+    calling = threading.Thread(target=call)
+    calling.start()
+    assert had.wait(5)                               # rank 1 ran the call; rank 0's own part runs on
+    leader.close()                                   # Ctrl-C, while it does
+    rank_0_on.set()
+    calling.join(5)
+    thread.join(5)
+    said = "rank 1 raised where rank 0 did not: RuntimeError: CUDA error: out of memory"
+    assert answered == [said if rank_1_raises else "rank 0's"] and ops == ["end"] and not thread.is_alive()
 
 
 # ── processes of their own, as torchrun starts them ───────────────────────────────────────────────────────────────────

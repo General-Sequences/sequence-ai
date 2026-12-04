@@ -61,6 +61,11 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
   `chat(server="openrouter")` with your own OpenRouter key, or a server of your own with the OpenAI chat
   completions API
 
+## Voice: `sequence_ai.voice`
+
+- [How do I build a voice agent?](how-do-i-build-a-voice-agent.md): `voice.Session` hears a person, calls a language
+  model with your tools and speaks its answer; two hooks tell a robot that someone began to speak, and what they said
+
 ## A GPU near the robot
 
 - [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md). Any GPU the robot can reach works, and

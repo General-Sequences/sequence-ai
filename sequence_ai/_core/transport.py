@@ -149,8 +149,8 @@ def read_again_wait(response: httpx.Response) -> Optional[float]:
 def _no_key(login: bool, robot_of: Optional[str]) -> str:
     """What a call with no key is told: a robot's (connect(), `robot_of` the policy it connects to), that it connects
     with the account's API key - a robot never uses your seq login sign-in; any other, where a key is
-    set or made. (A robot's own key went with robots, #708: the platform says "connect to a policy with your account's
-    API key".)
+    set or made. (A robot's own key went with robots: the platform says "connect to a policy with your account's API
+    key".)
 """
     if robot_of:
         return ("no API key. A robot connects with your account's API key: set SEQUENCES_API_KEY to it or pass "
@@ -171,8 +171,8 @@ def send_through(make: Optional[Callable[..., httpx.BaseTransport]]) -> None:
 def _through(ipv4: bool, local_address: str | None = None, interface: str | None = None) -> httpx.BaseTransport:
     """The transport a Transport's client is given: this process's (send_through), made to connect from `local_address`,
     or from FROM_IPV4 where `ipv4`; where the process has none - asked for one of those alone -, httpx's own, connecting
-    from it. With `interface`, each connection bound to that network interface before it connects (network.bind): a
-    robot's follow by one of its uplinks, which goes out by it whatever the default route."""
+    from it. With `interface`, each connection bound to that network interface before it connects (network.bind): one
+    of a robot's uplinks, which it goes out by whatever the default route."""
     src = local_address or (FROM_IPV4 if ipv4 else None)
     if interface is not None:
         from sequence_ai.network import bind

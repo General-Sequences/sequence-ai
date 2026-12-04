@@ -14,21 +14,30 @@ monorepo dev hits. `seq` sidesteps it: the user types `seq deploy` / `seq eval` 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 from typing import Any
 
 from seq._http import RetryReads
+from seq.cli_json import _print_json
 from seq.cli_parser import _OVERVIEW, build_parser
 from seq.errors import SeqAuthoringError
-from sequence_ai._core.plugins import first, needs_cloud
+from sequence_ai._core.plugins import first
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "weights", "data", "check")
+_OWN = ("init", "serve", "weights", "data", "check", "tasks", "doctor")
 
 
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
+
+
+
+
+
+
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,12 +93,17 @@ def _main(argv: list[str] | None = None) -> int:
         group.print_help()
         return 2
 
-    if args.json and not (plugin is not None and plugin.json_ok(args)):
-        return _failed(plugin, InvalidRequest(f"`seq {_command(args)}` has no JSON output"))
+
+    if args.json and args.cmd != "tasks" and not (plugin is not None and plugin.json_ok(args)):
+        return _failed(plugin, InvalidRequest(f"`seq {_command(args)}` has no JSON output"), as_json=True)
     if plugin is not None:
         plugin.prepare(args)
+    said = _Said(sys.stdout) if args.json else None
+    if said is not None:
+        sys.stdout = said
     try:
-        return _dispatch(args) if args.cmd in _OWN else plugin.dispatch(args)
+        own = args.cmd in _OWN or getattr(args, "open_eval", False) or getattr(args, "open_arm", False)
+        return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
         print(f"\n{exc}" if str(exc) else "\ncancelled", file=sys.stderr)
@@ -98,16 +112,51 @@ def _main(argv: list[str] | None = None) -> int:
 
 
         if isinstance(exc, (SequencesError, SeqAuthoringError)) or getattr(exc, "code", None) == "policy_error":
-            return _failed(plugin, exc, _command(args))
+            return _failed(plugin, exc, _command(args), as_json=said is not None and not said.wrote)
         raise
+    finally:
+        if said is not None:
+            sys.stdout = said.stream
 
 
-def _failed(plugin: Any, exc: BaseException, command: str | None = None) -> int:
+class _Said:
+    """stdout while a `seq --json` command runs, noting whether the command printed on it: stdout holds one JSON
+    document - what the command read, or, where it failed before it printed any, its error (_failed) - so a script
+    parses it whole; a command that printed what it read and then ends in a refusal (`seq policy status` of a policy
+    whose build failed) keeps that document. Everything else is the stream's own."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream, self.wrote = stream, False
+
+    def write(self, text: str) -> int:
+        self.wrote = self.wrote or bool(text)
+        return self.stream.write(text)
+
+    def writelines(self, lines: Any) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+def _failed(plugin: Any, exc: BaseException, command: str | None = None, *, as_json: bool = False) -> int:
     """A failed command's report: sequence-cloud's (its commands' own words under a refusal) where it is installed, else
-    _report with this CLI's (_OPEN_FLAGS)."""
+    _report with this CLI's (_OPEN_FLAGS). `as_json`: a `seq --json` command that printed nothing yet (_Said) - its error
+    is printed on stdout first, as the platform's own error body has it (_error_body), so a script reads why it was
+    refused - its details' reason - where the report on stderr says it in words.
+"""
+    if as_json:
+        _print_json(_error_body(exc))
     if plugin is not None:
         return plugin.report(exc, command)
     return _report(exc, command, own=_OPEN_FLAGS.get(getattr(exc, "code", None)))
+
+
+def _printable(text: str) -> str:
+    """What a terminal may be handed of `text`: Unicode's control characters (Cc) but a line break and a tab left out
+    (_CONTROL), as sequence-cloud prints what a machine, a build or a policy wrote."""
+    return _CONTROL.sub("", text)
 
 
 def _report(exc: BaseException, command: str | None = None, *, titles: dict | None = None, said: Any = (),
@@ -117,32 +166,55 @@ def _report(exc: BaseException, command: str | None = None, *, titles: dict | No
     `said`), a `hint:` line when there is one and another in this CLI's own flags (`own`: sequence-cloud's report
     passes its commands', this file its own, _OPEN_FLAGS), `request_id:` for a 500 — and the exit code of the code's
     row (1 internal, 2 the request, 3 the key, 4 not there or gone, 5 the state, 6 money, 7 worth retrying), so a script
-    tells retry from give up without reading the text. A declaration error is the request's (2)."""
+    tells retry from give up without reading the text. A declaration error is the request's (2).
+    Every line goes out as a terminal may be handed it (_printable): what the platform says of a failure - its message,
+    its lists, a policy's traceback, its hint - can hold what a policy or its build printed, whose control characters
+    would drive the terminal. `seq --json`'s error body (_failed) is printed as it was read.
+
+    """
     from sequence_ai._core.error_codes import CODES
 
-    code = getattr(exc, "code", None) or ("invalid_request" if isinstance(exc, SeqAuthoringError) else "internal")
+    def say(line: str) -> None:
 
-    print(f"error[{code}]: {getattr(exc, 'message', None) or exc}", file=sys.stderr)
+        print(_printable(line), file=sys.stderr)
+
+    code = _code(exc)
+
+    say(f"error[{code}]: {getattr(exc, 'message', None) or exc}")
     for key, items in (getattr(exc, "details", None) or {}).items():
         if key in said:
             continue
         if isinstance(items, list) and all(isinstance(x, (str, int, float)) for x in items):
             if items and key in (titles or {}):
-                print(titles[key], file=sys.stderr)
+                say(titles[key])
             for x in items:
-                print(f"  {x}", file=sys.stderr)
+                say(f"  {x}")
     if getattr(exc, "remote_traceback", None):
-        print(exc.remote_traceback.rstrip(), file=sys.stderr)
+        say(exc.remote_traceback.rstrip())
     if getattr(exc, "hint", None):
-        print(f"hint: {exc.hint}", file=sys.stderr)
+        say(f"hint: {exc.hint}")
     if own is not None:
-        print(f"hint: {own}", file=sys.stderr)
+        say(f"hint: {own}")
     spec = CODES.get(code)
     if getattr(exc, "request_id", None) and spec is not None and spec.status == 500:
-        print(f"request_id: {exc.request_id}", file=sys.stderr)
+        say(f"request_id: {exc.request_id}")
 
 
     return spec.exit_code if spec is not None else 1
+
+
+def _code(exc: BaseException) -> str:
+    """The code a failure reports: its own, a declaration error the request's, anything else internal."""
+    return getattr(exc, "code", None) or ("invalid_request" if isinstance(exc, SeqAuthoringError) else "internal")
+
+
+def _error_body(exc: BaseException) -> dict:
+    """A failure as the platform's error body has it - the keys sequence_ai.errors.from_response reads - for
+    `seq --json`: a check of this library's own, which the platform never answered, has no request_id."""
+    return {"code": _code(exc), "detail": getattr(exc, "message", None) or str(exc),
+            "details": dict(getattr(exc, "details", None) or {}), "hint": getattr(exc, "hint", None),
+            "request_id": getattr(exc, "request_id", None), "retryable": bool(getattr(exc, "retryable", False)),
+            "retry_after_s": getattr(exc, "retry_after_s", None)}
 
 
 def _dispatch(args: argparse.Namespace) -> int:
@@ -155,12 +227,20 @@ def _dispatch(args: argparse.Namespace) -> int:
 
 
         folder = _served(args.folder, args.base_url)
+        if args.time:
+            if args.cfg_parallel or args.pipeline_parallel:
+                raise InvalidRequest("--time times the policy in one process: a policy split across processes is "
+                                     "timed by seq serve itself, as it warms up")
+            return serve_local.time_acts(folder, args.name, weights=args.weights, base_url=args.base_url,
+                                         cuda_graphs=args.cuda_graphs, whole_graph=args.whole_graph,
+                                         torch_compile=args.torch_compile, fused_kernels=args.fused_kernels,
+                                         tensorrt=args.tensorrt, precision=args.precision, tolerance=args.tolerance)
         return serve_local.serve(folder, args.name, host=args.host, port=args.port, weights=args.weights,
                                  token=args.token, base_url=args.base_url, cuda_graphs=args.cuda_graphs,
                                  whole_graph=args.whole_graph, torch_compile=args.torch_compile,
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
-                                 pipeline_parallel=args.pipeline_parallel)
+                                 pipeline_parallel=args.pipeline_parallel, eval=args.eval)
     if args.cmd == "data":
         from sequence_ai._core import dataset
 
@@ -170,6 +250,30 @@ def _dispatch(args: argparse.Namespace) -> int:
         from sequence_ai import check
 
         return check.report(args)
+    if args.cmd == "tasks":
+        from sequence_ai.eval import tasks
+
+
+
+        marks = getattr(_plugin(), "tasks_available", None) if args.tasks_cmd == "ls" else None
+        return tasks.report(args, available=marks(args) if marks else None)
+    if args.cmd == "doctor":
+        from sequence_ai import doctor
+
+        return doctor.report(args)
+    if args.cmd == "arm":
+        from seq.arm import check_report
+
+        return check_report(args)
+    if args.cmd == "eval":
+        from sequence_ai.eval import local
+
+
+        if not args.local:
+            return _failed(None, InvalidRequest("`seq eval run` without --local runs on GS's platform: pip install "
+                                                "sequence-cloud (it comes with sequence-ai on Python 3.10 or later), "
+                                                "or run it here with --local"), as_json=args.json)
+        return local.main(args)
     return _cmd_weights(args)
 
 
@@ -234,8 +338,7 @@ def _print_templates(base_url: str | None) -> None:
     rows = [r for r in rows if r.get("kind") != "benchmark"]
 
 
-    if _plugin() is None:
-        rows = [r for r in rows if r.get("kind") == "policy"]
+    rows = [r for r in rows if r.get("kind") == "policy"]
     print("\n".join(template_fetch.lines_by_kind(rows)))
     print("\nseq init <template>[@vN] [directory]")
 
@@ -268,8 +371,8 @@ def _cmd_init(template: str | None, dest: str | None, list_only: bool, base_url:
 
 def _init_official(spec: str, target: str | None, base_url: str | None, *, no_source: bool = False) -> int | None:
     """Fetch the template's one version, or the one named, from the platform and unpack it; None when the platform has
-    no template by that name. With sequence-cloud installed, a policy's or an adapter's version this sequence-ai cannot
-    deploy is said (_say_undeployable)."""
+    no template by that name. With sequence-cloud installed, a policy's version this sequence-ai cannot deploy is said
+    (_say_undeployable)."""
     from seq import template_fetch
 
     name, ref = template_fetch.split_ref(spec)
@@ -297,23 +400,11 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
 
 
     cloud = _plugin() is not None
-    if cloud and entry in ("policy.py", "adapter.py"):
+    if cloud and entry == "policy.py":
         _say_undeployable(name, archive, version)
     print(f"wrote {dest}/ ({name} {version})")
     _init_sources(dest, name, version, base_url, no_source=no_source)
     readme = f"{dest}/README.md" if (dest / "README.md").exists() else None
-    if entry == "adapter.py":
-
-
-
-        if not cloud:
-            print(f"next: {needs_cloud('registering it on the platform')}" + (f"; see {readme}" if readme else ""))
-            return 0
-
-        pick = template_fetch.entry_name(dest, entry)
-        print(f"next: `seq deploy {dest}{f' --name {pick}' if pick else ''}` registers it; name it in an eval with "
-              f"--adapter {name}" + (f" (see {readme})" if readme else ""))
-        return 0
     if entry == "policy.py":
 
 
@@ -371,12 +462,12 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
     if not wanted:
         return
     if no_source:
-        names = ", ".join(f"third_party/{s.name} ({s.size / 1e6:.0f} MB)" for s in wanted)
+        names = ", ".join(f"{s.place} ({s.size / 1e6:.0f} MB)" for s in wanted)
         print(f"left out (--no-source): {names} - the image installs it from its official package; `seq init` "
               "without --no-source downloads the same package to read")
         return
     for s in wanted:
-        print(f"downloading third_party/{s.name} ({s.size / 1e6:.0f} MB), the source the image installs...", flush=True)
+        print(f"downloading {s.place} ({s.size / 1e6:.0f} MB), the source the image installs...", flush=True)
         try:
             got = source.fetch_sources(dest, template=name, version=version, only=s.name,
                                        get=lambda up: template_fetch.source_stream(name, version, up, base_url))
@@ -387,7 +478,7 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
                   f"official package - and `seq init {name}@{version} <another directory>` tries again")
             continue
         for done, n in got:
-            print(f"  third_party/{done.name}: {n / 1e6:.0f} MB, as published (package sha256 "
+            print(f"  {done.place}: {n / 1e6:.0f} MB, as published (package sha256 "
                   f"{done.package_sha256[:12]}, tree sha256 {done.tree_sha256[:12]})")
 
 

@@ -40,7 +40,7 @@ def test_the_pytorch_policy_answers_as_seq_serve_builds_it():
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
     script = ("from seq import serve_local\n"
               "served = serve_local.build('examples/pytorch_policy')\n"
-              "print(tuple(served.call(served.example)['actions'].shape))\n")
+              "print(tuple(served.call(served.example).shape))\n")
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300,
                           cwd=EXAMPLES.parent, env=env)
     if done.returncode and "requires gpu=" in done.stderr:

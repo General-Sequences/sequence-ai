@@ -229,6 +229,7 @@ class _Waits:
 
 
 
+
             wait = self._queue_wait_for(exc)
             if wait_for.bounds_a_line and time.monotonic() + wait > wait_for.deadline:
                 raise self._gave_up(Unavailable(
@@ -263,7 +264,15 @@ class _Waits:
 
 
 
-        self._on_warming(wait_for.waited(), wait)
+
+
+
+        from .policy import _default_warming_notice
+
+        if self._on_warming is _default_warming_notice:
+            self._say_stage(exc.details, wait_for)
+        else:
+            self._on_warming(wait_for.waited(), wait)
 
 
         if self._interrupt.wait(wait):
@@ -289,8 +298,9 @@ class _Waits:
         """One act - a call, or of your own inputs - that a stop can still cut through: its POST on the act's thread, the
         caller's watching for interrupt(). Before, it ran on the caller's thread, and a stop waited out a slow answer.
         """
-        return self._watched(self._ensure_pool().submit(lambda: self._t.post("/v1/act", payload, rid=rid,
-                                                                             metrics=metrics)))
+        fut = self._ensure_pool().submit(lambda: self._t.post("/v1/act", payload, rid=rid, metrics=metrics))
+        self._act_future = fut
+        return self._watched(fut)
 
     def _watched(self, fut: Any) -> Any:
         """`fut`'s result, the caller's thread watching for interrupt() meanwhile (Interrupted)."""

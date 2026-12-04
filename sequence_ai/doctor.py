@@ -1,0 +1,232 @@
+
+
+"""
+What this machine has for sequence-ai, and what it lacks: run it where a policy or a robot's program runs, and paste its
+lines into a question about a machine where something does not work.
+
+    seq doctor
+    python -m sequence_ai.doctor          # where `seq` does not run (a robot's Python 3.9)
+
+Each line is one thing a policy or a robot here may need, marked `ok`, `no` (the line says how to get it) or `--` (not
+something this machine needs, or nothing to read it with):
+
+    sequence-ai      its version, and this Python's
+    sequence-cloud   GS's client for its platform, which comes with sequence-ai where one of its wheels installs: its
+                     version, of sequence-ai's own release
+    sequence-base    the observation format and the policy contract, on Python 3.10 or later
+    GPU              the cards nvidia-smi lists, and whether torch reaches them: a CPU build of torch on a machine with
+                     cards runs a policy on the CPU
+    torch            its version, and the CUDA it was built for
+    speed-ups        which of serve()'s speed-ups this machine can run (sequence_ai.engine.optimize)
+    flash-attn       installed or not: many policies' attention kernels, which sequence-ai leaves to them
+    PyAV             what observe() encodes a Video, Depth or Tactile item with
+    zstd             what large arrays are compressed with: Python 3.14's own, else zstandard; zlib without either
+    GS's platform    whether this machine reaches GS's API (its /v1/health): said in no time
+
+It changes nothing here, and times nothing: `seq check` says what is on between this machine and a server, and `seq
+serve --time` how fast a policy runs here. Exit status: 0 when no line is `no`, 1 when one is.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from importlib import metadata
+from typing import Any, List, NamedTuple, Optional
+
+__all__ = ["DESCRIPTION", "Row", "main", "report", "run"]
+
+
+DESCRIPTION = ("What this machine has for sequence-ai, and what it lacks: its versions, its GPU and torch, the "
+               "speed-ups it can run, the packages a policy or a robot uses, and whether it reaches GS's platform.")
+
+
+class Row(NamedTuple):
+    """One line: `status` "ok", "no" or "--", the thing read, and what was found."""
+    status: str
+    name: str
+    detail: str
+
+
+def _version(dist: str) -> Optional[str]:
+    """`dist`'s installed version, None where it is not installed."""
+    try:
+        return metadata.version(dist)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _cloud_made_here() -> bool:
+    """Whether one of sequence-cloud's compiled wheels installs here - CPython 3.10 or later on macOS, Linux x86_64 and
+    aarch64, Windows AMD64 - as pyproject.toml's marker on it says (tests/test_dependency_markers.py)."""
+    machine = platform.machine().lower()
+    return (sys.version_info >= (3, 10) and platform.python_implementation() == "CPython"
+            and (sys.platform == "darwin" or (sys.platform.startswith("linux") and machine in ("x86_64", "aarch64"))
+                 or (sys.platform == "win32" and machine == "amd64")))
+
+
+def _packages() -> List[Row]:
+    sdk = _version("sequence-ai") or "dev"
+    python = f"Python {platform.python_version()} ({platform.python_implementation()})"
+    rows = [Row("ok", "sequence-ai", f"{sdk}, {python}")]
+    cloud = _version("sequence-cloud")
+    if cloud is None:
+        rows.append(Row("no", "sequence-cloud", "not installed: pip install -U sequence-ai brings it here")
+                    if _cloud_made_here() else
+                    Row("--", "sequence-cloud", "not made for this machine: sequence-ai's own parts are all there is"))
+    elif cloud.split(".")[:2] == sdk.split(".")[:2] or sdk == "dev":
+        rows.append(Row("ok", "sequence-cloud", cloud))
+    else:
+        rows.append(Row("no", "sequence-cloud", f"{cloud}, of another release than sequence-ai {sdk}: pip install -U "
+                                                "sequence-ai"))
+    base = _version("sequence-base")
+    if base is not None:
+        rows.append(Row("ok", "sequence-base", base))
+    elif sys.version_info < (3, 10):
+        rows.append(Row("--", "sequence-base", "Python 3.10 or later: a robot's connection does without it"))
+    else:
+        rows.append(Row("no", "sequence-base", "not installed: pip install -U sequence-ai"))
+    return rows
+
+
+def _nvidia_smi() -> Optional[List[str]]:
+    """The cards nvidia-smi lists, by name; None where there is no nvidia-smi, or it answers nothing."""
+    exe = shutil.which("nvidia-smi")
+    if exe is None:
+        return None
+    try:
+        out = subprocess.run([exe, "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                             timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _torch() -> Any:
+    """torch, imported, where it is installed; else None."""
+    if importlib.util.find_spec("torch") is None:
+        return None
+    import torch
+
+    return torch
+
+
+def _counted(cards: List[str]) -> str:
+    """Each kind of card once, in order, with how many where there are more: "8 x NVIDIA H100 80GB HBM3"."""
+    return ", ".join((f"{cards.count(card)} x " if cards.count(card) > 1 else "") + card
+                     for card in dict.fromkeys(cards))
+
+
+def _gpu() -> List[Row]:
+    cards, torch = _nvidia_smi(), _torch()
+    cuda = torch is not None and torch.cuda.is_available()
+    them = "it" if len(cards or ()) == 1 else "them"
+    if cuda:
+        each = []
+        for d in range(torch.cuda.device_count()):
+            major, minor = torch.cuda.get_device_capability(d)
+            each.append(f"{torch.cuda.get_device_name(d)} (compute capability {major}.{minor})")
+        gpu = Row("ok", "GPU", f"{_counted(each)}: torch reaches {'it' if len(each) == 1 else 'them'}")
+    elif cards and torch is not None:
+        gpu = Row("no", "GPU", f"{_counted(cards)} here, and torch reaches none of {them}: torch {torch.__version__} "
+                               "is a build without CUDA - install the CUDA build for this machine (pytorch.org says "
+                               "the command)")
+    elif cards:
+        gpu = Row("--", "GPU", f"{_counted(cards)} here; torch is not installed to reach {them}")
+    elif torch is not None and getattr(getattr(torch.backends, "mps", None), "is_available", lambda: False)():
+        gpu = Row("--", "GPU", "no NVIDIA card here: torch reaches this Mac's GPU (MPS), which serve()'s speed-ups "
+                               "do not use")
+    else:
+        gpu = Row("--", "GPU", "no NVIDIA card here: a policy runs on the CPU")
+    if torch is None:
+        return [gpu, Row("--", "torch", "not installed: a policy written with torch needs it"),
+                Row("--", "speed-ups", "serve()'s speed-ups are torch's, on a CUDA GPU")]
+    built = f"built for CUDA {torch.version.cuda}" if torch.version.cuda else "a build without CUDA"
+    rows = [gpu, Row("ok", "torch", f"{torch.__version__}, {built}")]
+    if not cuda:
+        return rows + [Row("--", "speed-ups", "serve()'s speed-ups run on a CUDA GPU")]
+    from sequence_ai.engine.compiled import tensorrt_install
+
+    here = ["cuda_graphs", "whole_graph"]
+    if importlib.util.find_spec("triton") is not None:
+        here.append("torch_compile")
+    if importlib.util.find_spec("torch_tensorrt") is not None:
+        here.append("tensorrt")
+    if any(torch.cuda.get_device_capability(d) >= (8, 9) for d in range(torch.cuda.device_count())):
+        here.append("precision fp8")
+    lacks = [*(["torch_compile: pip install triton"] if "torch_compile" not in here else []),
+             *([f"tensorrt: {tensorrt_install()}"] if "tensorrt" not in here else []),
+             *(["fp8: a GPU of compute capability 8.9 or later"] if "precision fp8" not in here else [])]
+    return rows + [Row("ok", "speed-ups", ", ".join(here) + (f" (not: {'; '.join(lacks)})" if lacks else ""))]
+
+
+def _kernels_and_codecs() -> List[Row]:
+    rows = []
+    flash = _version("flash-attn")
+    rows.append(Row("ok", "flash-attn", flash) if flash else
+                Row("--", "flash-attn", "not installed: only a policy that uses it needs it"))
+    av = _version("av")
+    if av:
+        rows.append(Row("ok", "PyAV", av))
+    elif sys.version_info < (3, 10):
+        rows.append(Row("--", "PyAV", "Python 3.10 or later: a robot on 3.9 sends no Video item"))
+    else:
+        rows.append(Row("no", "PyAV", "not installed, and observe() of a Video, Depth or Tactile item needs it: pip "
+                                      "install -U sequence-ai"))
+    zstandard = _version("zstandard")
+    if sys.version_info >= (3, 14):
+        rows.append(Row("ok", "zstd", "Python's own compression.zstd"))
+    elif zstandard:
+        rows.append(Row("ok", "zstd", f"zstandard {zstandard}"))
+    else:
+        rows.append(Row("--", "zstd", "neither Python 3.14's own nor zstandard: large arrays go as zlib"))
+    return rows
+
+
+def _platform() -> Row:
+    """Whether GS's API answers its /v1/health from here - at SEQUENCES_BASE_URL where it is set - said in no time."""
+    import httpx
+
+    from sequence_ai._core.transport import DEFAULT_BASE_URL
+
+    base = (os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    host = httpx.URL(base).host
+    try:
+        status = httpx.get(base + "/v1/health", timeout=10.0).status_code
+    except httpx.HTTPError as e:
+        return Row("no", "GS's platform", f"{host} not reached ({type(e).__name__}): this machine's network or proxy "
+                                          "stops it")
+    if status == 200:
+        return Row("ok", "GS's platform", f"{host} answers")
+    return Row("no", "GS's platform", f"{host} answered {status}")
+
+
+def run() -> "tuple[List[Row], int]":
+    """This machine read (the module's docstring): its rows, and the exit status they give."""
+    rows = [*_packages(), *_gpu(), *_kernels_and_codecs(), _platform()]
+    return rows, (1 if any(row.status == "no" for row in rows) else 0)
+
+
+def report(args: Optional[argparse.Namespace] = None) -> int:
+    """This machine's lines, printed: the exit status - what `seq doctor` and `python -m sequence_ai.doctor` both end
+    with."""
+    rows, status = run()
+    width = max(len(row.name) for row in rows)
+    print("sequence-ai doctor: this machine\n")
+    for row in rows:
+        print(f"  {row.status:<3} {row.name:<{width}}  {row.detail}")
+    return status
+
+
+def main(argv: Optional[List[str]] = None) -> None:
+    """`python -m sequence_ai.doctor`, which `seq doctor` is too: the module's docstring."""
+    argparse.ArgumentParser(prog="python -m sequence_ai.doctor", description=DESCRIPTION).parse_args(argv)
+    raise SystemExit(report())
+
+
+if __name__ == "__main__":
+    main()

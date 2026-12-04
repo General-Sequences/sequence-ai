@@ -233,8 +233,7 @@ class StreamLink:
                                        quiet_s=quiet_s, on_quiet=on_quiet if quiet_s is not None else None,
                                        trace=trace if name == names[0] else None, bind=name)
 
-        return _lines.LinesStream(names, open_line, timeout_s=timeout_s,
-                                  on_reopen=getattr(self, "on_line_reopen", None))
+        return _lines.LinesStream(names, open_line, timeout_s=timeout_s)
 
     def _open_stream(self, timeout_s: float) -> "_stream.WorkerStream":
         """The open stream: one that ended opened again, and one opening waited for, `timeout_s` at most. Past that, or

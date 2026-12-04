@@ -156,8 +156,8 @@ def test_a_policy_that_raises_is_said_with_its_type_and_its_words_and_the_next_a
         policy_user.observe({"k": np.int64(2)})
         assert policy_user.act() == 2
         policy_user.close()
-    assert str(raised.value) == ("the policy raised ValueError: joint 3 is out of range (the server's log has the "
-                                 "traceback)")
+    assert str(raised.value) == ("the policy raised ValueError: joint 3 is out of range (its traceback: the log of the "
+                                 "server that answered)")
     assert getattr(raised.value, "remote_traceback", None) is None   # the traceback stays in the server's log
 
 

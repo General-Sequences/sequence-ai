@@ -32,8 +32,8 @@ def refusal(value: Any) -> Optional[str]:
     """Why a worker of the platform cannot hand `value`, an observation, to its policy, and how to write it instead, in
     words - the first it comes to: None where it can. What nests deeper than msgpack carries is left to be refused as
     it is packed. Asked of every observation on its way out, so it keeps no place as it goes down: one of cameras,
-    joints and a prompt takes 0.8 us of the 130 it takes to pack; 100,000 floats in a list, 2.8 ms of 10. {11-29, an M4
-    Mac mini, numpy arrays and Python 3.11: medians of 200 and 15}"""
+    joints and a prompt takes 0.8 us of the 130 it takes to pack; 100,000 floats in a list, 2.8 ms of 10.
+"""
     found = _found(value, MAX_DEPTH) if isinstance(value, _NESTS) else None
     if found is None:
         return None

@@ -3,13 +3,14 @@ The class a folder deploys: found by reading the folder's files, never by runnin
 
 In one sentence: `seq deploy [folder]` reads each .py the folder's upload holds (seq.code_bundle's rules: what a
 .seqignore leaves out is not looked at) and parses it with `ast` - only a file that names `seq` at all - → a class whose
-decorator is @seq.policy, @seq.benchmark or @seq.adapter, however `seq` was imported (`import seq`, `import seq as s`,
+decorator is @seq.policy or @seq.benchmark, however `seq` was imported (`import seq`, `import seq as s`,
 `from seq import policy as p`) - or to which its module applies one by hand (`Model = seq.policy(...)(Model)`), a class
 of its own or one it imports by name (`from awomo.policy import Awomo` → `seq.policy(...)(Awomo)`: the one file that
 declares a class left as it is) - is a candidate, named by its decorator's name= when that is a plain string and by
 the name the file holds the class by else, and imported by the path in the folder of the file that applies it
-(policy/OpenWAM/model.py → policy.OpenWAM.model) → one policy or benchmark is the one deployed - an adapter beside it
-is not what the folder deploys - and of several, `--name` picks.
+(policy/OpenWAM/model.py → policy.OpenWAM.model) → one policy or benchmark is the one deployed, and of several,
+`--name` picks. A class decorated @seq.arm is found the same way, for
+`seq arm check`, and never deployed or served here.
 
 WHY by reading: importing every module of a folder to find its classes runs every script it holds, and the class to
 deploy is known from its decorator before anything runs.
@@ -24,14 +25,14 @@ from pathlib import Path, PurePosixPath
 
 from seq.errors import BENCHMARK_IS_LOCAL, SeqAuthoringError
 
-KINDS = ("policy", "benchmark", "adapter")
+KINDS = ("policy", "benchmark", "arm")
 
-_DEPLOYS_AS = {"policy": "policy", "benchmark": "benchmark", "adapter": "adapter"}
+_DEPLOYS_AS = {"policy": "policy", "benchmark": "benchmark", "arm": "arm"}
 
 
 @dataclass(frozen=True)
 class Found:
-    """One decorated class of the folder: its decorator's kind (policy, benchmark or adapter), its name (name=
+    """One decorated class of the folder: its decorator's kind (policy, benchmark or arm), its name (name=
     or the class name), and where it is."""
     kind: str
     name: str
@@ -112,7 +113,7 @@ def files_of(root: Path) -> list[tuple[Path, str]]:
     large upstream its template names - never uploaded as published, refused when changed - so none of those is read."""
     from seq import project_files, source
 
-    upstreams = {f"third_party/{s.name}" for s in source.read_sources(root)}
+    upstreams = {s.place for s in source.read_sources(root)}
     return project_files._folder_files(root, upstreams)[0]
 
 
@@ -178,18 +179,30 @@ def table(found: list[Found]) -> str:
 
 
 def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb: str = "deploy") -> Found:
-    """The class the folder deploys: the one `name` names (name= or the class name), else its only policy or benchmark
-    - an adapter beside one is not what it deploys - else its only adapter. Raises SeqAuthoringError, listing them,
-    when there is none or no telling which. `verb` "serve": the class `seq serve` serves - its policies alone, said in
-    words of serving it here, nothing of a deploy or an upload."""
+    """The class the folder deploys: the one `name` names (name= or the class name), else its only policy or benchmark.
+    Raises SeqAuthoringError, listing them, when there is none or no telling which. `verb` "serve": the class
+    `seq serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload.
+    `verb` "arm check": its @seq.arm class, the one kind no other verb takes."""
     files = f"read {read} .py file{'' if read == 1 else 's'}"
+    if verb == "arm check":
+        found = [f for f in found if f.kind == "arm"]
+        if not found:
+            raise SeqAuthoringError(f"{folder} holds no class decorated @seq.arm ({files})")
+    else:
+        arms, found = [f for f in found if f.kind == "arm"], [f for f in found if f.kind != "arm"]
+        if arms and not found:
+
+            does = ("does not take an arm of your own yet" if verb == "deploy" else
+                    f"takes a @seq.policy, and it holds none")
+            raise SeqAuthoringError(f"{folder} holds an @seq.arm ({arms[0].name}): seq {verb} {does} - `seq arm check "
+                                    f"{folder}` prints the arm")
     if verb == "serve":
         found = [f for f in found if f.kind == "policy"]
         if not found:
             raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files})")
     if not found:
-        raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy or @seq.adapter ({files} it uploads) "
-                                f"- {BENCHMARK_IS_LOCAL}")
+        raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files} it uploads) - "
+                                f"{BENCHMARK_IS_LOCAL}")
     if name is not None:
         named = [f for f in found if f.name == name] or [f for f in found if f.qualname == name]
         if len(named) == 1:
@@ -202,11 +215,9 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
                 "a literal string.)" if not named and any(f.name_unreadable for f in found) else "")
         raise SeqAuthoringError(f"{folder} holds {len(found)} classes to {verb} and {why} named {name!r}:\n"
                                 f"{table(found)}{note}\npick one with --name")
-    runnable = [f for f in found if f.kind != "adapter"]
-    pool = runnable or found
-    if len(pool) == 1:
-        return _importable(pool[0], folder)
-    raise SeqAuthoringError(f"{folder} holds {len(pool)} classes to {verb}:\n{table(found)}\npick one with --name")
+    if len(found) == 1:
+        return _importable(found[0], folder)
+    raise SeqAuthoringError(f"{folder} holds {len(found)} classes to {verb}:\n{table(found)}\npick one with --name")
 
 
 def _importable(found: Found, folder: str) -> Found:

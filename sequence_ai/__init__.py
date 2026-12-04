@@ -71,7 +71,6 @@ from typing import Any, Iterator
 from ._core.direct import DirectConnection
 from ._core.encode import DEFAULT_JPEG_QUALITY, encode, image_size, resize_image
 from ._core.plugins import INSTALL, first, needs_cloud
-from ._core.recorder import Recorder
 from ._core.stale import Stale
 from .act import Interrupted, Policy, Ready
 from .chat import ChatResult, ChatStream, Conversation, cached, chat, image
@@ -89,6 +88,7 @@ from .errors import (
     MissingPackage,
     NotFound,
     OutOfCredit,
+    CardRequired,
     PermissionDenied,
     PolicyError,
     SequencesError,
@@ -100,7 +100,6 @@ from .errors import (
 __all__ = [
     "connect",
     "read_record",
-    "Recorder",
     "Video",
     "Depth",
     "Tactile",
@@ -123,6 +122,7 @@ __all__ = [
     "AuthError",
     "PermissionDenied",
     "OutOfCredit",
+    "CardRequired",
     "NotFound",
     "Conflict",
     "NewVersion",
@@ -173,13 +173,13 @@ def connect(
     timeout_s: float | None = None,
     startup_timeout_s: float | None = None,
     token: str | None = None,
-    follow: str | None = None,
     on_warming: Callable[[float, float], None] | None = None,
     on_queue: Callable[[Any, Any, float, Any], None] | None = None,
     on_stale: Callable[[Stale], None] | None = None,
     on_resume: Callable[[Stale], None] | None = None,
     lines: list[str] | dict[str, str] | None = None,
     pictures: str = "keyframes",
+    arm: Any = None,
 ) -> Policy | Any:
     """
     Open the robot's connection to a policy server of your own - `seq serve` - by its address:
@@ -212,8 +212,10 @@ def connect(
                 of its bytes - or "exact", every byte as it is. A marked item goes as its marker says
                 (sequence_ai.Video, Depth, Tactile); sending a picture as video needs Python 3.10 or later
                 (3.11 on Windows ARM64), and without it it goes as it is, said once
-    follow, base_url
-                a GPU rented on GS's platform: its follow token and the platform's address (sequence-cloud's)
+    arm         the arm this robot is: the id of one the platform holds ("so101", "piper:2" for one arm twice), or a
+                seq.ArmCard. Each episode's acts say it until one is answered, so the policy reads it as episode.arm
+                from the episode's first act; None: the policy reads None
+    base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its id
     *more, api_key, on_queue
                 a deployment on GS's platform by its name, connect("my_policy_user"), and its options: sequence-cloud's,
                 which comes with sequence-ai on Python 3.10 or later (sequence_cloud.api.by_name says them all)
@@ -245,33 +247,44 @@ def connect(
         if unused:
             raise InvalidRequest(f"{unused[0]}= is the platform's, and {model} is a server of your own: it is reached "
                                  "with its token= (sequence serve --token), and it has no line to wait in")
-        return _own_server(model, more, timeout_s, token_of(token), follow=follow, base_url=base_url, lines=lines,
+        return _own_server(model, more, timeout_s, token_of(token), lines=lines,
                            pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
-                           on_stale=on_stale, on_resume=on_resume)
+                           on_stale=on_stale, on_resume=on_resume, arm=_own_arm(arm, base_url))
     api = first("sequence_ai.api")
     if api is None:
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
                              hint=INSTALL)
     return api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
-                       startup_timeout_s=startup_timeout_s, token=token, follow=follow, on_warming=on_warming,
-                       on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines, pictures=pictures)
+                       startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
+                       on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines, pictures=pictures,
+                       **({"arm": arm} if arm is not None else {}))
+
+
+def _own_arm(arm: Any, base_url: str | None) -> dict | None:
+    """connect(arm=) for a server of your own, as its acts say it (_core/act_arm): an arm's id names one of the
+    platform's arms, read by sequence-cloud (its act_arm), refused without it; a seq.ArmCard as it is."""
+    from ._core.act_arm import act_arm
+
+    if not isinstance(arm, str):
+        return act_arm(arm)
+    api = first("sequence_ai.api")
+    if api is None:
+        raise MissingPackage(f"arm={arm!r} names one of the platform's arms, which sequence-cloud reads - or give the "
+                             "arm itself, a seq.ArmCard", hint=INSTALL)
+    return api.act_arm(arm, base_url=base_url)
 
 
 def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | None = None, *,
-                follow: str | None = None, base_url: str | None = None,
                 lines: list[str] | dict[str, str] | None = None, pictures: str = "keyframes",
                 startup_timeout_s: float | None = None, on_warming: Callable[[float, float], None] | None = None,
                 on_stale: Callable[[Stale], None] | None = None,
-                on_resume: Callable[[Stale], None] | None = None) -> Policy:
+                on_resume: Callable[[Stale], None] | None = None, arm: dict | None = None) -> Policy:
     """connect()'s way to a policy server of your own: the platform's own Policy on its address - the same robot's
     stream, its control plane answered here (_core/own_server.OwnGateway) - and nothing of the platform asked or told:
     `token`, given, is sent to it (serve(token=...)), never an api_key - a script whose address is changed to another's
-    server would hand that server the account's key. Its follow token (`follow`, else $SEQUENCES_FOLLOW_TOKEN), where it
-    has one, goes to the platform's gateway alone, before the connection: the robot's own address let into the GPU's
-    allow list (sequence-cloud's api.follow), and again as the robot connects anew after the GPU stopped answering it.
-    
-"""
+    server would hand that server the account's key. (A GPU's follow token, which let a robot into a rented GPU's allow
+    list, went with GPU follow.)"""
     if more:
         raise InvalidRequest(f"a policy server of your own is connected to alone: connect({url!r}) takes no other name")
     from urllib.parse import urlsplit, urlunsplit
@@ -287,16 +300,9 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
     pinged = _pinged(url, token, timeout_s)
     from ._core.own_server import OwnGateway
 
-
-
-    api = first("sequence_ai.api")
-    if api is None and follow:
-        raise MissingPackage("follow= lets this robot into a GPU rented on GS's platform: sequence-cloud's, "
-                             "GS's client for its platform", hint=INSTALL)
-    on_reconnect = api.follow(follow, url, base_url, lines) if api is not None else None
     name = _named(pinged) or _name_of(url)
-    gateway = OwnGateway(url, token=token, on_reconnect=on_reconnect, pinged=pinged)
-    return Policy(DirectConnection(gateway, model=name, timeout_s=timeout_s, lines=lines, pictures=pictures),
+    gateway = OwnGateway(url, token=token, pinged=pinged)
+    return Policy(DirectConnection(gateway, model=name, timeout_s=timeout_s, lines=lines, pictures=pictures, arm=arm),
                   model=name, startup_timeout_s=startup_timeout_s, on_warming=on_warming, on_stale=on_stale,
                   on_resume=on_resume)
 
@@ -377,21 +383,33 @@ def _name_of(url: str) -> str:
 
 def read_record(path: str) -> Iterator[dict[str, Any]]:
     """
-    The items a recording file holds - what a recorder saved (sequence_ai.network.record.save) - in order, each as
-    Recorder.steps() gave it: one msgpack map after another, which any msgpack reader reads too (its first map the
-    file's header, "kind" "recording"). Read a chunk at a time, so a file of hours is never held whole.
+    The items a recording file holds - what a policy server of your own's recorder saved
+    (sequence_ai.network.record.save) - in order: one msgpack map after another, which any msgpack reader reads too (its first map the file's header, "kind"
+    "recording"). Read a chunk at a time, so a file of hours is never held whole.
+
+    An eval episode's record (`seq eval report --records`, an .rec.zst) is read the same way: its entries in order, each
+    with a "kind" - "episode" first (the eval, the task, the seed, the policy's hz), then "observe" (the step, its time
+    and the observation as the policy got it) and "act" (the policy's answer and how long it took), "plan" where the
+    policy planned, "result" last. A camera the policy was sent as video is its H.264 item, a camera it was sent as raw
+    frames is each frame decoded to an HxWx3 uint8 RGB array, as the record kept it: H.264 loses a little, and an RGBA
+    frame's alpha is not kept. Decoding needs PyAV, which sequence-ai installs on Python 3.10 or later.
     """
+    from ._core import eval_record as _eval_record
     from ._core import recorder as _recorder
 
+    if _eval_record.is_record(path):
+        return _eval_record.read(path)
     return _recorder.read(path)
 
 
 def __getattr__(name: str) -> Any:
-    """`sequence_ai.network` and `sequence_ai.engine` are imported when first used, so a robot that only connects loads
-    neither; and the platform's names (models, account, gpu, ...) are sequence-cloud's, there once it is installed.
+    """`sequence_ai.network`, `sequence_ai.engine` and `sequence_ai.voice` are imported when first used, so a robot that
+    only connects loads none of them; and the platform's names (models, account, gpu, ...) are sequence-cloud's, there
+    once it is installed.
     `serve` is none of them: `seq serve` serves a @seq.policy class, and runs sequence_ai.engine.serve to do it.
     """
-    if name in ("network", "engine"):
+
+    if name in ("network", "engine", "voice"):
         return importlib.import_module(f".{name}", __name__)
 
 

@@ -1,286 +1,15 @@
 """
-Your own recorder of a robot's steps (sequence_ai.record, `seq robot record`): every step it runs, straight from the
-workers that serve it, to write wherever you keep your data - the platform keeps none of it. Turn on the robot's Record,
-in the console by its name or `seq robot set <name> record=on`: it says the robot's steps may be read this way, nothing
-more.
-
-In one sentence: record() asks the platform for the robot's workers (POST /v1/record/connect {"robot": its name}, with
-your account's key - or the robot's own key, which reads that robot alone) → one connection to each worker's /record,
-with a token that opens that robot's records alone → each worker sends every record of it it keeps from where this
-recorder last was - the robot's observations, its acts and what they answered, its labels, its episodes' ends - and a
-gap, how many it lost, where this recorder was away too long → steps() yields one item an act (the observations the
-robot sent since its last act), one a label, one an episode's end, one a gap; the platform is asked again every
-refresh_s, so the worker the robot moves to is read, and while the robot is not connected (connected false) none is,
-until it connects.
-
-What a worker keeps for you is in its memory alone: the newest minute of the steps it records (60 s), 32 MiB at most for
-all its robots together - less than a minute of each where it serves several
-. A recorder away longer loses the
-oldest and is told how many (a "gap" item). A worker hears the Record turned on or off within a minute; turned
-off, the platform answers 409 record_off and steps() ends with it. write()/read() keep the items in a file, one msgpack
-map after another - what `seq robot record` writes and sequence_ai.read_record reads, the same items steps() gives.
-
-
-
+A recording in a file: one msgpack map after another behind a header - what a policy server of your own's recorder saves
+(sequence_ai.network.record.save, from serve()'s GET /record), what sequence_ai.read_record reads back, and what `seq data
+export` turns into a dataset. (The platform's recorder of a robot's steps - sequence_ai.record, `seq robot record`, a
+robot's Record - went with recording.)
 """
 from __future__ import annotations
 
-import logging
-import queue
-import threading
 import time
-from typing import IO, Any, Iterator, Optional
+from typing import IO, Iterator, Optional
 
-from ..errors import AuthError, Conflict, Gone, NotFound, PermissionDenied
 from . import msgpack_io
-from . import worker_stream as _stream
-from .pinned_tls import build_pinned_ssl_context
-from .worker_transport import _keepalive_options
-
-CONNECT = "/v1/record/connect"
-PATH = "/record"
-
-
-_OPEN_S = 10.0
-_REFRESH_S = 10.0
-_log = logging.getLogger("sequence_ai.record")
-
-
-class _Feed:
-    """One worker's connection, and where this recorder is in its records."""
-
-    def __init__(self, entry: dict, *, at_start: bool) -> None:
-        self.label = str(entry.get("worker") or "")
-        self.entry = entry
-        self.after: Optional[int] = None
-        self.at_start = at_start
-        self.stream = None
-        self.listed = True
-        self.done = False
-        self.refused = False
-
-
-class Recorder:
-    """A recorder of one robot's steps (module docstring) - from sequence_ai.record(), not made directly. Use it as a
-    context manager, or close() it. `robot` its name as the platform says it; `connected` whether the robot was
-    connected at the platform's newest answer."""
-
-    def __init__(self, gateway: Any, robot: Optional[str], *, timeout_s: float = _OPEN_S) -> None:
-        self.robot = robot
-        self.connected = False
-        self._gateway = gateway
-        self._timeout_s = timeout_s
-        self._lock = threading.Lock()
-        self._raw: queue.Queue = queue.Queue()
-        self._feeds: dict[str, _Feed] = {}
-        self._opening = threading.Lock()
-        self._closed = threading.Event()
-        self._failed: Optional[BaseException] = None
-        self._refresh_s = _REFRESH_S
-
-
-        self._options = _keepalive_options()
-        self.dropped = 0
-        answer = self._ask()
-        self._take(answer, at_start=True)
-        self._thread = threading.Thread(target=self._keep, daemon=True, name="seq-record")
-        self._thread.start()
-
-
-    def _ask(self) -> dict:
-        return self._gateway.post(CONNECT, {"robot": self.robot} if self.robot else {}) or {}
-
-    def _take(self, answer: dict, *, at_start: bool = False) -> None:
-        listed = {str(w.get("worker")): w for w in answer.get("workers") or [] if w.get("worker")}
-        with self._lock:
-            self.robot = str(answer.get("robot") or self.robot or "") or None
-            self.connected = bool(answer.get("connected", bool(listed)))
-            self._refresh_s = float(answer.get("refresh_s") or _REFRESH_S)
-            for label, entry in listed.items():
-                feed = self._feeds.get(label)
-                if feed is None:
-                    self._feeds[label] = _Feed(entry, at_start=at_start)
-                else:
-                    feed.entry, feed.listed = entry, True
-            for label, feed in list(self._feeds.items()):
-                if label not in listed:
-                    feed.listed = False
-        self._open_all(refresh=True)
-
-    def _open_all(self, *, refresh: bool = False) -> None:
-        """A connection to each worker listed with none open, from where this recorder was; a worker no longer listed
-        whose connection ended is let go - said as a gap where it ended while this recorder was away from it. One that
-        said record is off there, or that it stops serving, is tried again at a refresh alone: never at once, in a loop
-        of openings it would turn away."""
-        with self._opening:
-            with self._lock:
-                feeds = list(self._feeds.values())
-            for feed in feeds:
-                alive = feed.stream is not None and feed.stream.alive
-                if alive or self._closed.is_set():
-                    continue
-                if not feed.listed:
-                    with self._lock:
-                        self._feeds.pop(feed.label, None)
-                    if not feed.done:
-                        self._raw.put((feed.label, {"t": "gap", "count": None,
-                                                    "why": "the worker ended while this recorder was not reading it: "
-                                                           "what it kept after the last record read is not known"}))
-                    continue
-                if refresh or not (feed.done or feed.refused):
-                    self._open(feed)
-
-    def _open(self, feed: _Feed) -> None:
-        entry = feed.entry
-        feed.refused = False
-        path = PATH if feed.after is None else f"{PATH}?after={feed.after}"
-        try:
-            feed.stream = _stream.open_stream(
-                entry["worker_url"], build_pinned_ssl_context(entry.get("cert_fingerprint")),
-                {"Authorization": f"Bearer {entry['token']}"}, timeout_s=self._timeout_s, path=path,
-                options=self._options, on_push=lambda record, label=feed.label: self._said(label, record),
-                on_end=lambda why, label=feed.label: self._ended(label, why))
-        except Exception as exc:
-            _log.warning("worker %s of %s not reached: %s", feed.label, self.robot, exc)
-            feed.stream = None
-
-    def _said(self, label: str, record: dict) -> None:
-        """A record of one worker's, on its connection's thread: kept in its order, its number noted."""
-        n, kind, feed = record.get("n"), record.get("t"), self._feeds.get(label)
-        if feed is not None:
-            if isinstance(n, int):
-                feed.after, feed.done = n, False
-            elif kind == "gap" and isinstance(record.get("next"), int):
-                feed.after = record["next"] - 1
-            elif kind == "bye":
-                feed.done = True
-            elif kind == "refused":
-                feed.refused = True
-        self._raw.put((label, record))
-
-    def _ended(self, label: str, why: str) -> None:
-        if not self._closed.is_set():
-            _log.info("worker %s of %s: its connection ended (%s); read again from where it was", label, self.robot,
-                      why)
-            self._raw.put((label, {"t": "_ended"}))
-
-    def _keep(self) -> None:
-        while not self._closed.wait(self._refresh_s):
-            try:
-                self._take(self._ask())
-            except (AuthError, PermissionDenied, NotFound, Conflict, Gone) as exc:
-                self._failed = exc
-                self._raw.put((None, {"t": "_failed"}))
-                return
-            except Exception as exc:
-                _log.warning("the platform's answer for %s did not come: %s; asked again", self.robot, exc)
-
-
-    def steps(self) -> Iterator[dict]:
-        """Every step of the robot as it comes, one dict an item, `kind` saying which:
-
-            "step"   one act: {"robot" (its name), "session", "episode", "step",
-                     "observations": [[step, observation], ...] - each the robot sent since its last act, as it sent
-                     it (a Video, Depth or Tactile item as its map, never decoded) - "action" (what the act answered),
-                     "params" (the inference parameters it ran with), "at" (the epoch second its worker had it),
-                     "worker", "n" (the worker's number of it)}
-            "label"  how a robot said its episode went (policy.label): {"robot", "episode", "success", "notes", "at"}
-            "end"    a robot ended its episode: {"robot", "episode", "at", "observations": those after its last act}
-            "gap"    a worker let records go before this recorder read them: {"worker", "count" (None when it cannot be
-                     told: the worker ended), "why"} - or, its "count" None, steps of an episode that came to its worker
-                     while its Record was not on there yet (it comes on within a minute of being turned on), never
-                     recorded: {"robot", "session", "episode", "observations" and "acts" (the [first, last] steps of
-                     each that came then, None for none), "at", "worker", "n", "why"}, before that episode's first item
-
-        Every item but a worker's gap says its worker and that worker's number of it ("worker", "n"): a recorder
-        started again reads what each worker still keeps - its newest minute at most - again, and those two tell which
-        it had.
-        Ends at close(); raises what the platform refused it with (its Record turned off: Conflict, details.reason
-        "record_off"; the key revoked; the robot gone)."""
-        pending: dict = {}
-        while True:
-            label, record = self._raw.get()
-            kind = record.get("t")
-            if kind == "_closed":
-                return
-            if kind == "_failed":
-                raise self._failed
-            if kind == "_ended":
-                if not self._closed.is_set():
-                    self._open_all()
-                continue
-            if kind == "gap":
-                if isinstance(record.get("count"), int):
-                    self.dropped += record["count"]
-                item = {"kind": "gap", "worker": label, "count": record.get("count"),
-                        "why": record.get("why") or "the worker let them go before this recorder read them: it keeps "
-                                                    "the newest minute of what it records, 32 MiB at most for all its "
-                                                    "robots"}
-                if "episode" in record:
-                    item.update({"robot": self.robot, "session": record.get("session"), "episode": record["episode"],
-                                 "observations": record.get("observations"), "acts": record.get("acts"),
-                                 "at": record.get("at"), "n": record.get("n")})
-                yield item
-                continue
-            if kind == "hello":
-                feed = self._feeds.get(label)
-                first = record.get("first")
-                if feed is not None and not feed.at_start and feed.after is None and isinstance(first, int) \
-                        and first > 1:
-                    self.dropped += first - 1
-                    yield {"kind": "gap", "worker": label, "count": first - 1,
-                           "why": "the worker kept them for a minute and this recorder reached it after"}
-                continue
-            if kind not in ("observe", "act", "label", "end"):
-                continue
-            session, episode = record.get("session"), record.get("episode")
-            if kind == "observe":
-                pending.setdefault(episode, []).append([record.get("step"), record.get("observation")])
-                continue
-            base = {"robot": self.robot, "session": session, "episode": episode,
-                    "at": record.get("at"), "worker": label, "n": record.get("n")}
-            if kind == "act":
-                seen = pending.pop(episode, [])
-                if "observation" in record:
-                    seen.append([record.get("step"), record["observation"]])
-                yield {"kind": "step", **base, "step": record.get("step"), "observations": seen,
-                       "action": record.get("action"), "params": record.get("params")}
-            elif kind == "label":
-                yield {"kind": "label", **base, "success": record.get("success"), "notes": record.get("notes")}
-            else:
-                yield {"kind": "end", **base, "observations": pending.pop(episode, [])}
-
-    @property
-    def workers(self) -> list[str]:
-        """The workers this recorder reads now, by their names (a0001)."""
-        with self._lock:
-            return [label for label, feed in self._feeds.items() if feed.stream is not None and feed.stream.alive]
-
-    def close(self) -> None:
-        """Stop reading: every worker's connection closed, steps() ended."""
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        with self._lock:
-            feeds = list(self._feeds.values())
-        for feed in feeds:
-            if feed.stream is not None:
-                try:
-                    feed.stream.close("the recorder closed")
-                except Exception:
-                    pass
-        self._raw.put((None, {"t": "_closed"}))
-        try:
-            self._gateway.close()
-        except Exception:
-            pass
-
-    def __enter__(self) -> "Recorder":
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
-
 
 
 FORMAT = 1
@@ -294,15 +23,15 @@ def header(robot: Optional[str]) -> dict:
 
 
 def write(out: IO[bytes], item: dict) -> int:
-    """`item` - the header, or an item as steps() gave it - at the end of a recording file, one msgpack map after
-    another, as any msgpack reader reads them; the bytes written."""
+    """`item` - the header, or a recorded item - at the end of a recording file, one msgpack map after another, as any
+    msgpack reader reads them; the bytes written."""
     data = msgpack_io.pack(item)
     out.write(data)
     return len(data)
 
 
 def read(path: str) -> Iterator[dict]:
-    """The items of a recording file, in order, as steps() gave them: its header (its first map, "kind" "recording")
+    """The items of a recording file, in order: its header (its first map, "kind" "recording")
     checked, not given. Read a chunk at a time: an item that does not read whole from what is read so far is read on,
     twice as much each time it still does not - so an item of any size is read once more, not once a chunk - and only at
     the file's end is one that never does said: MsgpackError, for a file cut short inside an item (a recorder stopped as

@@ -10,6 +10,7 @@ read, or the link is not Wi-Fi, nothing is reported.
 from __future__ import annotations
 
 import subprocess
+import threading
 import warnings
 
 # ── Wi-Fi power saving on the interface the robot sends its requests over (Linux) ─────────────────────────────────────
@@ -88,4 +89,27 @@ def test_wifi_power_saving_off_unreadable_or_on_a_link_that_is_not_wifi_reports_
         warnings.simplefilter("always")
         assert wifi_power.check(route, net=net, run=_tools({"iw": "Power save: off\n"})[0],
                                 tool=_tools({"iw": ""})[1]) is None
-    assert record == []
+    assert _warnings(record, "power saving") == []      # the check's own words: the record is every thread's
+
+
+def test_wifi_power_saving_off_reports_nothing_of_its_own_while_another_thread_warns(tmp_path):
+    """When power saving is off nothing is reported, whatever else the process reports meanwhile: catch_warnings
+    records the warnings of every thread, so one that another thread issues while the check reads the adapter - a
+    socket left open, closed by the garbage collector on whichever thread runs it - is recorded beside the check's and
+    is not one of them."""
+    from sequence_ai.network import wifi_power
+
+    route, net = _machine(tmp_path, "wlan0")
+    iw = _tools({"iw": "Power save: off\n"})[0]
+
+    def run(cmd, **kw):                                  # as the check reads the adapter, another thread warns
+        other = threading.Thread(target=warnings.warn, args=("unclosed <socket.socket fd=9>", ResourceWarning))
+        other.start()
+        other.join()
+        return iw(cmd, **kw)
+
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        assert wifi_power.check(route, net=net, run=run, tool=_tools({"iw": ""})[1]) is None
+    assert [str(w.message) for w in record] == ["unclosed <socket.socket fd=9>"]      # the other thread's, recorded
+    assert _warnings(record, "power saving") == []                                     # and none of the check's

@@ -66,9 +66,11 @@ class _Latest:
         return f"plan of {robot.id}"
 
 
-def _copy(cls, bindings, *, every_s=None, wake=None, executor=None) -> PolicyCopy:
-    """`cls` registered as the SDK registers it, its adapter loaded, as serve()'s copy."""
-    spec = PolicySpec(name="p", gpu="cpu", image=ImageSpec(base="python:3.11-slim"), episodes="shared")
+def _copy(cls, bindings, *, every_s=None, wake=None, executor=None, arm=None, **declared) -> PolicyCopy:
+    """`cls` registered as the SDK registers it, its adapter loaded, as serve()'s copy - made for `arm`, where one is
+    named (@seq.policy(arm=...)), and declaring the rest of @seq.policy's `declared` (hz=...)."""
+    spec = PolicySpec(name="p", gpu="cpu", image=ImageSpec(base="python:3.11-slim"), episodes="shared",
+                      **({"arm": arm} if arm is not None else {}), **declared)
     if wake:
         cls.plan_user.__seq_plan_wake_on__ = list(wake)
     reg = PolicyRegistration(spec=spec, handler_ref=f"{__name__}:{cls.__name__}", bindings=bindings,
@@ -223,3 +225,46 @@ def test_a_stacked_concurrent_infer_takes_an_act_alone_as_a_batch_of_one():
     assert seen == [((1, 3), [7])] and np.shape(alone["actions"]) == (2,)
     two = adapter.infer_batch(seeds=[1, 2], episode_ids=["e1", "e2"], params=[None, None])
     assert seen[1] == ((2, 3), [1, 2]) and [np.shape(a["actions"]) for a in two] == [(2,), (2,)]
+
+
+class _Stops(_Observes):
+    """A class that says its episode stopped once it has seen two frames: its turns are done."""
+
+    def act(self, episode):
+        seen = super().act(episode)
+        if len(seen["seen"]) >= 2:
+            episode.stopped = "turns"
+        return seen
+
+
+def test_a_policy_says_why_its_episode_stopped_and_its_copy_reads_it_by_the_episodes_id():
+    """episode.stopped, as an act function wrote it, read back from its copy's adapter by the episode's id
+    (RegisteredAdapter.stopped): what the platform's server carries beside the act's outputs (ActResponse.stopped) to
+    the eval's result of the episode. None for an episode that said nothing, or one the copy does not hold; a word that
+    is none of the nine refused where it is written. [fails before: the adapter had no stopped, and an Episode took no
+    attribute but state and local]"""
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="policy-thread")
+    copy = _copy(_Stops, OBSERVES)
+    copy.attach(pool)
+    adapter = copy._adapter
+
+    async def act():
+        return await asyncio.get_running_loop().run_in_executor(pool, copy.call, copy.latest("e1"))
+
+    async def go():
+        said = []
+        for x in (1, 2):
+            await copy.observe("e1", [(x - 1, {"x": x})], lambda: None)
+            await act()
+            said.append(adapter.stopped("e1"))
+        return said
+
+    try:
+        assert asyncio.run(go()) == [None, "turns"]
+    finally:
+        pool.shutdown(wait=True)
+    assert adapter.stopped("nope") is None and adapter.stopped(None) is None
+    from sequence_ai.engine.episode import Episode
+
+    with pytest.raises(ValueError, match="one of done, spend, turns"):
+        Episode("e2").stopped = "limit"

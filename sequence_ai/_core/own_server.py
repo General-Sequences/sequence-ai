@@ -17,7 +17,7 @@ whether its GPU is its own or the platform's - only what connect() is given chan
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -26,17 +26,6 @@ from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, Seq
 from .pinned_tls import build_pinned_ssl_context
 from .server_token import asked_for
 
-
-_ByDefaultRoute = type("_ByDefaultRoute", (), {"bind": None})()
-
-
-class _ByLine:
-    """What on_reconnect is handed for one of the robot's lines that opened again: the interface it goes out by."""
-
-    __slots__ = ("bind",)
-
-    def __init__(self, name: str) -> None:
-        self.bind = name
 
 _LEASE_S = 10 * 365 * 24 * 3600.0
 
@@ -55,14 +44,9 @@ class OwnGateway:
     own = True
 
     def __init__(self, url: str, *, token: Optional[str] = None, fingerprint: Optional[str] = None,
-                 timeout_s: float = 10.0, on_reconnect: Optional[Callable[[Any], bool]] = None,
-                 pinged: Any = None) -> None:
+                 timeout_s: float = 10.0, pinged: Any = None) -> None:
         self.base_url = url.rstrip("/")
         self._token, self._fingerprint, self._timeout_s = token, fingerprint, timeout_s
-
-
-        self._on_reconnect = on_reconnect
-        self._connects = 0
         self.answered = True
         self.poll_s = 0.5
         self._heard = False
@@ -75,25 +59,15 @@ class OwnGateway:
 
     def post(self, path: str, body: Any = None, **_: Any) -> dict:
         """The control plane's answers: a connect - the server at the address, and how its robots play an answer where
-        it says that (_declared); a seat's keepalive, a release, an episode's label - nothing to keep, give back or
-        file."""
+        it says that (_declared); a seat's keepalive, a release - nothing to keep or give back."""
         if path.startswith("/v1/act/connect"):
-            self._connects += 1
-            if self._connects > 1 and self._on_reconnect is not None:
-                self._on_reconnect(_ByDefaultRoute)
             return {"worker_url": self.base_url, "direct_secret": self._token or "",
                     "cert_fingerprint": self._fingerprint, "lease": {"epoch": 1, "ttl_s": _LEASE_S}, "params": {},
                     "keepalive": None,
                     **self._declared()}
-        if path.startswith(("/v1/act/keepalive", "/v1/act/release")) or path.endswith("/label"):
+        if path.startswith(("/v1/act/keepalive", "/v1/act/release")):
             return {}
         raise NotFound(f"{path} is the platform's: a server of your own at {self.base_url} has no such thing")
-
-    def on_line_reopen(self, name: str) -> None:
-        """One of the robot's lines (connect(lines=)) opened again: told as a reconnect is, by that line - a GPU's allow
-        list lets in the address that line goes out from."""
-        if self._on_reconnect is not None:
-            self._on_reconnect(_ByLine(name))
 
     def get(self, path: str, **_: Any) -> dict:
         """A ready poll (/v1/act/ready): the server's GET /ping - 200 ready, 503 while it warms up. Nothing listening

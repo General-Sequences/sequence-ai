@@ -175,9 +175,13 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
     def __init__(self, gateway: Transport, model: str, *,
                  timeout_s: Optional[float] = None,
-                 max_reconnects: int = 5, lines: Optional[Any] = None, pictures: str = "keyframes") -> None:
+                 max_reconnects: int = 5, lines: Optional[Any] = None, pictures: str = "keyframes",
+                 arm: Optional[dict] = None) -> None:
         self._gateway = gateway
         self._model = model
+
+
+        self._arm = arm
 
 
         self.pictures = pictures
@@ -361,6 +365,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
         asked = payload.get("episode_id")
 
+        round_named = payload.pop("round", None)
+
 
 
 
@@ -401,7 +407,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                 send = worker.post_act if stuck_s is None else self._act_unless_stuck(worker, stuck_s)
                 tried = time.monotonic()
                 answer = send(payload, timeout_s, rid=rid, metrics=metrics,
-                              answer_s=None if timeout_s is not None else act_s)
+                              answer_s=None if timeout_s is not None else act_s,
+                              **({"round": round_named} if round_named else {}))
                 if own is not None:
                     self._raise_refused_by(asked, payload)
                 if self._resumed is not None:
@@ -648,19 +655,25 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         self._ensure_connected()
         return self.contract
 
-    def place(self) -> None:
+    def place(self, early: bool = False) -> None:
         """One POST /v1/act/connect now: the robot's ask for a place, as wait_until_ready() sends it when its ready
         poll says the robot holds nothing (`cold`) or waits in line (`queued`) - a poll only looks. Seated on a running
         worker, it returns, the connection to that worker opening behind it (prewarm); a worker started for it,
         or its place in line is raised as a first act's connect raises them (Unavailable warming / queued), as is
         anything else. A worker connection it still has holds no seat on the platform's word: it connects anew, as a
         reconnect does.
+
+        `early`: asked as connect(arm=) is called, before the robot's first frame (sequence-cloud's _place_soon), at
+        POST /v1/act/connect/early - which the platform takes for one of its own robot models alone and refuses for an
+        account's own deployment (not_early), starting and holding nothing, and which a platform from before it does
+        not know (404), starting nothing either: the robot's first act places it then. No connect trace is begun for
+        it, so a refusal is no failed connect.
 """
         self._assert_open()
         with self._lock:
             if self._worker is not None:
                 self._worker.gone = True
-            self._connect(renew=False)
+            self._connect(renew=False, early=early)
 
     def get(self, path: str) -> dict:
         """Catalogue and readiness stay on the gateway — they are control-plane lookups.
@@ -820,7 +833,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
 
 
-    def _connect(self, *, renew: bool, move: bool = False) -> None:
+    def _connect(self, *, renew: bool, move: bool = False, early: bool = False) -> None:
         """
         One POST /v1/act/connect. Builds (or, on an unchanged secret, keeps) the worker
         transport. Must be called under _lock.
@@ -840,14 +853,17 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
 
         trace = None
-        if not renew:
+        if not renew and not early:
             trace = self._trace
             if trace is None or trace.done:
                 trace = self._trace = ConnectTrace(self._report_trace, reconnect=self._connected_once)
         request = self._connect_request(move=move, again=not renew and self._connected_once)
         t_connect = trace.attempt() if trace is not None else time.monotonic()
         try:
-            body = self._gateway.post("/v1/act/connect", request, timeout_s=self._timeout_s)
+
+
+            body = self._gateway.post("/v1/act/connect/early" if early else "/v1/act/connect", request,
+                                      timeout_s=self._timeout_s)
         except Exception as exc:
             if isinstance(exc, Unavailable):
                 self._in_line = exc.queued
@@ -1002,8 +1018,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             return
 
         new_worker = _WorkerTransport(worker_url, direct_secret, fingerprint, self._timeout_s, session=self._session,
-                                      lines=self._lines,
-                                      on_line_reopen=getattr(self._gateway, "on_line_reopen", None))
+                                      lines=self._lines, arm=self._arm)
         new_worker.connect_ms = connect_ms
 
         new_worker.prewarm()
@@ -1049,8 +1064,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                     fresh = old
                 else:
                     fresh = _WorkerTransport(url, secret, fingerprint, self._timeout_s, session=self._session,
-                                             lines=self._lines,
-                                             on_line_reopen=getattr(self._gateway, "on_line_reopen", None))
+                                             lines=self._lines, arm=self._arm)
                     fresh.prewarm()
                     self._standby_seen = time.monotonic()
                 self._standby_epoch, self._standby_ttl_s = epoch, ttl_s

@@ -362,7 +362,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
     for declared, field in (
         ("hz", "hz"), ("action_chunk_valid_len", "action_chunk_valid_len"),
         ("action_chunk_replan_at", "action_chunk_replan_at"), ("max_wait_for_batch", "max_wait_for_batch"),
-        ("robot", "robot"),
+        ("arm", "arm"),
     ):
         if declared in kw:
             fields[field] = kw[declared]
@@ -649,8 +649,8 @@ def infer_params(cls: type, left: list[str] | None = None) -> dict[str, InferPar
     """The inference parameters a policy declares - its @seq.infer's and its @seq.observe's - `def infer(self, obs, *,
     seed=None, replan_steps: int = 5)` declares `replan_steps` - each with its type (the annotation, else its
     default's) and default. The deployment's defaults (`seq policy set`) or an eval may set them, never an act, which
-    carries none; the worker passes each method only the ones it takes, cast to their type. The same rules as an
-    adapter's and a benchmark's (seq/params.py). A method that takes its inputs by name declares none: each of its
+    carries none; the worker passes each method only the ones it takes, cast to their type. The same rules as a
+    benchmark's (seq/params.py). A method that takes its inputs by name declares none: each of its
     arguments is a key of the inputs; one that takes them whole declares those of its arguments with a default that can
     be one, the others keeping their defaults - those of them typed added to `left` as written, for `seq deploy` to say
     (keyword_params). A name both declare is declared the same by both, or refused.
@@ -749,7 +749,7 @@ _UNIMPORTABLE_ATTR = "__seq_unimportable__"
 
 
 def _ref_kept(cls: type, applied: tuple[str, dict] | None = None) -> str:
-    """`cls`'s handler_ref, for a @seq.policy, @seq.benchmark or @seq.adapter class -
+    """`cls`'s handler_ref, for a @seq.policy or @seq.benchmark class -
     and, for one no other process can import (written in a script run as `python file.py` or in a notebook, __main__;
     inside a function; in a module that cannot be imported), its module:qualname as written, the refusal kept on the
     class (_UNIMPORTABLE_ATTR) and raised where the platform needs the import (importable: seq deploy and its dry run).
@@ -767,16 +767,15 @@ def _ref_kept(cls: type, applied: tuple[str, dict] | None = None) -> str:
 
 def importable(cls: type) -> None:
     """Raise why another process cannot import `cls`, when its decorator kept a reason (_ref_kept): asked where its
-    handler_ref is put to use - seq.deploy.deployment_request (`seq deploy`, its dry run, seq.deploy()), a
-    benchmark's benchmark_request and an adapter's registration_body. A class `seq deploy`
-    imports from its file is that file's module, never __main__."""
+    handler_ref is put to use - seq.deploy.deployment_request (`seq deploy`, its dry run, seq.deploy()) and a
+    benchmark's benchmark_request. A class `seq deploy` imports from its file is that file's module, never __main__."""
     why = cls.__dict__.get(_UNIMPORTABLE_ATTR)
     if why is not None:
         raise why.with_traceback(None)
 
 
 def default_name(class_name: str) -> str:
-    """The name an adapter registers under when it gives none: its class name, lower-case with hyphens —
-    ToyAdapter → toy-adapter, _To_Arm → to-arm (the rule a deployment's name follows)."""
+    """The name a class goes by when it gives none: its class name, lower-case with hyphens - ToyPolicy →
+    toy-policy, _To_Arm → to-arm (the rule a deployment's name follows)."""
     kebab = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "-", class_name.strip("_"))
     return re.sub(r"[_-]+", "-", kebab).lower()

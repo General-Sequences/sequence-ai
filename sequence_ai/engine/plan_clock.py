@@ -337,7 +337,8 @@ class PlanClock:
 
     def stop(self, grace: float = 30.0) -> None:
         """Start no more plans, cancel the async ones, and wait - within `grace` in all - for the scheduler and the
-        plans in flight (a clean stop inside a server's shutdown grace); what they return then is dropped."""
+        plans in flight (a clean stop inside a server's shutdown grace); what they return then is dropped. The async
+        plans' loop, once stopped, is closed."""
         deadline = time.monotonic() + grace
         with self._cv:
             self._stopping = True
@@ -356,6 +357,12 @@ class PlanClock:
             self._aloop.call_soon_threadsafe(self._aloop.stop)
             if self._aloop_thread is not None:
                 self._aloop_thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            # stopped, it is closed - its selector and the sockets it wakes itself by - so none is left to the garbage
+            # collector, which says so (ResourceWarning) wherever it runs; one still running, its grace spent, stays
+            with self._cv:
+                if self._aloop_thread is None or not self._aloop_thread.is_alive():
+                    self._aloop.close()
+                    self._aloop = self._aloop_thread = None
 
     def _loop(self) -> None:
         with self._cv:

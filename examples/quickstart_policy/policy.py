@@ -7,8 +7,9 @@ Quickstart, GPU side: a policy as a class. Put your model where `infer_user` ret
 
 @seq.policy says how its answers play: hz, the steps a second; action_chunk_valid_len, the steps of an answer the robot
 plays; action_chunk_replan_at, the step at which it asks for the next. @seq.sample is an episode as the robot plays it,
-which the server warms the model up on before it says it is ready. @seq.infer answers the latest observation with a
-chunk of actions, its first dimension time. docs/quickstart.md walks through it with examples/quickstart_robot.py.
+which the server warms the model up on before it says it is ready. @seq.infer answers the latest observation with its
+actions, one a step: an array, its first dimension time. docs/quickstart.md walks through it with
+examples/quickstart_robot.py.
 """
 import numpy as np
 
@@ -25,4 +26,4 @@ class QuickstartPolicy_user:
     @seq.infer
     def infer_user(self, observation_user):
         frame_user = observation_user["image"]                       # your model here: the next 10 steps, 7 joints each
-        return {"actions": np.full((10, 7), float(frame_user.mean()), dtype=np.float32)}
+        return np.full((10, 7), float(frame_user.mean()), dtype=np.float32)        # 10 actions, one a step

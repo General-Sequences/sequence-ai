@@ -37,7 +37,7 @@ class Octo_user:
         actions_user = self.model_user.sample_actions(
             {"image_primary": image_user[None, None], "timestep_pad_mask": np.array([[True]])},  # a history of one
             task_user, rng=jax.random.PRNGKey(self.calls_user))
-        return {"actions": np.asarray(actions_user, dtype=np.float32)[0]}                 # a chunk: 4 steps of 7
+        return np.asarray(actions_user, dtype=np.float32)[0]                 # 4 actions of 7, one a step
 ```
 
 ```bash
@@ -57,7 +57,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 policy_user.wait_until_ready()
 prompt_user = "pick up the black block and put it in the box"
 policy_user.observe({"image": frame_user, "prompt": prompt_user})  # frame_user: the camera's
-chunk_user = policy_user.act()["actions"]
+chunk_user = policy_user.act()
 ```
 
 `chunk_user` is the 4 x 7 chunk the policy returned. The picture goes as a video keyframe and comes back to the policy as the

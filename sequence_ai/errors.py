@@ -108,9 +108,10 @@ class PermissionDenied(SequencesError):
 class OutOfCredit(SequencesError):
     """
     402. `code == "insufficient_credit"`: this month's usage reached the plan's monthly limit (it resets on
-    the 1st), or usage past the monthly credit needs a payment method the account does not have, or the key's
-    own credit limit is reached - the detail says which; `code == "budget_exhausted"`: the deployment's own
-    monthly budget is.
+    the 1st), or the key's own credit limit is reached - the detail says which; `code == "budget_exhausted"`: the
+    deployment's own monthly budget is. An account with no card on file is refused 402 before any use, in the
+    platform's words: every feature needs a card on file, and the free credit is still spent first once one is
+    added (on the console's Billing page) - a CardRequired, `code == "card_required"`, which is an OutOfCredit.
 
     Distinct from AuthError because the remedy is different and so is the urgency: the key is
     fine, the account simply cannot pay for the next call. A control loop should stop and
@@ -118,6 +119,16 @@ class OutOfCredit(SequencesError):
     """
 
     default_code = "insufficient_credit"
+
+
+class CardRequired(OutOfCredit):
+    """
+    402, `code == "card_required"`: the account has no card on file, and every feature needs one - its free credit is
+    still spent first once one is added (on the console's Billing page). An OutOfCredit, so code that holds on one
+    holds on this too.
+    """
+
+    default_code = "card_required"
 
 
 class NotFound(SequencesError):
@@ -188,7 +199,7 @@ class Unavailable(SequencesError):
     Collapsing the two into one class left a controller unable to tell "wait two minutes" from
     "stop and page someone", which are opposite instructions.
 
-    `queued` is the third case: every slot of the deployment is taken and no GPU is left, so the
+    `queued` is the third case: every slot of the deployment is taken and no other worker can start yet, so the
     robot waits in line before its control loop starts (`details` carries `queue_position`,
     `queued_s`, `queue_timeout_s`). Like warming it is a wait, and `connect()` waits it out before
     the first action; `details["reason"]` says why there is no slot (see `.message`).
@@ -265,7 +276,7 @@ class CertPinError(SequencesError):
 
 
 _CLASSES: Dict[str, type] = {c.__name__: c for c in (
-    InvalidRequest, AuthError, PermissionDenied, OutOfCredit, NotFound, Conflict, Gone, Unavailable,
+    InvalidRequest, AuthError, PermissionDenied, OutOfCredit, CardRequired, NotFound, Conflict, Gone, Unavailable,
     PolicyError, InternalError)}
 
 
@@ -303,6 +314,7 @@ def from_response(status: int, body: Any = None, *, text: Optional[str] = None,
 
     if status == 405:
         message = "the platform does not support this yet: this sequence-ai is newer than the platform it asks"
+
 
 
 
@@ -369,12 +381,18 @@ def user_traceback(tb: Any) -> Any:
 
 def _policy_exception(message: str, common: Dict[str, Any]) -> BaseException:
     """A built-in exception raised by the policy comes back as itself; anything else as PolicyError. Either says what
-    the policy raised in one line - "the policy raised ValueError: joint 3 is out of range (the server's log has the
-    traceback)" - its traceback kept in the server's log."""
+    the policy raised in one line and where its traceback is - "the policy raised ValueError: joint 3 is out of range
+    (its traceback: this error's remote_traceback, and the log of the server that answered, under request r-9)": on the
+    error where the server sent it, and in its log under the request's id, which a report of it names.
+    
+"""
     info = common["details"].get("exception") if isinstance(common["details"].get("exception"), dict) else {}
     etype, emsg, tb = info.get("type"), info.get("message"), user_traceback(info.get("traceback"))
     if isinstance(etype, str) and etype:
-        message = f"the policy raised {etype}" + (f": {emsg}" if emsg else "") + " (the server's log has the traceback)"
+        on = "this error's remote_traceback, and " if tb else ""
+        under = f", under request {common['request_id']}" if common.get("request_id") else ""
+        message = (f"the policy raised {etype}" + (f": {emsg}" if emsg else "")
+                   + f" (its traceback: {on}the log of the server that answered{under})")
     builtin = getattr(builtins, etype, None) if isinstance(etype, str) else None
     if isinstance(builtin, type) and issubclass(builtin, Exception):
         try:

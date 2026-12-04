@@ -49,18 +49,19 @@ _CHECK_TIMEOUT_S = 300.0
 
 
 
-KINDS = ("policy", "adapter")
-ENTRIES = {"policy": "policy.py", "benchmark": "benchmark.py", "adapter": "adapter.py"}
+
+KINDS = ("policy",)
+ENTRIES = {"policy": "policy.py", "benchmark": "benchmark.py"}
 
 
 
-BENCHMARK_NEXT = ("nothing to build: seq benchmark tasks lists every task by its id, and seq eval run <policy> --task "
-                  "<id> ... runs any of them")
+BENCHMARK_NEXT = ("nothing to build: seq benchmark tasks lists every task by its name, and seq eval run <policy> --task "
+                  "<name> ... runs any of them")
 
 
 def lines_by_kind(rows: list[dict]) -> list[str]:
-    """The templates of GET /v1/templates (its `data`), one heading per kind — policy, adapter, then any kind the
-    platform names that this SDK does not know — each template on a line of its own with its one version. What
+    """The templates of GET /v1/templates (its `data`), one heading per kind — policy, then any kind the platform
+    names that this SDK does not know — each template on a line of its own with its one version. What
     `seq init --list` prints."""
     kind_of = lambda r: r.get("kind") or "other"
     kinds = list(KINDS) + sorted({kind_of(r) for r in rows} - set(KINDS))
@@ -118,7 +119,7 @@ def weights_from_gs(dest: Path, entry: str) -> bool:
 
 
 def entry_of(dest: Path) -> str | None:
-    """The entry file an unpacked template has: policy.py, benchmark.py or adapter.py (None: none of them)."""
+    """The entry file an unpacked template has: policy.py or benchmark.py (None: neither)."""
     return next((f for f in ENTRIES.values() if (dest / f).exists()), None)
 
 
@@ -220,7 +221,8 @@ def fetch(name: str, ref: str | None = None, base_url: str | None = None) -> tup
 
 
 
-        if exc.details.get("kind") == "benchmark":
+
+        if exc.details.get("kind") == "benchmark" and not exc.details.get("reason"):
             exc.hint = BENCHMARK_NEXT + (f"; {exc.hint}" if exc.hint else "")
         raise
     version = r.headers.get("X-Template-Version") or ref
@@ -353,7 +355,6 @@ def deploy_check(dest: Path) -> str | None:
 
 def _deploy_check(dest: Path, entry: str) -> str | None:
     """deploy_check of the class the file `entry` holds."""
-
 
     name = entry_name(dest, entry)
 

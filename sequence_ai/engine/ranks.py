@@ -21,6 +21,11 @@ WHY each call reaches every rank before rank 0 runs its own: a model split acros
 an all-gather, a send and its receive - which wait until every rank is in it; rank 0 alone in one would wait forever.
 WHY the group halts where a dead replica is replaced (engine.replicas): the model is split across the ranks, so the loss
 of one leaves no rank able to answer alone; the launcher restarts the group (torchrun --max-restarts).
+WHY rank 0's stop waits for a call under way and lets none run after it: the stop comes on another thread than the
+calls, and a call between - an episode's end a robot sent as it left, still on the policy thread at Ctrl-C - went to
+no rank, or after the stop, and ran on rank 0 alone: its copy then held what the others' did not, and a collective in it
+would wait forever; and a call under way heard no rank's word on it, the stop letting each rank go under it - a rank
+that raised where rank 0 did not went unsaid.
 WHY a rank runs each call on its own policy thread: CUDA and JAX keep state per thread, as on rank 0.
 
 Standard library only, beside the package's msgpack (each call's observations carried with their arrays as arrays).
@@ -131,6 +136,10 @@ class Group:
         self._peers: "dict[int, socket.socket]" = {}       # rank 0: each other rank's connection, by its rank
         self._joined = threading.Event()
         self._n = 0                                          # rank 0: the calls sent, each message's number
+        # rank 0: whether a call is under way, and whether the server stopped - each read and set under the lock, so
+        # that exactly one of run() and close() tells the ranks the server stopped, after the call
+        self._lock = threading.Lock()
+        self._running = self._closed = False
 
     @property
     def leads(self) -> bool:
@@ -182,9 +191,23 @@ class Group:
     def run(self, op: str, args: list, local: Callable[[], Any]) -> Any:
         """Rank 0, on its policy thread: `op` with `args` sent to every other rank, then `local()` run here, then every
         rank's word that it ran it; what `local()` returned, or raised. GroupHalted - and the group halted - where a
-        rank left, or raised where rank 0 did not; where rank 0 raised, so does this, whatever the others did."""
-        if self.halted is not None:
-            raise GroupHalted(self.halted)
+        rank left, or raised where rank 0 did not; where rank 0 raised, so does this, whatever the others did.
+        GroupHalted, the call run on no rank, once the server stopped (close)."""
+        with self._lock:
+            if self.halted is not None:
+                raise GroupHalted(self.halted)
+            if self._closed:
+                raise GroupHalted("the server stopped")
+            self._running = True
+        try:
+            return self._run(op, args, local)
+        finally:
+            with self._lock:
+                self._running, stopped = False, self._closed
+            if stopped:
+                self._stop()
+
+    def _run(self, op: str, args: list, local: Callable[[], Any]) -> Any:
         self._n += 1
         message = msgpack_io.pack({"n": self._n, "op": op, "args": args})
         for rank, conn in sorted(self._peers.items()):
@@ -220,7 +243,14 @@ class Group:
         return self.halted
 
     def close(self) -> None:
-        """Rank 0: every rank told the server stopped, and let go - each returns from follow()."""
+        """Rank 0: every rank told the server stopped, and let go - each returns from follow(); a call under way first
+        runs on every rank, and none after it (run). Never waits: the call under way tells the ranks once it is done."""
+        with self._lock:
+            self._closed, running = True, self._running
+        if not running:
+            self._stop()
+
+    def _stop(self) -> None:
         stop = msgpack_io.pack({"n": self._n + 1, "op": "stop", "args": []})
         for conn in self._peers.values():
             try:

@@ -31,9 +31,7 @@ import re
 import sys
 from typing import Any
 
-from .owned import own
-
-__all__ = ["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "refusal", "tensor_array",
+__all__ =["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "refusal", "tensor_array",
            "wants_tensors"]
 
 
@@ -123,7 +121,11 @@ class Conversions:
         return value if self._torch is None else self._arrays(value, "the answer", alone)
 
     def _tensors(self, value: Any, where: str, alone: bool) -> Any:
+        # numpy, and engine.owned that imports it, only here: InputsRejected is imported from this module where numpy is
+        # not installed
         import numpy as np
+
+        from .owned import own
 
         if isinstance(value, np.ndarray):
             return self._tensor(value, where, alone=alone)

@@ -23,6 +23,7 @@ CODES: Dict[str, Spec] = {
     "unauthenticated": Spec(401, False, "AuthError", 3),
     "forbidden": Spec(403, False, "PermissionDenied", 3),
     "insufficient_credit": Spec(402, False, "OutOfCredit", 6),
+    "card_required": Spec(402, False, "CardRequired", 6),
     "budget_exhausted": Spec(402, False, "OutOfCredit", 6),
     "not_found": Spec(404, False, "NotFound", 4),
     "conflict": Spec(409, False, "Conflict", 5),

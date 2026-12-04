@@ -6,9 +6,9 @@ them into the sentence a person reads (which limit binds, how many GPUs serving 
 needs, what to do) -> `errors.from_response` puts that sentence on the exception, and `seq` prints the same words.
 
 WHY one sentence per reason rather than the status code: the three ways to be short of a GPU look alike from outside
-(a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; the whole
-platform being busy is not yours to fix, only to wait out; one card type out of stock is waited for - a deployment runs on
-its one card and never switches - for as long as the platform's start wait lets it.
+(a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; GPUs not
+available right now are not yours to fix, only to wait out; a deployment's one card type, when it is not available, is
+waited for - a deployment runs on its one card and never switches - for as long as the platform's start wait lets it.
 A caller handed "503" cannot tell which. No provider is named anywhere: the user picks cards, not where they come from.
 
 
@@ -124,7 +124,7 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
                 else f"; {free} or wait for {wait_for} to finish, then try again.")
         return f"Your account's {count(limit)} GPU cards are in use ({held(d.get('in_use'))}) and {need}{then}"
     if reason == "gpu_busy":
-        return ("Every GPU on the platform is busy right now (your account's limit is not the problem); "
+        return ("Its card is not available right now (your account's limit is not the problem); "
                 + (f"{in_line}." if queued else f"try again {_when(retry_after_s)}."))
     if reason == "in_line":
 
@@ -134,16 +134,16 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
     if reason == "gpu_low_stock":
 
 
-        gpu, waited = d.get("gpu") or "this card", d.get("waited_s")
+        gpu, waited = d.get("gpu") or "This card", d.get("waited_s")
         if queued:
 
             most = d.get("queue_timeout_s")
             up_to = f", for up to {duration(most)}" if isinstance(most, (int, float)) else ""
-            return (f"No {gpu} is available right now; {in_line} for one{up_to}, and nothing is billed while "
+            return (f"{gpu} is not available right now; {in_line} for one{up_to}, and nothing is billed while "
                     "you wait.")
         if not isinstance(waited, (int, float)):
-            return f"{gpu} is out of stock right now; try again {_when(retry_after_s)}."
-        return f"No {gpu} became available in the {duration(waited)} this robot waited; try again in a minute."
+            return f"{gpu} is not available right now; try again {_when(retry_after_s)}."
+        return f"{gpu} was not available in the {duration(waited)} this robot waited; try again in a minute."
     if reason == "deployment_full":
         cap = f"max_gpus={count(d.get('max_gpus'))}"
         return (f"This deployment already holds its {cap} GPUs and every slot is taken; "
@@ -158,10 +158,16 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
 
 def queue_phrase(reason: Optional[str]) -> str:
     """Why a robot is queued, as the few words its notice carries."""
-    return {"gpu_busy": "every GPU on the platform is busy",
+    return {"gpu_busy": "its card is not available right now",
+            "gpu_low_stock": "its card is not available right now",
             "gpu_limit_reached": "your account's GPU cards are all in use",
             "deployment_full": "the deployment holds its max_gpus and every slot is taken",
-            "in_line": "every seat on the deployment's workers is taken"}.get(
+            "in_line": "every seat on the deployment's workers is taken",
+
+
+
+
+            "platform_full": "this robot model is at the most machines it may use now"}.get(
                 reason or "", "waiting for a free slot")
 
 

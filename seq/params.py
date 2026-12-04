@@ -3,13 +3,12 @@ The parameters each side of an eval declares, all written the way @seq.infer's a
 defaults, typed int / float / bool / str, or list[float] (a list of numbers: a crop's corners):
 
     policy     @seq.infer   def infer(self, obs, *, replan_steps: int = 5)
-    adapter    __init__     def __init__(self, *, image_size: int = 224)
     benchmark  __init__     def __init__(self, worlds, *, noise_std: float = 0.02)   (beside what init= hands it)
     eval       the eval loop's own: max_seconds (how long an episode may run on the robot's clock; the benchmark's
                max_seconds by default)
 
 Registering a side sends its declarations (type and default); an eval sets any of them by `side.name`
-(`--param adapter.image_size=128`), or by the bare name when only one side declares it, and sweeps any of them. The
+(`--param benchmark.noise_std=0.05`), or by the bare name when only one side declares it, and sweeps any of them. The
 platform checks each name and type before the eval starts and records, per arm, the value each ran with and where it
 came from.
 """
@@ -22,7 +21,7 @@ from typing import Any
 
 from sequence_base.contract import InferParam
 
-SIDES = ("policy", "adapter", "benchmark", "eval")
+SIDES = ("policy", "benchmark", "eval")
 TYPES = {"int": int, "float": float, "bool": bool, "str": str}
 
 _UNIONS = (typing.Union, getattr(types, "UnionType", typing.Union))
@@ -77,6 +76,9 @@ def keyword_params(fn: Any, where: str, error: type[Exception], *, kind: str = "
         hint, marks = hints.get(p.name), ()
         if typing.get_origin(hint) is typing.Annotated:
             hint, marks = typing.get_args(hint)[0], tuple(hint.__metadata__)
+        if _is_arm(hint if hint is not None else p.annotation):
+            out[p.name] = _arm_param(p.default, marks, at, error)
+            continue
         t = param_type(p.replace(annotation=hint) if hint is not None else p)
         if t is None:
             if loose:
@@ -110,6 +112,44 @@ def keyword_params(fn: Any, where: str, error: type[Exception], *, kind: str = "
         except ValueError as exc:
             raise error(f"{at}: {_first_error(exc)}") from None
     return out
+
+
+def _is_arm(ann: Any) -> bool:
+    """Whether a parameter is annotated seq.ArmCard (or ArmCard | None): the class, or its name as text under postponed
+    evaluation where the class cannot be read."""
+    from seq.arm import ArmCard
+
+    if typing.get_origin(ann) in _UNIONS:
+        args = [a for a in typing.get_args(ann) if a is not type(None)]
+        ann = args[0] if len(args) == 1 else None
+    if isinstance(ann, str):
+        parts = {t.strip().strip("'\"") for t in ann.replace("Optional[", "").rstrip("]").split("|")} - {"None"}
+        return len(parts) == 1 and next(iter(parts)).rsplit(".", 1)[-1] == "ArmCard"
+    return ann is ArmCard
+
+
+def _arm_param(default: Any, marks: tuple, at: str, error: type[Exception]) -> InferParam:
+    """A benchmark's arm parameter as the platform reads it before an eval: the arm by default, by its id (an
+    ArmCard's own; None: the eval names it), and what it takes (seq.ArmFits) - its type "arm" (sequence-base's contract
+    0.5.56).
+
+"""
+    from seq.arm import ArmCard, ArmFits
+
+    if isinstance(default, ArmCard):
+        default = default.id
+    if default is not None and not isinstance(default, str):
+        raise error(f"{at}: its default {default!r} is no arm: write the arm's id (franka-panda, ur5e, ...)")
+    fits = next((m for m in marks if isinstance(m, ArmFits)), None)
+    try:
+        return InferParam(type="arm", default=default, families=list(fits.families) if fits and fits.families else None,
+                          needs=list(fits.needs) if fits and fits.needs else None,
+
+                          **({"arms": list(fits.arms)} if fits and fits.arms else {}),
+
+                          **({"builds": list(fits.builds)} if fits and fits.builds else {}))
+    except ValueError as exc:
+        raise error(f"{at}: {_first_error(exc)}") from None
 
 
 def _typed(left: list[str] | None, p: inspect.Parameter, default: Any = inspect.Parameter.empty) -> None:
@@ -273,23 +313,11 @@ def _members(ann: Any) -> list[str | tuple] | None:
     return [ann.__name__] if isinstance(ann, type) else None
 
 
-def adapter_params(cls: type) -> dict[str, InferParam]:
-    """The parameters an adapter's __init__ declares — `def __init__(self, *, image_size: int = 224)` — which an eval may
-    set (`--param adapter.image_size=128`); the benchmark machine creates the adapter with them. {} for an adapter
-    without an __init__ of its own."""
-    from seq.errors import AdapterDefinitionError
-
-    init = getattr(cls, "__init__", object.__init__)
-    if init is object.__init__ or not inspect.isfunction(init):
-        return {}
-    return keyword_params(init, f"{cls.__name__}.__init__", AdapterDefinitionError, kind="adapter parameter")
-
-
 def split(key: str) -> tuple[str | None, str]:
-    """`adapter.image_size` → ("adapter", "image_size"); a bare `replan_steps` → (None, "replan_steps"). ValueError for a
-    side that is not one of policy / adapter / benchmark / eval, or a name that is not a Python name."""
+    """`benchmark.camera_size` → ("benchmark", "camera_size"); a bare `replan_steps` → (None, "replan_steps").
+    ValueError for a side that is not one of policy / benchmark / eval, or a name that is not a Python name."""
     side, dot, name = key.strip().rpartition(".")
     if not name.isidentifier() or (dot and side not in SIDES):
         raise ValueError(f"{key!r} is not NAME or SIDE.NAME, SIDE one of {', '.join(SIDES)} (e.g. replan_steps, "
-                         "adapter.image_size, eval.max_seconds)")
+                         "benchmark.camera_size, eval.max_seconds)")
     return (side or None), name

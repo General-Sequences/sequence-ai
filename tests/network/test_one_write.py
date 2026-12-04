@@ -147,10 +147,14 @@ def test_a_connection_that_closed_meanwhile_is_not_written_to():
 
 def test_everything_else_is_the_wrapped_transports():
     inner = _Transport()
-    t = OneWriteTransport(inner, asyncio.new_event_loop())
-    assert t.get_extra_info("peername", "x") == "x" and t.is_closing() is False
-    with pytest.raises(AttributeError):
-        t.no_such_method  # noqa: B018
+    loop = asyncio.new_event_loop()
+    try:
+        t = OneWriteTransport(inner, loop)
+        assert t.get_extra_info("peername", "x") == "x" and t.is_closing() is False
+        with pytest.raises(AttributeError):
+            t.no_such_method  # noqa: B018
+    finally:
+        loop.close()                # closed here, never left to the garbage collector to close and warn of
 
 
 # ── an app with middleware layers: they pass a response's start and body on one iteration apart (WholeResponse) ───────

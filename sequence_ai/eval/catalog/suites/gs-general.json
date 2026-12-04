@@ -1,0 +1,43 @@
+{
+  "name": "gs-general",
+  "kind": "suite",
+  "display_name": "GS-General",
+  "spec": {
+    "version": "v1",
+    "score": "mean of task success rates",
+    "task_ids": ["polaris/move_latte_cup", "polaris/tape_into_container", "robotwin/place_empty_cup", "polaris/food_bussing", "polaris/organize_tools", "robotwin/put_bottles_dustbin", "robotwin/stack_bowls_two", "robotwin/stack_blocks_two", "polaris/block_stack_kitchen", "robotwin/open_laptop", "robodojo/store_laptop_and_headphones", "polaris/pan_clean", "robotwin/stamp_seal", "robotwin/click_alarmclock", "robodojo/fasten_screws", "robodojo/plug_in_charger", "robodojo/hang_mugs", "robodojo/arrange_largest_number", "robodojo/classify_objects", "robotwin/blocks_ranking_rgb", "robodojo/imitate_sorting_sequence", "robodojo/swap_blocks", "robodojo/swap_T", "robotwin/dump_bin_bigbin", "robotwin/place_dual_shoes", "robotwin/grab_roller", "robodojo/match_and_pick_from_conveyor", "robodojo/fold_clothes", "robodojo/make_toast_random", "robodojo/pour_liquid_into_cup_random", "robodojo/stack_bowls_random"],
+    "directions": {
+      "polaris/move_latte_cup": "pick-and-place",
+      "polaris/tape_into_container": "pick-and-place",
+      "robotwin/place_empty_cup": "pick-and-place",
+      "polaris/food_bussing": "long-horizon",
+      "polaris/organize_tools": "long-horizon",
+      "robotwin/put_bottles_dustbin": "long-horizon",
+      "robotwin/stack_bowls_two": "stacking",
+      "robotwin/stack_blocks_two": "stacking",
+      "polaris/block_stack_kitchen": "stacking",
+      "robotwin/open_laptop": "articulated",
+      "robodojo/store_laptop_and_headphones": "articulated",
+      "polaris/pan_clean": "tool-use",
+      "robotwin/stamp_seal": "tool-use",
+      "robotwin/click_alarmclock": "tool-use",
+      "robodojo/fasten_screws": "precise-insertion",
+      "robodojo/plug_in_charger": "precise-insertion",
+      "robodojo/hang_mugs": "precise-insertion",
+      "robodojo/arrange_largest_number": "language-reasoning",
+      "robodojo/classify_objects": "language-reasoning",
+      "robotwin/blocks_ranking_rgb": "language-reasoning",
+      "robodojo/imitate_sorting_sequence": "memory-planning",
+      "robodojo/swap_blocks": "memory-planning",
+      "robodojo/swap_T": "memory-planning",
+      "robotwin/dump_bin_bigbin": "bimanual",
+      "robotwin/place_dual_shoes": "bimanual",
+      "robotwin/grab_roller": "bimanual",
+      "robodojo/match_and_pick_from_conveyor": "dynamic",
+      "robodojo/fold_clothes": "deformable",
+      "robodojo/make_toast_random": "robustness",
+      "robodojo/pour_liquid_into_cup_random": "robustness",
+      "robodojo/stack_bowls_random": "robustness"
+    }
+  }
+}

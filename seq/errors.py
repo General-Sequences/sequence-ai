@@ -1,7 +1,7 @@
 """
 The errors `seq` raises, of two kinds kept apart on purpose.
 
-What is wrong with how a policy, benchmark or adapter was written — `SeqAuthoringError` and its subclasses — is found
+What is wrong with how a policy or benchmark was written — `SeqAuthoringError` and its subclasses — is found
 here, before anything is sent, and is never a server's answer.
 
 What the platform answered, or could not be asked, is the one hierarchy the client raises (`sequence_ai.errors`:
@@ -39,7 +39,7 @@ class BenchmarkDefinitionError(SeqAuthoringError):
     """A `@seq.benchmark` class (or a decorator argument) is malformed.
 
     `@seq.benchmark` is for writing a benchmark's code and running it on your own machine; on the platform an eval
-    runs our benchmarks' tasks, `seq eval run <policy> --task <id> ...`. It is written with the same decorator and
+    runs our benchmarks' tasks, `seq eval run <policy> --task <name> ...`. It is written with the same decorator and
     lifecycle pattern as a policy, so a malformed declaration gets its own readable exception where it is written,
     symmetric to `PolicyDefinitionError`, rather than an AttributeError later.
 
@@ -50,13 +50,7 @@ class BenchmarkDefinitionError(SeqAuthoringError):
 
 
 BENCHMARK_IS_LOCAL = ("a @seq.benchmark is for writing a benchmark's code and running it on your own machine; on the "
-                      "platform, seq eval run <policy> --task <id> ... runs our benchmarks' tasks")
-
-
-class AdapterDefinitionError(SeqAuthoringError):
-    """A `@seq.adapter` class is malformed: its name or pairs are invalid, it lacks its @seq.observation or @seq.action
-    method, or one cannot take the one value it is handed.
-    """
+                      "platform, seq eval run <policy> --task <name> ... runs our benchmarks' tasks")
 
 
 class GpuRenderError(RuntimeError):

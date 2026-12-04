@@ -19,7 +19,7 @@ jobs:
       - name: Lint
         run: |
           python -m pip install "ruff>=0.6,<1"
-          ruff check sequence_ai/engine sequence_ai/network tests examples bench tools
+          ruff check sequence_ai/engine sequence_ai/network sequence_ai/eval tests examples bench tools
 
   build:
     # the package builds and its metadata is what a package index accepts; nothing is uploaded

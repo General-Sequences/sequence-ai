@@ -42,7 +42,7 @@ def hold_user() -> None:
 
 def ask_user(policy_user) -> np.ndarray:
     """The next answer's valid steps."""
-    return policy_user.act()["actions"][:VALID_USER]
+    return policy_user.act()[:VALID_USER]
 
 
 with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as background_user:

@@ -41,6 +41,7 @@ import logging
 from typing import Any, Callable, Optional
 
 from sequence_base import SeqFlags
+from sequence_base.contract.policy import arms_of, takes_arm
 
 from . import obs_format
 from .convert import ConversionError
@@ -69,6 +70,58 @@ class _Act:
 
     def __repr__(self) -> str:
         return f"<act of {self.episode_id}>"
+
+
+def act_arm_card(said: Any) -> Any:
+    """The seq.ArmCard of the arm a robot's act said of its episode (the platform's contract's ActArm: connect(arm=)),
+    with its model files here (seq.arm said_on_act): ValueError, saying why as the contract's first error does, for one
+    that is not an arm as the contract has one."""
+    from sequence_base.contract.wire import ActArm
+
+    from seq.arm import said_on_act
+
+    try:
+        ActArm.model_validate(said)
+    except Exception as e:  # noqa: BLE001 - pydantic's ValidationError: said as its first error says it
+        errors = getattr(e, "errors", None)
+        first = (errors() or [{}])[0] if callable(errors) else {}
+        where = ".".join(str(x) for x in first.get("loc", ()))
+        raise ValueError(f"{where + ': ' if where else ''}{first.get('msg') or e}") from None
+    return said_on_act(said)
+
+
+def arm_named(arm: Any) -> str:
+    """The name an act's arm (a seq.ArmCard) goes by, as a policy's arm= or an eval's names one: its id - a pair's
+    "<left>+<right>" - and one arm twice "<id>+<id>"."""
+    card = arm.card
+    if arm.left is not None and card.get("arms") != 2:
+        return f"{card['id']}+{card['id']}"
+    return str(card["id"])
+
+
+def not_its_arm(named: str, made_for: Any) -> str:
+    """What an act of the arm `named` is refused with where the policy takes it not (sequence-base's takes_arm): the
+    arms it takes, `made_for` (one, or several in its order), and how a policy takes another - the words of `seq serve`
+    and of the platform's worker alike."""
+    arms = [made_for] if isinstance(made_for, str) else list(made_for)
+    words = arms[0] if len(arms) == 1 else f"{', '.join(arms[:-1])} and {arms[-1]}"
+    those = "that arm" if len(arms) == 1 else "those arms"
+    return (f"arm {named}: this policy was made for {words}, and runs on {those} alone - nothing converts one arm "
+            f"into another; a policy that takes {named} too names it in @seq.policy(arm=[...])")
+
+
+def not_taken(arm: Any, made_for: Any) -> Optional[tuple]:
+    """Where the policy names the arms it takes, `made_for` (its @seq.policy(arm=...): one, or several in its order),
+    and an act's arm (a seq.ArmCard) is none of them - sequence-base's takes_arm, the check the platform's worker and
+    the gateway make -: what the act is refused with, (its words, its details). None where the policy takes it, or
+    names none."""
+    if not made_for:
+        return None
+    arms = list(arms_of(made_for if isinstance(made_for, str) else list(made_for)))
+    named = arm_named(arm)
+    if takes_arm(arms, named):
+        return None
+    return not_its_arm(named, arms), {"reason": "arm", "arm": named, "made_for": arms}
 
 
 class PolicyCopy:
@@ -212,6 +265,20 @@ class PolicyCopy:
             self._adapter.episode_reset(episode_id)
             return
         future = self._executor.submit(self._adapter.episode_reset, episode_id)
+        future.add_done_callback(_said_if_raised)
+
+    @property
+    def made_for(self) -> Optional[tuple]:
+        """The arms the policy takes (@seq.policy(arm=...)), in its order; None: it names none, and takes any."""
+        return getattr(self._adapter, "made_for", None)
+
+    def set_arm(self, arm: Any, episode_id: str) -> None:
+        """The arm a robot's act said of its episode, a seq.ArmCard, as that episode's episode.arm: set on the policy's
+        thread before any call of it handed over after, as the platform's copy sets it before the act."""
+        if self._executor is None:
+            self._adapter.set_arm(arm, episode_id=episode_id)
+            return
+        future = self._executor.submit(self._adapter.set_arm, arm, episode_id)
         future.add_done_callback(_said_if_raised)
 
     def close(self) -> None:

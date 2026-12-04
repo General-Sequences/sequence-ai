@@ -10,8 +10,11 @@ nor mujoco.
 from __future__ import annotations
 
 import argparse
-from typing import Any
+import re
+import textwrap
+from typing import Any, NoReturn
 
+from seq import _gone
 from sequence_ai._core.plugins import loaded, needs_cloud
 from sequence_ai.engine.compiled import tensorrt_install as _tensorrt_install
 
@@ -42,8 +45,8 @@ _SAME = {"delete": "rm", "remove": "rm", "list": "ls"}
 
 
 
-_CLOUD_COMMANDS = frozenset(("deploy eval policy key benchmark adapter volume secret login logout profile "
-                             "audit models gpus gpu account billing storage usage").split())
+_CLOUD_COMMANDS = frozenset(("deploy eval policy key benchmark volume secret login logout profile audit models "
+                             "gpus gpu account billing storage usage").split())
 
 
 
@@ -56,9 +59,11 @@ _REMOVED = {
               "(PUT /v1/gpus/{id}/allow).",
     "benchmarks": "Registering your own benchmark was removed from the platform: evaluate your policy on the "
                   "platform's benchmarks.",
+    "adapters": _gone.ADAPTERS,
 }
 
 _GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
+         "adapter": "adapters",
          **{f"benchmark {verb}": "benchmarks" for verb in (
              "register", "create", "upgrade", "source", "logs", "shell", "status", "cancel", "rm")}}
 
@@ -98,11 +103,34 @@ def _tolerance(text: str):
 PROG = "sequence"
 
 
+class _Help(argparse.HelpFormatter):
+    """argparse's help with each word whole on its line: a task's, an arm's or a range's name (stack-blocks=20,*=5,
+    franka-fr3:2, 10-19) is never broken at its hyphen, nor a word longer than the line cut, so what a reader copies
+    off `seq <command> --help` is the name as it is typed."""
+
+    def _split_lines(self, text: str, width: int) -> list:
+        return textwrap.wrap(self._whitespace_matcher.sub(" ", text).strip(), width, break_on_hyphens=False,
+                             break_long_words=False)
+
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        return textwrap.fill(self._whitespace_matcher.sub(" ", text).strip(), width, initial_indent=indent,
+                             subsequent_indent=indent, break_on_hyphens=False, break_long_words=False)
+
+
+class _RawHelp(argparse.RawDescriptionHelpFormatter, _Help):
+    """`seq --help`'s: its overview as it is written, its options' words whole (_Help)."""
+
+
 class _Parser(argparse.ArgumentParser):
     """seq's parser, its subcommands' too (argparse makes those of the parent's class): a command it does not have is
     said in one line with the one or two it most likely meant (_meant), where argparse printed its usage and every
     command at that level - a usage error still, ended as argparse ends one, exit 2.
 """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+
+        kwargs.setdefault("formatter_class", _Help)
+        super().__init__(*args, **kwargs)
 
     def _check_value(self, action: argparse.Action, value: Any) -> None:
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
@@ -120,6 +148,12 @@ class _Parser(argparse.ArgumentParser):
 
             self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {said}\n")
         super()._check_value(action, value)
+
+    def error(self, message: str) -> NoReturn:
+        """A usage error as argparse ends one; --adapter, which named the adapter an eval ran, is said what went."""
+        if "--adapter" in re.split(r"[\s=]+", message.partition("unrecognized arguments:")[2]):
+            self.exit(2, f"error[invalid_request]: `--adapter` is no option: {_gone.ADAPTERS}\n")
+        super().error(message)
 
 
 def _version() -> str:
@@ -145,7 +179,12 @@ serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...")
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
   weights get <template>    download one version of a template's weights, with your key
+  tasks ls | show           the tasks an eval can run and the suites that gather them, read without a simulator
+  doctor                    what this machine has for sequence-ai, and what it lacks
+  eval run <policy> --task <name> ... --local
+                            run an eval's episodes on this machine's engines, its report GS's platform's
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
+  arm check [folder]        an arm of your own (@seq.arm) read from its GS arm URDF, or each rule the file breaks
 
 `sequence <command> --help` tells more.
 """
@@ -168,7 +207,7 @@ def _overview() -> str:
 def build_parser() -> argparse.ArgumentParser:
     """The `seq` command tree: init, serve and weights get, and every command sequence-cloud mounts (its register(ap,
     sub), the `seq.commands` entry point). Exposed (not inlined into `main`) so tests can drive it."""
-    ap = _Parser(prog=PROG, description=_overview(), formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = _Parser(prog=PROG, description=_overview(), formatter_class=_RawHelp)
     ap.seq_groups = {}
     ap.add_argument("--version", action="version", version=f"{PROG} {_version()}")
 
@@ -183,15 +222,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
-    p = sub.add_parser("init", description="Start from a template: a policy or an adapter, from the platform. The "
+    p = sub.add_parser("init", description="Start from a template: a policy, from the platform. The "
                                            "benchmarks are ours: an eval runs any of their tasks as they are, `seq "
-                                           "eval run <policy> --task <id> ...` - nothing to start from or build.")
+                                           "eval run <policy> --task <name> ...` - nothing to start from or build.")
     p.add_argument("template", nargs="?",
                    help="a template, its version the one `sequence init --list` shows (pi05-droid), or an exact "
                         "version (pi05-droid@v12)")
     p.add_argument("dest", nargs="?", default=None,
-                   help="the directory to create (default: the template's name): a policy deploys under it; an "
-                        "adapter keeps the name its file gives, which the next step names")
+                   help="the directory to create (default: the template's name): a policy deploys under it")
     p.add_argument("--list", action="store_true", dest="list_only", help="list the templates, by kind")
     p.add_argument("--no-source", action="store_true", dest="no_source",
                    help="do not download a template's large upstream sources (third_party/SOURCES.json) - the image "
@@ -213,6 +251,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "`sequence init` writes it; a folder here of that name is served instead (default: this "
                         "folder)")
     p.add_argument("--name", default=None, help="the policy to serve, when the folder holds several")
+    p.add_argument("--time", action="store_true",
+                   help="time the policy on this machine and serve nothing: built and warmed up as served, the "
+                        "speed-ups kept, then each batch size's first call and the p50, p95 and p99 of "
+                        "100 more on its @seq.sample, and the GPU memory it held")
     p.add_argument("--port", type=int, default=8000, help="the port it listens on (default 8000)")
     p.add_argument("--host", default=None,
                    help="the address it listens on (default: every address of this machine; 127.0.0.1: this one only)")
@@ -222,6 +264,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--token", default=None,
                    help="the token each robot must send, sequence_ai.connect(url, token=...): none given, "
                         "$SEQ_SERVE_TOKEN, or one made and printed as it starts ('': no token)")
+    p.add_argument("--eval", action="store_true",
+                   help="serve an eval (sequence eval run --local --worlds N against this server's address): each act "
+                        "that names its round batched with the round's other acts, and no robot held or seated by its "
+                        "time - never a server real robots share")
     p.add_argument("--no-cuda-graphs", action="store_const", const=False, dest="cuda_graphs", default=None,
                    help="do not replay the policy's modules from CUDA graphs (tried by default on a PyTorch policy, "
                         "kept where the answers stay the same, bit for bit, on its sample episode, and acts are at "
@@ -288,6 +334,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     _check.add_arguments(sub.add_parser("check", description=_check.DESCRIPTION))
 
+    from sequence_ai import doctor as _doctor
+
+    sub.add_parser("doctor", description=_doctor.DESCRIPTION)
+
+
+
+    from sequence_ai.eval import tasks as _tasks
+
+    _tasks.add_commands(_group(ap, sub, "tasks", _tasks.DESCRIPTION))
+
     for plugin in loaded("seq.commands"):
         plugin.register(ap, sub)
+
+
+    if "eval" not in sub.choices:
+        from sequence_ai.eval import local as _local
+
+        runs = _group(ap, sub, "eval", "Evaluate a policy in simulation, on this machine (--local); on GS's platform "
+                                       "with sequence-cloud")
+        _local.add_arguments(runs.add_parser("run", help="run an eval's episodes on this machine (--local)",
+                                             description=_local.DESCRIPTION)).set_defaults(open_eval=True)
+
+
+    if "arm" not in sub.choices:
+        arms = _group(ap, sub, "arm", "An arm of your own, read from its @seq.arm class and its GS arm URDF")
+        p = arms.add_parser("check", help="print the arm a folder's @seq.arm class makes, or say what it lacks",
+                            description="Read a folder's @seq.arm class, or a file of it, and its GS arm URDF, and "
+                                        "print the arm as JSON: its joints root to tip with their limits, its gripper, "
+                                        "its TCP, its wrist camera, its reach and where it starts, each guess a note; "
+                                        "or say, a line each, what keeps it from being one. Nothing is sent anywhere.")
+        p.add_argument("folder", nargs="?", default=".",
+                       help="the folder, or a .py file, with the @seq.arm class (default: this one)")
+        p.add_argument("--name", default=None, help="the arm's name, where the folder holds several")
+        p.set_defaults(open_arm=True)
     return ap

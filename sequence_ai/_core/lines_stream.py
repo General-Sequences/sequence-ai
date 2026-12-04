@@ -69,16 +69,14 @@ class LinesStream:
                 it; `on_quiet` is what the line's stream calls when it went silent
     timeout_s   how long the lines have to open: the first that does makes the stream; the others open meanwhile and
                 after it. What the first line met is raised when none did
-    on_reopen   on_reopen(name), called once a line that ended has opened again (a GPU's allow list told of it)
     """
 
     def __init__(self, names: Sequence[str], open_line: Callable[[str, float, Callable[[], None]], Any], *,
-                 timeout_s: float, on_reopen: Optional[Callable[[str], None]] = None,
-                 reopen_s: float = REOPEN_S) -> None:
+                 timeout_s: float, reopen_s: float = REOPEN_S) -> None:
         if len(names) < 2:
             raise ValueError(f"lines are two or more, and {list(names)} is {len(names)}")
         self._lines = [_Line(name) for name in names]
-        self._open_line, self._on_reopen, self._reopen_s, self._timeout_s = open_line, on_reopen, reopen_s, timeout_s
+        self._open_line, self._reopen_s, self._timeout_s = open_line, reopen_s, timeout_s
         self._lock = threading.Lock()
         self._closed: Optional[str] = None
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4 * len(names), thread_name_prefix="seq-line")
@@ -115,7 +113,6 @@ class LinesStream:
             if self._closed is not None or line.opening:
                 return
             line.opening = True
-        again = line.stream is not None or line.why is not None
 
         def run() -> None:
             error: Optional[BaseException] = None
@@ -133,11 +130,6 @@ class LinesStream:
                             self.said = stream.said
                 if closed is not None:
                     stream.close(closed)
-                elif again and self._on_reopen is not None:
-                    try:
-                        self._on_reopen(line.name)
-                    except Exception:
-                        pass
             finally:
                 with self._lock:
                     line.opening = False

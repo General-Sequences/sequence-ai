@@ -5,10 +5,12 @@ The calls waiting for a model batched into one call to it (sequence_ai/engine/ba
 once and a short one after its wait; the waiting calls are dispatched in the largest listed size they fill, and the
 remainder as the next batch; while the model is busy they accumulate and are dispatched together as soon as it is
 free; each call gets its own element back; a batch in which the model raised is re-run call by call, so only the call
-that fails by itself fails; a call the model fails alone (Failed) fails alone, the rest keeping their outputs, and
-those it failed together are the ones re-run; a plain function runs off the event loop; and, given `hold` and `first`, a
-batch waits as long as hold says for its calls' keys, asked again as each call arrives and as the model frees, and the
-calls first names go apart.
+that fails by itself fails; a call the model fails alone (Failed) fails alone, the rest keeping their outputs, and those
+it failed together are the ones re-run; a plain function runs off the event loop; and, given `hold` and `first`, a batch
+waits as long as hold says for its calls' keys, asked again as each call arrives and as the model frees, and the calls
+first names go apart; and a round's calls (an eval's, X-Seq-Round) go as one batch the moment the round is in, its
+missing call waited for at most settle_ms, two rounds arriving together once both are whole, a call naming none beside
+them waiting no longer than alone.
 
     python -m pytest -q tests/engine/test_batcher.py
 """
@@ -287,3 +289,51 @@ def test_first_naming_a_number_of_calls_that_is_not_a_listed_size_is_not_followe
 
     got, seen = asyncio.run(go())
     assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30]       # 2 is not a listed size: the four went as one
+
+
+def _arrive(batcher, calls) -> list:
+    """Each (item, round, seconds after the last) called in turn: their outputs, and when the last of them came."""
+    async def one(item, round, after):
+        await asyncio.sleep(after)
+        return await batcher(item, round=round)
+
+    async def go():
+        total, tasks = 0.0, []
+        for item, round, gap in calls:
+            total += gap
+            tasks.append(asyncio.ensure_future(one(item, round, total)))
+        return await asyncio.wait_for(asyncio.gather(*tasks), 5.0)
+    return go
+
+
+def test_a_rounds_calls_go_as_one_batch_the_moment_its_last_arrives():
+    seen: list = []
+    batcher = Batcher(_model(seen), sizes=[1, 2, 4, 8], wait_ms=10_000)     # alone, a call would wait 10 s
+    started = time.perf_counter()
+    got = asyncio.run(_arrive(batcher, [(i, ("r1", 4), 0.005) for i in range(4)])())
+    assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30] and time.perf_counter() - started < 1.0
+
+
+def test_a_round_whose_call_never_comes_waits_for_it_at_most_settle_ms_then_goes():
+    seen: list = []
+    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=10_000, settle_ms=60)
+    started = time.perf_counter()
+    got = asyncio.run(_arrive(batcher, [(0, ("r2", 3), 0.0), (1, ("r2", 3), 0.0)])())
+    took = time.perf_counter() - started
+    assert seen == [[0, 1]] and got == [0, 10] and 0.05 <= took < 1.0
+
+
+def test_two_rounds_arriving_together_go_once_both_are_whole():
+    seen: list = []
+    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=10_000)
+    got = asyncio.run(_arrive(batcher, [(0, ("a", 2), 0.0), (1, ("b", 2), 0.005), (2, ("a", 2), 0.005),
+                                        (3, ("b", 2), 0.03)])())
+    assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30]
+
+
+def test_a_call_naming_no_round_waits_no_longer_beside_a_round_than_alone():
+    seen: list = []
+    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=20, settle_ms=10_000)
+    started = time.perf_counter()
+    got = asyncio.run(_arrive(batcher, [(0, ("r3", 3), 0.0), (1, None, 0.0)])())
+    assert seen == [[0, 1]] and got == [0, 10] and time.perf_counter() - started < 1.0

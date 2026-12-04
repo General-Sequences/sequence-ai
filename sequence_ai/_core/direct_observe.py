@@ -199,7 +199,10 @@ class _ObservationStream:
                 makes_room=lambda: getattr(worker, "says_room", False),
                 streaming=(lambda: worker.streaming) if hasattr(worker, "streaming") else None,
                 latest=(lambda: worker.latest_only) if hasattr(worker, "latest_only") else None,
-                video=_marked.video_of(self)), worker
+                video=_marked.video_of(self),
+
+
+                arm=getattr(worker, "arm_to_post", None) if getattr(worker, "arm", None) is not None else None), worker
             if hasattr(worker, "frames_first"):
                 worker.frames_first = self._stream.picked
         return self._stream

@@ -5,7 +5,8 @@ In one sentence: `files_sha256` is one sha256 over a set of files - each file's 
 own, the lines in path order - which `seq deploy` prints for what it uploads and the platform keeps beside the version;
 `tree_sha256` is the same over a directory → a template whose image installs an upstream too large to upload with a
 deploy (LIBERO, robosuite) names it in third_party/SOURCES.json, by its official package's sha256 and the tree_sha256 of
-what that package unpacks to → `seq init` downloads the package into third_party/<name>/ and checks both → `seq deploy`
+what that package unpacks to → `seq init` downloads the package into third_party/<name>/ - or the folder of the
+template's own its `path` names, where the template's files look for it there - and checks both → `seq deploy`
 leaves that directory out of the upload while it is as published (the image installs the same package, by its
 sha256), refuses while it was changed (the image would not run the change), and goes on when it was never downloaded
 (`seq init --no-source`).
@@ -81,13 +82,22 @@ def tree_sha256(root: Path) -> str:
 
 @dataclass(frozen=True)
 class Source:
-    """A large upstream a template's image installs from its official package, as third_party/SOURCES.json names it."""
+    """A large upstream a template's image installs from its official package, as third_party/SOURCES.json names it:
+    unpacked into third_party/<name>/, or into `path`, one folder of the template's own beside its files where they
+    look for it there (an arm's meshes/, beside its arm.urdf).
+"""
     name: str
     package_sha256: str
     size: int
     tree_sha256: str
     commit: str | None = None
     repo: str | None = None
+    path: str | None = None
+
+    @property
+    def place(self) -> str:
+        """Where the template's folder holds it, from that folder: its `path`, else third_party/<name>."""
+        return self.path or f"third_party/{self.name}"
 
 
 def read_sources(folder: Path) -> list[Source]:
@@ -98,7 +108,8 @@ def read_sources(folder: Path) -> list[Source]:
     try:
         listed = json.loads(path.read_text())
         return [Source(name=str(name), package_sha256=str(s["package_sha256"]), size=int(s["size"]),
-                       tree_sha256=str(s["tree_sha256"]), commit=s.get("commit"), repo=s.get("repo"))
+                       tree_sha256=str(s["tree_sha256"]), commit=s.get("commit"), repo=s.get("repo"),
+                       path=None if s.get("path") is None else str(s["path"]))
                 for name, s in sorted(listed.items())]
     except (ValueError, KeyError, TypeError, AttributeError):
         from seq.errors import PolicyDefinitionError
@@ -116,14 +127,15 @@ class SourceState:
 
     @property
     def path(self) -> str:
-        return f"third_party/{self.source.name}"
+        """Where the folder holds it, from the folder (Source.place)."""
+        return self.source.place
 
 
 def check_sources(folder: Path) -> list[SourceState]:
     """How the folder holds each large upstream its template names."""
     out = []
     for s in read_sources(folder):
-        where = Path(folder) / "third_party" / s.name
+        where = Path(folder) / s.place
         if not where.exists():
             out.append(SourceState(s, "not downloaded"))
             continue
@@ -162,17 +174,21 @@ SourceMismatch = _mismatch()
 
 def fetch_sources(folder: Path, *, template: str, version: str, get,
                   only: str | None = None) -> list[tuple[Source, int]]:
-    """Download each large upstream the template in `folder` names (or the one named `only`) into third_party/<name>/,
-    checked against its package_sha256 and tree_sha256: [(source, bytes downloaded)]. `get(upstream)` streams the
-    official package (an httpx response). A package that is not what SOURCES.json says is never left in the folder:
-    SourceMismatch."""
+    """Download each large upstream the template in `folder` names (or the one named `only`) into its place
+    (third_party/<name>/, or its `path`), checked against its package_sha256 and tree_sha256: [(source, bytes
+    downloaded)]. `get(upstream)` streams the official package (an httpx response). A package that is not what
+    SOURCES.json says is never left in the folder: SourceMismatch."""
     done = []
     for s in read_sources(folder):
         if safe_path.parts_of(s.name) != [s.name]:
 
             raise SourceMismatch(f"{template} {version}: SOURCES.json names {s.name[:120]!r}, which is not a name a "
                                  "folder of third_party/ takes")
-        target = Path(folder) / "third_party" / s.name
+        if s.path is not None and (safe_path.parts_of(s.path) != [s.path] or s.path == "third_party"):
+
+            raise SourceMismatch(f"{template} {version}: SOURCES.json puts {s.name} in {s.path[:120]!r}, which is not "
+                                 "one folder of the template's own beside third_party/")
+        target = Path(folder) / s.place
         if target.exists() or (only is not None and s.name != only):
             continue
         with tempfile.TemporaryDirectory(dir=Path(folder) / "third_party") as tmp:

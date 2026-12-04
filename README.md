@@ -108,7 +108,7 @@ class QuickstartPolicy_user:
     @seq.infer
     def infer_user(self, observation_user):
         frame_user = observation_user["image"]                       # your model here: the next 10 steps, 7 joints each
-        return {"actions": np.full((10, 7), float(frame_user.mean()), dtype=np.float32)}
+        return np.full((10, 7), float(frame_user.mean()), dtype=np.float32)        # 10 actions, one a step
 ```
 
 Then serve it from that folder:
@@ -131,7 +131,7 @@ with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:  
     policy_user.wait_until_ready()                                     # once, before the robot moves
     frame_user = np.zeros((224, 224, 3), dtype=np.uint8)               # your camera's frame, streamed as video
     policy_user.observe({"image": sequence_ai.Video(frame_user), "state": np.zeros(7, dtype=np.float32)})
-    print(policy_user.act()["actions"].shape)                           # (10, 7)
+    print(policy_user.act().shape)                                      # (10, 7)
 ```
 
 The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (`action_chunk_valid_len`), and asks for
@@ -302,8 +302,12 @@ sequence_ai/
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
+  eval/          evaluation in simulation: tasks, every task an eval can run and the suites that gather them
+                 (seq tasks ls, seq tasks show), read without a simulator; engines, the simulators that run them
+                 (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
   chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
+  doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
 seq/             sequence init, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
 examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component

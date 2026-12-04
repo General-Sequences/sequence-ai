@@ -11,6 +11,10 @@ inputs untouched. The tests of tensors need torch: they are skipped without it.
 """
 from __future__ import annotations
 
+import os
+import pathlib
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -122,3 +126,15 @@ def test_a_conversion_error_is_the_callers_inputs_rejected_with_its_reason():
     assert isinstance(err, InputsRejected) and isinstance(err, ValueError)
     assert (str(err), err.reason) == ("the observation has no 'state'", "inputs")
     assert InputsRejected("x").reason == "observation"
+
+
+def test_inputs_rejected_imports_where_numpy_is_not_installed():
+    """This module is imported for InputsRejected alone where numpy is not installed: numpy, and engine.owned that
+    imports it, are imported only where an observation is converted."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    script = ("import sys; sys.modules['numpy'] = None\n"
+              "from sequence_ai.engine.convert import Conversions, InputsRejected")
+    paths = filter(None, [str(root), os.environ.get("PYTHONPATH")])
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=120, cwd=root,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)})
+    assert done.returncode == 0, done.stderr

@@ -97,7 +97,7 @@ SERVER = """import sys
 import numpy as np
 from sequence_ai.engine.serve import serve
 def model(observation):
-    return {"actions": np.full((8, 7), float(observation["image"].mean()), dtype=np.float32)}
+    return np.full((8, 7), float(observation["image"].mean()), dtype=np.float32)
 serve(model, host="127.0.0.1", port=int(sys.argv[1]),
       example={"image": np.zeros((224, 224, 3), np.uint8), "state": np.zeros(7, np.float32)})
 """

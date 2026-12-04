@@ -39,13 +39,14 @@ from typing import Any
 
 from sequence_base import ActionChunk, Observation, SeqFlags
 from sequence_base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE, plan_refused, wake_on_refused
-from sequence_base.episode import Episode, answered, at
+from sequence_base.contract.policy import arms_of
 
 from . import convert, obs_format, plan_clock, record, stack
 from . import robot_view as robot
 from . import thumbnails as view
 from .batcher import Failed, output_of
 from .convert import ConversionError, refusal
+from .episode import Episode, answered, at
 from .failed import LET_GO, SAID, FailedEpisodes
 from .owned import own
 from .stream import OBSERVATION_LEFT_OUT, OBSERVATION_LOST
@@ -132,12 +133,13 @@ class RegisteredAdapter:
     (sequence_base.construct.build) - and its methods keep their own names, so a subclass of a class from the author's
     repository runs here as it runs on the author's machine.
 
-    What the server hands its functions beside their inputs is the episode (seq.Episode) and an eval's seed, each only
-    when the function takes it. A policy that keeps its episodes - handed them (PolicySpec.episodes "shared": a copy
-    serves several in turn) or keeping them on itself ("own": its observe function or @seq.on_episode beside an act
-    function that takes no episode; an episode holds a copy of its own) - has each episode's Episode made at its
-    first act or frame on this copy, @seq.on_episode handed it then (episode.phase "start") and at its end ("end"),
-    the same object between; any other act is handed an Episode of its own.
+    What the server hands its functions beside their inputs is the episode (seq.Episode, its arm as the server says
+    it: set_arm) and an eval's seed, each only when the function takes it. A policy that keeps its episodes - handed
+    them (PolicySpec.episodes "shared": a copy serves several in turn) or keeping them on itself ("own": its observe
+    function or @seq.on_episode beside an act function that takes no episode; an episode holds a copy of its own) -
+    has each episode's Episode made at its first act or frame on this copy, @seq.on_episode handed it then
+    (episode.phase "start") and at its end ("end"), the same object between; any other act is handed an Episode of its
+    own.
 
     Its inputs come by observe: each frame of an episode to its observe function, oldest first, and kept as the
     episode's latest observation (obs_format); an act carries no data - it calls its act function with none beside an
@@ -177,7 +179,11 @@ class RegisteredAdapter:
         # observation (obs_format); and the frame of it that failed - (its number, why), said by every act of the
         # episode until it ends, however many others fail (engine.failed).
         self._episodes: OrderedDict = OrderedDict()
-        self._new_episode, self._answered = Episode, answered
+        self._answered = answered
+        # The arm each episode's observations are of (episode.arm), as its server says it (set_arm): the copy's, for
+        # every episode made on it, and each episode's own, by its id, said for as many episodes as observations are
+        # kept of; None, unsaid.
+        self._arm, self._arms = None, {}
         self._obs = obs_format.Observed(say=_say)
         self._failed = FailedEpisodes(obs_format.EPISODES_KEPT)
         # whether an act of an episode whose newest frame was left out (a gap in its video) is refused where it would be
@@ -355,7 +361,7 @@ class RegisteredAdapter:
         # whether its infer takes `episode` or not, and an infer(obs, *, seed) handed one would fail with "unexpected
         # keyword argument 'episode'"
         if "episode" in self._infer_kw:
-            kwargs["episode"] = episode if episode is not None else self._new_episode(episode_id or "")
+            kwargs["episode"] = episode if episode is not None else self._made(episode_id or "")
         out = self._act(latest, kwargs, episode_id)
         answer = self._convert.answer(out) if self._convert is not None else out
         if episode is not None:
@@ -488,7 +494,7 @@ class RegisteredAdapter:
         """What its observe function is handed beside a frame: {"step": its step in the episode, from 0 - the frame's
         seq} when it takes `step`, {"episode": its seq.Episode} when it takes `episode`."""
         if "episode" in self._observe_kw and episode is None:
-            episode = self._new_episode(episode_id or "")
+            episode = self._made(episode_id or "")
         return {**({"step": step} if "step" in self._observe_kw else {}),
                 **({"episode": episode} if "episode" in self._observe_kw else {})}
 
@@ -553,9 +559,9 @@ class RegisteredAdapter:
         self._primed.pop(episode_id, None)
 
     def robot_view(self, episode_id: str) -> dict | None:
-        """What this copy holds of an episode now, for `seq robot show` and the robot's page: its newest step, each
-        camera's newest frame as a small JPEG, and its plans - None for an episode it holds nothing of. Made only while
-        someone looks, off any act's path."""
+        """What this copy holds of an episode now, for whoever watches its robot: its newest step, each camera's newest
+        frame as a small JPEG, and its plans - None for an episode it holds nothing of. Made only while someone looks,
+        off any act's path."""
         try:
             latest = self._obs.latest(episode_id)
         except obs_format.NoObservation:
@@ -618,7 +624,7 @@ class RegisteredAdapter:
         observations = {int(k): v for k, v in (observations or {}).items()}   # a JSON channel names its keys as strings
         actions = {int(k): v for k, v in (actions or {}).items()}
         if self._keeps_episodes:
-            episode = self._episodes[episode_id] = self._new_episode(episode_id)
+            episode = self._episodes[episode_id] = self._made(episode_id)
             episode.state.update(state or {})
             object.__setattr__(episode, "_steps", int(steps or 0))    # the server's count, as answered() keeps it
             if self._records:
@@ -636,11 +642,48 @@ class RegisteredAdapter:
                     pass
         return True
 
+    @property
+    def made_for(self) -> tuple[str, ...] | None:
+        """The arms the policy takes, as @seq.policy(arm=...) names them, in its order: one ("franka-panda",
+        "franka-panda:2", "ur5e+franka-panda") or several (a list of them); None: it names none, and takes any."""
+        arm = getattr(self._spec, "arm", None)
+        return None if arm is None else arms_of(arm)
+
+    def set_arm(self, arm: Any, episode_id: str | None = None) -> None:
+        """The arm episodes' observations are of, a seq.ArmCard, as their episode.arm: of every episode made on this
+        copy from now - an eval's copy, which serves one arm - or, with `episode_id`, of that episode alone - a robot's
+        own, the copy's other episodes keeping the copy's. Said before an episode's first frame or act here, its
+        @seq.on_episode start reads it; said after, its next act does. An episode's is kept for as many episodes as
+        observations are, one whose end never reached the copy let go, and goes at its robot's end (episode_reset): one
+        pushed out (_episode_of) goes on with its own."""
+        if episode_id is None:
+            self._arm = arm
+            return
+        self._arms.pop(episode_id, None)
+        self._arms[episode_id] = arm
+        while len(self._arms) > obs_format.EPISODES_KEPT:
+            self._arms.pop(next(iter(self._arms)))
+        episode = self._episodes.get(episode_id)
+        if episode is not None:
+            object.__setattr__(episode, "_arm", arm)
+
+    def _made(self, episode_id: str) -> Episode:
+        """A new seq.Episode of `episode_id`, its arm as its server said it (set_arm)."""
+        return Episode(episode_id, self._arms.get(episode_id, self._arm))
+
     def plan_episode(self, episode_id: str) -> Any:
         """The episode's seq.Episode on this copy, for its plan - None when it holds none (no act or frame of it came
         yet, or it ended or was pushed out). Read alone, from the plan's own thread: the order of the episodes kept,
         which an act moves, is never touched here."""
         return self._episodes.get(episode_id) if episode_id else None
+
+    def stopped(self, episode_id: str | None) -> str | None:
+        """Why the episode's policy said it stopped - its seq.Episode's `stopped`, one of
+        sequence_base.episode.STOPPED - None where it said nothing, or this copy holds no such episode: what the
+        platform's server carries beside an act's outputs (ActResponse.stopped) to the eval's result of the episode.
+        Read alone, as plan_episode is."""
+        episode = self._episodes.get(episode_id) if episode_id else None
+        return getattr(episode, "stopped", None)
 
     def plan(self, episode: Any) -> Any:
         """Its @seq.plan once, on the robot of `episode` as it is now → what it returns, any object (None keeps the
@@ -738,13 +781,13 @@ class RegisteredAdapter:
         come once: its record, and its plans - the same object, as a plan of it may be in flight. `held`: the episodes
         of the batch it is in, which no new episode of that batch pushes out."""
         if not episode_id:
-            return self._new_episode("")
+            return self._made("")
         again = self._episodes.pop(episode_id, None) if fresh else None
         episode = self._episodes.get(episode_id)
         if episode is not None:
             self._episodes.move_to_end(episode_id)
         else:
-            episode, servers = again or self._new_episode(episode_id), {}
+            episode, servers = again or self._made(episode_id), {}
             if again is not None:
                 servers = record.servers_of(episode)
                 episode.state, episode.local = {}, {}
@@ -975,10 +1018,12 @@ class RegisteredAdapter:
         """Episode boundary: the policy's @seq.on_episode if declared (optional hook), handed the episode's seq.Episode,
         its phase "end", then the Episode dropped - for an episode that began on this copy or was restored to it alone:
         one that never began here, or whose end ran already (pushed out, _episode_of), has no end of its own here.
-        Its planning stops before anything of it ends (_stop_planning). Nothing of it is stored."""
+        Its planning stops before anything of it ends (_stop_planning), and the arm said for it goes (set_arm). Nothing
+        of it is stored."""
         self._stop_planning(episode_id)
         self._forget(episode_id)
         self._failed.end(episode_id)
+        self._arms.pop(episode_id, None)
         episode = self._episodes.pop(episode_id, None)
         if episode is not None:
             self._end(episode_id, episode)

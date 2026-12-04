@@ -547,8 +547,8 @@ def _row_of(kind: str, episode: str, step: Any, at: Any, **value: Any) -> dict:
 
 def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str, dict]]:
     """A recording's items (sequence_ai.read_record) as write_steps takes them - by episode, in time order - with each
-    episode's label: `seq robot record` writes each act ("step") with the observations sent since the one before it,
-    and an episode's end with those after its last act. A gap is no row."""
+    episode's label: a recording holds each act ("step") with the observations sent since the one before it, and an
+    episode's end with those after its last act. A gap is no row."""
     episodes: dict[str, list[dict]] = defaultdict(list)
     labels: dict[str, dict] = {}
     for item in items:

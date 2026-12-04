@@ -31,7 +31,7 @@ What decides where a policy runs, and what it costs:
 
 - **A GPU near your robot.** The closest GPU available to a place you give. How it is chosen is the service's.
 - **Machines.** Starting, stopping and billing the GPUs you rent or deploy on.
-- **Hosted deployments.** The same policy folder built and served for you, scaled, with benchmarks and evals.
+- **Hosted deployments.** The same policy folder built and served for you, scaled.
 - **Your account.** Keys, limits and billing.
 
 The service's client is not in this package: `sequence-cloud` is its own package, and lets `connect()` take a

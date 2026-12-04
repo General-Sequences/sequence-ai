@@ -1,7 +1,7 @@
 """
 Loading what a command names — a file, file.py:Class, pkg.module:Class, or -m pkg.module[:Class] — and what the class
-it finds is: a @seq.policy, a @seq.benchmark or a @seq.adapter. `seq deploy` (its --dry-run too), `seq adapter check`
-and `seq eval run --adapter ./file.py:Class` all load through here.
+it finds is: a @seq.policy or a @seq.benchmark. `seq deploy` (its --dry-run too) and `seq eval` load through here.
+
 
 """
 from __future__ import annotations
@@ -18,12 +18,11 @@ from seq.errors import BENCHMARK_IS_LOCAL, SeqAuthoringError
 
 
 
-_ADAPTER_ATTR = "__seq_adapter__"
 _BENCH_ATTR = "__seq_benchmark__"
 
 
 def load_deployable(ref: str) -> tuple[str, type]:
-    """The decorated class `ref` names, and what it is: "policy", "benchmark" or "adapter".
+    """The decorated class `ref` names, and what it is: "policy" or "benchmark".
 
     `ref` is `path/to/file.py`, `file.py:Class`, `pkg.module` or `pkg.module:Class` (`-m` passes the module forms).
     Without a class name the module must define exactly one decorated class. A file is imported under its own module
@@ -33,8 +32,7 @@ def load_deployable(ref: str) -> tuple[str, type]:
 
     def kind_of(obj: Any) -> str | None:
         own = getattr(obj, "__dict__", {}) if isinstance(obj, type) else {}
-        return ("policy" if _REG_ATTR in own else "benchmark" if _BENCH_ATTR in own
-                else "adapter" if _ADAPTER_ATTR in own else None)
+        return "policy" if _REG_ATTR in own else "benchmark" if _BENCH_ATTR in own else None
 
     target, _, cls_name = ref.partition(":")
     module = import_target(target)
@@ -44,20 +42,16 @@ def load_deployable(ref: str) -> tuple[str, type]:
             raise SeqAuthoringError(f"{ref}: no attribute {cls_name!r} in {target}")
         kind = kind_of(cls)
         if kind is None:
-            raise SeqAuthoringError(f"{ref}: {cls_name} is not a @seq.policy or @seq.adapter class "
-                                    f"({BENCHMARK_IS_LOCAL})")
+            raise SeqAuthoringError(f"{ref}: {cls_name} is not a @seq.policy class ({BENCHMARK_IS_LOCAL})")
         return kind, cls
     found = {id(obj): obj for obj in vars(module).values() if kind_of(obj)}
-    if any(kind_of(c) != "adapter" for c in found.values()):
-
-        found = {k: c for k, c in found.items() if kind_of(c) != "adapter"}
     if not found:
-        raise SeqAuthoringError(f"{target} defines no @seq.policy or @seq.adapter class; decorate one, or name it with "
+        raise SeqAuthoringError(f"{target} defines no @seq.policy class; decorate one, or name it with "
                                 f"'{target}:ClassName' ({BENCHMARK_IS_LOCAL})")
     if len(found) > 1:
         names = ", ".join(sorted(c.__name__ for c in found.values()))
-        raise SeqAuthoringError(f"{target} defines {len(found)} policies, benchmarks and adapters ({names}); name one "
-                                f"with '{target}:ClassName'")
+        raise SeqAuthoringError(f"{target} defines {len(found)} policies and benchmarks ({names}); name one with "
+                                f"'{target}:ClassName'")
     cls = next(iter(found.values()))
     return kind_of(cls), cls
 
@@ -111,10 +105,11 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
     path = Path(folder)
     if path.suffix == ".py" or path.is_file():
         place = path.parent if str(path.parent) not in ("", ".") else Path(".")
-        if verb != "serve" or not path.is_file():
+        if verb not in ("serve", "arm check") or not path.is_file():
 
             raise SeqAuthoringError(f"seq {verb} takes a folder, all of whose files are its code: seq {verb} {place} - "
                                     f"the folder {path.name} is in (add --name <name> when it holds several)")
+
 
         root, files = path.parent.resolve(), [(path.resolve(), path.name)]
     else:

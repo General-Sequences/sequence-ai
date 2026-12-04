@@ -12,6 +12,8 @@ Client side (the robot):
     wifi_power      detects Wi-Fi power saving and reports how to disable it
     bind            a connection that leaves by one network interface, whatever the default route: each of a robot's
                     lines (connect(url, lines=["eth0", "wwan0"]))
+    realtime        a simulated robot's clock, for an eval whose every answer comes a fixed latency late: which row
+                    each step plays, and when the robot stands still
     record          a server's robots' steps read as they come (GET /record) into a file, and a camera's video out of it
 
 Server side (the GPU), for a uvicorn server:
@@ -30,7 +32,7 @@ Both sides:
 this package) measures your own link.
 """
 # Each component, imported as first used: sequence_ai.network.frames without importing it first.
-_COMPONENTS = ("bind", "frames", "latency_stats", "msgpack_io", "one_write", "ping", "record", "tcp_link",
+_COMPONENTS = ("bind", "frames", "latency_stats", "msgpack_io", "one_write", "ping", "realtime", "record", "tcp_link",
                "websocket", "wifi_power", "window")
 
 

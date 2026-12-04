@@ -32,9 +32,7 @@ from __future__ import annotations
 
 from seq import safety
 from seq._partial import (
-    action,
     infer,
-    observation,
     observe,
     on_episode,
     plan,
@@ -43,9 +41,10 @@ from seq._partial import (
     shutdown,
     step,
 )
+
+from seq.arm import ArmCard, ArmFits, arm
 from seq.base import Policy
 from seq.errors import (
-    AdapterDefinitionError,
     BenchmarkDefinitionError,
     GpuRenderError,
     PolicyDefinitionError,
@@ -57,7 +56,7 @@ from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
 from sequence_base.construct import config
-from sequence_base.episode import Episode
+from sequence_ai.engine.episode import Episode
 from seq.volume import Volume
 from seq.weights import Weights
 
@@ -87,7 +86,6 @@ from sequence_base.contract import (
 Replay = ReplaySpec
 
 __all__ = [
-    "AdapterDefinitionError",
     "BenchmarkDefinitionError",
     "GpuRenderError",
     "PolicyDefinitionError",
@@ -105,9 +103,10 @@ __all__ = [
     "plan",
     "reset",
     "step",
-    "observation",
-    "action",
     "Policy",
+    "ArmCard",
+    "arm",
+    "ArmFits",
     "Image",
     "Volume",
     "Weights",
@@ -148,18 +147,11 @@ _CLOUD_NAMES = frozenset({
     "account_delete",
     "account_person",
     "account_set",
-    "adapter",
-    "adapter_list",
-    "adapter_registration",
-    "adapter_rm",
-    "adapter_source",
-    "adapter_versions",
     "audit",
     "benchmark",
     "benchmark_evals",
     "benchmark_io",
     "benchmark_registration",
-    "benchmark_tasks",
     "benchmark_versions",
     "benchmarks",
     "billing_credits",
@@ -211,14 +203,8 @@ _CLOUD_NAMES = frozenset({
     "read_replay",
     "redeem_promo_code",
     "replay",
-    "robot_add",
-    "robot_create",
-    "robot_key",
-    "robot_list",
-    "robot_revoke",
-    "robot_rm",
-    "robot_set",
-    "robot_show",
+
+
     "storage",
     "volume_files",
     "volume_get",
@@ -237,6 +223,10 @@ def __getattr__(name: str):
 
     from sequence_ai._core.plugins import first, needs_cloud
 
+    from ._gone import ADAPTER_NAMES, ADAPTERS
+
+    if name in ADAPTER_NAMES:
+        raise AttributeError(f"seq.{name} is gone: {ADAPTERS}")
 
 
 

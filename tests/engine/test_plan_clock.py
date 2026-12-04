@@ -328,6 +328,25 @@ def test_stop_waits_for_the_plans_in_flight_drops_what_they_return_and_cancels_t
             assert 0.1 < took < 1.0                                 # the plain one ran out, its answer dropped
 
 
+def test_stop_closes_the_async_plans_loop_and_an_episode_that_ends_after_it_cancels_nothing():
+    """The loop an async plan ran on is closed once stop() has stopped it, and with it its selector and the sockets it
+    wakes itself by: one left open is the garbage collector's to close, which says so (ResourceWarning: unclosed event
+    loop) in whatever test or request is running at that moment. An episode that ends after the stop has nothing left
+    to cancel, and its end raises nothing."""
+    policy = _Policy(latency=0.05, is_async=True)
+    policy.hold("a")
+    planner = PlanClock(policy, every_s=0.01)
+    planner.start()
+    loop = planner._aloop
+    try:
+        planner.observe("a", 0)
+        assert _until(lambda: policy.n == 1)
+    finally:
+        planner.stop(grace=2.0)
+    assert loop is not None and loop.is_closed()
+    planner.forget("a")
+
+
 def test_an_episode_none_of_whose_robots_observations_came_for_forget_after_s_is_planned_no_more():
     now = [0.0]
     policy = _Policy()

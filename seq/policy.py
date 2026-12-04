@@ -40,7 +40,12 @@ _ALLOWED_KWARGS = frozenset({
     "max_wait_for_batch",
 
 
-    "robot",
+
+
+
+
+
+    "arm",
 
     "name",
 
@@ -56,6 +61,11 @@ _ALLOWED_KWARGS = frozenset({
 
 _NOT_A_KWARG = {
     "concurrency": "@seq.concurrent(sizes=[1, 2, 4, 8]) on the @seq.infer method",
+
+    "robot": "arm=, the id of the arm it was made for (franka-panda, ur5e, ...)",
+
+    "control": 'arm= alone: each action says what it is by its key, {"joints": ...}, {"ee_delta": ...} or '
+               '{"ee_pose": ...}, its gripper beside it',
 }
 
 

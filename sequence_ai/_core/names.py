@@ -1,6 +1,6 @@
 """A name or id the user gives, checked before it goes into a request's path.
 
-Every name a command or call takes - a policy's (or its id), a benchmark's, an adapter's, a secret's, a robot's, a
+Every name a command or call takes - a policy's (or its id), a benchmark's, a secret's, a robot's, a
 template's, a key's id, an eval's id, an episode's id - becomes one segment of a URL path, and a value that is not a
 name rewrites the request instead: httpx folds a `..` segment (a volume named `../deployments/x` sent
 DELETE /v1/deployments/x), a `?` or `#` ends the path (`x?force=true` would delete `x` past its refusal), and the gateway

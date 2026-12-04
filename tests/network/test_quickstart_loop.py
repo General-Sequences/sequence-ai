@@ -83,7 +83,7 @@ class Robot:
         rows = self._of(self.rows, k)
         answer = np.zeros((rows, 7), np.float32)
         answer[:, 0], answer[:, 1] = k, np.arange(rows)
-        return {"actions": answer}
+        return answer
 
     def stats(self):
         return {"latency_us": {"act_us": {"n": self.acts, "max": 0.0}}}

@@ -86,6 +86,9 @@ _NAME_MOST = 256 - 1 - _OWN_LEN
 _NAMES_KEPT = 256
 
 
+_COST_FRESH_S = 2.0
+
+
 def _id_for(name: Any) -> str:
     """The id of an episode opened under `name`, the robot's own: the name, "-" and random characters of its own.
     InvalidRequest for a name no worker would take with them - never cut, which could make two names one.
@@ -350,27 +353,6 @@ class Policy(_Waits):
         if rep is not None:
             rep.record(metrics.to_report())
 
-    def label(self, success: bool, notes: str = "", *, episode_id: str | None = None) -> str:
-        """Say how an episode went — the last act()'s, unless `episode_id` names another. The platform keeps nothing of
-        it: your recorder (`seq robot record <name>` or `sequence_ai.record()`, the robot's Record on: `seq robot set
-        <name> record=on`) gets it as a `label` item, and `seq data export` writes it as that episode's success label.
-        Returns the episode id it labelled - after a reset, the new one it went on under (end_episode).
-
-            policy.act(episode_id="e1")
-            policy.label(success=gripper_holds_cup(), notes="")
-
-        `episode_id`: the name the robot gave it - the one open under that name, else the last that was - or its id.
-        """
-        episode = self._id_of(episode_id) if episode_id else self._last_episode
-        if not episode:
-            raise InvalidRequest("no episode to label: act() in one first, or pass episode_id=")
-        label = getattr(self._t, "label_episode", None)
-        if label is not None:
-            return label(episode, success=success, notes=notes, named=self._name_of(episode)) or episode
-        self._t.post(f"/v1/deployments/{segment(self._model)}/episodes/{segment(episode)}/label",
-                     {"success": bool(success), "notes": notes})
-        return episode
-
     def _episode_for(self, episode_id: str | None) -> str:
         """The id of the episode a call goes under (L0): the one open under the name `episode_id`, or whose id that is -
         opened now under the name where none is (_id_for), and this handle's current episode from now on - else the
@@ -451,6 +433,7 @@ class Policy(_Waits):
         end = getattr(self._t, "end_episode", None)
         if not episode or end is None:
             return None
+        self._mark_episode_cost()
         return end(episode) or episode
 
     def observe(self, inputs: Any, *, episode_id: str | None = None) -> int:
@@ -533,7 +516,9 @@ class Policy(_Waits):
         A seat follows the Policy that holds it: given back the moment that Policy closes (`close()`, the end of a
         `with`) or its process exits or is told to end (SIGTERM, SIGHUP), and within 60 s of a crash; while the Policy
         is open it is kept by a background keepalive, and a seat holds its worker, billed as it runs, whether or not the
-        robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. Its worker's
+        robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. One of the
+        platform's robot models ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
+        account while it runs, and refuses the acts after it until end_episode() starts another. Its worker's
         `idle_timeout` runs from when the robot goes. So is what its connect gives this robot before its first act - its
         seat, the worker started
         for it, its place in line, which its polls keep - so a robot that gives up waiting frees them at once, or within
@@ -726,6 +711,8 @@ class Policy(_Waits):
                     self._open_connection()
                     return time.monotonic() - started
                 status = body.get("status")
+                if status in ("starting", "building") and self._on_warming is _default_warming_notice:
+                    self._say_stage(body, wait_for)
 
 
 
@@ -810,7 +797,8 @@ class Policy(_Waits):
             if self._interrupt.wait(wait):
                 raise Interrupted()
 
-    def act(self, *, episode_id: str | None = None, seed: int | None = None) -> Any:
+    def act(self, *, episode_id: str | None = None, seed: int | None = None,
+            round: tuple[str, int] | None = None) -> Any:
         """
         One act: the policy's act function called, and what it returned - as it returned it.
 
@@ -835,7 +823,14 @@ class Policy(_Waits):
         what differs
         between robots goes in their observations.
 
+        `round`: an eval's - (its id, how many acts it sends at once), said as X-Seq-Round - which a server serving an
+        eval (seq serve --eval) batches as one; an eval's runner sends it with its worlds' acts, and a robot none.
+
         What the platform noted of an answer is said with warnings.warn, once for each kind.
+
+        A step one of the platform's robot models answers while its model is still thinking says so, "thinking": true:
+        it holds the arm where it is, and is played as any step - nothing in this library reads, refuses or drops a key
+        of an answer.
 
         ⚠️ What comes back is model output, not a safe robot command. Nothing in this
         library checks joint limits, reachability, collisions, or whether the step is safe at
@@ -861,6 +856,8 @@ class Policy(_Waits):
             if stale:
                 self._interrupt.clear()
             options: dict[str, Any] = {} if seed is None else {"seed": seed}
+            if round is not None:
+                options["round"] = f"{round[0]}/{int(round[1])}"
 
 
             options["episode_id"] = self._episode_for(episode_id)
@@ -905,14 +902,82 @@ class Policy(_Waits):
         once there are enough. A wait before an act's answered try - a worker starting, a line - is in act_us alone.
         Connected by lines (connect(lines=)), "lines" too: each line's interface,
         whether it is open, the acts sent on it, how many it answered first, its failed requests, and how much later
-        than the first its other answers came (lines_stream.LinesStream.stats)."""
+        than the first its other answers came (lines_stream.LinesStream.stats).
+        On the platform, what this connection's model calls have cost the account so far, "cost_usd" (GET
+        /v1/act/model-calls, read again at most every 2 s), of it the episode under way's, "episode_cost_usd", and the
+        last ended one's, "last_episode_cost_usd" (each end_episode() marks the number then) - none of them where the
+        platform does not say it, as for a server of the robot's own.
+"""
         out = self._latency.snapshot()
+        usd = self._model_calls_usd()
+        if usd is not None:
+            marks = getattr(self, "_cost_marks", ())
+            out["cost_usd"] = usd
+            out["episode_cost_usd"] = round(max(0.0, usd - (marks[-1] if marks else 0.0)), 6)
+            if marks:
+                out["last_episode_cost_usd"] = round(marks[-1] - (marks[-2] if len(marks) > 1 else 0.0), 6)
         names = getattr(self._t, "_lines", None)
         if names:
             stream = getattr(getattr(self._t, "_worker", None), "_stream", None)
             each = getattr(stream, "stats", None)
             out["lines"] = each() if callable(each) else [{"line": name, "open": False} for name in names]
         return out
+
+    def _say_stage(self, said: Any, wait: Any = None) -> None:
+        """Where a start this robot waits for is, said on stderr a line as it changes and no time in it: what the
+        platform's answer says of it - its worker's own stage (gpu.stage: "loading", "warming up" ...), else the
+        start's (stage), else that its version builds or its machine starts - the same words on an act's, an observe()'s
+        and wait_until_ready()'s waits; a wait of its own (`wait`) says its first line again.
+
+"""
+        if getattr(self, "_stage_wait", None) is not wait:
+            self._stage_wait, self._stage_said = wait, None
+        d = said if isinstance(said, dict) else {}
+        gpu = d.get("gpu") if isinstance(d.get("gpu"), dict) else {}
+        stage = gpu.get("stage") or d.get("stage")
+        words = ("its version is building" if d.get("status") == "building"
+                 else _STAGE_WORDS.get(stage, stage) if isinstance(stage, str) and stage
+                 else "starting the machine for the model, which can take minutes")
+        if words != getattr(self, "_stage_said", None):
+            self._stage_said = words
+            print(f"[sequences] {self._model}: {words}", file=sys.stderr, flush=True)
+
+    def _model_calls_usd(self, *, fresh: bool = False) -> float | None:
+        """What this connection's model calls have cost the account so far, as the platform says it (GET
+        /v1/act/model-calls?session=: {"session", "calls", "usd"}), read again at most every _COST_FRESH_S unless
+        `fresh` - None where the platform does not say it: a server of the robot's own (no session), a platform from
+        before the route, a read it did not answer (503 model_calls_unread)."""
+        now = time.monotonic()
+        last = getattr(self, "_cost_read", None)
+        if last is not None and not fresh and now - last[0] < _COST_FRESH_S:
+            return last[1]
+        session = getattr(self._t, "session", None)
+        get = getattr(getattr(self._t, "_gateway", None), "get", None)
+        if not isinstance(session, str) or not session or not callable(get):
+            return None
+        try:
+            got = get(f"/v1/act/model-calls?session={session}")
+        except SequencesError:
+            got = None
+        usd = got.get("usd") if isinstance(got, dict) else None
+        usd = float(usd) if isinstance(usd, (int, float)) and not isinstance(usd, bool) else None
+        self._cost_read = (now, usd)
+        return usd
+
+    def _mark_episode_cost(self) -> None:
+        """What this connection's model calls had cost as an episode ended, marked on a thread of its own - the robot's
+        end_episode() waits for no platform - so stats() says the last episode's share from the two marks around it."""
+        if not getattr(self._t, "session", None) or not callable(getattr(getattr(self._t, "_gateway", None), "get",
+                                                                         None)):
+            return
+
+        def mark() -> None:
+            usd = self._model_calls_usd(fresh=True)
+            if usd is not None:
+                with self._episode_lock:
+                    self._cost_marks = (tuple(getattr(self, "_cost_marks", ())) + (usd,))[-2:]
+
+        threading.Thread(target=mark, name="sequence-ai-episode-cost", daemon=True).start()
 
     def _arm_watched(self, options: dict[str, Any]) -> tuple:
         """_predict_raw, the arm watched while it is on its way (_core/stale.py): asked while the answer the robot plays
@@ -1111,8 +1176,18 @@ class Policy(_Waits):
 
 
 
+
+
+
+        give_back = getattr(self._t, "_give_back", None)
+        if callable(give_back):
+            give_back()
         getattr(self._t, "end_waits", lambda: None)()
         if self._pool is not None:
+            on_its_way = getattr(self, "_act_future", None)
+            if on_its_way is not None and not on_its_way.done():
+                print("[sequences] closing: its seat given back, it waits for the act on its way to be answered - at "
+                      "most its request's timeout", file=sys.stderr, flush=True)
             self._pool.shutdown(wait=True)
             self._pool = None
 

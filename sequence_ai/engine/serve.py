@@ -7,7 +7,7 @@ A policy server in one call: your model as a function, served to robots elsewher
     from sequence_ai.engine.serve import serve
 
     def policy(observation):                     # your model: one observation in, what the robot needs out
-        return {"actions": model(observation["image"], observation["state"])}
+        return model(observation["image"], observation["state"])   # its actions, one a step
 
     serve(policy, port=8000, example=observation)
 
@@ -111,6 +111,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import concurrent.futures
+import contextvars
 import errno
 import hmac
 import inspect
@@ -143,7 +144,7 @@ from .owned import own
 from .stream_intake import FORMAT as STREAM_FORMAT
 from .stream_intake import StreamIntake
 
-__all__ = ["App", "serve", "TOKEN_ENV", "LIMIT", "KEEP_ALIVE_S"]
+__all__ = ["App", "serve", "time_policy", "TOKEN_ENV", "LIMIT", "KEEP_ALIVE_S"]
 
 log = logging.getLogger("sequence_ai.serve")
 # Said once a server starts with no example: what it leaves out, and what gives one
@@ -172,14 +173,21 @@ _SESSION = b"x-seq-session"
 _RID = b"x-seq-request-id"
 _SERVER = SERVER_HEADER.lower().encode()
 # What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, that a robot may ask
-# whether there is room for an observation (GET /observe/room), and that the policy reads each act's newest observation
-# alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
-ROOM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-latest/1"
+# whether there is room for an observation (GET /observe/room), that a robot's posts may say its episode's arm as its
+# acts do (ObserveRequest.arm), so the copy has it at the episode's first frame, and that the policy reads each act's
+# newest observation alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
+ROOM_FORMAT, ARM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-arm/1", "x-seq-latest/1"
 # Each path answered, and the methods it is answered by.
 _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/room": "GET",
             "/act/episode_end": "POST", "/example": "GET"}
 _OUTSIDE, _LEFT = (name.lower().encode() for name in (OUTSIDE_HEADER, LEFT_HEADER))
 SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a longer one names no robot
+# An eval's act names its round, where the server serves evals (serve(eval=True), seq serve --eval): X-Seq-Round:
+# <id>/<how many of its acts come>, its act batched with its round and seated by no robot's time (engine/batcher.py).
+_ROUND_HEADER = b"x-seq-round"
+ROUND_MOST = 4096          # the most acts a round is read as naming
+# the round of the act this task serves, from _act to the batch it joins (_answered)
+_ROUND: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar("seq_round", default=None)
 NOT_SEATED = 503           # the status of an act whose robot has no seat, with why in its body
 NOT_SEATED_REASON = "not_seated"   # and the reason the platform's refusal (ErrorBody) names
 # A count of seats runs on a thread of its own, and the interpreter passes from it to the event loop every
@@ -452,6 +460,15 @@ class _Kept:
             self._bytes -= len(self._answers.popitem(last=False)[1][1][1])
 
 
+def _round(scope) -> Optional[tuple]:
+    """(id, how many of its acts come) an eval's act names (X-Seq-Round: <id>/<n>); None for one that names none, or
+    none it can read - a round of more than ROUND_MOST acts, an id of more than 64 characters."""
+    rid, slash, n = _header(scope, _ROUND_HEADER).decode("latin-1").strip().rpartition("/")
+    if not slash or not rid or len(rid) > 64 or not n.isdigit() or not 1 <= int(n) <= ROUND_MOST:
+        return None
+    return rid, int(n)
+
+
 def _act_asked(scope) -> Optional[str]:
     """The request id a /ping asks after (/ping?act=<id>, worker_transport.act_running): None where it asks after none,
     or names one longer than SESSION_MAX."""
@@ -505,7 +522,7 @@ class App:
                  examples: Optional[list] = None, cuda_graphs: Optional[bool] = None,
                  whole_graph: Optional[bool] = None, torch_compile: bool = False, fused_kernels: bool = False,
                  tensorrt: bool = False, precision: Optional[str] = None, tolerance: Any = None,
-                 cfg_parallel: bool = False, pipeline_parallel: bool = False) -> None:
+                 cfg_parallel: bool = False, pipeline_parallel: bool = False, eval: bool = False) -> None:
         if not callable(policy):
             hint = ": an object with an infer method is served as policy.infer" if hasattr(policy, "infer") else ""
             raise TypeError(f"serve() takes the policy as a function, an observation in and its output out; it was "
@@ -514,6 +531,9 @@ class App:
             raise TypeError("the policy is an async function: serve() calls it on a thread of its own, so pass a plain "
                             "function")
         self._policy = policy
+        # an eval's server: an act that names its round (X-Seq-Round) is batched with its round, and seated by none of
+        # its robots' times - never a server robots share
+        self._eval = bool(eval)
         self._sizes = None if batch is None else sorted({int(n) for n in batch})
         if self._sizes is not None and self._sizes[0] < 1:
             raise ValueError(f"batch sizes {self._sizes}: each is a number of observations, 1 or more")
@@ -578,10 +598,12 @@ class App:
         self._running: dict = {}
         self._running_began: dict = {}           # when each began, for a robot that asks after it (/ping?act=)
         self._kept = _Kept()
-        # how a robot sends to it: on its stream - and that each act reads its episode's latest observation alone, so a
-        # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
+        # how a robot sends to it: on its stream, its posts saying their episode's arm - and that each act reads its
+        # episode's latest observation alone, so a robot behind may leave one out, only where it does: a policy with an
+        # observe function is sent every one
         latest = getattr(self._plane.copy, "takes_latest", False)
-        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
+        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, ARM_FORMAT,
+                                   *([LATEST_FORMAT] if latest else [])]).encode()
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
                                     carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"))
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
@@ -751,6 +773,32 @@ class App:
         self._state = "ready"
         log.info("ready")
 
+    def time_acts(self, runs: int = 100) -> dict:
+        """`seq serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the
+        examples and kept where they are as fast and as exact (a capture or a compile in it), each batch size called on
+        the example - then `runs` more calls of each size on the policy's thread, nothing served: {"warm_s": the
+        warm-up's seconds, "sizes": {n: {"ms": the runs' times, in order}}, "on": the speed-ups kept, "card_bytes",
+        "torch_bytes": _gpu_memory's}. The policy's error, or a rank's, is raised."""
+        if self._example_body is None:
+            raise ValueError("timing a policy takes an observation to time it on: example=, or its @seq.sample")
+        began = time.perf_counter()
+        asyncio.run(self._warm_up())
+        warm_s = time.perf_counter() - began
+        if self._state == "failed":
+            raise self.failure
+        example = own(msgpack_io.unpack(self._example_body))
+        sizes = {}
+        for n in self._sizes or [1]:
+            ms = []
+            for _ in range(runs):
+                started = time.perf_counter()
+                self._thread.submit(self._call, [example] * n).result()
+                ms.append((time.perf_counter() - started) * 1000.0)
+            sizes[n] = {"ms": sorted(ms)}
+        card_bytes, torch_bytes = _gpu_memory()
+        return {"warm_s": warm_s, "sizes": sizes, "on": list(self.optimized.get("on") or []),
+                "card_bytes": card_bytes, "torch_bytes": torch_bytes}
+
     def _say_short(self, output: Any) -> None:
         """A warning where the policy's answer to the example holds fewer steps than its robots are timed to play of
         each answer (action_chunk_valid_len, else action_chunk_replan_at): each robot would run out of steps before its
@@ -892,6 +940,11 @@ class App:
             said = {"server": "sequence-ai", "version": self._version, "up_s": round(time.monotonic() - self._began, 1),
                     "pid": os.getpid(), "policy": self._name,
                     "optimized": list(self.optimized.get("on") or [])}
+            # the arms the policy takes, as @seq.policy(arm=...) names them, one or several in its order: what a local
+            # eval reads to pick its arm as the platform does (the contract's PingAnswer.arm)
+            made_for = getattr(getattr(self._plane, "copy", None), "made_for", None)
+            if made_for:
+                said["arm"] = made_for[0] if len(made_for) == 1 else list(made_for)
             if self._fleet is not None:
                 # how its robots play an answer, which a robot's Policy counts what is left of one by; the robots
                 # seated against the seats the latest count gave; and what a batch of each size takes here, which
@@ -927,7 +980,14 @@ class App:
         if body is None:
             await self._too_large(send)
             return
-        await self._act_call(scope, send, body, time.perf_counter(), self._said(scope))
+        round = _round(scope) if self._eval else None
+        held = _ROUND.set(round)
+        try:
+            # an eval's act that names its round goes by its round alone: no robot of it is seated or held
+            await self._act_call(scope, send, body, time.perf_counter(), None if round is not None else
+                                 self._said(scope))
+        finally:
+            _ROUND.reset(held)
 
     def _said(self, scope) -> Optional[tuple]:
         """What an act says of its robot, where robots are scheduled: (its name, its round trip in ms, what is left of
@@ -1038,6 +1098,8 @@ class App:
                 return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
         try:
             if call.get("call") == "act" and "inputs" not in call:     # the call alone, as the platform's worker
+                if call.get("arm") is not None:
+                    self._plane.arm(call["arm"], episode, robot=robot)
                 observation = await self._plane.act(episode, call.get("seq"), robot=robot,
                                                     resends=call.get("resends") is True)
             else:
@@ -1090,7 +1152,7 @@ class App:
                         binary: bool, began: Optional[float], name: Optional[str]) -> tuple:
         """_policy_on's answer, the policy run on `observation` in its batch (the robot it is held for: `name`)."""
         try:
-            output, model_s, dispatched, size = await self._batcher(observation, key=name)
+            output, model_s, dispatched, size = await self._batcher(observation, key=name, round=_ROUND.get())
             self._plane.check(episode, robot=robot)    # an observation of it failed meanwhile: not answered
         except _ranks.GroupHalted as e:          # a rank left, or failed a call: no rank can answer alone
             refused = _Refused("UNAVAILABLE", f"this server's ranks serve no more: {e}", details={"reason": "crashed"})
@@ -1223,6 +1285,31 @@ def _duration(seconds: float) -> str:
     return f"{seconds:.1f} s" if seconds >= 1 else f"{seconds * 1000:.1f} ms"
 
 
+def _gpu_memory() -> tuple:
+    """(bytes in use on the cards torch used - as nvidia-smi counts them, the CUDA context and libraries with what is
+    held - and the most of them torch's allocator held, its cache included), over the cards torch put memory on alone:
+    asking another would open a context there. (None, None) where the policy never loaded torch or torch put nothing
+    on a GPU."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_available():
+        return None, None
+    used = [d for d in range(torch.cuda.device_count()) if torch.cuda.max_memory_reserved(d)]
+    if not used:
+        return None, None
+    card = sum(total - free for free, total in (torch.cuda.mem_get_info(d) for d in used))
+    return card, sum(torch.cuda.max_memory_reserved(d) for d in used)
+
+
+def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, **options: Any) -> dict:
+    """`seq serve --time`'s measure (App.time_acts) of `policy` as serve() would serve it with `options` - batch,
+    example, examples, copy, how its answers play and the speed-ups: no port opened, no robot taken."""
+    app = App(policy, record=False, **options)
+    try:
+        return app.time_acts(runs)
+    finally:
+        app.close()
+
+
 # ── serve() ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int = 8000,
           batch: Optional[Iterable[int]] = None, token: Optional[str] = None, example: Any = None,
@@ -1232,7 +1319,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
           examples: Optional[list] = None, cuda_graphs: Optional[bool] = None, whole_graph: Optional[bool] = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: Optional[str] = None, tolerance: Any = None, cfg_parallel: bool = False,
-          pipeline_parallel: bool = False) -> None:
+          pipeline_parallel: bool = False, eval: bool = False) -> None:
     """
     Serve `policy` to robots elsewhere until the process is stopped (Ctrl-C), the module's docstring having what each
     part does by default:
@@ -1276,6 +1363,10 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                the stages in parts - a diffusion transformer's tokens in patches, or rows of its batch - tried during
                rank 0's warm-up and kept where its outputs stay within `tolerance` and acts are faster
                (engine.pipeline_parallel)
+    eval       True for a server an eval runs on (seq serve --eval; seq eval run --local starts its own so): an act
+               that names its round (X-Seq-Round: <id>/<n>, as the eval's runner sends its worlds' acts) is batched
+               with its round - the batch going once the round is in, at most 250 ms after it began gathering - and
+               seated by no robot's time. Never a server real robots share: its eval's acts take their time from them
     copy       the copy of the policy each episode's frames go to (engine.episodes.PolicyCopy: a @seq.policy class's
                episodes, observe function, on_episode and plans, as a deployment's worker runs them); `policy` is then
                its call - `seq serve` gives both
@@ -1300,7 +1391,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
               max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
               whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
               precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-              pipeline_parallel=pipeline_parallel)
+              pipeline_parallel=pipeline_parallel, eval=eval)
     if app._group is not None and not app._group.leads:
         _follow(app, log_level)                       # a rank other than 0: no port of robots', rank 0's calls alone
         return

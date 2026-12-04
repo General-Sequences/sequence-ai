@@ -1,8 +1,8 @@
 """
 A DirectConnection's episodes, mixed into it (_Episodes): the caller's episode id mapped to the one its worker sees
 (_apply_episode) - a new one when a reconnect moved the robot or the copy that held it stopped (_rotate_episode,
-_lose_episode) - its end told to the worker, where a move the platform asked for happens (end_episode), how it went kept
-with the captured field data (label_episode), and the session's parameters taking effect at its boundaries. The
+_lose_episode) - its end told to the worker, where a move the platform asked for happens (end_episode), and the
+session's parameters taking effect at its boundaries. The
 connection, its worker and its lock are DirectConnection's (direct.py), whose move-notice words these read.
 
 """
@@ -15,7 +15,6 @@ import uuid
 from typing import Optional
 
 from ..errors import Unavailable
-from .names import segment
 from .warn import warn
 from .worker_transport import _EPISODE_END_S, _WorkerTransport
 
@@ -186,28 +185,6 @@ class _Episodes:
             if left <= 0:
                 return False
             time.sleep(min(_MOVE_HOLD_ASK_S, left))
-
-    def label_episode(self, episode_id: str, *, success: bool, notes: str = "", named: Optional[str] = None) -> str:
-        """How the robot's episode went, sent with its steps - a recorder of them reads it, a "label" item (`seq robot
-        record <name>`, sequence_ai.record): written for the id the workers saw it under — and every id it carried after
-        a reconnect moved it. Raises on failure. Returns the last of them, the one it went on under (end_episode).
-
-        `named`: what the robot calls it (Policy._name_of), said to the platform in place of its first id.
-        WHY the name there: the platform checks what it is told and keeps none of it, and takes at most 64 characters -
-        a name of 52 to 64 and what goes after it in the id (Policy._id_for) are more, and its label was refused.
-        """
-        with self._lock:
-            ids = [episode_id, *self._aliases.get(episode_id, [])]
-            worker = None if self._closed else self._worker
-        for wid in [named or episode_id, *ids[1:]]:
-
-            self._gateway.post(f"/v1/deployments/{segment(self._model)}/episodes/{segment(wid)}/label",
-                               {"success": bool(success), "notes": notes})
-
-
-        if worker is not None:
-            worker.post_episode_label(ids[-1], success=success, notes=notes)
-        return ids[-1]
 
     def _take_params(self, answered: dict) -> None:
         """What the platform answered the session runs with: at once, or — while an episode runs and they differ —

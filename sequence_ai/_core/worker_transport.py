@@ -197,6 +197,11 @@ def _wait_set(event: threading.Event, timeout_s: float, stop: Optional[threading
             return False
 
 
+
+
+ROUND_HEADER = "X-Seq-Round"
+
+
 class _WorkerGone(Exception):
     """Internal: a worker-side transport failure, already stripped of anything sensitive. `waited_s`: how long an act
     waited for its answer when that wait is what failed (a read timeout) - the act reached its worker and may still be
@@ -252,6 +257,11 @@ def _formats_of(value: Optional[str]) -> set:
     return {part.strip().lower() for part in (value or "").split(",") if part.strip()}
 
 
+
+
+ARM_TOLD_KEPT = 64
+
+
 class _WorkerTransport(StreamLink):
     """
     The robot's stream to a single worker (worker_link.StreamLink): its acts, observation posts and episodes' ends on one
@@ -266,11 +276,16 @@ class _WorkerTransport(StreamLink):
 
     def __init__(self, worker_url: str, direct_secret: str, fingerprint: Optional[str],
                  timeout_s: float, session: Optional[str] = None,
-                 lines: Optional[Any] = None, on_line_reopen: Optional[Callable[[str], None]] = None) -> None:
+                 lines: Optional[Any] = None, arm: Optional[dict] = None) -> None:
         self._base = worker_url.rstrip("/")
 
 
-        self._lines, self.on_line_reopen = lines, on_line_reopen
+
+
+        self.arm = arm
+        self._arm_told: dict = {}
+
+        self._lines = lines
         self._session = session
 
         self._timeout_s = timeout_s
@@ -330,6 +345,8 @@ class _WorkerTransport(StreamLink):
 
 
         self._says_room = False
+
+        self._takes_arm = False
 
 
         self.frames_first: Optional[Callable[[Optional[str], float], bool]] = None
@@ -505,7 +522,7 @@ class _WorkerTransport(StreamLink):
 
     def _post_act(self, payload: dict, timeout_s: Optional[float], *,
                   rid: Optional[str] = None, metrics: Any = None, answer_s: Optional[float] = None,
-                  again: bool = False) -> dict:
+                  again: bool = False, round: Optional[str] = None) -> dict:
         """One act to this worker. `timeout_s` bounds the whole request (the caller's own bound for it); `answer_s`, when
         given instead, only how long its answer is waited for once it is sent - every other phase keeps the connection's
         bound - so a long inference is waited out without a worker that cannot be reached being waited for as long.
@@ -516,8 +533,14 @@ class _WorkerTransport(StreamLink):
         first = not self._used
         self._used = True
         headers = {_RID_HEADER: rid} if rid else {}
+        if round:
+            headers[ROUND_HEADER] = round
         if self.switched is not None and payload.get("episode_id") == self.switched:
             headers[_observe.SWITCHED_HEADER] = "1"
+        episode = payload.get("episode_id")
+        telling = self.arm is not None and isinstance(episode, str) and episode not in self._arm_told
+        if telling:
+            payload = {**payload, "arm": self.arm}
 
 
         said = self.outside.said()
@@ -590,6 +613,10 @@ class _WorkerTransport(StreamLink):
             metrics.tls_ms = _added(opened.ms("start_tls"), ahead.overlap("start_tls", *waited) if ahead else None)
 
         answer = Transport._unwrap(r)
+        if telling:
+            self._arm_told[episode] = None
+            while len(self._arm_told) > ARM_TOLD_KEPT:
+                self._arm_told.pop(next(iter(self._arm_told)))
 
         if not again:
             self._playing_asked = t0
@@ -707,6 +734,15 @@ class _WorkerTransport(StreamLink):
         self._resumes = _observe.RESUME_FORMAT in formats
         self._latest = _observe.LATEST_FORMAT in formats
         self._says_room = _observe.ROOM_FORMAT in formats
+        self._takes_arm = _observe.ARM_FORMAT in formats
+
+    def arm_to_post(self) -> Optional[dict]:
+        """What this robot's posts of observations say of an episode's arm until one of them is answered
+        (observe_stream.ObserveStream's `arm`): its arm (connect(arm=)), to a worker that takes it on posts as its
+        stream's upgrade or its latest answer named (observe_stream.ARM_FORMAT) - None to one that does not, whose
+        contract refuses what it does not know, and to one not heard from yet. Its acts say it as they did
+        (_post_act)."""
+        return self.arm if self._takes_arm else None
 
     def _send_act(self, payload: dict, timeout_s: Optional[float], headers: Optional[dict], opened: Any, *,
                   answer_s: Optional[float] = None) -> Any:
@@ -731,13 +767,19 @@ class _WorkerTransport(StreamLink):
         (plan 99 U8), as its latest answer said: None until it has answered."""
         return self._resumes
 
-    def post_observe(self, body: bytes, episode: Optional[str] = None) -> None:
+    def post_observe(self, body: bytes, episode: Optional[str] = None, *,
+                     again: Optional[Callable[[], bytes]] = None) -> None:
         """One POST /observe of a msgpack body (observe_stream.ObserveStream's, from any of its threads), of `episode`,
         that found no stream open as it was picked: the stream opened, the post queued on it, and waited for until taken
         - the worker asked at once, as an act that comes waits for this post before it goes (observe_stream.picked), and
-        nothing else may say it. Raises what the opening met, as an act's answer does - and httpx's own error when it did
-        not land in time, its frames going again."""
+        nothing else may say it. `again()`: its body built once the stream is open, what the worker takes known by then
+        from the stream's answer - its episode's arm said to one that takes it (observe_stream.ARM_FORMAT). Raises what
+        the opening met, as an act's answer does - and httpx's own error when it did not land in time, its frames going
+        again.
+"""
         self._open_stream(_OBSERVE_STALL_S)
+        if again is not None:
+            body = again()
         finished, said = threading.Event(), []
 
         def done(exc: Optional[BaseException], took: Optional[float]) -> None:
@@ -801,17 +843,6 @@ class _WorkerTransport(StreamLink):
         try:
             self._learn(self._client.post("/act/episode_end", json={"episode_id": episode_id}, timeout=_EPISODE_END_S))
         except (httpx.HTTPError, SequencesError, RuntimeError):
-            pass
-
-    def post_episode_label(self, episode_id: str, *, success: bool, notes: str = "") -> None:
-        """How the robot's episode went, to the worker it is on (POST /act/episode_label): its policy's recorders read
-        it there (sequence_ai.record), the platform keeping it apart while capture is on. Best effort, as the episode's
-        end is: a worker that is gone took its recorders' window with it."""
-        try:
-            self._learn(self._client.post("/act/episode_label", json={"episode_id": episode_id,
-                                                                      "success": bool(success), "notes": notes},
-                                          timeout=_EPISODE_END_S))
-        except (httpx.HTTPError, SequencesError):
             pass
 
     def end_episode_behind(self, episode_id: str) -> threading.Thread:

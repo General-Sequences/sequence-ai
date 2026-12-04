@@ -249,6 +249,29 @@ class DataPlane:
             self._known.popitem(last=False)
         return kept
 
+    def arm(self, said: Any, episode_id: Any, *, robot: str = "", of: str = "an act's") -> None:
+        """The arm a robot's act or post (`of` says which) says of its episode (connect(arm=), the platform's contract's
+        ActArm): checked as the contract has one - one that is not an arm refused, details.reason "arm", as the
+        platform's workers refuse it - and checked to be one of the arms the policy takes (sequence-base's takes_arm,
+        the check the platform's worker and the gateway make): a policy runs on its own arms, nothing converting one arm
+        into another, so one of another is refused, the same way, naming them. Then set as its episode's episode.arm,
+        with the arm's model files here (episodes.act_arm_card), on a copy that keeps its episodes' arms: the episode
+        as it is kept, under its robot's session (kept_id), before what came with it reaches the copy - said on its
+        first post, its @seq.on_episode start reads it."""
+        from .episodes import act_arm_card, not_taken
+
+        try:
+            arm = act_arm_card(said)
+        except ValueError as e:
+            raise Refused(ErrorCode.INVALID_REQUEST, f"{of} arm is not an arm as the platform's contract has one: {e}",
+                          details={"reason": "arm"}) from None
+        refused = not_taken(arm, getattr(self.copy, "made_for", None))
+        if refused is not None:
+            raise Refused(ErrorCode.INVALID_REQUEST, refused[0], details=refused[1])
+        set_arm = getattr(self.copy, "set_arm", None)
+        if set_arm is not None and isinstance(episode_id, str) and episode_id:
+            set_arm(arm, self._kept(episode_id, robot))
+
     async def observe(self, raw: bytes, content_type: str, *, robot: str = "") -> int:
         """POST /observe: a post of one episode's observations kept and forwarded; how far its episode is whole.
         Refused 400 (invalid_request) for a body that does not read, whose episode, where the body says which, answers
@@ -257,6 +280,9 @@ class DataPlane:
         body = None
         try:
             body = msgpack_io.unpack(raw) if content_type == msgpack_io.MEDIA_TYPE else json.loads(raw)
+            # the episode's arm, where the post says it (ObserveRequest.arm): checked and refused as an act's is (arm),
+            # not as a post that does not read, which fails its episode
+            said_arm = body.pop("arm", None) if isinstance(body, dict) else None
             post = ObserveRequest.model_validate(body)
             grew = 0
             frames = []
@@ -281,6 +307,8 @@ class DataPlane:
             raise Refused(ErrorCode.INVALID_REQUEST, "a robot's observations carry no inference parameters",
                           details={"reason": "params"})
         episode = self._kept(post.episode_id, robot)
+        if said_arm is not None:
+            self.arm(said_arm, post.episode_id, robot=robot, of="the observations'")
         if getattr(self.copy, "keeps_state", False) and not self.copy.has(episode):
             # its policy holds nothing of it here: one whose first observation here is past its first is lost
             self.store.holds(episode, -1, said=_BEGUN_ELSEWHERE, cause=_NOT_SAVED)
