@@ -1,8 +1,8 @@
 """
 The open `seq` command tree: `seq init`, `seq serve` and `seq weights get`, their arguments and their help -
 `build_parser()`, which seq/cli.py's `main` parses argv with (seq/cli.py keeps the dispatch). sequence-cloud, GS's
-client for its platform, mounts the platform's commands - deploy, eval, policy, gpu, account and the rest - on the same
-tree through the `seq.commands` entry point (sequence_ai/_core/plugins.py), its overview with them; without it, typing
+client for its platform, mounts the platform's commands - deploy, policy, gpu, account and the rest - on the same tree
+through the `seq.commands` entry point (sequence_ai/_core/plugins.py), its overview with them; without it, typing
 one of their names says where it is.
 Building the parser stays cheap: a command's heavy imports live inside the command, so `seq --help` loads neither numpy
 nor mujoco.
@@ -10,9 +10,8 @@ nor mujoco.
 from __future__ import annotations
 
 import argparse
-import re
 import textwrap
-from typing import Any, NoReturn
+from typing import Any
 
 from seq import _gone
 from sequence_ai._core.plugins import loaded, needs_cloud
@@ -45,8 +44,9 @@ _SAME = {"delete": "rm", "remove": "rm", "list": "ls"}
 
 
 
-_CLOUD_COMMANDS = frozenset(("deploy eval policy key benchmark volume secret login logout profile audit models "
-                             "gpus gpu account billing storage usage").split())
+
+_CLOUD_COMMANDS = frozenset(("deploy policy key volume secret login logout profile audit models gpus gpu account "
+                             "billing storage usage").split())
 
 
 
@@ -57,15 +57,13 @@ _REMOVED = {
     "recording": "Recording was removed from the platform.",
     "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
               "(PUT /v1/gpus/{id}/allow).",
-    "benchmarks": "Registering your own benchmark was removed from the platform: evaluate your policy on the "
-                  "platform's benchmarks.",
     "adapters": _gone.ADAPTERS,
 }
 
+
+
 _GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
-         "adapter": "adapters",
-         **{f"benchmark {verb}": "benchmarks" for verb in (
-             "register", "create", "upgrade", "source", "logs", "shell", "status", "cancel", "rm")}}
+         "adapter": "adapters"}
 
 
 def _meant(prog: str, value: str, choices: list[str]) -> list[str]:
@@ -149,12 +147,6 @@ class _Parser(argparse.ArgumentParser):
             self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {said}\n")
         super()._check_value(action, value)
 
-    def error(self, message: str) -> NoReturn:
-        """A usage error as argparse ends one; --adapter, which named the adapter an eval ran, is said what went."""
-        if "--adapter" in re.split(r"[\s=]+", message.partition("unrecognized arguments:")[2]):
-            self.exit(2, f"error[invalid_request]: `--adapter` is no option: {_gone.ADAPTERS}\n")
-        super().error(message)
-
 
 def _version() -> str:
 
@@ -179,10 +171,7 @@ serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...")
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
   weights get <template>    download one version of a template's weights, with your key
-  tasks ls | show           the tasks an eval can run and the suites that gather them, read without a simulator
   doctor                    what this machine has for sequence-ai, and what it lacks
-  eval run <policy> --task <name> ... --local
-                            run an eval's episodes on this machine's engines, its report GS's platform's
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
   arm check [folder]        an arm of your own (@seq.arm) read from its GS arm URDF, or each rule the file breaks
 
@@ -221,10 +210,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
-
-    p = sub.add_parser("init", description="Start from a template: a policy, from the platform. The "
-                                           "benchmarks are ours: an eval runs any of their tasks as they are, `seq "
-                                           "eval run <policy> --task <name> ...` - nothing to start from or build.")
+    p = sub.add_parser("init", description="Start from a template: a policy, from the platform.")
     p.add_argument("template", nargs="?",
                    help="a template, its version the one `sequence init --list` shows (pi05-droid), or an exact "
                         "version (pi05-droid@v12)")
@@ -264,10 +250,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--token", default=None,
                    help="the token each robot must send, sequence_ai.connect(url, token=...): none given, "
                         "$SEQ_SERVE_TOKEN, or one made and printed as it starts ('': no token)")
-    p.add_argument("--eval", action="store_true",
-                   help="serve an eval (sequence eval run --local --worlds N against this server's address): each act "
-                        "that names its round batched with the round's other acts, and no robot held or seated by its "
-                        "time - never a server real robots share")
     p.add_argument("--no-cuda-graphs", action="store_const", const=False, dest="cuda_graphs", default=None,
                    help="do not replay the policy's modules from CUDA graphs (tried by default on a PyTorch policy, "
                         "kept where the answers stay the same, bit for bit, on its sample episode, and acts are at "
@@ -338,23 +320,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", description=_doctor.DESCRIPTION)
 
-
-
-    from sequence_ai.eval import tasks as _tasks
-
-    _tasks.add_commands(_group(ap, sub, "tasks", _tasks.DESCRIPTION))
-
     for plugin in loaded("seq.commands"):
         plugin.register(ap, sub)
 
 
-    if "eval" not in sub.choices:
-        from sequence_ai.eval import local as _local
-
-        runs = _group(ap, sub, "eval", "Evaluate a policy in simulation, on this machine (--local); on GS's platform "
-                                       "with sequence-cloud")
-        _local.add_arguments(runs.add_parser("run", help="run an eval's episodes on this machine (--local)",
-                                             description=_local.DESCRIPTION)).set_defaults(open_eval=True)
 
 
     if "arm" not in sub.choices:

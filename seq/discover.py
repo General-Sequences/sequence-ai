@@ -23,7 +23,7 @@ import keyword
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from seq.errors import BENCHMARK_IS_LOCAL, SeqAuthoringError
+from seq.errors import SeqAuthoringError
 
 KINDS = ("policy", "benchmark", "arm")
 
@@ -201,8 +201,7 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
         if not found:
             raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files})")
     if not found:
-        raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files} it uploads) - "
-                                f"{BENCHMARK_IS_LOCAL}")
+        raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files} it uploads)")
     if name is not None:
         named = [f for f in found if f.name == name] or [f for f in found if f.qualname == name]
         if len(named) == 1:

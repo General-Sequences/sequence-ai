@@ -38,19 +38,10 @@ class PolicyDefinitionError(SeqAuthoringError):
 class BenchmarkDefinitionError(SeqAuthoringError):
     """A `@seq.benchmark` class (or a decorator argument) is malformed.
 
-    `@seq.benchmark` is for writing a benchmark's code and running it on your own machine; on the platform an eval
-    runs our benchmarks' tasks, `seq eval run <policy> --task <name> ...`. It is written with the same decorator and
-    lifecycle pattern as a policy, so a malformed declaration gets its own readable exception where it is written,
-    symmetric to `PolicyDefinitionError`, rather than an AttributeError later.
+    It is written with the same decorator and lifecycle pattern as a policy, so a malformed declaration gets its own
+    readable exception where it is written, symmetric to `PolicyDefinitionError`, rather than an AttributeError later.
 
     """
-
-
-
-
-
-BENCHMARK_IS_LOCAL = ("a @seq.benchmark is for writing a benchmark's code and running it on your own machine; on the "
-                      "platform, seq eval run <policy> --task <name> ... runs our benchmarks' tasks")
 
 
 class GpuRenderError(RuntimeError):

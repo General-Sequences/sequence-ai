@@ -1,8 +1,7 @@
 # Third-party notices
 
 SequenceLink (the `sequence-ai` package) is licensed under the Apache License, Version 2.0. Parts of five of its components, of its voice package, and one of its examples,
-are adapted from four other open-source projects, and the page `seq eval replay` serves carries other projects' files
-unchanged. Each is named here with its license.
+are adapted from four other open-source projects. Each is named here with its license.
 
 ## openpi
 
@@ -91,21 +90,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## Files the replay page carries unchanged
-
-`seq eval replay` serves a page from `seq/_replay_player/player/`. Beside this project's own files it holds:
-
-| Files | From | License |
-|---|---|---|
-| `assets/vendor/three/` | [three.js](https://github.com/mrdoob/three.js), Copyright © 2010-2026 three.js authors | MIT, in `assets/vendor/three/LICENSE.txt` |
-| `assets/vendor/fzstd/` | [fzstd](https://github.com/101arrowz/fzstd), Copyright (c) 2020 Arjun Barrett | MIT, in `assets/vendor/fzstd/LICENSE.txt` |
-| `assets/fonts/commissioner-*.woff2` | Copyright 2019 The Commissioner Project Authors (https://github.com/kosbarts/Commissioner) | SIL Open Font License 1.1, in `seq/_replay_player/licenses/OFL-commissioner.txt` |
-| `assets/fonts/geist-*.woff2` | Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git) | SIL Open Font License 1.1, in `seq/_replay_player/licenses/OFL-geist.txt` |
-| `assets/fonts/jetbrains-mono-*.woff2` | Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono) | SIL Open Font License 1.1, in `seq/_replay_player/licenses/OFL-jetbrains-mono.txt` |
-
-Each font's copyright notice and the full text of the SIL Open Font License, Version 1.1, travel with the fonts in
-`seq/_replay_player/licenses/`, as the license asks; it is also at <https://openfontlicense.org>.
 
 ## LiveKit Agents
 

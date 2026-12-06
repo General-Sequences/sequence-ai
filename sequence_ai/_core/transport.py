@@ -40,6 +40,7 @@ easy one to repeat: the catalogue publishes a latency per model, and it is not e
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
@@ -482,8 +483,10 @@ class Transport:
         self._client.close()
 
 
+@functools.lru_cache(maxsize=None)
 def _version() -> str:
-    """Package version, or 'dev' when running from a source checkout that was never built."""
+    """Package version, or 'dev' when running from a source checkout that was never built. Read once a process: each
+    read parsed the package's whole METADATA again."""
     try:
         from importlib.metadata import version
 

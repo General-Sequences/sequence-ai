@@ -42,6 +42,11 @@ _REF = re.compile(r"^(?P<name>[a-z0-9][a-z0-9-]*)(?:@(?P<ref>[a-z0-9]+))?$")
 _NUMBERED = re.compile(r"v([1-9][0-9]*)")
 
 
+
+
+_FOLDER_VERSION = re.compile(r"v[0-9]+")
+
+
 _CHECK_TIMEOUT_S = 300.0
 
 
@@ -54,9 +59,6 @@ KINDS = ("policy",)
 ENTRIES = {"policy": "policy.py", "benchmark": "benchmark.py"}
 
 
-
-BENCHMARK_NEXT = ("nothing to build: seq benchmark tasks lists every task by its name, and seq eval run <policy> --task "
-                  "<name> ... runs any of them")
 
 
 def lines_by_kind(rows: list[dict]) -> list[str]:
@@ -132,10 +134,9 @@ def entry_in(archive: bytes) -> str | None:
 
 
 def benchmark_refused(name: str) -> InvalidRequest:
-    """`seq init` of a benchmark's template a platform of before sends the code of: refused before anything is written,
-    in the words today's platform refuses its name with, then what to do instead (BENCHMARK_NEXT)."""
-    return InvalidRequest(f"{name} is a benchmark: the platform provides the benchmarks ready to run, so there is none "
-                          "to start from a template - evaluate a deployed policy on it instead", hint=BENCHMARK_NEXT)
+    """`seq init` of a benchmark's template a platform of before sends the code of: refused before anything is
+    written - none to start from, as today's platform refuses its name."""
+    return InvalidRequest(f"{name} is a benchmark: there is none to start from a template")
 
 
 def entry_name(dest: Path, entry: str) -> str | None:
@@ -214,20 +215,14 @@ def fetch(name: str, ref: str | None = None, base_url: str | None = None) -> tup
         detail = (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}).get("detail", "")
         if "no template" in str(detail):
             return None
-    try:
-        raise_for(r)
-    except InvalidRequest as exc:
 
 
-
-
-
-        if exc.details.get("kind") == "benchmark" and not exc.details.get("reason"):
-            exc.hint = BENCHMARK_NEXT + (f"; {exc.hint}" if exc.hint else "")
-        raise
+    raise_for(r)
     version = r.headers.get("X-Template-Version") or ref
     if not version:
         raise InternalError(f"the platform sent {name}'s code without saying which version it is")
+    if not _FOLDER_VERSION.fullmatch(version):
+        raise InternalError(f"the platform sent {name}'s code as version {version[:40]!r}, which is not v<N>")
     return r.content, version
 
 

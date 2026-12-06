@@ -277,8 +277,8 @@ sequence_ai/
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
   eval/          evaluation in simulation: tasks, every task an eval can run and the suites that gather them
-                 (seq tasks ls, seq tasks show), read without a simulator; engines, the simulators that run them
-                 (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
+                 (python -m sequence_ai.eval.tasks ls | show), read without a simulator; engines, the simulators
+                 that run them (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
   chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
@@ -416,8 +416,8 @@ class QuickstartPolicy_user:
 - **`@seq.sample`** is an episode as your robot plays it: observations and acts, in order. The server warms the model up
   on its first observation before it says it is ready; without a sample, the first robot's act is the model's first.
 - **`@seq.infer`** answers the latest observation with its actions, one a step: an array whose first dimension is
-  time, row `i` the step to play `i` steps after the observation it answers. The same answer plays in an eval. Without
-  the decorator, a method named `infer` is used.
+  time, row `i` the step to play `i` steps after the observation it answers. Without the decorator, a method named
+  `infer` is used.
 
 ## 3. Serve it
 
@@ -1495,7 +1495,9 @@ export SEQUENCES_API_KEY=...            # your key
 
 The `voice` extra brings three packages: `pysilero-vad`, the voice activity model; `pywebrtc-audio`, the echo
 canceller, on Python 3.10 or later; and `sounddevice`, the microphone and loudspeaker of this computer. A session
-whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`.
+whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`. On Python 3.9 a
+session speaks only in `format="pcm"`: any other format is decoded with PyAV, which sequence-ai installs on Python
+3.10 or later, and a session asked for one is refused when it is made.
 
 ## An agent in one file
 

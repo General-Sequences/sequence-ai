@@ -182,7 +182,7 @@ _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/
             "/act/episode_end": "POST", "/example": "GET"}
 _OUTSIDE, _LEFT = (name.lower().encode() for name in (OUTSIDE_HEADER, LEFT_HEADER))
 SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a longer one names no robot
-# An eval's act names its round, where the server serves evals (serve(eval=True), seq serve --eval): X-Seq-Round:
+# An eval's act names its round, where the server serves evals (serve(eval=True)): X-Seq-Round:
 # <id>/<how many of its acts come>, its act batched with its round and seated by no robot's time (engine/batcher.py).
 _ROUND_HEADER = b"x-seq-round"
 ROUND_MOST = 4096          # the most acts a round is read as naming
@@ -1363,7 +1363,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                the stages in parts - a diffusion transformer's tokens in patches, or rows of its batch - tried during
                rank 0's warm-up and kept where its outputs stay within `tolerance` and acts are faster
                (engine.pipeline_parallel)
-    eval       True for a server an eval runs on (seq serve --eval; seq eval run --local starts its own so): an act
+    eval       True for a server an eval runs on (`seq serve --eval` and `seq eval run --local` went with evals): an act
                that names its round (X-Seq-Round: <id>/<n>, as the eval's runner sends its worlds' acts) is batched
                with its round - the batch going once the round is in, at most 250 ms after it began gathering - and
                seated by no robot's time. Never a server real robots share: its eval's acts take their time from them

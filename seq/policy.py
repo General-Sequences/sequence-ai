@@ -11,7 +11,9 @@ Everything that is malformed is rejected HERE, not deferred to when the harness 
 """
 from __future__ import annotations
 
+import re
 import sys
+from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 
@@ -62,11 +64,72 @@ _ALLOWED_KWARGS = frozenset({
 _NOT_A_KWARG = {
     "concurrency": "@seq.concurrent(sizes=[1, 2, 4, 8]) on the @seq.infer method",
 
+
     "robot": "arm=, the id of the arm it was made for (franka-panda, ur5e, ...)",
 
     "control": 'arm= alone: each action says what it is by its key, {"joints": ...}, {"ee_delta": ...} or '
                '{"ee_pose": ...}, its gripper beside it',
 }
+
+
+
+
+
+
+
+_TEMPLATE_NAMED = re.compile(r"published version of the ([a-z0-9][a-z0-9-]*) template\b")
+_NEWEST = re.compile(r"^## (v[0-9]+)\b", re.M)
+
+
+def _template_of(made_in: str | None) -> tuple[str, str | None] | None:
+    """The official template, and its version when said, whose folder `made_in` - the file that applied @seq.policy -
+    is in, as that folder's CHANGELOG.md names them; None for a policy of one's own: no file (a notebook), no
+    CHANGELOG.md beside it, or one no template's.
+
+    WHY the CHANGELOG.md: `seq init` writes the template's files and nothing else (template_fetch.unpack), so the
+    template's own notes are the one thing in the folder that says which template it is. Whether its code was changed
+    since is not in the folder at all - the platform tells it from the code a deploy sends, compared with the
+    template's published files - so it is never guessed here."""
+    if not made_in:
+        return None
+    try:
+        text = (Path(made_in).parent / "CHANGELOG.md").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    named = _TEMPLATE_NAMED.search(text)
+    if named is None:
+        return None
+    newest = _NEWEST.search(text)
+    return named.group(1), (newest.group(1) if newest else None)
+
+
+def _robot_refused(made_in: str | None) -> str:
+    """What `robot=` is refused with, by where it is written.
+
+    In one sentence: a folder `seq init` wrote before 0.68 (_template_of) → init the template again first, which gets
+    its current version, arm= included → then the other way, arm= by hand, with what it costs: a template whose code is
+    changed deploys as its owner's own copy, its weights copied into their storage, its first deploy making that copy
+    → anywhere else, a policy of one's own: arm= alone, as since 0.68.
+
+    WHY init first: an official template's folder whose robot= was turned into arm= by hand is a changed template, and
+    deploys as its owner's copy where the same template, init again, deploys on the platform's. Whether the folder's
+    code was changed already cannot be told here (_template_of), so both ways are said, the init first.
+    
+
+
+"""
+    template = _template_of(made_in)
+    if template is None:
+        return f"'robot' is not a @seq.policy argument; use {_NOT_A_KWARG['robot']}"
+    name, version = template
+    which = f"{version} of the {name} template" if version else f"the {name} template"
+
+    return (f"'robot' is not a @seq.policy argument since sequence-ai 0.68, and this folder is {which}, from seq init "
+            f"before then: seq init {name} <new folder> gets its current version.\n"
+            f"Or write arm= in place of robot=, the id of the arm it was made for (franka-panda, ur5e, ...): a template "
+            f"whose code is changed, by this too, deploys as your own copy - its weights are copied into your storage, "
+            f"and its first deploy makes that copy first.")
+
 
 
 
@@ -110,17 +173,19 @@ PLAYS_HOW = ("@seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_
 HZ_NEEDED = f"@seq.policy needs hz=, the steps a second its answers play at: {PLAYS_HOW}"
 
 
-def _reject_bad_kwarg_names(kwargs: dict[str, Any]) -> None:
+def _reject_bad_kwarg_names(kwargs: dict[str, Any], *, made_in: str | None = None) -> None:
     """Raise a readable error for any not-a-kwarg / unknown name, BEFORE building the spec.
 
     WHY name-check before pydantic: pydantic's `extra=forbid` would also reject unknowns, but with a generic message. A
     user who typed `gpuu=` deserves to be told the names there are.
+    `made_in` is the file that applied @seq.policy, which robot='s refusal reads its folder by (_robot_refused).
     """
     for name in kwargs:
 
         if name in _NOT_A_KWARG:
             raise PolicyDefinitionError(
-                f"{name!r} is not a @seq.policy argument; use {_NOT_A_KWARG[name]}"
+                _robot_refused(made_in) if name == "robot"
+                else f"{name!r} is not a @seq.policy argument; use {_NOT_A_KWARG[name]}"
             )
 
 
@@ -256,7 +321,8 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
         raise error
     try:
         kwargs = _deploy_kwargs_dropped(kwargs)
-        _reject_bad_kwarg_names(kwargs)
+
+        _reject_bad_kwarg_names(kwargs, made_in=sys._getframe(1).f_globals.get("__file__"))
         if "hz" not in kwargs:
             raise PolicyDefinitionError(HZ_NEEDED)
         bad = None

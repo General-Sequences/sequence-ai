@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The tasks an eval can run, and the suites that gather them: each a record read from a JSON file, never code - so
-`seq tasks ls` and `seq tasks show` list them on a machine with none of their simulators installed.
+`ls` and `show` list them on a machine with none of their simulators installed.
 
-    seq tasks ls                          # every task: its name, source, engine, time limit, episodes and description
-    seq tasks ls --suite NAME             # a suite's tasks, in its order
-    seq tasks show stack-blocks           # one task, every field it has
+    python -m sequence_ai.eval.tasks ls                 # every task: its name, source, engine, limit, episodes
+    python -m sequence_ai.eval.tasks ls --suite NAME    # a suite's tasks, in its order
+    python -m sequence_ai.eval.tasks show stack-blocks  # one task, every field it has
 
     from sequence_ai.eval import tasks
     every = tasks.catalog()                          # sequence-ai's own, and those of your include_path
@@ -33,7 +33,7 @@ the same ids, seeds, initial states and limits - so a score here and one there s
 WHY a name and an id: a task is named, chosen and reported by its name, which says what it asks and no source - an eval
 runs tasks of several at once -, while its id is the key its records are kept by, which never changes.
 WHY a source's file may say "listed": false: GS's platform keeps a benchmark out of its lists until it can run it, and
-this package lists what the platform does - so `seq tasks ls` leaves its tasks out, and every suite with one of them;
+this package lists what the platform does - so `ls` leaves its tasks out, and every suite with one of them;
 a task, source or suite named is found all the same.
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 __all__ = ["CATALOG", "DESCRIPTION", "PARTS", "PATH_ENV", "Catalog", "Episode", "Suite", "Task", "TaskError",
            "add_commands", "catalog", "main", "report"]
@@ -59,6 +59,8 @@ CATALOG = Path(__file__).resolve().parent / "catalog"
 # runs (pip specifiers by package), the versions its episodes were checked on, the image GS's platform runs it in (a
 # digest) and its assets' revision. Any of them changed, its version goes up.
 PARTS = ("engine_versions", "tested_versions", "image", "asset_revision")
+# What it is run as: its errors and its help say it
+PROG = "python -m sequence_ai.eval.tasks"
 # A task's name, and the name a source's users call it by: lowercase words joined by single dashes.
 NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 # Directories of your own tasks, os.pathsep apart, each holding benchmarks/*.json and suites/*.json as CATALOG does.
@@ -94,7 +96,7 @@ class Task:
     called, its own in the whole catalog (its id where its file gives it none); `source` the benchmark it is of, as its
     users call it; `arms` how many arms it takes, 1 or 2 (none where its file says none): two arms run any task, one arm
     the tasks of one. `fields` is every field its file gives it, those its source alone has among them (success_ref,
-    original_robot, original_cameras, assets, sim_real_agreement ...). `listed` is whether `seq tasks ls` lists it:
+    original_robot, original_cameras, assets, sim_real_agreement ...). `listed` is whether `ls` lists it:
     false where its source's file says so."""
 
     id: str
@@ -138,7 +140,7 @@ class Task:
 
     def as_dict(self) -> Dict[str, Any]:
         """Its id, name, source, version, every field its file gives it, its version's parts and its digest: what
-        `seq --json tasks show` prints."""
+        `python -m sequence_ai.eval.tasks --json show` prints."""
         return {"id": self.id, "name": self.name, "source": self.source, "version": self.version,
                 **{k: v for k, v in self.fields.items() if k != "name"}, **self.parts, "sha256": self.sha256}
 
@@ -146,7 +148,7 @@ class Task:
 @dataclass(frozen=True)
 class Suite:
     """Tasks scored together, in their order - its score, the mean of their success rates. `directions` names what
-    each of its tasks asks for (pick-and-place, ...). `listed` is whether `seq tasks` lists it: not where its file says
+    each of its tasks asks for (pick-and-place, ...). `listed` is whether `ls` lists it: not where its file says
     "listed": false, nor where one of its tasks is not listed."""
 
     name: str
@@ -160,7 +162,7 @@ class Suite:
     listed: bool = field(default=True, compare=False)
 
     def as_dict(self) -> Dict[str, Any]:
-        """Its name, display name, version, score, task ids and directions, as `seq --json tasks ls --suite` prints."""
+        """Its name, display name, version, score, task ids and directions, as `--json ls --suite` prints."""
         return {"name": self.name, "display_name": self.display_name, "version": self.version, "score": self.score,
                 "task_ids": list(self.task_ids), "directions": dict(self.directions)}
 
@@ -270,7 +272,7 @@ def _read(path: Path, kind: str) -> Tuple[str, str, str, dict, bool]:
                         f"{doc.get('name')}.json")
     # "listed" absent is listed; anything but true or false refused, so a "no" never lists what it meant to keep out
     if not isinstance(doc.get("listed", True), bool):
-        raise TaskError(f"{path}: listed is true or false (false: in no list seq tasks prints)")
+        raise TaskError(f"{path}: listed is true or false (false: in no list ls prints)")
     called = doc.get("public_name", doc["name"])
     if not isinstance(called, str) or (called != doc["name"] and not NAME.fullmatch(called)):
         raise TaskError(f"{path}: public_name is the name its users call it by, lowercase words joined by single "
@@ -328,13 +330,13 @@ def _suite(path: Path) -> Suite:
 
 def _unknown(what: str, name: str, held: Mapping[str, Any]) -> str:
     near = difflib.get_close_matches(name, list(held), n=3, cutoff=0.5)
-    return (f"no {what} {name} here" + (f": {', '.join(near)}?" if near else f" (seq tasks ls lists every {what})"))
+    return (f"no {what} {name} here" + (f": {', '.join(near)}?" if near else f" (ls lists every {what})"))
 
 
-# -- seq tasks ------------------------------------------------------------------------------------------------------
+# -- python -m sequence_ai.eval.tasks ---------------------------------------------------------------------------------
 
 def add_commands(sub: Any) -> None:
-    """`ls` and `show`, on `seq tasks` and on python -m sequence_ai.eval.tasks: `sub` is the subparsers they go on."""
+    """`ls` and `show`, on python -m sequence_ai.eval.tasks: `sub` is the subparsers they go on."""
     ls = sub.add_parser("ls", help="every task, or a suite's: its name, engine, time limit, episodes and description",
                         description="Every task an eval can run - a suite's in its order with --suite - by its name, "
                                     "each with its source, its engine, its time limit on the robot's clock, its "
@@ -346,18 +348,17 @@ def add_commands(sub: Any) -> None:
                           description="One task: its description, the states its episodes start from, its time limit, "
                                       "how its success is judged, every other field its source gives it, and the "
                                       "suites it is in.")
-    show.add_argument("task", metavar="TASK", help="its name, as `seq tasks ls` lists it")
+    show.add_argument("task", metavar="TASK", help="its name, as `ls` lists it")
     for p in (ls, show):
         p.add_argument("--include", action="append", default=[], metavar="DIR",
                        help=f"a directory of your own tasks as well, benchmarks/*.json and suites/*.json in it "
                             f"(repeatable; {PATH_ENV} names more, {os.pathsep!r} apart)")
 
 
-def report(args: argparse.Namespace, available: Optional[AbstractSet[str]] = None) -> int:
-    """`seq tasks ls` or `seq tasks show`, printed - as JSON with seq's --json - and its exit status: 0, or 1 with what
-    it could not read or find said. `available`, where given, is the task ids GS's platform runs now: `ls` marks each
-    of them (on_platform in JSON), and says nothing of the platform without it. A task, source or suite not listed is in
-    neither's lists - `ls`'s rows with no source and no suite named, `show`'s suites - and found by its name."""
+def report(args: argparse.Namespace) -> int:
+    """`ls` or `show`, printed - as JSON with --json - and its exit status: 0, or 1 with what it could not read or
+    find said. A task, source or suite not listed is in neither's lists - `ls`'s rows with no source and no suite
+    named, `show`'s suites - and found by its name."""
     try:
         every = catalog(args.include)
         if args.tasks_cmd == "show":
@@ -371,19 +372,19 @@ def report(args: argparse.Namespace, available: Optional[AbstractSet[str]] = Non
             chosen = [t for t in chosen if t.listed]
         suite = every.suite(args.suite) if args.suite else None
     except TaskError as exc:
-        print(f"seq tasks: {exc}", file=sys.stderr)
+        print(f"{PROG}: {exc}", file=sys.stderr)
         return 1
     if getattr(args, "json", False):
-        rows = [{**t.as_dict(), **({} if available is None else {"on_platform": t.id in available})} for t in chosen]
+        rows = [t.as_dict() for t in chosen]
         print(json.dumps({**({"suite": suite.as_dict()} if suite else {}), "tasks": rows}, indent=2))
         return 0
-    print(_listed(chosen, suite, available))
+    print(_listed(chosen, suite))
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    """python -m sequence_ai.eval.tasks, which `seq tasks` is too: the module's docstring."""
-    ap = argparse.ArgumentParser(prog="python -m sequence_ai.eval.tasks", description=DESCRIPTION)
+    """python -m sequence_ai.eval.tasks: the module's docstring."""
+    ap = argparse.ArgumentParser(prog=PROG, description=DESCRIPTION)
     ap.add_argument("--json", action="store_true", help="print what it read as JSON, for scripts")
     add_commands(ap.add_subparsers(dest="tasks_cmd", metavar="<command>", required=True))
     raise SystemExit(report(ap.parse_args(argv)))
@@ -403,26 +404,20 @@ def _episodes(task: Task, states: str = "initial states") -> str:
         f"1 {states[:-1] if task.initial_states else 'seed'}"
 
 
-def _listed(tasks: List[Task], suite: Optional[Suite], available: Optional[AbstractSet[str]] = None) -> str:
+def _listed(tasks: List[Task], suite: Optional[Suite]) -> str:
     """The tasks a row each - name, source where they are of several, how many arms it takes where any says it, engine,
-    time limit, episodes, description - under one line saying what they are; with `available`, a * before each the
-    platform runs now."""
+    time limit, episodes, description - under one line saying what they are."""
     sources = sorted({t.source for t in tasks})
     head = (f"{suite.display_name} ({suite.name} {suite.version}): {len(tasks)} tasks, its score the {suite.score}"
             if suite else f"{_count(len(tasks), 'task')} from {_count(len(sources), 'source')}"
             + (f": {', '.join(sources)}" if 0 < len(sources) <= 3 else ""))   # none: no ": " left hanging
-    if available is not None:
-        head += f"; the {sum(t.id in available for t in tasks)} marked * run on GS's platform now"
     if not tasks:
         return head
 
-    def name(t: Task) -> str:
-        return t.name if available is None else ("* " if t.id in available else "  ") + t.name
-
     of = [] if len(sources) == 1 else ["SOURCE"]
     said = ["ARMS"] if any(t.arms for t in tasks) else []
-    titles = ("TASK" if available is None else "  TASK", *of, *said, "ENGINE", "LIMIT", "EPISODES", "DESCRIPTION")
-    rows = [(name(t), *([t.source] if of else []), *([str(t.arms or "-")] if said else []), t.engine, _limit(t),
+    titles = ("TASK", *of, *said, "ENGINE", "LIMIT", "EPISODES", "DESCRIPTION")
+    rows = [(t.name, *([t.source] if of else []), *([str(t.arms or "-")] if said else []), t.engine, _limit(t),
              _episodes(t, "states"), t.description) for t in tasks]
     widths = [max(len(r[i]) for r in [*rows, titles]) for i in range(len(titles) - 1)]
     room = max(40, shutil.get_terminal_size((120, 24)).columns - sum(widths) - 2 - 2 * len(widths))

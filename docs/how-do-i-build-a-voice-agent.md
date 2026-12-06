@@ -18,7 +18,9 @@ export SEQUENCES_API_KEY=...            # your key
 
 The `voice` extra brings three packages: `pysilero-vad`, the voice activity model; `pywebrtc-audio`, the echo
 canceller, on Python 3.10 or later; and `sounddevice`, the microphone and loudspeaker of this computer. A session
-whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`.
+whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`. On Python 3.9 a
+session speaks only in `format="pcm"`: any other format is decoded with PyAV, which sequence-ai installs on Python
+3.10 or later, and a session asked for one is refused when it is made.
 
 ## An agent in one file
 

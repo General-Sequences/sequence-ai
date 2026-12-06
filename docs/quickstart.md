@@ -43,8 +43,8 @@ class QuickstartPolicy_user:
 - **`@seq.sample`** is an episode as your robot plays it: observations and acts, in order. The server warms the model up
   on its first observation before it says it is ready; without a sample, the first robot's act is the model's first.
 - **`@seq.infer`** answers the latest observation with its actions, one a step: an array whose first dimension is
-  time, row `i` the step to play `i` steps after the observation it answers. The same answer plays in an eval. Without
-  the decorator, a method named `infer` is used.
+  time, row `i` the step to play `i` steps after the observation it answers. Without the decorator, a method named
+  `infer` is used.
 
 ## 3. Serve it
 

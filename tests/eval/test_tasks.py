@@ -5,9 +5,8 @@ sequence_ai.eval.tasks: the tasks an eval can run and the suites that gather the
 every task of the package's catalog with its name, its episodes and its time limit, each name its own in the whole
 catalog, a source called what its file says its users call it, a suite of tasks the catalog holds, a directory of your
 own beside them, and a file it cannot read, a task or name held twice or a suite naming a task none holds, refused
-naming it - and `seq tasks ls` / `seq tasks show`, the same as python -m sequence_ai.eval.tasks, which say each task by
-its name; a source whose file says "listed": false, and a suite with one of its tasks, in no list they print and found
-by name.
+naming it - and python -m sequence_ai.eval.tasks ls / show, which say each task by its name; a source whose file says
+"listed": false, and a suite with one of its tasks, in no list they print and found by name.
 """
 from __future__ import annotations
 
@@ -22,11 +21,14 @@ import pytest
 
 from sequence_ai.eval import tasks
 
-# `seq tasks` and the lists it prints go through seq, which needs sequence-base: the Python 3.9 leg installs the
-# robot's side alone
-pytest.importorskip("sequence_base")
-
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _run(*argv: str) -> int:
+    """python -m sequence_ai.eval.tasks with these arguments: the status it ends with."""
+    with pytest.raises(SystemExit) as ended:
+        tasks.main(list(argv))
+    return ended.value.code
 
 
 def _held(kind: str) -> dict:
@@ -140,11 +142,8 @@ POSES = {"reach_user/poses": {"description": "reach from each pose", "max_second
 
 
 def test_a_task_says_how_many_arms_it_takes_and_the_lists_say_it(tmp_path, monkeypatch, capsys):
-    """A task's file may say how many arms it takes, 1 or 2 (`arms`): Task.arms, a column of `seq tasks ls` where any of
-    its tasks says it - a dash where one does not -, a line of `seq tasks show`, and its --json; anything else
-    refused."""
-    from seq import cli
-
+    """A task's file may say how many arms it takes, 1 or 2 (`arms`): Task.arms, a column of `ls` where any of its
+    tasks says it - a dash where one does not -, a line of `show`, and its --json; anything else refused."""
     both = {"reach_user/fold": {**RED["reach_user/red_cube"], "name": "fold-user", "arms": 2},
             "reach_user/reach": {**RED["reach_user/red_cube"], "name": "reach-user", "arms": 1},
             "reach_user/other": {**RED["reach_user/red_cube"], "name": "other-user"}}
@@ -152,16 +151,16 @@ def test_a_task_says_how_many_arms_it_takes_and_the_lists_say_it(tmp_path, monke
     every = tasks.catalog([own])
     assert [every.task(t).arms for t in ("fold-user", "reach-user", "other-user")] == [2, 1, None]
     monkeypatch.setenv("COLUMNS", "120")
-    assert cli.main(["tasks", "ls", "--source", "reach_user", "--include", str(own)]) == 0
+    assert _run("ls", "--source", "reach_user", "--include", str(own)) == 0
     rows = [line.split() for line in capsys.readouterr().out.splitlines()[2:]]
     assert rows[0][:5] == ["TASK", "ARMS", "ENGINE", "LIMIT", "EPISODES"]
     assert [r[:2] for r in rows[1:]] == [["fold-user", "2"], ["reach-user", "1"], ["other-user", "-"]]
-    assert cli.main(["tasks", "show", "fold-user", "--include", str(own)]) == 0
+    assert _run("show", "fold-user", "--include", str(own)) == 0
     assert any(line.split() == ["arms", "2"] for line in capsys.readouterr().out.splitlines())
-    assert cli.main(["--json", "tasks", "show", "fold-user", "--include", str(own)]) == 0
+    assert _run("--json", "show", "fold-user", "--include", str(own)) == 0
     assert json.loads(capsys.readouterr().out)["arms"] == 2
     _own(tmp_path, {"reach_user/blue": {"description": "reach blue", "max_seconds": 5, "seeds": [0]}})
-    assert cli.main(["tasks", "ls", "--source", "reach_user", "--include", str(own)]) == 0
+    assert _run("ls", "--source", "reach_user", "--include", str(own)) == 0
     assert "ARMS" not in capsys.readouterr().out                  # none of its tasks says it
     for wrong in (0, 3, "2", True, 1.0):
         _own(tmp_path, {"reach_user/fold": {**RED["reach_user/red_cube"], "arms": wrong}})
@@ -229,72 +228,55 @@ def test_a_file_it_cannot_read_a_task_held_twice_or_a_suite_naming_none_is_refus
         tasks.catalog([tmp_path / "nowhere"])
 
 
-def test_seq_tasks_is_python_m_sequence_ai_eval_tasks_and_seq_help_lists_it(capsys, monkeypatch):
-    from seq import cli
-
+def test_python_m_sequence_ai_eval_tasks_lists_a_suite_shows_a_task_and_lists_a_source(capsys, monkeypatch):
+    """The module's own entry lists and shows; `seq tasks`, which printed the same, is no command of seq's
+    (test_open_package.py)."""
     monkeypatch.setenv("COLUMNS", "120")
     for argv in (["ls", "--suite", "gs-general"], ["show", "stack-blocks"], ["ls", "--source", "robotwin"]):
-        with pytest.raises(SystemExit) as ended:
-            tasks.main(argv)
-        by_module = capsys.readouterr().out
-        assert cli.main(["tasks", *argv]) == ended.value.code == 0
-        assert capsys.readouterr().out == by_module
-    listed = by_module.splitlines()
+        assert _run(*argv) == 0
+        said = capsys.readouterr().out
+    listed = said.splitlines()
     assert listed[0].startswith("50 tasks from 1 source: robotwin") and listed[2].split()[:5] == [
         "TASK", "ARMS", "ENGINE", "LIMIT", "EPISODES"] and len(listed) == 3 + 50
     assert {row.split()[1] for row in listed[3:]} == {"2"}                   # RoboTwin's tasks take two arms
-    # the open package's own overview, whatever this machine has installed: both doors sequence-cloud comes in by
-    # emptied, as test_open_package.py reads it - with sequence-cloud, `seq --help` is its overview in this one's place
-    from seq import cli_parser
-    from sequence_ai._core import plugins
-
-    monkeypatch.setattr(plugins, "loaded", lambda group: ())
-    monkeypatch.setattr(cli_parser, "loaded", lambda group: ())
-    with pytest.raises(SystemExit):
-        cli.main(["--help"])
-    assert "\n  tasks ls | show           the tasks an eval can run" in capsys.readouterr().out
 
 
-def test_seq_json_tasks_prints_what_it_read_and_a_task_none_holds_ends_1_naming_the_nearest(capsys):
-    from seq import cli
-
-    assert cli.main(["--json", "tasks", "ls", "--suite", "gs-general"]) == 0
+def test_json_prints_what_it_read_and_a_task_none_holds_ends_1_naming_the_nearest(capsys):
+    assert _run("--json", "ls", "--suite", "gs-general") == 0
     listed = json.loads(capsys.readouterr().out)
     assert listed["suite"]["name"] == "gs-general" and [t["id"] for t in listed["tasks"]] == listed["suite"]["task_ids"]
-    assert cli.main(["--json", "tasks", "show", "fold-clothes"]) == 0
+    assert _run("--json", "show", "fold-clothes") == 0
     shown = json.loads(capsys.readouterr().out)
     assert (shown["id"], shown["name"], shown["source"], shown["engine"], shown["suites"]) == (
         "robodojo/fold_clothes", "fold-clothes", "robodojo", "isaac", ["gs-general"])
-    assert cli.main(["tasks", "show", "turn-on-stov"]) == 1
-    assert capsys.readouterr().err.startswith("seq tasks: no task turn-on-stov here: turn-on-stove")
+    assert _run("show", "turn-on-stov") == 1
+    assert capsys.readouterr().err.startswith(f"{tasks.PROG}: no task turn-on-stov here: turn-on-stove")
 
 
-def test_seq_tasks_says_each_task_by_its_name_and_the_source_it_is_of(capsys, monkeypatch):
-    """`seq tasks ls` gives each task by its name, with the source it is of beside it where it lists several, and
-    `seq tasks show` a task by its name: no id of a task that has a name is in either. --json has both."""
-    from seq import cli
-
+def test_the_lists_say_each_task_by_its_name_and_the_source_it_is_of(capsys, monkeypatch):
+    """`ls` gives each task by its name, with the source it is of beside it where it lists several, and `show` a
+    task by its name: no id of a task that has a name is in either. --json has both."""
     monkeypatch.setenv("COLUMNS", "120")
-    assert cli.main(["tasks", "ls", "--source", "libero-long"]) == 0
+    assert _run("ls", "--source", "libero-long") == 0
     said = capsys.readouterr().out
     rows = said.splitlines()
     assert rows[0] == "10 tasks from 1 source: libero-long" and rows[2].split()[:5] == [
         "TASK", "ARMS", "ENGINE", "LIMIT", "EPISODES"]
     assert rows[3].split()[0] == "soup-and-tomato-sauce-in-basket" and "libero-10" not in said
-    assert cli.main(["tasks", "ls", "--engine", "isaac"]) == 0
+    assert _run("ls", "--engine", "isaac") == 0
     said = capsys.readouterr().out
     assert said.splitlines()[2].split()[:6] == ["TASK", "SOURCE", "ARMS", "ENGINE", "LIMIT", "EPISODES"]
     assert any(line.split()[:3] == ["stack-blocks", "robodojo", "2"] for line in said.splitlines())
-    assert cli.main(["tasks", "show", "soup-and-tomato-sauce-in-basket"]) == 0
+    assert _run("show", "soup-and-tomato-sauce-in-basket") == 0
     said = capsys.readouterr().out
     assert said.splitlines()[0] == "soup-and-tomato-sauce-in-basket - LIBERO-Long v1, on mujoco"
     assert "libero-10" not in said and "libero_10" not in said
-    assert cli.main(["--json", "tasks", "ls", "--source", "libero-long"]) == 0
+    assert _run("--json", "ls", "--source", "libero-long") == 0
     first = json.loads(capsys.readouterr().out)["tasks"][0]
     assert (first["id"], first["name"], first["source"]) == ("libero-10/0", "soup-and-tomato-sauce-in-basket",
                                                              "libero-long")
-    assert cli.main(["tasks", "ls", "--source", "libero-10"]) == 1
-    assert capsys.readouterr().err == "seq tasks: no source libero-10 here: it is libero-long now\n"
+    assert _run("ls", "--source", "libero-10") == 1
+    assert capsys.readouterr().err == f"{tasks.PROG}: no source libero-10 here: it is libero-long now\n"
 
 
 # The sources GS's platform keeps out of its lists while their tasks cannot run yet, each file saying "listed": false as
@@ -302,20 +284,18 @@ def test_seq_tasks_says_each_task_by_its_name_and_the_source_it_is_of(capsys, mo
 HIDDEN = {"libero-90"}
 
 
-def test_a_source_not_listed_and_a_suite_with_one_of_its_tasks_are_in_no_list_seq_tasks_prints(capsys, monkeypatch):
-    from seq import cli
-
+def test_a_source_not_listed_and_a_suite_with_one_of_its_tasks_are_in_no_list_it_prints(capsys, monkeypatch):
     assert {name for name, d in _held("benchmarks").items() if d.get("listed") is False} == HIDDEN
     every = tasks.catalog()
     assert {t.source for t in every.tasks() if not t.listed} == HIDDEN
     assert [s.name for s in every.suites() if not s.listed] == []
     shown = [t for t in every.tasks() if t.source not in HIDDEN]
     monkeypatch.setenv("COLUMNS", "120")
-    assert cli.main(["tasks", "ls"]) == 0
+    assert _run("ls") == 0
     rows = capsys.readouterr().out.splitlines()
     assert rows[0] == f"{len(shown)} tasks from 7 sources"
     assert [r.split()[0] for r in rows[3:]] == [t.name for t in shown]
-    assert cli.main(["--json", "tasks", "ls"]) == 0
+    assert _run("--json", "ls") == 0
     assert [t["id"] for t in json.loads(capsys.readouterr().out)["tasks"]] == [t.id for t in shown]
 
 
@@ -354,8 +334,8 @@ def test_a_directory_of_your_own_lists_by_the_same_rule(tmp_path):
 
 
 def test_the_helps_name_the_benchmarks_the_platform_opens_and_none_that_is_gone(capsys):
-    """`seq tasks`'s helps name RoboDojo, RoboTwin and PolaRiS where they give an example: no benchmark the platform
-    took down, nor one it put away."""
+    """`ls`'s and `show`'s helps name RoboDojo, RoboTwin and PolaRiS where they give an example: no benchmark the
+    platform took down, nor one it put away."""
     said = ""
     for argv in (["ls", "--help"], ["show", "--help"]):
         with pytest.raises(SystemExit):

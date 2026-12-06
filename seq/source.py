@@ -198,6 +198,8 @@ def fetch_sources(folder: Path, *, template: str, version: str, get,
                 for chunk in resp.iter_bytes(1 << 20):
                     h.update(chunk)
                     n += len(chunk)
+                    if n > s.size:
+                        break
                     out.write(chunk)
             if (h.hexdigest(), n) != (s.package_sha256, s.size):
                 raise SourceMismatch(f"{template} {version}: the package of {s.name} is {n} bytes, sha256 "

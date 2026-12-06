@@ -80,6 +80,11 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
         if (held / COMPLETE).is_file():
             return held
     listed = listing(name, pinned, api_key=api_key, base_url=base_url)
+    from seq import template_fetch
+
+    if not template_fetch._FOLDER_VERSION.fullmatch(str(listed.get("version"))):
+        raise _unavailable(f"the platform named {name}'s weights version {str(listed.get('version'))[:40]!r}, "
+                           "which is not v<N>")
     folder = Path(dest) if dest is not None else cache_dir() / name / str(listed["version"])
     folder.mkdir(parents=True, exist_ok=True)
     complete = folder / COMPLETE
@@ -161,6 +166,7 @@ def _download(folder: Path, f: dict, url: str | None, verified: _Verified) -> No
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
     digest = hashlib.sha256()
+    n = 0
     if int(f["size"]) == 0:
         part.write_bytes(b"")
     else:
@@ -180,8 +186,14 @@ def _download(folder: Path, f: dict, url: str | None, verified: _Verified) -> No
                 with part.open("wb") as out:
                     for chunk in r.iter_bytes(_CHUNK):
                         digest.update(chunk)
+                        n += len(chunk)
+
+
+
+                        if n > int(f["size"]):
+                            break
                         out.write(chunk)
-    size = part.stat().st_size
+    size = max(part.stat().st_size, n)
     got = digest.hexdigest()
     if size != int(f["size"]) or (f.get("sha256") and got != f["sha256"]):
         part.unlink(missing_ok=True)

@@ -1,6 +1,7 @@
 """
 An eval episode's record read back: what its policy was sent and what it answered, step by step, as `seq eval report
---records` saves each episode (eval-<id>-<n>.rec.zst).
+--records` saved each episode (eval-<id>-<n>.rec.zst) before evals went
+.
 
 In one sentence: the file's first bytes say its version → version 1 is one zstd stream of entries, and version 2 an index
 and the parts it names, its entries one zstd stream and each camera its frames' H.264 → the entries are decompressed as

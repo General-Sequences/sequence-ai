@@ -387,7 +387,8 @@ def read_record(path: str) -> Iterator[dict[str, Any]]:
     (sequence_ai.network.record.save) - in order: one msgpack map after another, which any msgpack reader reads too (its first map the file's header, "kind"
     "recording"). Read a chunk at a time, so a file of hours is never held whole.
 
-    An eval episode's record (`seq eval report --records`, an .rec.zst) is read the same way: its entries in order, each
+    An eval episode's record (an .rec.zst, as `seq eval report --records` saved it before evals went) is read the same
+    way: its entries in order, each
     with a "kind" - "episode" first (the eval, the task, the seed, the policy's hz), then "observe" (the step, its time
     and the observation as the policy got it) and "act" (the policy's answer and how long it took), "plan" where the
     policy planned, "result" last. A camera the policy was sent as video is its H.264 item, a camera it was sent as raw

@@ -80,6 +80,13 @@ _WRITE_BYTES = 64 * 1024
 
 PIECE_BYTES = 16 * 1024
 
+
+
+
+
+MOST_HELD_BYTES = 64 << 20
+MOST_ANSWERS_BEGUN = 1024
+
 THROUGH_HEADER = "x-seq-stream-through"
 
 
@@ -275,9 +282,10 @@ def _connect_by(interface: str, host: str, port: int, timeout_s: float) -> socke
     raise OSError(f"{last} (connecting to {host}:{port} by {interface})") from last
 
 
-def read_frames(buf: bytearray) -> Iterator[tuple[int, int, bytes]]:
+def read_frames(buf: bytearray, most: Optional[int] = None) -> Iterator[tuple[int, int, bytes]]:
     """Each whole frame at the front of `buf`, taken out of it as it is read: (its FIN bit, its opcode, its payload) - a
-    server's frames come unmasked; one that is masked, unmasked. What is left is a frame not all here yet."""
+    server's frames come unmasked; one that is masked, unmasked. What is left is a frame not all here yet. `most`: a
+    frame that says it is larger ends the stream (StreamClosed) before its bytes are waited for; None, no bound."""
     while len(buf) >= 2:
         first, second = buf[0], buf[1]
         n, at = second & 0x7F, 2
@@ -289,6 +297,8 @@ def read_frames(buf: bytearray) -> Iterator[tuple[int, int, bytes]]:
             if len(buf) < 10:
                 return
             n, at = struct.unpack(">Q", bytes(buf[2:10]))[0], 10
+        if most is not None and n > most:
+            raise StreamClosed(f"the worker sent a frame of {n:,} bytes, more than a stream holds ({most:,})")
         mask = b""
         if second & 0x80:
             if len(buf) < at + 4:
@@ -586,7 +596,7 @@ class WorkerStream:
             self._parse()
 
     def _parse(self) -> None:
-        for fin, opcode, payload in read_frames(self._in):
+        for fin, opcode, payload in read_frames(self._in, MOST_HELD_BYTES):
             self._frame_in(fin, opcode, payload)
 
     def _frame_in(self, fin: int, opcode: int, payload: bytes) -> None:
@@ -603,6 +613,8 @@ class WorkerStream:
             self._parts = [payload]
         elif opcode == 0x0:
             self._parts.append(payload)
+            if sum(map(len, self._parts)) > MOST_HELD_BYTES:
+                raise StreamClosed(f"the worker sent a message in fragments of more than {MOST_HELD_BYTES:,} bytes")
         if fin and self._parts:
             message, self._parts = b"".join(self._parts), []
             self._deliver(message)
@@ -623,6 +635,8 @@ class WorkerStream:
         if not isinstance(piece, dict) or not isinstance(piece.get("i"), int) or piece["i"] < 0:
             raise StreamClosed(f"the worker could not read a request on the stream: {str(piece)[:200]}")
         number = piece["i"]
+        if number not in self._answers and len(self._answers) >= MOST_ANSWERS_BEGUN:
+            raise StreamClosed(f"the worker began more than {MOST_ANSWERS_BEGUN} answers without ending one")
         got = self._answers.setdefault(number, [None, [], []])
         if "s" in piece:
             got[0], got[1] = int(piece.get("s") or 500), list(piece.get("h") or ())

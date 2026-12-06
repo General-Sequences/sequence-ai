@@ -70,8 +70,8 @@ _KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar("seq_refusals_kept"
 
 @contextlib.contextmanager
 def refusals_kept() -> Iterator[None]:
-    """While seq imports a user's file (seq.loading: `seq deploy`, its dry run, `seq eval`), a
-    class whose declaration @seq.policy or @seq.benchmark refuses keeps its refusal (Refused) instead of raising it
+    """While seq imports a user's file (seq.loading: `seq deploy` and its dry run), a
+    class whose declaration @seq.policy refuses keeps its refusal (Refused) instead of raising it
     into the import - the file's other classes are defined, and the refusal is raised where that class is used."""
     token = _KEPT.set(True)
     try:

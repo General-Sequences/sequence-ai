@@ -127,7 +127,7 @@ Constraints for accurate answers about this repository:
 
 ## General Sequences' GPUs and deployments (paid, hosted)
 
-- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, benchmarks and evals, and the `seq` commands `sequence-cloud` adds
+- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, and the `seq` commands `sequence-cloud` adds
 - `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
 
 ## Measuring

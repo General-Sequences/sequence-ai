@@ -3,6 +3,30 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.69.0
+
+From this release a policy keeps the version it was deployed as, and evals and benchmarks are no longer run on the
+platform.
+
+### Removed
+
+- `sequence policy upgrade`, `sequence policy rollback`, `seq.policy_upgrade()`, `seq.policy_rollback()` and
+  `sequence deploy --override` are removed: deploy a change under a new name.
+- `sequence eval`, `sequence benchmark` and `sequence tasks` are removed, with `seq.eval()` and the eval, benchmark and
+  replay functions.
+
+### Changed
+
+- On Python 3.9 a voice session speaks only in `format="pcm"`, and one asked for another format is refused when it is
+  made.
+
+### Upgrading from 0.67
+
+A folder `sequence init` gave before 0.68 names its arm with `robot=`, which is refused: `sequence init <template>` gets
+the template's current version. Writing `arm=` into that folder yourself changes the template's code, which then deploys
+as your own copy with its weights copied into your storage. A policy of your own takes `arm=`, the id of the arm it was
+made for, in place of `robot=`.
+
 ## 0.68.0 — 2026-12-04
 
 From this release an arm is a thing of its own: a policy names the arm it was made for, and a robot the arm it is

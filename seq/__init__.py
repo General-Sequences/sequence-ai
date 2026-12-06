@@ -1,12 +1,11 @@
 """
-`seq` — write a robot policy, then deploy it and evaluate it on any tasks of the platform's benchmarks.
+`seq` — write a robot policy, then deploy it.
 
 In one sentence: you decorate a class (`@seq.policy`) with what it needs — image, weights; its card is the deploy's,
 `seq deploy --gpu L4` — → `seq deploy [folder]` (or `seq.deploy(Cls)`) sends that declaration and the folder its code is
-in to the platform, which builds and serves it → `seq eval run` (or `seq.eval(...)`) scores a deployed policy on any
-tasks you choose from our benchmarks, open and ready to run as they are, on the platform. Nothing is built or run on
-this machine.
-
+in to the platform, which builds and serves it. Nothing is built or run on this machine.
+ An eval of a deployed policy on the platform's benchmarks,
+`seq eval run` or `seq.eval(...)`, went with evals.
 
 WHY this is a separate package from the `sequence_ai` client: the client is deliberately httpx-only and installs on a
 Python 3.9 robot, while authoring needs pydantic (through `sequence_base`) and Python 3.10+. Both ship in the one
@@ -140,20 +139,15 @@ __all__ = [
 
 
 
+
+
+
 _CLOUD_NAMES = frozenset({
-    "BenchmarkRegistration",
     "DeploymentHandle",
-    "EvalEstimate",
     "account_delete",
     "account_person",
     "account_set",
     "audit",
-    "benchmark",
-    "benchmark_evals",
-    "benchmark_io",
-    "benchmark_registration",
-    "benchmark_versions",
-    "benchmarks",
     "billing_credits",
     "billing_details",
     "billing_invoices",
@@ -161,14 +155,6 @@ _CLOUD_NAMES = frozenset({
     "billing_top_up",
     "deploy",
     "deployment_request",
-    "eval",
-    "eval_cancel",
-    "eval_episodes",
-    "eval_list",
-    "eval_logs",
-    "eval_report",
-    "eval_rm",
-    "eval_status",
     "gpu_add",
     "gpu_allow",
     "gpu_history",
@@ -191,18 +177,14 @@ _CLOUD_NAMES = frozenset({
     "policy_logs",
     "policy_metrics",
     "policy_rm",
-    "policy_rollback",
     "policy_set",
     "policy_settings",
     "policy_source",
     "policy_start",
     "policy_status",
     "policy_stop",
-    "policy_upgrade",
     "policy_versions",
-    "read_replay",
     "redeem_promo_code",
-    "replay",
 
 
     "storage",
@@ -215,8 +197,8 @@ _CLOUD_NAMES = frozenset({
 
 
 def __getattr__(name: str):
-    """The names sequence-cloud adds to `seq` (its `seq.api` entry point's __all__: seq.deploy, seq.benchmark, ...), and
-    the sentence each of the platform's says without it. A submodule's name is never looked up: `from seq import
+    """The names sequence-cloud adds to `seq` (its `seq.api` entry point's __all__: seq.deploy, seq.policy_list, ...),
+    and the sentence each of the platform's says without it. A submodule's name is never looked up: `from seq import
     columns` asks this before it imports seq.columns, and loading sequence-cloud from inside one of its own modules'
     imports would import that module again, half made."""
     import importlib.util

@@ -23,6 +23,7 @@ it asks for) - the algorithm LiveKit's own canceller is, there from its native l
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Protocol
 
 import numpy as np
@@ -51,15 +52,21 @@ class WebRtcEchoCanceller:
     follows: handed 512 samples at a time, a voice came back 1.6 dB down and unlike itself. So audio is handed over in
     whole frames, and what does not fill one waits for the next call: process() gives back up to 10 ms less than it
     was given, or more, and over time every sample.
-    
-"""
+
+
+
+    The package installs on Python 3.10 or later: without it, the hint on Python 3.9 is the Python that takes it,
+    where "pip install" could not be followed.
+    {https://pypi.org/pypi/pywebrtc-audio/0.2.0/json 12-05: "REQUIRES_PYTHON": ">=3.10"}"""
 
     def __init__(self, *, sample_rate: int = 16000, stream_delay_ms: int = 0) -> None:
         try:
             from pywebrtc_audio import EchoCanceller as Canceller
         except ImportError:
             raise MissingPackage("echo cancellation is WebRTC's, which comes with pywebrtc-audio, and it is not "
-                                 "installed", hint="pip install pywebrtc-audio") from None
+                                 "installed",
+                                 hint="pip install pywebrtc-audio" if sys.version_info >= (3, 10) else
+                                 "use Python 3.10 or later: pywebrtc-audio does not install on this one") from None
         self._canceller: Any = Canceller(sample_rate=sample_rate, num_channels=1, stream_delay_ms=stream_delay_ms)
         self._frame = sample_rate // 100
         self._near = self._far = np.empty(0, dtype=np.int16)

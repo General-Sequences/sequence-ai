@@ -6,7 +6,7 @@ package is all there is, and a name of the platform's says how to get it.
 
     seq.commands       a module with register(ap, sub), split(argv), json_ok(args), prepare(args), dispatch(args) and
                        report(exc, command): its `seq` subcommands (seq/cli.py, seq/cli_parser.py)
-    seq.api            a module whose __all__ are its names on `seq` (seq.deploy, seq.benchmark, ...)
+    seq.api            a module whose __all__ are its names on `seq` (seq.deploy, seq.policy_list, ...)
     sequence_ai.api    a module whose __all__ are its names on `sequence_ai` (sequence_ai.models, ...), with
                        by_name(name, *more, **options) for connect() by a name - the connection after it the open
                        Policy
@@ -45,8 +45,16 @@ def _points(group: str) -> tuple[Any, ...]:
     entry_points() takes no group and answers a dict of every group's, read here by its name.
     
 """
-    every = metadata.entry_points()
+    every = _every(metadata.entry_points)
     return tuple(every.select(group=group)) if hasattr(every, "select") else tuple(every.get(group, ()))
+
+
+@functools.lru_cache(maxsize=None)
+def _every(read: Any) -> Any:
+    """Every installed distribution's entry points, read once a process by `read` (importlib.metadata.entry_points),
+    where each door read them all again: the same points, by the same reader - a reader put in its place is read anew.
+    """
+    return read()
 
 
 def first(group: str) -> Any | None:

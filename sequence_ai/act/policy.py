@@ -152,8 +152,30 @@ def _unanswered(exc: Unavailable) -> bool:
 
 
 
-_STAGE_WORDS = {"loading": "loading the model",
-                "waiting": "starting, slower than its start usually takes"}
+
+
+
+
+
+
+_STAGE_WORDS = {"card": "getting the closest GPU available",
+                "boot": "starting up the GPU",
+                "files": "fetching the model's image and weights",
+                "loading": "loading the model"}
+_CPU_STAGE_WORDS = {"card": "getting the closest machine available",
+                    "boot": "starting up the machine"}
+_SLOW = ", slower than its start usually takes"
+
+
+def _stage_words(said: dict) -> str | None:
+    """Where the start a ready poll's answer stands for is (its `stage`), in its words - a deployment on CPU's (`cpu`)
+    without the word GPU -, slower than its start usually takes where the platform says it is past it; None where it
+    names no stage."""
+    stage = said.get("stage")
+    if not isinstance(stage, str) or not stage:
+        return None
+    words = (_CPU_STAGE_WORDS if said.get("cpu") else {}).get(stage) or _STAGE_WORDS.get(stage, stage)
+    return words + (_SLOW if said.get("eta_unknown") == "past_expected" else "")
 
 
 
@@ -499,12 +521,12 @@ class Policy(_Waits):
         0.5 s spends 120 of them a minute: five such robots fill Starter's, and the key's requests are refused (429)
         until the minute rolls on.
 
-        `eta_seconds` counts down to when the worker coming up is expected to serve, by what it is
-        doing, from the deployment's own measured start; a typical cold
-        start (120 s) when the platform has no estimate. Past what its start should take it is None
-        and `eta_unknown` is "past_expected" (stage "waiting": most often its card has not come, which can take
-        more than 10 minutes). The `stage` of
-        GET /v1/act/ready's answer says which.
+        While a worker's start is getting its GPU it is (False, None), and the returned Ready's eta_unknown is
+        "waiting_for_card", since how long that takes is not known in advance. Once it has its GPU, eta counts down to
+        when the start should serve, and only ever down. A deployment on CPU does the same, with a machine in place of
+        the GPU. Past what its start should take it is None and `eta_unknown` is "past_expected"; where the platform has
+        no estimate it is a typical cold start, 120 s. The `stage` of GET /v1/act/ready's answer says where the start
+        is: "card", "boot", "files" or "loading".
 
         The answer is for this robot: while it waits in line - put there by its connect, its deployment holding its
         `max_gpus` with every slot taken - `ready` is False though a worker is up. The returned `Ready` then says where
@@ -771,7 +793,7 @@ class Policy(_Waits):
                                "this machine's network does not reach it)") if status == "unreached"
 
                          else f"had no answer from {body.get('address') or 'its address'}" if status == "stopped"
-                         else f"was still {_STAGE_WORDS.get(body.get('stage'), 'loading')}"
+                         else f"was still {_stage_words(body) or 'loading'}"
 
                               + (f"; it reports about {eta:.0f}s to go" if eta is not None else ""))
 
@@ -934,10 +956,10 @@ class Policy(_Waits):
             self._stage_wait, self._stage_said = wait, None
         d = said if isinstance(said, dict) else {}
         gpu = d.get("gpu") if isinstance(d.get("gpu"), dict) else {}
-        stage = gpu.get("stage") or d.get("stage")
+        own = gpu.get("stage")
         words = ("its version is building" if d.get("status") == "building"
-                 else _STAGE_WORDS.get(stage, stage) if isinstance(stage, str) and stage
-                 else "starting the machine for the model, which can take minutes")
+                 else _STAGE_WORDS.get(own, own) if isinstance(own, str) and own
+                 else _stage_words(d) or "starting the machine for the model, which can take minutes")
         if words != getattr(self, "_stage_said", None):
             self._stage_said = words
             print(f"[sequences] {self._model}: {words}", file=sys.stderr, flush=True)

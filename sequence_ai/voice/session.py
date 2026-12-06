@@ -87,7 +87,7 @@ from ..errors import InvalidRequest, SequencesError
 from . import tools as _tools
 from .pacing import Pacing
 from .hearing import INTERRUPT, PAUSE, RESUME, SPEECH_STARTED, TURN_ENDED, UTTERANCE, Heard, Hearing
-from .playout import Playout, decode
+from .playout import Playout, decode, require
 from .sentences import Sentences
 from .sentences import heard as words_heard
 
@@ -136,7 +136,9 @@ class Session:
             fails or gives no answer in `stt_timeout_s`.
         llm: the language model's id; `server` as chat(server=) takes it, for a server of your own.
         tts, voice, format: the text-to-speech model, its voice and the format it is asked for, as speech() takes
-            them. Any format but "pcm" is decoded; "pcm" must be the voice's raw samples at `sample_rate`.
+            them. Any format but "pcm" is decoded; "pcm" must be the voice's raw samples at `sample_rate`. Decoding
+            is PyAV's, which sequence-ai installs on Python 3.10 or later: where it is not installed, as on Python
+            3.9, a session in any format but "pcm" is refused when it is made.
         instructions: what the language model is told it is.
         tools: Python functions the model may call (sequence_ai.voice.tools.schema says how each is described).
         language, keyterms: as transcribe() takes them. `keyterms` are sent only to the models of `stt` whose row of
@@ -187,6 +189,7 @@ class Session:
                  diarize: Any = False,
                  stt_timeout_s: float = 10.0, sample_rate: int = 24000, api_key: str | None = None,
                  base_url: str | None = None, clock: Callable[[], float] = time.monotonic, **hearing: Any) -> None:
+        require(format)
         self.hearing = Hearing(vad, clock=clock, **hearing)
         self.playout = Playout(sample_rate)
         self.sample_rate = sample_rate

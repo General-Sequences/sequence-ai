@@ -303,8 +303,8 @@ sequence_ai/
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
   eval/          evaluation in simulation: tasks, every task an eval can run and the suites that gather them
-                 (seq tasks ls, seq tasks show), read without a simulator; engines, the simulators that run them
-                 (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
+                 (python -m sequence_ai.eval.tasks ls | show), read without a simulator; engines, the simulators
+                 that run them (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
   chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks

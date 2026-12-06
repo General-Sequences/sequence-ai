@@ -1,7 +1,7 @@
 """
 `seq` — the open command line: start from a template (`seq init`), serve a policy from this machine's GPU (`seq serve`)
 and download a template's weights (`seq weights get`). sequence-cloud, GS's client for its platform, adds the
-platform's commands - deploy, eval, policy, gpu, account and the rest - to this same `seq` through the `seq.commands`
+platform's commands - deploy, policy, gpu, account and the rest - to this same `seq` through the `seq.commands`
 entry point (sequence_ai/_core/plugins.py): this file parses argv, runs its own three commands and hands every other to
 it - a shell command's own words (split), whether it prints JSON (json_ok), your clock (prepare), the run (dispatch)
 and a failure's report (report); the command tree is seq/cli_parser.py, which it mounts its commands on (register).
@@ -9,7 +9,7 @@ and a failure's report (report); the command tree is seq/cli_parser.py, which it
 WHY running `seq` is import-deterministic where `python -c` is not: a console script's `sys.path[0]` is the
 launcher directory, so the current directory is never prepended to the path. `python -c` prepends the cwd, so
 running it from a checkout that ships a top-level `sequence_base/` shadows the installed one — the exact trap a
-monorepo dev hits. `seq` sidesteps it: the user types `seq deploy` / `seq eval` / `seq secret`, never `python -c`.
+monorepo dev hits. `seq` sidesteps it: the user types `seq deploy` / `seq policy` / `seq secret`, never `python -c`.
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from sequence_ai._core.plugins import first
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "weights", "data", "check", "tasks", "doctor")
+_OWN = ("init", "serve", "weights", "data", "check", "doctor")
 
 
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
@@ -59,9 +59,9 @@ def main(argv: list[str] | None = None) -> int:
 
 def _line_by_line(stream: Any) -> None:
     """Each line `seq` prints written as it is printed, whatever its stdout is: a script's, CI's or a pipe's held it until
-    it filled, and a command that waits - `seq eval replay --no-browser`'s page, `seq eval logs --follow`, `seq eval
-    status --watch` - kept its lines from whoever reads them until it ended. A stream that cannot be set so is left as
-    it is."""
+    it filled, and a command that waits - `seq gpu logs --follow` - kept its lines from whoever reads them until it
+    ended. A stream that cannot be set so is left as it is.
+"""
     if getattr(stream, "line_buffering", True):
         return
     try:
@@ -94,7 +94,7 @@ def _main(argv: list[str] | None = None) -> int:
         return 2
 
 
-    if args.json and args.cmd != "tasks" and not (plugin is not None and plugin.json_ok(args)):
+    if args.json and not (plugin is not None and plugin.json_ok(args)):
         return _failed(plugin, InvalidRequest(f"`seq {_command(args)}` has no JSON output"), as_json=True)
     if plugin is not None:
         plugin.prepare(args)
@@ -102,7 +102,7 @@ def _main(argv: list[str] | None = None) -> int:
     if said is not None:
         sys.stdout = said
     try:
-        own = args.cmd in _OWN or getattr(args, "open_eval", False) or getattr(args, "open_arm", False)
+        own = args.cmd in _OWN or getattr(args, "open_arm", False)
         return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
@@ -240,7 +240,7 @@ def _dispatch(args: argparse.Namespace) -> int:
                                  whole_graph=args.whole_graph, torch_compile=args.torch_compile,
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
-                                 pipeline_parallel=args.pipeline_parallel, eval=args.eval)
+                                 pipeline_parallel=args.pipeline_parallel)
     if args.cmd == "data":
         from sequence_ai._core import dataset
 
@@ -250,13 +250,6 @@ def _dispatch(args: argparse.Namespace) -> int:
         from sequence_ai import check
 
         return check.report(args)
-    if args.cmd == "tasks":
-        from sequence_ai.eval import tasks
-
-
-
-        marks = getattr(_plugin(), "tasks_available", None) if args.tasks_cmd == "ls" else None
-        return tasks.report(args, available=marks(args) if marks else None)
     if args.cmd == "doctor":
         from sequence_ai import doctor
 
@@ -265,15 +258,6 @@ def _dispatch(args: argparse.Namespace) -> int:
         from seq.arm import check_report
 
         return check_report(args)
-    if args.cmd == "eval":
-        from sequence_ai.eval import local
-
-
-        if not args.local:
-            return _failed(None, InvalidRequest("`seq eval run` without --local runs on GS's platform: pip install "
-                                                "sequence-cloud (it comes with sequence-ai on Python 3.10 or later), "
-                                                "or run it here with --local"), as_json=args.json)
-        return local.main(args)
     return _cmd_weights(args)
 
 
@@ -383,7 +367,6 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     if got is None:
         return None
     archive, version = got
-
 
 
 

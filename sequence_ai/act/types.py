@@ -28,9 +28,10 @@ class Ready(tuple):
     About how long, and why, its connect's answer says - `wait_until_ready()` prints it, and hands it to `on_queue`: a
     poll only looks, and leaves both out (`eta_s` None).
 
-    While a worker starts for it, `eta_s` counts down to when the start should serve; past that it is None, with
-    `eta_unknown` "past_expected": the start takes longer than it should (most often waiting for its card), and how
-    long it may wait for one is the platform's start wait.
+    While a worker starts for it, `eta_s` counts down to when the start should serve, from when it has its GPU, and only
+    ever down: while its start is getting its GPU it is None, with `eta_unknown` "waiting_for_card", since how long that
+    takes is not known in advance; past what its start should take it is None, with `eta_unknown` "past_expected". A
+    deployment on CPU does the same, with a machine in place of the GPU.
 
 
     """

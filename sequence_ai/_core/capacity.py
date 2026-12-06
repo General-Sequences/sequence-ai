@@ -1,9 +1,11 @@
 """
 Why a request found no GPU, in one sentence each, and the short phrase a queued robot's notice uses.
 
-In one sentence: a refused or queued connect (or eval) carries `details.reason` and its numbers -> `explain()` turns
-them into the sentence a person reads (which limit binds, how many GPUs serving and evals hold, how many more this
-needs, what to do) -> `errors.from_response` puts that sentence on the exception, and `seq` prints the same words.
+In one sentence: a refused or queued connect carries `details.reason` and its numbers -> `explain()` turns them into
+the sentence a person reads (which limit binds, how many GPUs serving, build checks, shells and the GPUs you added hold,
+how many more this needs, what to do) -> `errors.from_response` puts that sentence on the exception, and `seq` prints
+the same words. An eval was refused or queued so too, and held GPUs, until evals went
+.
 
 WHY one sentence per reason rather than the status code: the three ways to be short of a GPU look alike from outside
 (a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; GPUs not
@@ -48,10 +50,11 @@ _PARTS = (("build", "build checks"), ("shell", "shells"), ("gpu", "GPUs"))
 
 
 def held(in_use: Optional[Mapping[str, Any]]) -> str:
-    """What holds the account's GPU cards, each part the platform reports said, 0 among them, as the console's Account
-    page says them: 'serving 6, evals 2, build checks 1, shells 0, GPUs 2'. GET /v1/account and every gpu_limit_reached
-    answer report all five, and they add up to the cards held; a count it could not read says 'unknown'; a part the
-    in_use does not carry is left out - an eval's dry run reports serving and evals alone.
+    """What holds the account's GPU cards, each part the platform reports said, 0 among them: 'serving 6, build
+    checks 1, shells 0, GPUs 2'. GET /v1/account and every gpu_limit_reached answer report them, and they add up to the
+    cards held; a count it could not read says 'unknown'; a part the in_use does not carry is left out. The evals' part,
+    which the platform still reports, is never said: evals are no longer run
+.
 
 
 
@@ -59,7 +62,7 @@ def held(in_use: Optional[Mapping[str, Any]]) -> str:
 
 """
     u = in_use if isinstance(in_use, Mapping) else {}
-    words = f"serving {count(u.get('serving'))}, evals {count(u.get('eval'))}"
+    words = f"serving {count(u.get('serving'))}"
     return words + "".join(f", {name} {count(u.get(key))}" for key, name in _PARTS if key in u)
 
 
@@ -116,12 +119,12 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
 
 
 
+
         used = d.get("in_use") if isinstance(d.get("in_use"), Mapping) else {}
-        wait_for = "an eval or a build check" if (used.get("build") or 0) > 0 else "an eval"
-        free = ("remove a GPU (`seq gpu remove`), stop a deployment," if (used.get("gpu") or 0) > 0
-                else "stop a deployment")
-        then = (f"; {in_line} until enough free up." if queued
-                else f"; {free} or wait for {wait_for} to finish, then try again.")
+        ways = ((["remove a GPU (`seq gpu remove`)"] if (used.get("gpu") or 0) > 0 else []) + ["stop a deployment"]
+                + (["wait for a build check to finish"] if (used.get("build") or 0) > 0 else []))
+        either = " or ".join(ways) if len(ways) < 3 else f"{ways[0]}, {ways[1]}, or {ways[2]}"
+        then = f"; {in_line} until enough free up." if queued else f"; {either}, then try again."
         return f"Your account's {count(limit)} GPU cards are in use ({held(d.get('in_use'))}) and {need}{then}"
     if reason == "gpu_busy":
         return ("Its card is not available right now (your account's limit is not the problem); "
