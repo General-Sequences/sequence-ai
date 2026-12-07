@@ -5,8 +5,8 @@ https://generalsequences.com/docs/changelog/.
 
 ## 0.71.0 — 2026-12-07
 
-An arm is one robot's own code, run on the robot and described to its policy by `seq.robot_description()`, and a public
-server image deploys as it is.
+An arm is one robot's own code, run on the robot and described to its policy by `seq.robot_description()`, a public
+server image deploys as it is, and `connect(..., language_model=...)` picks a robot agent's language model.
 
 ### Added
 
@@ -17,7 +17,8 @@ server image deploys as it is.
 
 ### Removed
 
-- `episode.arm`, `seq.ArmCard`, every check of an arm against a policy and the `eval-libero` extra are removed.
+- `episode.arm`, `seq.ArmCard`, a pair's `arm="<id>:2"` and every check of an arm against a policy are removed: any robot
+  is one URDF, two arms are two in its `robot_description`.
 
 ### Upgrading from 0.69 or earlier
 
@@ -28,7 +29,7 @@ code that imports `sequence_base` runs there and raises `ModuleNotFoundError` on
 ## 0.70.0 — 2026-12-07
 
 `pip install sequence-ai` is one package with the contract inside, a server of your own asks for a token and can serve
-HTTPS, a `.pth` checkpoint needs torch 2.6 or later, and `sequence_ai.eval` is gone.
+HTTPS, a `.pth` checkpoint needs torch 2.6 or later, and `sequence_ai.eval` is gone with its `eval-libero` extra.
 
 ### Changed
 
