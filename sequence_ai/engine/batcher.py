@@ -138,26 +138,24 @@ class Batcher:
         try:
             return await future
         finally:
-            if future.cancelled():
-                self._discard_cancelled()
+            if future.cancelled() and self._discard_cancelled() and self._running < self._runners:
+                if self._round_of and self._complete():
+                    self._send()
 
-    def _discard_cancelled(self) -> None:
+    def _discard_cancelled(self) -> bool:
         """Remove cancelled callers from the open batch and its round membership."""
+        cancelled = [future for _, future, _ in self._open if future.cancelled()]
+        if not cancelled:
+            return False
+        for future in cancelled:
+            self._round_of.pop(id(future), None)
+        self._open = [entry for entry in self._open if not entry[1].cancelled()]
         if not self._open:
-            return
-        live = []
-        for entry in self._open:
-            future = entry[1]
-            if future.cancelled():
-                self._round_of.pop(id(future), None)
-            else:
-                live.append(entry)
-        self._open = live
-        if not live:
             self._anchor = None
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
+        return True
 
     def _keys(self) -> list:
         return [key for _, _, key in self._open]
