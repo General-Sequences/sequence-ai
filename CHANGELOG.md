@@ -20,11 +20,16 @@ server image deploys as it is, and `connect(..., language_model=...)` picks a ro
 - `episode.arm`, `seq.ArmCard`, a pair's `arm="<id>:2"` and every check of an arm against a policy are removed: any robot
   is one URDF, two arms are two in its `robot_description`.
 
-### Upgrading from 0.69 or earlier
+### Upgrading from 0.70 or earlier
 
 An environment upgraded from 0.69 or earlier still has `sequence-base` 0.8.27, a second and older copy of the contract:
 code that imports `sequence_base` runs there and raises `ModuleNotFoundError` on a fresh install. Import from
-`sequence_ai.base` instead, then `pip uninstall sequence-base`, which sequence-ai 0.70.0 and later do not use.
+`sequence_ai.base` instead, then `pip uninstall sequence-base`, which sequence-ai 0.70.0 and later do not use. The
+platform's arms take sequence-ai 0.71.0 or later: 0.70.0 or earlier is refused, with a message to
+`pip install -U sequence-ai`, wherever it names an arm - `connect(arm="<id>")`, to a server of your own too, and
+`sequence arm` - and runs as before without one. With `arm=`, each `observe()` sends the policy what the arm's
+`observation()` made of the robot's frame, not that frame: the platform's arms send every joint of their URDF,
+`grippers` and `robot_description` where the robot sent its own joints and `gripper`.
 
 ## 0.70.0 — 2026-12-07
 
