@@ -172,9 +172,13 @@ class Batcher:
         cap = max(0.0, self._anchor + self._settle_s - now)
         named = all(id(future) in self._round_of for _, future, _ in self._open)
         alone = self._hold(self._keys()) if self._hold is not None else self._wait_s
+        deadline = now + (cap if named else min(cap, max(0.0, alone)))
         if self._timer is not None:
+            if not named and self._hold is None:
+                # A round joining the batch cannot restart an ordinary call's fixed wait.
+                deadline = min(deadline, self._timer.when())
             self._timer.cancel()
-        self._timer = loop.call_later(cap if named else min(cap, max(0.0, alone)), self._due)
+        self._timer = loop.call_at(deadline, self._due)
 
     def _held(self) -> None:
         """With `hold`: the open batch dispatched now, or a timer set for when it may wait no longer."""
