@@ -89,22 +89,27 @@ GPU.
 
 ### A 24 kB upload on an emulated 20 ms link
 
-Two network namespaces on one Ubuntu 24.04 WSL2 host, kernel 6.6.87.2, ran the TCP client and server. A virtual
-Ethernet pair joined them, with 10 ms of netem delay on each egress and zero configured packet loss. The client
-used CUBIC. The two connections differed in the client's namespace setting for TCP slow start after idle.
+Two network namespaces on one Ubuntu 24.04 WSL2 host, kernel 6.6.87.2, ran the TCP client and server. Join the
+namespaces with a virtual Ethernet pair, put both ends on the same subnet, and apply the following to the outgoing
+interface in each namespace with `INTERFACE` set to its name.
 
-Set `net.ipv4.tcp_slow_start_after_idle=1` in the client namespace for the first connection.
-Start the server in its namespace with `python3 bench/server.py`. In the client namespace run the command
-below with the server address as `SERVER`. For the second connection, set `net.ipv4.tcp_slow_start_after_idle=0`
-in the client namespace and use `--modes idle,continuous`.
+```bash
+tc qdisc add dev INTERFACE root netem delay 10ms
+```
+
+The client used CUBIC. Set `net.ipv4.tcp_congestion_control=cubic` and `net.ipv4.tcp_slow_start_after_idle=1`
+inside the client namespace. Start the server in its namespace with `python3 bench/server.py`. In the client namespace
+run the command below with the server address as `SERVER`. For the second connection, set
+`net.ipv4.tcp_slow_start_after_idle=0` inside the client namespace and use `--modes idle,continuous`.
 
 ```bash
 python3 bench/client.py --host SERVER --sizes 24000 --idle-ms 530 --samples 40 \
     --modes idle,ping,keepwarm,continuous --ping-ms 100 --warm 1m
 ```
 
-Each row is 40 uploads. The p50 and p95 are the median and 95th-percentile times from send to acknowledgement.
-The p50 / RTT column divides the upload median by the empty-frame median for that connection.
+Each row is 40 uploads after three block warm-up frames. The 530 ms pause starts at the previous acknowledgement.
+The p50 and p95 are the median and 95th-percentile times from send to acknowledgement. The p50 / RTT column divides
+the upload median by the empty-frame median for that connection.
 
 | Slow start after idle | Mode       | p50 (ms) | p95 (ms) | p50 / RTT |
 |-----------------------|------------|----------|----------|-----------|
@@ -119,6 +124,12 @@ The empty-frame median was 20.44 ms with slow start after idle enabled and 20.33
 On this emulated link, the idle upload took almost two round trips with slow start after idle enabled.
 Either side sending during the pause brought the median back to one round trip. With the setting disabled,
 the idle and continuous medians were within 0.02 ms of each other.
+
+A second run reversed the setting order and the mode order within each connection. At an empty-frame RTT of
+20.42 ms with slow start enabled, the idle median was 40.54 ms, the server-ping median was 20.30 ms, and the
+client-keepwarm median was 20.36 ms. With slow start disabled, the empty-frame RTT was 20.40 ms and the idle
+median was 20.39 ms. Linux TCP_INFO showed the median send window dropping from 27 to 10 segments on the idle
+upload with slow start enabled in both runs.
 
 ## A WebSocket link and a Zenoh link
 
