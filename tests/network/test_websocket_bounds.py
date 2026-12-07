@@ -10,7 +10,6 @@ one's pong sent once there is - the server's buffer does not grow with them.
 from __future__ import annotations
 
 import os
-import socket
 import struct
 import threading
 import time
@@ -63,11 +62,14 @@ def test_a_message_in_a_hundred_thousand_empty_frames_is_read_in_time():
 
 
 def test_pings_from_a_client_that_reads_no_pong_grow_no_buffer_and_the_latest_is_answered_once_it_reads():
-    with _Served() as served:
+    # No ping of the server's own (uvicorn's default is one every 20 s): every frame read below answers the client's.
+    with _Served(ws_ping_interval=None) as served:
         sock, head, rest = _upgrade(served.port, "/echo")
         assert head.startswith(b"HTTP/1.1 101")
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-        pings = [os.urandom(60_000) for _ in range(256)]              # 15 MB of pings, no pong read meanwhile
+        # 15 MB of pings, no pong read meanwhile: several times what the two sockets' buffers hold, so the server's own
+        # buffer fills. The client's receive buffer stays the size the kernel gave it: at 4096 bytes Linux hands over
+        # the pongs already sent 8 KB each 0.2 s, 70 s for the 2.7 MB its send buffer holds.
+        pings = [os.urandom(60_000) for _ in range(256)]
         mask = os.urandom(4)
         for p in pings:
             sock.sendall(struct.pack(">BBH", 0x89, 0x80 | 126, len(p)) + mask + websocket._unmasked(p, mask))
