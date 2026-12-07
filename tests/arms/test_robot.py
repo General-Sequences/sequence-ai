@@ -127,6 +127,20 @@ def test_anything_else_is_refused_before_anything_is_asked(ref):
         robot.parse(ref)
 
 
+@pytest.mark.parametrize("ref", ["arx-x5:2", "piper:2", "so101:2@v3"])
+def test_a_pairs_name_of_before_says_how_a_robot_with_two_arms_is_written_now(ref):
+    """A pair's name of sequence-ai 0.70.0 and before, "<id>:2", is refused before anything is asked, saying what took
+    its place: any robot is one URDF, so a robot with two arms is one arm whose URDF holds both, its folder pushed and
+    its name connected with - where the rule for a name alone left the robot nothing to do next."""
+    with pytest.raises(InvalidRequest) as refused:
+        robot.parse(ref)
+    said = str(refused.value)
+    assert said.startswith(f"arm={ref!r}: a pair's name, <id>:2, is gone since sequence-ai 0.71.0"), said
+    assert "any robot is one URDF: two arms are two in its robot_description" in said, said
+    assert "A robot with two arms is one arm, its URDF holding both" in said, said
+    assert "sequence arm push <folder>" in said and "connect with its name" in said, said
+
+
 def test_the_latest_version_is_loaded_and_made_with_no_arguments(tmp_path, platform):
     folder = write_arm(tmp_path / "s1")
     platform.push("s1-user", folder)

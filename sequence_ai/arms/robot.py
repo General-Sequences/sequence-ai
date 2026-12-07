@@ -47,6 +47,14 @@ def parse(ref: Any) -> Tuple[str, Optional[int]]:
         raise InvalidRequest(f"arm= names an arm by its name, a string - 'my-panda-user', or 'my-panda-user@v3' for "
                              f"one version - not {type(ref).__name__}")
     got = REF.fullmatch(ref)
+    if got is None and ":" in ref:
+        # A pair's name of sequence-ai 0.70.0 and before, "<id>:2" - one arm twice, which the docs of then taught:
+        # refused as any other name is, but saying what took its place, since the rule for a name alone left a robot
+        # with two arms nothing to do next. Any robot is one URDF, so two arms are one arm of the robot's own.
+        raise InvalidRequest(f"arm={ref!r}: a pair's name, <id>:2, is gone since sequence-ai 0.71.0 - any robot is "
+                             "one URDF: two arms are two in its robot_description. A robot with two arms is one arm, "
+                             "its URDF holding both: push its folder (sequence arm push <folder>) and connect with "
+                             "its name, arm=\"<its name>\"")
     if got is None:
         raise InvalidRequest(f"arm={ref!r}: an arm is named by its name - lowercase letters, digits and dashes, 2 to "
                              "40 of them, never a dash first - and @v<N> for one version: my-panda-user, "

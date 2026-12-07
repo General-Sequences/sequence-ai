@@ -3,6 +3,18 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.1 — 2026-12-07
+
+A pair's `arm="<id>:2"` is refused saying how two arms are written now, and `sequence deploy` names each change as the
+platform makes it.
+
+### Changed
+
+- `connect(arm="<id>:2")` is refused saying a robot with two arms is one arm, its URDF with both: push its folder and
+  connect by its name.
+- `sequence deploy` names a change of `@seq.policy` settings as a rebuild and one of its class or parameters as a
+  restart, as the platform makes them.
+
 ## 0.71.0 — 2026-12-07
 
 An arm is one robot's own code, run on the robot and described to its policy by `seq.robot_description()`, a public
