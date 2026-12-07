@@ -16,8 +16,9 @@ HTTPS, a `.pth` checkpoint needs torch 2.6 or later, and `sequence_ai.eval` is g
 
 ### Removed
 
-- `sequence login`, `sequence logout`, `sequence profile` and the account, key and billing commands are removed: every
-  call is sent with `SEQUENCES_API_KEY` alone, a key made in the console.
+- `sequence login`, `sequence logout`, `sequence profile`, `sequence account set`, `sequence account delete`, `sequence key`,
+  `sequence billing`, `sequence speech` and `sequence transcribe` are removed: every call is sent with `SEQUENCES_API_KEY`,
+  a key made in the console, and `sequence_ai.speech()` and `sequence_ai.transcribe()` stay in Python.
 
 ## 0.69.0 — 2026-12-05
 
