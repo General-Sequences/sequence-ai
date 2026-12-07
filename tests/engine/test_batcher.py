@@ -207,6 +207,56 @@ def test_a_caller_that_left_does_not_break_its_batch():
     assert asyncio.run(go()) == (10, [[1, 2]])
 
 
+def test_a_caller_cancelled_while_queued_is_skipped_when_the_model_frees():
+    async def go():
+        seen: list = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run(items):
+            seen.append(items)
+            if items == [0]:
+                started.set()
+                await release.wait()
+            return [item * 10 for item in items]
+
+        batcher = Batcher(run, sizes=[1, 2], wait_ms=0)
+        active = asyncio.create_task(batcher(0))
+        await started.wait()
+        cancelled = asyncio.create_task(batcher(1))
+        live = asyncio.create_task(batcher(2))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert await asyncio.gather(active, live) == [0, 20]
+        assert seen == [[0], [2]]
+        assert dict(batcher.sent) == {1: 2}
+
+    asyncio.run(go())
+
+
+def test_cancelling_an_incomplete_round_releases_the_complete_round(monkeypatch):
+    async def go():
+        seen: list = []
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: 100.0)
+        batcher = Batcher(_model(seen), sizes=[1, 2, 4], settle_ms=250)
+        cancelled = asyncio.create_task(batcher(1, round=("incomplete", 2)))
+        live = asyncio.create_task(batcher(2, round=("complete", 1)))
+        await asyncio.sleep(0)
+        assert seen == []
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        await asyncio.sleep(0)
+        assert seen == [[2]]
+        assert await live == 20
+
+    asyncio.run(go())
+
+
 # ── how long a batch waits and which calls go first, decided for each call (hold, first) ─────────────────────────────
 def test_with_hold_a_batch_waits_as_long_as_hold_says_and_goes_as_soon_as_it_says_zero():
     async def go():
