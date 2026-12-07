@@ -337,3 +337,33 @@ def test_a_call_naming_no_round_waits_no_longer_beside_a_round_than_alone():
     started = time.perf_counter()
     got = asyncio.run(_arrive(batcher, [(0, ("r3", 3), 0.0), (1, None, 0.0)])())
     assert seen == [[0, 1]] and got == [0, 10] and time.perf_counter() - started < 1.0
+
+
+def test_a_caller_cancelled_while_queued_is_skipped_when_the_model_frees():
+    async def go():
+        seen: list = []
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def run(items):
+            seen.append(items)
+            if items == [0]:
+                started.set()
+                await release.wait()
+            return [item * 10 for item in items]
+
+        batcher = Batcher(run, sizes=[1, 2], wait_ms=0)
+        active = asyncio.create_task(batcher(0))
+        await started.wait()
+        cancelled = asyncio.create_task(batcher(1))
+        live = asyncio.create_task(batcher(2))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert await asyncio.gather(active, live) == [0, 20]
+        assert seen == [[0], [2]]
+        assert dict(batcher.sent) == {1: 2}
+
+    asyncio.run(go())

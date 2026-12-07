@@ -12,7 +12,8 @@ In one sentence: a call joins the open batch → the batch is dispatched to the 
 size, or `wait_ms` after its first call arrived while the model is free → the model is called ONCE with a list and
 returns a list → each call gets its own element back. A batch in which the model raised is re-run call by call, so
 only a call that fails by itself fails. A model that knows which of its calls failed returns Failed(error) in that
-call's place: it fails alone, and the others keep their outputs.
+call's place: it fails alone, and the others keep their outputs. A caller that cancels before dispatch is removed from
+the open batch.
 
 How long a batch that is not full waits, and which of its calls go first, can be decided for each call instead:
 
@@ -118,6 +119,8 @@ class Batcher:
     async def __call__(self, item: Any, key: Any = None, round: Optional[tuple] = None) -> Any:
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
+        if self._running < self._runners:
+            self._discard_cancelled()
         self._open.append((item, future, key))
         rid = self._count_off(round)
         if rid is not None:
@@ -132,7 +135,29 @@ class Batcher:
                 self._held()                   # asked again as each call arrives, which can end the wait
         elif self._timer is None:
             self._timer = loop.call_later(self._wait_s, self._due)
-        return await future
+        try:
+            return await future
+        finally:
+            if future.cancelled():
+                self._discard_cancelled()
+
+    def _discard_cancelled(self) -> None:
+        """Remove cancelled callers from the open batch and its round membership."""
+        if not self._open:
+            return
+        live = []
+        for entry in self._open:
+            future = entry[1]
+            if future.cancelled():
+                self._round_of.pop(id(future), None)
+            else:
+                live.append(entry)
+        self._open = live
+        if not live:
+            self._anchor = None
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
 
     def _keys(self) -> list:
         return [key for _, _, key in self._open]
@@ -188,6 +213,7 @@ class Batcher:
 
     def _due(self) -> None:
         self._timer = None
+        self._discard_cancelled()
         self._send()
 
     def _send(self) -> None:
@@ -259,6 +285,7 @@ class Batcher:
                     _settle(future, error=own)
         finally:
             self._running -= 1
+            self._discard_cancelled()
             if self._open:
                 if self._round_of and len(self._open) < self._max:
                     self._settle()             # rounds open: whole, they go now; else they wait on, to the cap
