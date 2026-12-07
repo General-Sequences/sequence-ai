@@ -39,7 +39,9 @@ What each part does by default, and how to change it:
                          act waiting for it (engine.data_plane, engine.stream)
     ping                 GET /ping is answered at once, even while the policy runs: 503 with          -
                          Retry-After until the warm-up is done, then 200 with what it is, as JSON
-                         (server, version, up_s, pid, policy, and the speed-ups on: optimized)
+                         (server, version, up_s, pid, policy, and the speed-ups on: optimized); with
+                         hz, a ping that names a robot with no seat, and none free for it, 503
+                         not_seated with why
     identity             X-Seq-Server: sequence-ai/<version> on every response                        -
     warm-up              with `example`, the policy runs on it twice at each batch size before        example=None
                          /ping says ready, and GET /example hands it out; with hz, a warning where
@@ -88,7 +90,10 @@ of them put out for it; else that act is refused 503, unavailable, reason not_se
 until there is room → each act of a seated robot waits for the others' only as long as its own answer leaves it time
 (slack.Aligner.hold_s), and goes first, apart, where one batch with them would make it late (Aligner.split) → each
 forward pass and each answer's time goes into the times its seats and waits are counted by (slack.Table, slack.Served).
-A robot gives its seat up once it has no act in flight and has sent none for slack.GONE_PERIODS of its answers' N steps.
+A robot gives its seat up as the last of its streams closes (the end of its Policy's `with`), or as its act in flight
+then ends; a robot that keeps no stream open, once it has no act in flight and has sent none for slack.GONE_PERIODS of
+its answers' N steps. Its ready poll (GET /ping naming it) says 503 not_seated, with why, while it has no seat and none
+is free for it, so its wait_until_ready() waits for one; the poll only looks, and its first act takes the seat.
 An act that names no robot is served as without `hz`: not seated, and not held. Without `hz` no act waits for another:
 what goes in one batch is what waited while the policy ran. The platform's workers seat and hold robots by these rules;
 engine/slack.py has the measurements behind them.
@@ -206,13 +211,14 @@ COUNT_SWITCH_S = 0.0002
 
 
 class _Seat:
-    """A robot seated (_Fleet): the round trip its acts last reported (None: none yet), its acts in flight, and when it
-    was last heard - its latest act's arrival or answer."""
+    """A robot seated (_Fleet): the round trip its acts last reported (None: none yet), its acts in flight, when it
+    was last heard - its latest act's arrival or answer - and whether its last stream closed while an act of it ran,
+    which gives the seat up as that act ends."""
 
-    __slots__ = ("outside", "acting", "heard")
+    __slots__ = ("outside", "acting", "heard", "left")
 
     def __init__(self, outside: Optional[float], now: float) -> None:
-        self.outside, self.acting, self.heard = outside, 0, now
+        self.outside, self.acting, self.heard, self.left = outside, 0, now, False
 
 
 class _Fleet:
@@ -225,6 +231,7 @@ class _Fleet:
         self.play, self.plays, self.sizes = play, plays, sizes
         self.table, self.served = slack.Table(), slack.Served()
         self.seats: "dict[str, _Seat]" = {}
+        self.streams: "dict[str, int]" = {}                # each robot's streams open (GET /stream), by its name
         self.aligner = slack.Aligner(self.table, play, seated=self.seats.keys, served=self.served)
         self.seating: Optional[slack.Seating] = None       # once the warm-up has timed each size (timed)
         self.capacity: Optional[int] = None                # the seats the latest count gave
@@ -245,11 +252,13 @@ class _Fleet:
         """seating.seat(robots) - (seats, the robots over them) - on the thread counts run on."""
         return await asyncio.get_running_loop().run_in_executor(self._counter, _count, self.seating, robots)
 
-    async def admit(self, robot: str, outside: Optional[float]) -> Optional[str]:
+    async def admit(self, robot: str, outside: Optional[float], *, look: bool = False) -> Optional[str]:
         """None once `robot` is seated - now, or at an earlier act; else why it is not, in words its robot is shown. A
         robot is seated where fewer robots are seated than its largest batch holds and, beside them, it is not over and
         none of them is put over for it: each by its own round trip (Seating.seat, which takes one that reported none
-        at slack.ROUND_TRIP_MS), in every start their requests can fall in (slack.in_time).
+        at slack.ROUND_TRIP_MS), in every start their requests can fall in (slack.in_time). With `look`, whether it
+        would be, and nothing seated: a robot's ping (App._ping) only looks, as the platform's ready poll does - its
+        first act takes the seat.
         WHY each by its own round trip and not first by the seats: the seats count each robot to come at ROUND_TRIP_MS,
         and a robot nearer than that may fit where they leave none. The platform's workers ask the seats as well, as its
         gateway sends robots to them by the seats; a robot reaches serve() by itself."""
@@ -270,6 +279,8 @@ class _Fleet:
             put_out = set(beside) - set(over) - {robot}
             if robot in beside or put_out:
                 return self._late(robot, outside, robots, sorted(put_out))
+            if look:
+                return None
             self.seats[robot] = _Seat(outside, time.perf_counter())
             log.info("seated a robot %s (%d seated, %d seats)",
                      "that has reported no round trip yet" if outside is None else "by the round trip it reported",
@@ -280,8 +291,37 @@ class _Fleet:
         """The seats of the robots gone: no act of theirs in flight, and none heard for gone_s. No batch waits for them
         from now on (Aligner.left)."""
         for name in [n for n, seat in self.seats.items() if not seat.acting and now - seat.heard > self.gone_s]:
-            del self.seats[name]
-            self.aligner.left(name)
+            self._leave(name)
+
+    def opened(self, robot: str) -> None:
+        """A stream of `robot`'s opened (GET /stream): its seat, if it holds one, is kept while it is open."""
+        self.streams[robot] = self.streams.get(robot, 0) + 1
+        seat = self.seats.get(robot)
+        if seat is not None:
+            seat.left = False
+
+    def closed(self, robot: str) -> None:
+        """A stream of `robot`'s closed: with no other of its streams open, its seat goes - at once with no act of it in
+        flight, else as the last of them ends (done) - rather than gone_s after its last act, so the next robot is
+        seated as soon as this one has closed its connection."""
+        open_ = self.streams.get(robot, 0) - 1
+        if open_ > 0:
+            self.streams[robot] = open_
+            return
+        self.streams.pop(robot, None)
+        seat = self.seats.get(robot)
+        if seat is None:
+            return
+        if seat.acting:
+            seat.left = True
+        else:
+            self._leave(robot)
+
+    def _leave(self, robot: str) -> None:
+        """`robot`'s seat given up: no batch waits for it from now on (Aligner.left)."""
+        del self.seats[robot]
+        self.aligner.left(robot)
+        log.info("a robot gave its seat up (%d seated)", len(self.seats))
 
     def arrived(self, robot: str, entered: float, outside: Optional[float], left: Optional[float]) -> None:
         """An act of seated `robot` that entered the server at `entered` (its last byte), its robot reporting a round
@@ -301,10 +341,13 @@ class _Fleet:
             self.aligner.answered([robot], now)
 
     def done(self, robot: str) -> None:
-        """An act of `robot` answered, or failed: no longer in flight."""
+        """An act of `robot` answered, or failed: no longer in flight - and its seat given up with the last of them,
+        where its last stream closed meanwhile (closed)."""
         seat = self.seats.get(robot)
         if seat is not None:
             seat.acting, seat.heard = max(0, seat.acting - 1), time.perf_counter()
+            if seat.left and not seat.acting:
+                self._leave(robot)
 
     def close(self) -> None:
         self._counter.shutdown(wait=False, cancel_futures=True)
@@ -325,7 +368,7 @@ class _Fleet:
         return f"a batch takes {said} here"
 
     def _again(self) -> str:
-        return f"a robot gives its place up {self.gone_s:.0f} s after its last act"
+        return f"a robot gives its place up as its connection closes, or {self.gone_s:.0f} s after its last act"
 
     def _full(self, robots: list) -> str:
         return (f"this server already serves {_robots(len(robots))}, as many as its largest batch holds "
@@ -609,7 +652,7 @@ class App:
         self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
                                     carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"),
-                                    most=self._limit)
+                                    on_stream=self._on_stream, most=self._limit)
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
         self._version, self._began = _version(), time.monotonic()
         self._name = getattr(policy, "__qualname__", None) or type(policy).__name__
@@ -881,6 +924,17 @@ class App:
         """Whether a WebSocket's upgrade carries the token, where the server asks for one."""
         return self._token is None or self._authorized(scope)
 
+    def _on_stream(self, scope, push) -> Optional[Callable[[], None]]:
+        """A robot's stream opened, where robots are seated: counted for the robot it names (X-Seq-Session), whose seat
+        goes as the last of its streams closes (_Fleet.closed) - what to call then; None for a stream that names no
+        robot, or a server that seats none."""
+        robot = _robot(scope) if self._fleet is not None else None
+        if robot is None:
+            return None
+        fleet = self._fleet
+        fleet.opened(robot)
+        return lambda: fleet.closed(robot)
+
     def _stream_headers(self) -> list:
         """What the answer that opens a robot's stream carries: the stream's format - and that the policy reads each
         act's newest observation alone, so a robot leaves out a frame a newer one stood behind - beside what every
@@ -940,6 +994,11 @@ class App:
     async def _ping(self, scope, send) -> None:
         if self._group is not None and self._group.halted is not None and self._state == "ready":
             await self._respond(send, 500, f"this server's ranks serve no more: {self._group.halted}".encode())
+        elif self._state == "ready" and (why := await self._no_seat(scope)) is not None:
+            # a robot's ready poll (wait_until_ready) where it has no seat and none is free for it: not ready for it,
+            # in the words its first act would be refused with - asked again after Retry-After
+            await self._refuse(send, _Refused("UNAVAILABLE", why, details={"reason": NOT_SEATED_REASON},
+                                              retry_after_s=RETRY_AFTER_S))
         elif self._state == "ready":
             said = {"server": "sequence-ai", "version": self._version, "up_s": round(time.monotonic() - self._began, 1),
                     "pid": os.getpid(), "policy": self._name,
@@ -969,6 +1028,15 @@ class App:
         else:
             await self._respond(send, 503, b"warming up: the policy is running on the example",
                                 extra=[(b"retry-after", str(RETRY_AFTER_S).encode())])
+
+    async def _no_seat(self, scope) -> Optional[str]:
+        """Why the robot a ping names (X-Seq-Session) would not be seated now - none, for a robot seated, one a seat is
+        free for, a ping that names no robot, or a server that seats none. It only looks (_Fleet.admit's `look`): the
+        robot's first act takes the seat."""
+        robot = _robot(scope) if self._fleet is not None and self._fleet.seating is not None else None
+        if robot is None:
+            return None
+        return await self._fleet.admit(robot, None, look=True)
 
     async def _act(self, scope, receive, send) -> None:
         declared = _header(scope, b"content-length")

@@ -107,19 +107,9 @@ class InferParam(BaseModel):
     `crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.
 
 
-    An "arm" parameter is a benchmark's arm - `def __init__(self, arm: seq.ArmCard = "franka-panda")` - its default the
-    id of the arm the benchmark was made with (a pair's `<id>:2` too), which an eval sets to its policy's arm, or to the
-    one it names; it takes no bounds or choices. The benchmark builds that arm, and the policy runs on it there as it
-    is: nothing converts one arm into another. `families` are the simulator families of model file it builds an arm
-    from, and `needs` what it needs of an arm's card besides - `wrist_camera`, where it is; `gripper`, one of any kind;
-    `two_fingers`, one that closes two fingers on a thing, never one jaw -, so an eval of an arm without them is
-    refused before anything starts; None: the families its engine takes, and nothing more. `arms`: the arms it builds,
-    by id - an eval whose arm is another is refused before anything starts; None: any arm with a model file of its
-    families. `builds`: the arms it builds itself, from its own models, by id - an eval of one of them is taken
-    whatever its card's model files and meshes; any other arm needs a model file of its families, with its
-    meshes.
-
-
+    An "arm" parameter, with `families`, `needs`, `arms` and `builds`, was a benchmark's arm, which an eval set to its
+    policy's arm: the evals went with sequence-ai 0.69.0, and the contract keeps the type and its fields so that what was
+    registered before still parses; no eval runs to read them. It takes no bounds or choices.
     
 
 """

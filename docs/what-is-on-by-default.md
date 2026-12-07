@@ -74,7 +74,6 @@ sequence-ai check: http://127.0.0.1:8000
   ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.7 ms act; the rest was outside it, on the network and in this machine
-  ok  first act           108.3 ms, the next ones 1.7 ms (observation from GET /example)
 ```
 
 A `no` line says what is off and why. It takes `--token` for a server started with one, and `--observation FILE` for a

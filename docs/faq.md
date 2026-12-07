@@ -123,13 +123,14 @@ sequence_ai.errors.AuthError: the server at http://127.0.0.1:8000 refused this r
 
 ### `the policy raised ...`
 
-The policy raised on the observation the act was answered from. Its traceback is on the error, `remote_traceback`, and
-in the log of the server that answered, under the request id the message names; the server goes on answering the next
-acts. A built-in exception, such as `KeyError`, comes back as itself; any other as
+The policy raised on the observation the act was answered from. The error carries what it raised, its type and its
+message; its traceback stays in the log of the server that answered: the terminal `sequence serve` runs in, or
+`sequence policy logs <name>` for a deployed policy, under the request id the message names. The server goes on
+answering the next acts. A built-in exception, such as `KeyError`, comes back as itself; any other as
 `PolicyError`, whose `exception_type` names it with its module: `policy.GripperStuck`.
 
 ```text
-KeyError: "the policy raised KeyError: 'camera' (its traceback: this error's remote_traceback, and the log of the server that answered, under request r-9)"
+KeyError: "the policy raised KeyError: 'camera' (its traceback: the log of the server that answered)"
 ```
 
 ### `InvalidRequest: ... takes its inputs by name (...), and these lack ...`
@@ -464,8 +465,10 @@ is no time in which to wait for a batch. See "Rules and requirements" in [`docs/
 
 The server was started with `hz` and seats only the robots it answers in time, each by its own round trip. The message
 names what this robot's acts spend outside the server and what a batch takes there. Serve the robot from a GPU nearer
-it, or act again once another robot has stopped: a robot gives its place up a few seconds after its last act. `GET
-/ping` shows the robots seated, the seats, and each batch size's time.
+it, or act again once another robot has stopped: a robot gives its place up as it closes its connection (the end of
+its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
+`timeout_s`, raises `Unavailable` with this message. `GET /ping` shows the robots seated, the seats, and each batch
+size's time.
 
 ## General
 

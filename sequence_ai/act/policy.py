@@ -666,6 +666,11 @@ class Policy(_Waits):
         (within `timeout_s`; past it, the first picture waits for the rest): their first load after an install takes
         seconds - 20 s on a Mac - which the robot's first act would wait for otherwise (marked_observe.warm).
 
+        A server of your own (connect("http://...")) is asked its GET /ping every half second, naming this robot: one
+        that seats its robots (sequence serve of a policy that declares hz) is not ready for it while it has no seat
+        for it - a robot it seats gives its seat up as it closes, at the end of its `with` - and at the bound the wait
+        raises Unavailable, reason not_seated, with the server's why. Its first act takes the seat.
+
         Interruptible: `interrupt()` during the wait raises out of it rather than making the
         caller sit through the remaining poll interval — a cold start is long enough that a stop
         issued inside one has to take effect inside it too.
@@ -727,6 +732,7 @@ class Policy(_Waits):
         placed: float | None = None
         unplaced = 0
         line = False
+        seat_said = False
         body: dict = {}
         while True:
             if line:
@@ -764,6 +770,12 @@ class Policy(_Waits):
                 status = body.get("status")
                 if status in ("starting", "building") and self._on_warming is _default_warming_notice:
                     self._say_stage(body, wait_for)
+                if status == "no_seat" and not seat_said:
+
+
+                    seat_said = True
+                    print(f"[sequences] {self._model}: waiting for a seat: {body.get('why')}", file=sys.stderr,
+                          flush=True)
 
 
 
@@ -822,6 +834,8 @@ class Policy(_Waits):
                                "this machine's network does not reach it)") if status == "unreached"
 
                          else f"had no answer from {body.get('address') or 'its address'}" if status == "stopped"
+
+                         else "had no seat for this robot" if status == "no_seat"
                          else f"was still {_stage_words(body) or 'loading'}"
 
                               + (f"; it reports about {eta:.0f}s to go" if eta is not None else ""))
@@ -831,6 +845,12 @@ class Policy(_Waits):
 
 
                 stopped = ": the server stopped: it answered, and now nothing listens there" if status == "stopped" else ""
+                if status == "no_seat":
+
+
+                    raise Unavailable(f"{self._model} {doing} after {wait_for.after():.0f}s ({wait_for.why()}): "
+                                      f"{body.get('why')}", status=503, body={}, retryable=True,
+                                      details={"reason": "not_seated"})
                 raise Unavailable(
                     f"{self._model} {doing} after {wait_for.after():.0f}s ({wait_for.why()})" + stopped
                     + (f"; {gpu}" if gpu else ""),

@@ -3,6 +3,22 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.2 — 2026-12-07
+
+`sequence serve` frees a robot's seat as it disconnects, `sequence volume put` takes a local folder alone, and the CLI
+and docs say what is billed and where a policy's traceback is.
+
+### Fixed
+
+- `sequence serve` gives a robot's seat up as its connection closes, and `wait_until_ready()` waits while it has no
+  seat.
+- `sequence account` and `sequence deploy --dry-run` say what is billed: only a credit card pays past your credits, and
+  an image's save costs its check's price.
+
+### Removed
+
+- `sequence volume put` no longer offers an `hf://` import, which the platform never ran: it uploads a local directory.
+
 ## 0.71.1 — 2026-12-07
 
 A pair's `arm="<id>:2"` is refused saying how two arms are written now, and `sequence deploy` names each change as the

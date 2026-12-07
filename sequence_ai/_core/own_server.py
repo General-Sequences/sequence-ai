@@ -10,7 +10,7 @@ In one sentence: Policy → DirectConnection → OwnGateway.post("/v1/act/connec
 direct_secret: the token, cert_fingerprint: the pin, lease} at once, with no request → _WorkerTransport opens its stream
 to the address (plain TCP for http://; for https://, TLS that accepts the certificate connect(fingerprint=) pins and no
 other, pinned_tls.py) → every act, post and episode's end goes there; a ready poll (wait_until_ready) asks the server's
-GET /ping, which says 503 while it warms up.
+GET /ping, naming the robot, which says 503 while it warms up, or while it has no seat for that robot (serve(hz=...)).
 
 WHY the platform's own client, not a second one: a robot's code, what it can do and the numbers it measures are the same
 whether its GPU is its own or the platform's - only what connect() is given changes.
@@ -19,6 +19,7 @@ whether its GPU is its own or the platform's - only what connect() is given chan
 from __future__ import annotations
 
 from typing import Any, Optional
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -76,11 +77,19 @@ class OwnGateway:
         server restarting, or loading its model before it listens again - which wait_until_ready() waits out to its
         bound, and says once that bound has passed with the server still away. Its 401 or 403 is raised (AuthError,
         PermissionDenied): asking again changes nothing, and the token is the robot's to give.
-        
+
+
+        The ping names the robot the poll is for (its `session`, X-Seq-Session), so a server that seats its robots
+        (serve(hz=...)) says 503 not_seated, with why, while there is no seat for it: not ready either (`no_seat`),
+        waited out as the rest.
+
 """
         if not path.startswith("/v1/act/ready"):
             raise NotFound(f"{path} is the platform's: a server of your own at {self.base_url} has no such thing")
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        session = (parse_qs(urlsplit(path).query).get("session") or [""])[0]
+        if session:
+            headers["X-Seq-Session"] = session
 
         verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
         try:
@@ -110,6 +119,9 @@ class OwnGateway:
 
             raise Unavailable(f"the server at {self.base_url} will not serve: {r.text.strip()[:500]}",
                               status=r.status_code, retryable=False, details={"reason": "worker_failed"})
+        why = _not_seated(r)
+        if why is not None:
+            return {"ready": False, "status": "no_seat", "eta_s": None, "why": why, "address": self.base_url}
         return {"ready": False, "status": "loading", "eta_s": None}
 
     def stream_refused(self, status: Optional[int]) -> SequencesError:
@@ -155,6 +167,18 @@ class OwnGateway:
 
     def close(self) -> None:
         """Nothing held: no gateway connection to close."""
+
+
+def _not_seated(r: Any) -> Optional[str]:
+    """Why a ping's 503 says its robot has no seat (serve()'s refusal: unavailable, reason not_seated, its why in
+    `detail`), or None for any other 503 - a server warming up."""
+    try:
+        said = r.json()
+    except ValueError:
+        return None
+    if not isinstance(said, dict) or (said.get("details") or {}).get("reason") != "not_seated":
+        return None
+    return str(said.get("detail") or "")
 
 
 def _refused(exc: BaseException) -> bool:

@@ -12,7 +12,7 @@ Every error response has one body — `detail`, `code`, `retryable`, `retry_afte
 the code picks the class (the status only when a body carries no code: a proxy in between), and every
 field rides along. Switch on `.code`, show `.hint`, quote `.request_id` when
 reporting a problem. The one exception is `policy_error`: your deployed policy's own code failed, so a
-Python built-in exception comes back as itself, with `.remote_traceback` attached.
+Python built-in exception comes back as itself, its traceback in the log of the server that answered.
 """
 
 from __future__ import annotations
@@ -235,9 +235,11 @@ class Unavailable(SequencesError):
 class PolicyError(SequencesError):
     """
     500 `policy_error`: your deployed policy's own code raised, or returned something its declared
-    contract does not allow. `.exception_type` names what it raised and `.remote_traceback` holds the
-    frames of your own code. A Python built-in exception (ValueError, KeyError, …) is raised as itself
-    instead of as this class, with the same `.remote_traceback`.
+    contract does not allow. `.exception_type` names what it raised, and the message says it with its
+    words. Its traceback stays in the log of the server that answered - `sequence policy logs
+    <deployment>` on the platform, the terminal `sequence serve` runs in for a server of your own - under
+    `.request_id` where the server gave one: neither sends it, so `.remote_traceback` is None. A Python
+    built-in exception (ValueError, KeyError, …) is raised as itself instead of as this class.
     """
 
     default_code = "policy_error"
@@ -388,8 +390,13 @@ def user_traceback(tb: Any) -> Any:
 def _policy_exception(message: str, common: Dict[str, Any]) -> BaseException:
     """A built-in exception raised by the policy comes back as itself; anything else as PolicyError. Either says what
     the policy raised in one line and where its traceback is - "the policy raised ValueError: joint 3 is out of range
-    (its traceback: this error's remote_traceback, and the log of the server that answered, under request r-9)": on the
-    error where the server sent it, and in its log under the request's id, which a report of it names.
+    (its traceback: the log of the server that answered, under request r-9)": in the server's log, under the request's
+    id where it gave one, which a report of it names. The platform's workers and sequence serve send no traceback:
+    where a server does send one, it is on the error too, `.remote_traceback`, and the message says "this error's
+    remote_traceback, and" before the log.
+
+
+
     
 """
     info = common["details"].get("exception") if isinstance(common["details"].get("exception"), dict) else {}

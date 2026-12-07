@@ -6,11 +6,13 @@ how a robot plays an answer, given or refused, and an answer with fewer steps th
 each batch size as slack.measure does, and /ping saying how robots play, the robots seated, the seats and the batch
 times; a robot seated at its first act - each act the platform's, its observation posted first - one that would be late
 beside the seated refused with why at each act, and none seated by putting a seated one out; robots that report no round
-trip seated while seats are left; an act that names no robot served, unseated; a robot gone giving its seat up; an act
-held for a robot due before it must go, and the two run as one batch; the platform's own Policy (connect(url)) naming
-its robot on every act, saying its round trip and what is left of the answer it plays (none of a pause), and raising
-serve()'s words for a robot with no seat; and four robots in front of serve() (examples/fleet_on_serve.py): three of
-them seated and answered, the fourth refused with why.
+trip seated while seats are left; an act that names no robot served, unseated; a robot gone giving its seat up, and one
+whose last stream closed giving it up then, or as its act in flight ends; a ping that names a robot with no seat saying
+why; an act held for a robot due before it must go, and the two run as one batch; the platform's own Policy
+(connect(url)) naming its robot on every act, saying its round trip and what is left of the answer it plays (none of a
+pause), raising serve()'s words for a robot with no seat, the next robot served at once after the one that held the
+only seat closed, and its wait_until_ready() waiting while it has no seat; and four robots in front of serve()
+(examples/fleet_on_serve.py): three of them seated and answered, the fourth refused with why.
 
     python -m pytest -q tests/engine/test_serve_slack.py
 """
@@ -205,7 +207,7 @@ def test_a_robot_is_seated_at_its_first_act_and_one_that_would_be_late_beside_it
                             "requests fall, with this robot at the round trip it reports (a batch takes 1: ")
     assert " ms away" not in words                                    # no robot's round trip as a number
     assert words.endswith("Serve it from a GPU nearer it, or from this one once the others have stopped: a robot gives "
-                          "its place up 3 s after its last act")
+                          "its place up as its connection closes, or 3 s after its last act")
     assert said["robots"] == 1
 
 
@@ -307,6 +309,64 @@ def test_a_robot_that_stopped_acting_gives_its_seat_up():
     first, far, near_again = _run(go())
     assert first[0] == 200 and far[0] == 200                          # the near robot's seat went to the far one
     assert _refusal(near_again)                                       # ... which it would now put out
+
+
+def test_a_robot_whose_last_stream_closes_gives_its_seat_up_then_or_as_its_act_in_flight_ends():
+    """A robot's streams (GET /stream) open and close: its seat is kept while one of them is open, given up as the last
+    one closes - at once with no act of it in flight, else as that act ends - and kept by a robot that reconnects
+    before its act ends. A robot that never opened a stream keeps its seat until it has been gone for gone_s."""
+    play, plays = serving._plays(20, 15, 8, None)
+    fleet = serving._Fleet(play, plays, sizes=[1, 2])
+    try:
+        now = time.perf_counter()
+        for robot in ("a", "b", "c"):
+            fleet.seats[robot] = serving._Seat(None, now)
+        fleet.opened("a")
+        fleet.opened("a")                                             # two lines of one robot
+        fleet.closed("a")
+        assert "a" in fleet.seats                                     # one still open
+        fleet.closed("a")
+        assert "a" not in fleet.seats                                 # its last: given up at once
+        fleet.opened("b")
+        fleet.seats["b"].acting = 1
+        fleet.closed("b")
+        assert "b" in fleet.seats                                     # its act still runs
+        fleet.done("b")
+        assert "b" not in fleet.seats                                 # ... and ends: given up
+        fleet.opened("c")
+        fleet.seats["c"].acting = 1
+        fleet.closed("c")
+        fleet.opened("c")                                             # back before its act ended
+        fleet.done("c")
+        assert "c" in fleet.seats
+        fleet.seats["d"] = serving._Seat(None, now)                   # acts over HTTP alone: no stream to close
+        fleet.done("d")
+        assert "d" in fleet.seats
+    finally:
+        fleet.close()
+
+
+def test_a_ping_that_names_a_robot_with_no_seat_and_none_free_says_why_and_any_other_ping_is_answered_as_before():
+    """GET /ping naming a robot (X-Seq-Session) where robots are seated: 200 for a robot seated, or one a seat would be
+    found for now; 503 unavailable, reason not_seated, with why and Retry-After, for one there is none for - what its
+    act would be refused with. A ping that names no robot is answered as it always was."""
+    async def go():
+        app = App(stand_in, batch=[1], example=OBSERVATION, **PLAY)
+        try:
+            await _ready(app)
+            free = await _request(app, "GET", "/ping", headers=[("X-Seq-Session", "second")])
+            first = await _act(app, "first")
+            return (free, first, await _request(app, "GET", "/ping", headers=[("X-Seq-Session", "first")]),
+                    await _request(app, "GET", "/ping", headers=[("X-Seq-Session", "second")]),
+                    await _request(app, "GET", "/ping"), json.loads((await _request(app, "GET", "/ping"))[2]))
+        finally:
+            app.close()
+
+    free, first, seated, waiting, anyone, said = _run(go())
+    assert free[0] == 200 and first[0] == 200 and seated[0] == 200 and anyone[0] == 200
+    assert said["robots"] == 1                                        # the ping that found a seat took none
+    assert waiting[1]["retry-after"] == "1"
+    assert _refusal(waiting).startswith("this server already serves 1 robot, as many as its largest batch holds (1)")
 
 
 def test_without_a_robots_time_a_request_waits_for_no_other_and_those_that_waited_for_the_policy_go_together():
@@ -479,6 +539,54 @@ def test_a_robot_with_no_seat_is_told_why_by_its_policys_act():
                                               r"holds \(1\)"):
             second.observe(observation)
             second.act()
+
+
+def test_the_next_robot_is_served_at_once_after_the_one_that_held_the_only_seat_closes():
+    """One seat, kept for a minute after a robot's last act: the robot that holds it ends its `with`, and the next
+    robot's wait_until_ready(), observe() and act() go through at once - the seat given up as the first one's stream
+    closed."""
+    import sequence_ai
+
+    observation, app = _observation(), App(stand_in, batch=[1], example=OBSERVATION, **PLAY)
+    with _served(app) as url:
+        app._fleet.gone_s = 60.0
+        with sequence_ai.connect(url) as first:
+            first.wait_until_ready(30)
+            first.observe(observation)
+            first.act()
+        began = time.perf_counter()
+        with sequence_ai.connect(url) as second:
+            second.wait_until_ready(10)
+            second.observe(observation)
+            second.act()
+        took = time.perf_counter() - began
+    assert took < 10
+
+
+def test_wait_until_ready_waits_while_its_robot_has_no_seat_and_says_why_at_its_bound():
+    """One seat, held by a robot still connected: the next robot's wait_until_ready() does not say ready - at its bound
+    it raises Unavailable, reason not_seated, with the server's why - and returns once the first robot closes."""
+    import sequence_ai
+    from sequence_ai.errors import Unavailable
+
+    observation, app = _observation(), App(stand_in, batch=[1], example=OBSERVATION, **PLAY)
+    with _served(app) as url, sequence_ai.connect(url) as second:
+        app._fleet.gone_s = 60.0
+        first = sequence_ai.connect(url)
+        first.wait_until_ready(30)
+        first.observe(observation)
+        first.act()
+        began = time.perf_counter()
+        with pytest.raises(Unavailable, match=r"had no seat for this robot after 1s \(wait_until_ready timeout_s\): "
+                                              r"this server already serves 1 robot") as no_seat:
+            second.wait_until_ready(1.0)
+        assert time.perf_counter() - began >= 1.0
+        assert no_seat.value.details.get("reason") == "not_seated"
+        threading.Timer(0.5, first.close).start()
+        waited = second.wait_until_ready(10)
+        second.observe(observation)
+        second.act()
+    assert 0.3 <= waited < 10
 
 
 # ── four robots in front of serve() ───────────────────────────────────────────────────────────────────────────────────
