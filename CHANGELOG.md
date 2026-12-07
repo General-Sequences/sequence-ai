@@ -3,6 +3,23 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.3 — 2026-12-07
+
+An arm's own exceptions are caught by the robot's code, `sequence arm check` refuses an arm whose methods use undefined
+names, and a pinned arm kept on the robot needs no key.
+
+### Fixed
+
+- `except` with a class your robot imports from its arm's files catches what the arm raises, when the files are the
+  version it runs.
+- `sequence arm check` and `sequence arm push` refuse names an arm's methods use that nothing defines, and run it once
+  on its `sample()`.
+
+### Changed
+
+- `sequence deploy` ends once the deployment is ready or changed, at a terminal too: a save changes the live deployment
+  only with `--dev`.
+
 ## 0.71.2 — 2026-12-07
 
 `sequence serve` frees a robot's seat as it disconnects, `sequence volume put` takes a local folder alone, and the CLI

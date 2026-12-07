@@ -6,8 +6,13 @@ the platform's arms, and the robot's every observation and every answer of its p
 
 In one sentence: load("my-panda-user@v3") → GET /v1/arms/my-panda-user?version=3 says the version and its sha256 → its
 package downloaded, checked by that sha256 and kept in ~/.cache/sequence-ai/arms/<sha256>/ (a version kept there is not
-downloaded again) → its arm.py imported and its @seq.arm class made with no arguments → policy.observe(raw) sends
-arm.observation(raw), and policy.act() returns arm.action(<what the policy answered>, <the raw it last observed>).
+downloaded again), and its files' own sha256s noted under refs/ → its arm.py imported and its @seq.arm class made with
+no arguments → policy.observe(raw) sends arm.observation(raw), and policy.act() returns arm.action(<what the policy
+answered>, <the raw it last observed>).
+
+A pinned version kept here - "name@vN", its files as the version's, file by file - is made with nothing asked of the
+platform: no key and no network, as a robot of `sequence serve` connects. Anything else is asked of the platform, with
+the account's key where there is one; with none the platform answers its own arms alone.
 
 WHY on the robot and from the platform alone: the arm is the robot's half - a new robot is a new arm, and its policy is
 never deployed again for it - and an arm by its name is the one pushed under that name and version, never a class this
@@ -16,14 +21,18 @@ WHY nothing caught: what an arm's own code raises is the robot's to see, where i
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urljoin, urlsplit
 
-from ..errors import InternalError, InvalidRequest, MissingPackage, from_response
+from ..errors import AuthError, InternalError, InvalidRequest, MissingPackage, PermissionDenied, from_response
 
 __all__ = ["REF", "RobotArm", "cache_dir", "load", "parse"]
 
@@ -68,17 +77,101 @@ def cache_dir() -> Path:
     return Path.home() / ".cache" / "sequence-ai" / "arms"
 
 
+def _record(name: str, version: int) -> Path:
+    """Where a version this machine downloaded is noted - refs/<name>@v<N>.json under cache_dir: its sha256 and each of
+    its files' sha256 - so a pinned connect finds it again with nothing asked of the platform."""
+    return cache_dir() / "refs" / f"{name}@v{version}.json"
+
+
+def _files(folder: Path) -> Dict[str, str]:
+    """Each file a package of `folder` holds (package.files_of: no caches, no compiled Python), by its path, with the
+    sha256 of its bytes."""
+    from .package import files_of
+
+    return {rel: hashlib.sha256((folder / rel).read_bytes()).hexdigest() for rel in files_of(folder)}
+
+
+def _note(name: str, version: int, sha: str, folder: Path) -> None:
+    """`name`@v`version` noted as the package `sha` kept in `folder`, each file's sha256 with it - written whole or not
+    at all (one rename). Called once the folder is that package's: just unpacked from bytes of that sha256, or packed
+    again to it."""
+    record = _record(name, version)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{record.name}.", dir=record.parent)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump({"name": name, "version": version, "sha256": sha, "files": _files(folder)}, f)
+        os.replace(tmp, record)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _kept(name: str, version: int) -> Optional[Tuple[str, Path]]:
+    """(sha256, folder) of `name`@v`version` where this machine keeps it: noted (_note), its folder there, and its files
+    those the note names, each with its sha256 - else None, and a version whose files changed since is never run."""
+    try:
+        said = json.loads(_record(name, version).read_text())
+    except (OSError, ValueError):
+        return None
+    sha = said.get("sha256") if isinstance(said, dict) else None
+    if not isinstance(sha, str) or not _SHA256.fullmatch(sha) or not isinstance(said.get("files"), dict):
+        return None
+    folder = cache_dir() / sha
+    try:
+        same = folder.is_dir() and _files(folder) == said["files"]
+    except (OSError, ValueError):
+        same = False
+    return (sha, folder) if same else None
+
+
+def _whole(folder: Path, sha: str) -> bool:
+    """Whether `folder`, kept under the name `sha`, holds that package's files as they were: noted file by file under
+    any version of it, or packed again to the same sha256 (package.pack makes the same bytes of the same files) - a
+    folder of 0.71.2 or before, which noted none."""
+    from .package import pack
+
+    if not folder.is_dir():
+        return False
+    try:
+        for record in (cache_dir() / "refs").glob("*.json"):
+            said = json.loads(record.read_text())
+            if isinstance(said, dict) and said.get("sha256") == sha:
+                return _files(folder) == said.get("files")
+        return pack(folder)[1] == sha
+    except (OSError, ValueError):
+        return False
+
+
+def _no_key(ref: str, name: str, version: Optional[int], exc: Exception) -> AuthError:
+    """What a robot with no key is told of an arm the platform answers it no keyless read of: an arm of the account's is
+    read with its key, once; a pinned version is kept on this machine after, and connects with no key and no network;
+    and the latest version, asked at every connect, always takes the key."""
+    latest = (f", and arm={name!r} - its latest version - is asked of the platform at every connect: pin one, "
+              f"arm=\"{name}@vN\"" if version is None else "")
+    said = getattr(exc, "message", None) or str(exc)
+    return AuthError(f"arm={ref!r}: with no key the platform hands a robot its own arms alone, and it did not hand "
+                     f"this one ({said}) - set SEQUENCES_API_KEY (or pass api_key=) for one connect: a pinned version "
+                     f"is then kept on this machine, and connects after it need no key and no network{latest}",
+                     status=getattr(exc, "status", None), code=getattr(exc, "code", None), retryable=False,
+                     hint="set SEQUENCES_API_KEY for one connect, then connect with arm=\"<name>@vN\" and no key")
+
+
 class RobotArm:
     """One version of an arm, loaded on the robot: `name`, `version` and `sha256` - the version its connect ran, `said`
     as its connect's report carries them - its folder here, and its @seq.arm class made with no arguments, whose
     observation and action the robot's Policy calls. What they raise is raised to the robot's code as they raised it."""
 
-    def __init__(self, name: str, version: int, sha256: str, folder: Path, instance: Any) -> None:
+    def __init__(self, name: str, version: int, sha256: str, folder: Path, instance: Any,
+                 module: Any = None) -> None:
         self.name = name
         self.version = version
         self.sha256 = sha256
         self.folder = folder
         self.instance = instance
+        # the module of arm.py this robot runs: the classes it raises are its own - the ones the robot's code imports
+        # of a copy of the version, byte for byte (sequence_ai.arms.shared)
+        self.module = module if module is not None else sys.modules.get(type(instance).__module__)
 
     @property
     def said(self) -> Dict[str, Any]:
@@ -198,26 +291,59 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
         raise MissingPackage(f"arm={ref!r} runs the arm's own code on this machine, and an arm imports seq, which "
                              f"needs Python 3.10 or later (this is {sys.version_info[0]}.{sys.version_info[1]})",
                              hint="run the robot on Python 3.10 or later: pip install -U sequence-ai there")
+    # a pinned version this machine keeps, file by file as it was: nothing asked of the platform - a version is never
+    # changed once pushed, so no key and no network are needed for it
+    kept = _kept(name, version) if version is not None else None
+    if kept is not None:
+        return _made(name, version, *kept)
     from .._core.names import segment
     from .._core.transport import Transport
-    from .check import arm_class
     from .package import unpack
 
-    transport = Transport(api_key=api_key, base_url=base_url, timeout_s=timeout_s)
+    key = _key(api_key)
+    # with no key the platform answers its own arms alone: asked all the same, with no Authorization
+    transport = Transport(api_key=api_key, base_url=base_url, timeout_s=timeout_s, require_key=False)
     try:
-        said = transport.get(f"/v1/arms/{segment(name, 'arm')}" + (f"?version={version}" if version else ""))
+        try:
+            said = transport.get(f"/v1/arms/{segment(name, 'arm')}" + (f"?version={version}" if version else ""))
+        except (AuthError, PermissionDenied) as exc:
+            if key:
+                raise
+            raise _no_key(ref, name, version, exc) from exc
         got, sha, url, size = _version_said(said, name, version)
         folder = cache_dir() / sha
-        # a folder named by its sha256 is whole or not there (unpack's last step is one rename): read, never fetched
-        if not folder.is_dir():
-            unpack(_download(transport.base_url, _key(api_key), url, size, timeout_s), sha, folder)
+        # a folder named by its sha256 is used where its files are still that package's; one changed since is
+        # downloaded again in its place, never run
+        if not _whole(folder, sha):
+            shutil.rmtree(folder, ignore_errors=True)
+            unpack(_download(transport.base_url, key, url, size, timeout_s), sha, folder)
+        _note(name, got, sha, folder)
     finally:
         transport.close()
+    return _made(name, got, sha, folder)
+
+
+def _made(name: str, version: int, sha: str, folder: Path) -> RobotArm:
+    """The arm in `folder` - `name`@v`version`, the package `sha` - imported and its @seq.arm class made with no
+    arguments. InvalidRequest where its arm.py names another arm."""
     from seq.arm import ARM_ATTR
 
-    cls = arm_class(folder)
+    from .check import _imported
+    from .shared import adopted, share
+
+    # the robot's own copy of this version, imported before its connect, byte for byte: the arm, never imported again,
+    # so the classes the robot's code imported are the ones it raises
+    local = adopted(name, version, folder)
+    found = [v for v in vars(local).values() if isinstance(v, type) and ARM_ATTR in v.__dict__] if local else []
+    if found:
+        cls, module, home, own = found[0], local, Path(local.__file__).parent, {}
+    else:
+        cls, own = _imported(folder)
+        module, home = sys.modules.get(cls.__module__), folder
     named = cls.__dict__[ARM_ATTR].name
     if named != name:
-        raise InvalidRequest(f"{name}@v{got}'s arm.py names its arm {named}: it was pushed under another name than its "
-                             "class says")
-    return RobotArm(name, got, sha, folder, cls())
+        raise InvalidRequest(f"{name}@v{version}'s arm.py names its arm {named}: it was pushed under another name than "
+                             "its class says")
+    # from now on the robot's import of this version's files, or of a copy of them, is handed these modules
+    share(name, version, folder, module, home, own)
+    return RobotArm(name, version, sha, folder, cls(), module=module)

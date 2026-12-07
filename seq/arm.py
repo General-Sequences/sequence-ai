@@ -148,18 +148,19 @@ def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
 def check_report(args: Any) -> int:
     """`sequence arm check [folder]`, where no plugin has `sequence arm`: the folder checked as it is pushed
     (sequence_ai.arms.check.check) and, once it passes, the arm and its package printed as JSON - its name, its
-    hardware, its package's sha256, size and files; else what keeps it from being pushed, a line each. 0 with an arm,
-    2 without. Nothing is sent anywhere."""
-    from sequence_ai.arms.check import check
+    hardware, its package's sha256, size and files, the notes on what was not checked here (a module its methods
+    import that is not installed), and whether its observation and action ran on its sample() (`ran`); else what keeps
+    it from being pushed, a line each. 0 with an arm, 2 without. Nothing is sent anywhere."""
+    from sequence_ai.arms.check import checked
     from sequence_ai.arms.package import files_of, pack
 
     folder = pathlib.Path(args.folder)
     try:
-        decl = check(folder)
+        decl, notes, ran = checked(folder)
         data, sha = pack(folder)
     except (SeqAuthoringError, ValueError) as exc:
         print(f"sequence arm check: {exc}", file=sys.stderr)
         return 2
     print(json.dumps({"name": decl.name, "hardware": decl.hardware, "sha256": sha, "bytes": len(data),
-                      "files": files_of(folder)}, indent=2))
+                      "files": files_of(folder), "notes": notes, "ran": ran}, indent=2))
     return 0

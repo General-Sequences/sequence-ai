@@ -37,6 +37,7 @@ class _Server:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 owner.asked.append((self.path, self.headers.get("Authorization")))
+                owner.key = self.headers.get("Authorization")
                 status, headers, body = answer(self.path)
                 self.send_response(status)
                 for k, v in {"content-length": str(len(body)), **headers}.items():
@@ -64,6 +65,9 @@ class _Platform:
         self.versions: dict = {}           # name -> [(data, sha)], version n at index n-1
         self.said: dict = {}               # name -> fields said over the answer's own
         self.elsewhere = False
+        # the platform's own arms, which a robot with no key reads too: any other is refused 401 without a key
+        self.official: set = set()
+        self.key = None                    # the Authorization header of the request being answered
         self.files = _Server(self._file)
         self.api = _Server(self._api)
         self.url = self.api.url
@@ -73,10 +77,15 @@ class _Platform:
         return len(self.versions[name])
 
     def _api(self, path):
+        self.key = self.api.key
         parts = urlsplit(path)
         version = parse_qs(parts.query).get("version", [None])[0]
         segments = parts.path.split("/")                         # "", "v1", "arms", name[, "package"]
         name = segments[3]
+        if not self.key and name not in self.official:
+            return 401, {"content-type": "application/json"}, json.dumps(
+                {"code": "unauthenticated", "detail": "the platform's own arms are read with no key; any other arm "
+                 "with its account's key"}).encode()
         if name not in self.versions:
             return 404, {"content-type": "application/json"}, json.dumps(
                 {"code": "not_found", "detail": f"no arm {name}", "details": {"reason": "unknown_arm"}}).encode()
@@ -168,9 +177,13 @@ def test_a_pinned_version_is_that_version_and_a_version_kept_is_not_downloaded_a
     again = robot.load("s1-user@v1", base_url=platform.url)
     assert first.version == again.version == 1 and first.sha256 == again.sha256 == platform.versions["s1-user"][0][1]
     assert not (first.folder / "calibration.json").exists()
+    # the pinned version kept here is made again with nothing asked: a version never changes once pushed
     assert [path for path, _ in platform.api.asked] == ["/v1/arms/s1-user?version=1",
-                                                        "/v1/arms/s1-user/package?version=1",
-                                                        "/v1/arms/s1-user?version=1"]
+                                                        "/v1/arms/s1-user/package?version=1"]
+    # the latest version is asked of the platform at every connect, and read from what is kept
+    robot.load("s1-user", base_url=platform.url)
+    assert [path for path, _ in platform.api.asked][2:] == ["/v1/arms/s1-user",
+                                                            "/v1/arms/s1-user/package?version=2"]
 
 
 def test_a_package_elsewhere_is_followed_without_the_key(tmp_path, platform):
@@ -285,8 +298,57 @@ def test_a_robot_on_python_3_9_is_told_an_arm_needs_3_10_before_anything_is_aske
     assert platform.api.asked == []
 
 
-def test_a_robot_with_no_key_is_told_to_set_one(monkeypatch, platform):
+def test_a_robot_with_no_key_is_told_why_an_arm_of_its_own_needs_one_and_how_to_go_without(tmp_path, monkeypatch,
+                                                                                          platform):
+    """An arm of the account's, with no key: asked of the platform with none (it answers its own arms alone), and
+    refused saying to set the key for one connect, or to pin a version this machine has kept - and that the latest
+    version is asked at every connect."""
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
     monkeypatch.delenv("SEQUENCES_API_KEY")
-    with pytest.raises(AuthError, match="SEQUENCES_API_KEY"):
-        robot.load("s1-user", base_url=platform.url)
-    assert platform.api.asked == []
+    for ref in ("s1-user", "s1-user@v1"):
+        with pytest.raises(AuthError) as refused:
+            robot.load(ref, base_url=platform.url)
+        said = str(refused.value)
+        assert said.startswith(f"arm={ref!r}: with no key the platform hands a robot its own arms alone, and it did "
+                               "not hand this one (the platform's own arms are read with no key"), said
+        assert "SEQUENCES_API_KEY" in said and "kept on this machine" in said, said
+        assert ("asked of the platform at every connect" in said) == (ref == "s1-user"), said
+    assert {key for _, key in platform.api.asked} == {None}
+
+
+def test_one_of_the_platforms_own_arms_is_read_and_downloaded_with_no_key(tmp_path, monkeypatch, platform):
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.official.add("franka-panda")
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    arm = robot.load("franka-panda", base_url=platform.url)
+    assert (arm.name, arm.version) == ("franka-panda", 1)
+    assert {key for _, key in platform.api.asked} == {None}
+
+
+def test_a_pinned_version_kept_here_is_made_with_no_key_and_nothing_asked(tmp_path, monkeypatch, platform):
+    """A pinned version this machine downloaded before - its files as the version's, file by file - is made with no
+    key and nothing asked of the platform, which here answers nothing at all: a robot of `sequence serve` connects
+    with no account and no network."""
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    first = robot.load("s1-user@v1", base_url=platform.url)
+    asked = len(platform.api.asked)
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    again = robot.load("s1-user@v1", base_url="http://127.0.0.1:9")
+    assert (again.name, again.version, again.sha256) == ("s1-user", 1, first.sha256)
+    assert again.observation({"joints_user": [1.0]})["state_user"] in ([2.0], [10.0])
+    assert len(platform.api.asked) == asked
+
+
+def test_a_kept_version_whose_files_changed_is_never_run_and_is_downloaded_again_with_the_key(tmp_path, monkeypatch,
+                                                                                            platform):
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    first = robot.load("s1-user@v1", base_url=platform.url)
+    entry = first.folder / "arm.py"
+    original = entry.read_text()
+    entry.write_text(original + "\nraise RuntimeError('not the version')\n")
+    with monkeypatch.context() as m:
+        m.delenv("SEQUENCES_API_KEY")
+        with pytest.raises(AuthError, match="no key"):
+            robot.load("s1-user@v1", base_url=platform.url)
+    again = robot.load("s1-user@v1", base_url=platform.url)
+    assert again.sha256 == first.sha256 and entry.read_text() == original

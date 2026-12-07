@@ -254,9 +254,12 @@ def connect(
     arm         the arm this robot is, by its name on GS's platform: "my-panda-user" - its latest version as connect()
                 is called - or "my-panda-user@v3" for that version. It is downloaded, checked by its sha256 and run in
                 this process: each observe(raw) sends its observation(raw), and each act() returns its
-                action(<the policy's answer>, <the raw this episode last observed>); what either raises is raised here.
-                Read with your key (api_key=, else SEQUENCES_API_KEY), even for a server of your own. None: what the
-                robot hands over goes as it is
+                action(<the policy's answer>, <the raw this episode last observed>); what either raises is raised here,
+                and `except` with a class the robot's code imports from the arm's files catches it where those files
+                are the version this robot runs (policy.arm.module holds its classes). A pinned version this machine
+                downloaded before is used with no key and nothing asked of the platform; anything else is read with
+                your key (api_key=, else SEQUENCES_API_KEY), even for a server of your own - the platform's own arms
+                with none. None: what the robot hands over goes as it is
     language_model
                 which language model one of the platform's robot agents runs on for this robot: "claude-opus-5-5"
                 (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
@@ -346,8 +349,9 @@ def connect(
 
 
 def _loaded(arm: str | None, *, api_key: str | None, base_url: str | None, timeout_s: float | None) -> Any:
-    """connect(arm=) for a server of your own: the arm named, loaded from the platform's arms with the account's key
-    (sequence_ai.arms.robot.load) - the robot's arm, whatever server its policy is on - or None for none."""
+    """connect(arm=) for a server of your own: the arm named (sequence_ai.arms.robot.load) - a pinned version kept on
+    this machine with no key and nothing asked, anything else read from the platform's arms with the account's key, or
+    with none for the platform's own - the robot's arm, whatever server its policy is on - or None for none."""
     if arm is None:
         return None
     from .arms.robot import load

@@ -1209,6 +1209,15 @@ class Policy(_Waits):
     def model(self) -> str:
         return self._model
 
+    @property
+    def arm(self) -> "RobotArm | None":
+        """The arm this robot is (connect(arm=)), None without one: its name, version and sha256, and `.module`, the
+        module of its arm.py this robot runs - whose classes are the ones it raises. The robot's own `from arm import
+        ArmProbeError` is that module where its file is the version's, byte for byte; where it differs, catch
+        `policy.arm.module.ArmProbeError`.
+"""
+        return getattr(self, "_arm", None)
+
 
 
 

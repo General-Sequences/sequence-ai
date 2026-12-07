@@ -15,7 +15,7 @@ pytest.importorskip("sequence_ai.base")
 
 from seq.arm import ArmDeclaration  # noqa: E402
 from seq.errors import SeqAuthoringError  # noqa: E402
-from sequence_ai.arms.check import arm_class, check, check_urdf  # noqa: E402
+from sequence_ai.arms.check import NOT_RUN, arm_class, check, check_urdf  # noqa: E402
 from tests.arms.robots import ARM_PY, S1, write_arm  # noqa: E402
 
 
@@ -177,7 +177,113 @@ def test_seq_arm_check_prints_the_arm_or_what_keeps_it_from_being_pushed(tmp_pat
     said = json.loads(capsys.readouterr().out)
     data, sha = pack(folder)
     assert said == {"name": "s1-user", "hardware": "robot.urdf", "sha256": sha, "bytes": len(data),
-                    "files": ["arm.py", "helpers.py", "meshes/chassis.stl", "meshes/torso.obj", "robot.urdf"]}
+                    "files": ["arm.py", "helpers.py", "meshes/chassis.stl", "meshes/torso.obj", "robot.urdf"],
+                    "notes": [], "ran": NOT_RUN}
     (folder / "meshes" / "torso.obj").unlink()
     assert check_report(SimpleNamespace(folder=str(folder))) == 2
     assert "is not there" in capsys.readouterr().err
+
+
+# An arm.py whose methods read what is not there: a name nothing defines, a module of its folder that lacks the name
+# imported from it - each raises when the method runs, so the check says each with its line, and nothing is pushed.
+BROKEN_PY = '''import seq
+
+
+def helper(v):
+    return v * undefined_scale_user
+
+
+@seq.arm(name="broken-user")
+class Broken_user:
+    def observation(self, raw):
+        return {"state_user": np.asarray(raw["joints_user"])}
+
+    def action(self, native, state):
+        from helpers import no_such_helper_user
+        return helper(native)
+'''
+
+
+def test_names_the_methods_read_that_nothing_defines_are_said_with_their_lines(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from seq.arm import check_report
+
+    folder = write_arm(tmp_path / "broken", "broken-user", arm_py=BROKEN_PY)
+    with pytest.raises(SeqAuthoringError) as refused:
+        check(folder)
+    said = str(refused.value)
+    assert "arm.py:11: observation uses 'np', which nothing defines: it raises NameError when it runs" in said, said
+    assert ("arm.py:5: helper uses 'undefined_scale_user', which nothing defines: it raises NameError when it runs"
+            in said), said
+    assert ("arm.py:14: action imports 'no_such_helper_user' from helpers, which has none: it raises ImportError "
+            "when it runs") in said, said
+    assert check_report(SimpleNamespace(folder=str(folder))) == 2
+    assert "arm.py:11: observation uses 'np'" in capsys.readouterr().err
+
+
+# An arm whose action imports its robot's driver, installed on the robot alone: no failure here, a note
+VENDOR_PY = '''import seq
+
+
+@seq.arm(name="vendor-user")
+class Vendor_user:
+    def observation(self, raw):
+        return {"state_user": raw}
+
+    def action(self, native, state):
+        import vendor_driver_sdk_user
+        return vendor_driver_sdk_user.command(native)
+'''
+
+
+def test_a_driver_the_methods_import_that_is_not_installed_here_is_a_note_and_nothing_is_run_without_a_sample(
+        tmp_path, capsys):
+    import json
+    from types import SimpleNamespace
+
+    from seq.arm import check_report
+
+    folder = write_arm(tmp_path / "vendor", "vendor-user", arm_py=VENDOR_PY)
+    assert check(folder).name == "vendor-user"
+    assert check_report(SimpleNamespace(folder=str(folder))) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said["notes"] == ["arm.py:10: action imports vendor_driver_sdk_user, which is not installed here: it is "
+                             "not checked, and is imported when action runs"]
+    assert said["ran"] == ("not run: its class has no sample() - give it one that returns (raw, native) and the check "
+                           "runs observation(raw) and action(native, raw) once")
+
+
+# An arm that gives the check a sample: observation and action run once on it, and what they raise is said
+SAMPLED_PY = '''import seq
+
+
+@seq.arm(name="sampled-user")
+class Sampled_user:
+    def sample(self):
+        return {"joints_user": [0.1, 0.2]}, {"command_user": [0.5]}
+
+    def observation(self, raw):
+        return {"state_user": [2 * v for v in raw["joints_user"]]}
+
+    def action(self, native, state):
+        return {"move_user": native["command_user"], "from_user": state["joints_user"]}
+'''
+
+
+def test_with_a_sample_observation_and_action_run_once_and_what_they_raise_is_said_with_its_line(tmp_path, capsys):
+    import json
+    from types import SimpleNamespace
+
+    from seq.arm import check_report
+
+    folder = write_arm(tmp_path / "sampled", "sampled-user", arm_py=SAMPLED_PY)
+    assert check_report(SimpleNamespace(folder=str(folder))) == 0
+    said = json.loads(capsys.readouterr().out)
+    assert said["ran"] == "observation(raw) and action(native, raw) ran once on sample()"
+    assert said["notes"] == []
+    (folder / "arm.py").write_text(SAMPLED_PY.replace('"command_user": [0.5]', '"other_user": [0.5]'))
+    with pytest.raises(SeqAuthoringError) as refused:
+        check(folder)
+    assert ("action(native, raw) on sample() raised KeyError: 'command_user' (arm.py:13)" in str(refused.value)), \
+        str(refused.value)
