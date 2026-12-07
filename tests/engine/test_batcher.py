@@ -358,3 +358,32 @@ def test_a_late_round_keeps_an_ordinary_calls_dispatch_deadline(monkeypatch):
         assert await asyncio.gather(ordinary, evaluation) == [10, 20]
 
     asyncio.run(go())
+
+
+def test_an_ordinary_call_queued_behind_a_busy_model_dispatches_when_it_frees(monkeypatch):
+    async def go():
+        seen: list = []
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "time", lambda: 100.0)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def run(items):
+            seen.append(items)
+            if items == [0]:
+                started.set()
+                await release.wait()
+            return items
+
+        batcher = Batcher(run, sizes=[1, 2, 4], wait_ms=100, settle_ms=250)
+        active = asyncio.create_task(batcher(0, round=("complete", 1)))
+        await started.wait()
+        evaluation = asyncio.create_task(batcher(1, round=("incomplete", 2)))
+        ordinary = asyncio.create_task(batcher(2))
+        await asyncio.sleep(0)
+        release.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert seen == [[0], [1, 2]]
+        assert await asyncio.gather(active, evaluation, ordinary) == [0, 1, 2]
+
+    asyncio.run(go())

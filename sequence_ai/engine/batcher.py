@@ -158,7 +158,7 @@ class Batcher:
         rids = [self._round_of.get(id(future)) for _, future, _ in self._open]
         return bool(rids) and all(r is not None for r in rids) and not any(r in self._expect for r in rids)
 
-    def _settle(self) -> None:
+    def _settle(self, *, runner_freed: bool = False) -> None:
         """With rounds open: the open batch dispatched now when its rounds are whole, else a timer for when it may wait
         no longer - settle_ms after it began gathering, and for a call that named no round no later than it waits
         alone."""
@@ -171,6 +171,10 @@ class Batcher:
             self._anchor = now
         cap = max(0.0, self._anchor + self._settle_s - now)
         named = all(id(future) in self._round_of for _, future, _ in self._open)
+        if runner_freed and not named and self._hold is None:
+            # Ordinary calls accumulated behind a busy model go as soon as it frees.
+            self._send()
+            return
         alone = self._hold(self._keys()) if self._hold is not None else self._wait_s
         deadline = now + (cap if named else min(cap, max(0.0, alone)))
         if self._timer is not None:
@@ -265,7 +269,7 @@ class Batcher:
             self._running -= 1
             if self._open:
                 if self._round_of and len(self._open) < self._max:
-                    self._settle()             # rounds open: whole, they go now; else they wait on, to the cap
+                    self._settle(runner_freed=self._running + 1 == self._runners)
                 elif self._hold is not None and len(self._open) < self._max:
                     self._held()               # what accumulated meanwhile may still wait for the rest
                 else:
