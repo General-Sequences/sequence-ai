@@ -41,8 +41,11 @@ from seq._partial import (
 )
 
 
-from seq.arm import ArmCard, arm
+from seq.arm import arm
+from sequence_ai.arms.description import robot_description
 from seq.base import Policy
+
+from seq.container import container_policy
 from seq.errors import (
     PolicyDefinitionError,
     SeqAuthoringError,
@@ -53,7 +56,7 @@ from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
 from sequence_ai.base.construct import config
-from sequence_ai.engine.episode import Episode
+from sequence_ai.base.episode import Episode
 from seq.volume import Volume
 from seq.weights import Weights
 
@@ -79,6 +82,7 @@ __all__ = [
     "Camera",
     "Episode",
     "policy",
+    "container_policy",
     "concurrent",
     "infer",
     "observe",
@@ -88,8 +92,8 @@ __all__ = [
     "plan",
     "reset",
     "Policy",
-    "ArmCard",
     "arm",
+    "robot_description",
     "Image",
     "Volume",
     "Weights",

@@ -5,7 +5,8 @@ One arm as a URDF in memory, read from its file: its links (their shapes and ine
 on its parent link, its axis, its limits, the joint it follows), and the tree they make.
 
 In one sentence: a URDF → links and joints by name → the joints from the root down to any link (Robot.chain), the link
-above any link (Robot.parent_joint) - what gs_urdf holds a GS arm URDF to and reads an arm's card from.
+above any link (Robot.parent_joint) - what sequence_ai.arms.check holds an arm's URDF to, and what robot_description
+says of it.
 
 WHY numpy and the standard library alone: an arm's kinematics is the text of its file, so it reads on any machine,
 whether the meshes it names are there or not.
@@ -101,6 +102,10 @@ class Joint:
     effort: Optional[float] = None
     velocity: Optional[float] = None
     mimic: Optional[tuple] = None
+    # its origin's numbers as the file writes them, never worked back from `origin`: what robot_description says, so a
+    # pitch of ±90° stays the rpy its author wrote
+    xyz: tuple = (0.0, 0.0, 0.0)
+    rpy: tuple = (0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -143,11 +148,17 @@ def _floats(text: Optional[str], n: int, default: float = 0.0) -> list:
     return vals
 
 
-def _read_origin(el: Optional[ET.Element]) -> np.ndarray:
+def _origin_numbers(el: Optional[ET.Element]) -> tuple:
+    """(xyz, rpy) of an element's <origin> as its file writes them, each three floats; none written, zeros."""
     o = el.find("origin") if el is not None else None
     if o is None:
-        return np.eye(4)
-    return transform(rpy_to_mat(_floats(o.get("rpy"), 3)), _floats(o.get("xyz"), 3))
+        return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+    return tuple(_floats(o.get("xyz"), 3)), tuple(_floats(o.get("rpy"), 3))
+
+
+def _read_origin(el: Optional[ET.Element]) -> np.ndarray:
+    xyz, rpy = _origin_numbers(el)
+    return transform(rpy_to_mat(rpy), xyz)
 
 
 def _mesh_path(filename: str, base_dir: str) -> str:
@@ -230,9 +241,11 @@ def read_urdf(path: str) -> Robot:
             raise ValueError(f"{path}: joint {el.get('name')} is {kind}, where an arm's are revolute, continuous, "
                              "prismatic or fixed")
         lim, mim, axis = el.find("limit"), el.find("mimic"), el.find("axis")
+        xyz, rpy = _origin_numbers(el)
         robot.joints[el.get("name")] = Joint(
             name=el.get("name"), kind=kind, parent=el.find("parent").get("link"), child=el.find("child").get("link"),
             origin=_read_origin(el), axis=tuple(_floats(axis.get("xyz"), 3)) if axis is not None else (1.0, 0.0, 0.0),
+            xyz=xyz, rpy=rpy,
             lower=_number(lim, "lower"), upper=_number(lim, "upper"), effort=_number(lim, "effort"),
             velocity=_number(lim, "velocity"),
             mimic=(mim.get("joint"), float(mim.get("multiplier", 1.0)), float(mim.get("offset", 0.0)))

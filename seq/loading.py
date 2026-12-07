@@ -104,21 +104,25 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
             f"{missing} (or move a heavy import into the method that uses it)")
 
 
-def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, type]:
+def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, Any]:
     """The class `sequence deploy [folder]` deploys, or `sequence serve` serves (`verb`), and what it is: found by reading the
     folder's files (seq.discover) and imported by its path in the folder - the folder first on sys.path and the class's
     own folder second, as running that file would put it - so what imports here imports on the worker, where the folder
-    is the code's top.
+    is the code's top. A container policy (kind "container") comes back as the seq.container.ContainerPolicy its name
+    holds, named as its deployment; a deploy takes the one file that declares it as well as its folder.
     """
     from seq import discover
 
     path = Path(folder)
-    if path.suffix == ".py" or path.is_file():
+    alone = path.suffix == ".py" or path.is_file()
+    if alone:
         place = path.parent if str(path.parent) not in ("", ".") else Path(".")
-        if verb not in ("serve", "arm check") or not path.is_file():
 
-            raise SeqAuthoringError(f"sequence {verb} takes a folder, all of whose files are its code: sequence {verb} {place} - "
-                                    f"the folder {path.name} is in (add --name <name> when it holds several)")
+        takes_a_folder = SeqAuthoringError(f"sequence {verb} takes a folder, all of whose files are its code: "
+                                           f"sequence {verb} {place} - the folder {path.name} is in (add --name "
+                                           f"<name> when it holds several)")
+        if verb not in ("serve", "deploy") or not path.is_file():
+            raise takes_a_folder
 
 
         root, files = path.parent.resolve(), [(path.resolve(), path.name)]
@@ -128,6 +132,11 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         root = path.resolve()
         files = discover.files_of(root)
     found, read = discover.find(files)
+    if alone and verb == "deploy" and not any(f.kind == "container" for f in found):
+
+
+
+        raise takes_a_folder
     chosen = discover.choose(found, name, str(folder), read, verb=verb)
     top = chosen.module.split(".", 1)[0]
     held = sys.modules.get(top)
@@ -166,9 +175,24 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
                                 f"{_newer_contract(exc)}") from exc
     _record(chosen.module, before, fresh=chosen.module not in before)
     cls = getattr(module, chosen.qualname, None)
+    if chosen.kind == "container":
+        return chosen.deploys_as, _container_of(cls, chosen)
     if cls is None:
         raise SeqAuthoringError(f"{chosen.ref}: no class {chosen.qualname!r} after importing {chosen.module}")
     return chosen.deploys_as, cls
+
+
+def _container_of(held: Any, chosen: Any) -> Any:
+    """The container policy the module's name holds once it ran, named as the deployment it makes (chosen.name): read
+    from its file, the name may hold another thing by the end of it."""
+    from dataclasses import replace
+
+    from seq.container import ContainerPolicy
+
+    if not isinstance(held, ContainerPolicy):
+        raise SeqAuthoringError(f"{chosen.ref}: {chosen.qualname} is no seq.container_policy(...) after importing "
+                                f"{chosen.module}")
+    return replace(held, name=chosen.name)
 
 
 def _within(module: Any, root: Path) -> bool:

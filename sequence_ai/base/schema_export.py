@@ -36,7 +36,7 @@ from sequence_ai.base.contract.connect import Lease
 from sequence_ai.base.contract.observe import ObserveRequest, ObserveResponse
 from sequence_ai.base.contract.dataplane import (EpisodeEndAnswer, EpisodeEndRequest, EpisodeLabelAnswer,
                                              EpisodeLabelRequest, Heartbeat, Perf, PingAnswer)
-from sequence_ai.base.contract.wire import ActArm, ActRequest, ActResponse
+from sequence_ai.base.contract.wire import ActRequest, ActResponse
 from sequence_ai.base.contract.deployments import (
     Autoscaler,
     CodeBundle,
@@ -94,7 +94,6 @@ from sequence_ai.base.contract.policy import (
     VolumeMount,
     VolumeRef,
 )
-from sequence_ai.base.presets.arm import ArmCard
 from sequence_ai.base.presets.robot_arm import (
     ActionChunk,
     ActionStep,
@@ -116,11 +115,7 @@ WIRE_MODELS: dict[str, type[BaseModel]] = {
     "ActionStep": ActionStep,
     "ActionChunk": ActionChunk,
 
-    "ArmCard": ArmCard,
-
     "ActRequest": ActRequest,
-
-    "ActArm": ActArm,
     "ObserveRequest": ObserveRequest,
     "ObserveResponse": ObserveResponse,
     "ActResponse": ActResponse,

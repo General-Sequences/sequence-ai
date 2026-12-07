@@ -172,7 +172,7 @@ serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...")
   weights get <template>    download one version of a template's weights, with your key
   doctor                    what this machine has for sequence-ai, and what it lacks
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
-  arm check [folder]        an arm of your own (@seq.arm) read from its GS arm URDF, or each rule the file breaks
+  arm check [folder]        whether a folder is an arm to push (@seq.arm in arm.py, its URDF), or what keeps it from it
 
 `sequence <command> --help` tells more.
 """
@@ -331,14 +331,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
     if "arm" not in sub.choices:
-        arms = _group(ap, sub, "arm", "An arm of your own, read from its @seq.arm class and its GS arm URDF")
-        p = arms.add_parser("check", help="print the arm a folder's @seq.arm class makes, or say what it lacks",
-                            description="Read a folder's @seq.arm class, or a file of it, and its GS arm URDF, and "
-                                        "print the arm as JSON: its joints root to tip with their limits, its gripper, "
-                                        "its TCP, its wrist camera, its reach and where it starts, each guess a note; "
-                                        "or say, a line each, what keeps it from being one. Nothing is sent anywhere.")
-        p.add_argument("folder", nargs="?", default=".",
-                       help="the folder, or a .py file, with the @seq.arm class (default: this one)")
-        p.add_argument("--name", default=None, help="the arm's name, where the folder holds several")
+        arms = _group(ap, sub, "arm", "An arm - one robot - in a folder: its arm.py's @seq.arm class and its URDF")
+        p = arms.add_parser("check", help="say whether a folder is an arm to push, or what keeps it from being one",
+                            description="Check a folder as `sequence arm push` would: its arm.py imports and names one "
+                                        "@seq.arm class with observation(raw) and action(native, state), its URDF "
+                                        "(hardware=) reads, is one tree, has finite limits on its revolute and "
+                                        "prismatic joints and its meshes are in the folder. Prints the arm and its "
+                                        "package's sha256 as JSON, or says, a line each, what keeps it from being "
+                                        "pushed. Imports arm.py; nothing is sent anywhere.")
+        p.add_argument("folder", nargs="?", default=".", help="the arm's folder, with its arm.py (default: this one)")
         p.set_defaults(open_arm=True)
     return ap

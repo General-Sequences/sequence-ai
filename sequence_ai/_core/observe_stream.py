@@ -78,13 +78,6 @@ LATEST_FORMAT = "x-seq-latest/1"
 
 
 ROOM_FORMAT, ROOM_PATH = "x-seq-room/1", "/observe/room"
-
-
-
-
-
-
-ARM_FORMAT = "x-seq-arm/1"
 FRAMES_MISSING = "frames_missing"
 
 
@@ -162,17 +155,14 @@ def frame(seq: int, inputs: bytes) -> bytes:
     return b"\x82" + _msgpack.pack("seq") + _msgpack.pack(seq) + _msgpack.pack("inputs") + inputs
 
 
-def _body(episode: str, batch: list[tuple[int, Optional[bytes]]], blocks: Optional[dict] = None,
-          arm: Optional[dict] = None) -> bytes:
+def _body(episode: str, batch: list[tuple[int, Optional[bytes]]], blocks: Optional[dict] = None) -> bytes:
     """One POST /observe body, ObserveRequest as msgpack: the batch's frames as they were packed when handed over (never
     packed again), its numbers left out, and - `blocks`, by id - the contents of the blocks its frames name that its
-    worker does not hold (ObserveRequest.blocks); `arm`, the arm the episode's acts say, where the post says it
-    (ObserveRequest.arm, ARM_FORMAT)."""
+    worker does not hold (ObserveRequest.blocks)."""
     frames = [f for _, f in batch if f is not None]
     head = bytes((0x90 | len(frames),)) if len(frames) <= 15 else struct.pack(">BH", 0xDC, len(frames))
-    tail = (*((_msgpack.pack("blocks"), _msgpack.pack(blocks)) if blocks else ()),
-            *((_msgpack.pack("arm"), _msgpack.pack(arm)) if arm is not None else ()))
-    return b"".join((bytes((0x83 + bool(blocks) + (arm is not None),)), _msgpack.pack("episode_id"),
+    tail = (_msgpack.pack("blocks"), _msgpack.pack(blocks)) if blocks else ()
+    return b"".join((bytes((0x83 + bool(blocks),)), _msgpack.pack("episode_id"),
                      _msgpack.pack(episode), _msgpack.pack("frames"), head, *frames, _msgpack.pack("skipped"),
                      _msgpack.pack([s for s, f in batch if f is None]), *tail))
 
@@ -211,10 +201,8 @@ def _room_waits(size: int) -> tuple[float, float]:
 class ObserveStream:
     """The observations one robot posts to one worker (module docstring). `post(body, episode)`: one POST /observe of a
     msgpack body of `episode`'s, called from up to `in_flight` threads at once; it raises when the post did not land or
-    was refused. A post picked for the robot's stream (`submit`) while none was open goes by `post(body, episode,
-    again=)` where it would say its episode's arm once the worker is known to take it: `again()` builds its body once
-    the post has opened the stream. `carried`: what a stream to another worker kept (carry()), posted again here
-    first."""
+    was refused. A post picked for the robot's stream (`submit`) while none was open goes by `post(body, episode)`.
+    `carried`: what a stream to another worker kept (carry()), posted again here first."""
 
     def __init__(self, post: Callable[[bytes, str], Any],
                  carried: Optional[dict[str, dict[int, Optional[bytes]]]] = None,
@@ -231,8 +219,7 @@ class ObserveStream:
                  ask_room: Optional[Callable[..., bool]] = None,
                  whole: Optional[Callable[[bytes, dict], bytes]] = None,
                  makes_room: Optional[Callable[[], bool]] = None,
-                 streaming: Optional[Callable[[], bool]] = None,
-                 arm: Optional[Callable[[], Optional[dict]]] = None) -> None:
+                 streaming: Optional[Callable[[], bool]] = None) -> None:
         self._post = post
 
 
@@ -250,11 +237,6 @@ class ObserveStream:
         self._ask_room = ask_room
 
         self._streaming = streaming
-
-
-
-        self._arm = arm
-        self._arm_told: set[str] = set()
 
 
 
@@ -495,7 +477,6 @@ class ObserveStream:
             self._sizes.setdefault(new, {}).update(self._sizes.pop(old, {}))
             self._got.pop(old, None)
             self._open.difference_update((old, new))
-            self._arm_told.difference_update((old, new))
 
             self._infos.setdefault(new, {}).update(self._infos.pop(old, {}))
             self._forget_held(old)
@@ -544,7 +525,6 @@ class ObserveStream:
             self._sizes.pop(episode, None)
             self._got.pop(episode, None)
             self._open.discard(episode)
-            self._arm_told.discard(episode)
             self._no_longer_full(episode)
             self._read(episode, lambda s: True)
             for said in (self._refused, self._fits, self._read_to, self._unreadable, self._whole):
@@ -854,7 +834,7 @@ class ObserveStream:
         self._counted.pop(episode, None)
 
     def _queue_in_turn(self, ticket: int, body: Optional[bytes], episode: str, alone: bool,
-                       numbers: set[int], batch: list[tuple[int, Optional[bytes]]], armed: bool = False) -> bool:
+                       numbers: set[int], batch: list[tuple[int, Optional[bytes]]]) -> bool:
         """Queue a picked post on the robot's stream once every one picked before it was queued (its `ticket`), so the
         worker reads them in the order picked: True, the post done once taken or answered (_after, from the stream's
         thread) - False when no stream is open now, or there is no body: the post goes by `post`. An episode's first
@@ -870,7 +850,7 @@ class ObserveStream:
                 size = len(body)
 
                 def done(exc: Optional[BaseException], took: Optional[float]) -> None:
-                    self._after(episode, batch, numbers, alone, size, exc, took, armed)
+                    self._after(episode, batch, numbers, alone, size, exc, took)
                 try:
                     queued = bool(self._submit(body, episode, done=done))
                 except Exception:
@@ -935,53 +915,37 @@ class ObserveStream:
                     ticket = None
                     if self._submit is not None:
                         ticket, self._tickets = self._tickets, self._tickets + 1
-
-                    unsaid = self._arm is not None and episode not in self._arm_told
-                    said_arm = self._arm() if unsaid else None
             if full:
                 self._room(_ROOM_WAIT_S)
                 continue
-            queued, body, armed, blocks = False, None, said_arm is not None, None
+            queued, body = False, None
             try:
 
                 blocks = {b: (self._content(p, c) if self._content is not None else c)
                           for b, (c, p) in carries.items()} or None
-                body = _body(episode, batch, blocks, said_arm)
+                body = _body(episode, batch, blocks)
             finally:
                 if ticket is not None:
-                    queued = self._queue_in_turn(ticket, body, episode, alone, numbers, batch, armed)
+                    queued = self._queue_in_turn(ticket, body, episode, alone, numbers, batch)
             if queued:
                 if ask:
                     with self._cv:
                         self._asked = max(self._asked, ticket + 1)
                     self._ask()
                 continue
-            again = None
-            if ticket is not None and unsaid and not armed:
-
-
-                def again() -> bytes:
-                    nonlocal body, armed
-                    arm = self._arm()
-                    if arm is not None:
-                        body, armed = _body(episode, batch, blocks, arm), True
-                    return body
             t0 = time.monotonic()
             try:
-                if again is None:
-                    self._post(body, episode)
-                else:
-                    self._post(body, episode, again=again)
+                self._post(body, episode)
             except Exception as exc:
-                self._after(episode, batch, numbers, alone, len(body), exc, None, armed)
+                self._after(episode, batch, numbers, alone, len(body), exc, None)
                 continue
-            self._after(episode, batch, numbers, alone, len(body), None, time.monotonic() - t0, armed)
+            self._after(episode, batch, numbers, alone, len(body), None, time.monotonic() - t0)
 
     def _after(self, episode: str, batch: list[tuple[int, Optional[bytes]]], numbers: set[int], alone: bool,
-               size: int, exc: Optional[BaseException], took: Optional[float], armed: bool = False) -> None:
+               size: int, exc: Optional[BaseException], took: Optional[float]) -> None:
         """A post done - answered, or taken on the robot's stream (from its thread), its writing having taken `took` -
         or refused (`exc`: for good, left out; for want of room or too large as one, kept and sent again) or lost (kept,
-        and tried again). `armed`: it said its episode's arm (ARM_FORMAT)."""
+        and tried again)."""
         if exc is None and took is not None and self._on_posted is not None:
             self._on_posted(size, took)
         with self._cv:
@@ -995,7 +959,6 @@ class ObserveStream:
 
                     self._open.discard(episode)
                     self._forget_held(episode)
-                    self._arm_told.discard(episode)
                     self._hold = time.monotonic() + self._wait
                     self._wait = min(self._wait * 2, RETRY_CAP_S)
                 self._cv.notify_all()
@@ -1004,8 +967,6 @@ class ObserveStream:
             for state in (self._room_wait, self._try_at):
                 state.pop(episode, None)
             self._said_so.discard(episode)
-            if armed:
-                self._arm_told.add(episode)
             kept = self._kept.get(episode)
             if kept:
                 unread, read_to = self._unread.get(episode, {}), self._read_to.get(episode, -1)

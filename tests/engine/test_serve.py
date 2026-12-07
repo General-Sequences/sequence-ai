@@ -222,9 +222,9 @@ def test_every_response_says_it_is_serve_and_the_ping_says_more():
     version = serving._version()
     for _, headers, _ in answers:
         assert headers["x-seq-server"] == f"sequence-ai/{version}"
-        # and how a robot sends to it: on its stream, asking whether there is room, saying an episode's arm on its
-        # posts, the policy reading each act's newest observation
-        formats = [serving.STREAM_FORMAT, serving.ROOM_FORMAT, serving.ARM_FORMAT, serving.LATEST_FORMAT]
+        # and how a robot sends to it: on its stream, asking whether there is room, the policy reading each act's
+        # newest observation - nothing of an arm, which runs on the robot
+        formats = [serving.STREAM_FORMAT, serving.ROOM_FORMAT, serving.LATEST_FORMAT]
         assert headers["x-seq-act-formats"] == ", ".join(formats)
     (_, _, refused_body), (status, headers, body) = answers[0], answers[1]
     said = json.loads(body)

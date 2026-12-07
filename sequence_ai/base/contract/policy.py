@@ -67,9 +67,7 @@ __all__ = [
     "CHUNK_NAMES",
     "check_chunk_lens",
     "ARMS_MAX",
-    "arms_of",
     "check_arm",
-    "takes_arm",
 ]
 
 
@@ -367,56 +365,30 @@ def _arm_fields_gone(data):
     return data
 
 
-def _one_arm(ref: str) -> str:
-    """An arm's id as one name for one arm: "<id>:2", that arm twice, is "<id>+<id>"."""
-    one, colon, _ = ref.partition(":")
-    return f"{one}+{one}" if colon else ref
-
-
-def arms_of(arm: str | list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
-    """The arms a policy takes, as its PolicySpec.arm (or DeploymentPolicy.arm) names them, in its order: one arm, a
-    list of them, or none, ()."""
-    if arm is None:
-        return ()
-    return (arm,) if isinstance(arm, str) else tuple(arm)
-
-
-def takes_arm(arm: str | list[str] | tuple[str, ...] | None, ref: str) -> bool:
-    """Whether a policy whose arm (PolicySpec.arm) is `arm` takes the arm `ref` - an act's, or the one an eval names:
-    the one check of an arm against a policy, the SDK's own server's, the platform's worker's and the gateway's. A
-    policy that declares none takes any. "<id>:2" is "<id>+<id>", and a pair is taken only as a pair: a policy answers
-    a pair's act for both its arms at once, so its two sides each taken alone do not take it."""
-    if arm is None:
-        return True
-    return _one_arm(ref) in {_one_arm(a) for a in arms_of(arm)}
-
-
 def check_arm(arm: Any) -> Any:
     """A policy's arm as written (PolicySpec.arm, DeploymentPolicy.arm), checked before its type is, so a wrong one is
     refused in one error that says what is wrong - not in the errors of both its forms, the first of which, "Input
-    should be a valid string" for a list, is all a reader sees: one arm's id, or a list of them, at least 1 and at most
-    ARMS_MAX, each arm once ("<id>:2" and "<id>+<id>" are the one arm). A tuple is its list."""
+    should be a valid string" for a list, is all a reader sees: one arm's name, or a list of them, at least 1 and at
+    most ARMS_MAX, each named once. A tuple is its list. Words for people alone: nothing checks a robot's arm against
+    them."""
     if arm is None:
         return None
     if isinstance(arm, tuple):
         arm = list(arm)
     refs = [arm] if isinstance(arm, str) else arm
     if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
-        raise ValueError("arm= is an arm's id, as franka-panda, or a list of them")
+        raise ValueError("arm= is an arm's name, as franka-panda, or a list of them")
     if not refs:
         raise ValueError("arm= is one arm or a list of at least 1 - leave it out to declare none")
     if len(refs) > ARMS_MAX:
         raise ValueError(f"a policy names at most {ARMS_MAX} arms, not {len(refs)}")
-    seen: dict[str, str] = {}
+    seen: set[str] = set()
     for ref in refs:
         if len(ref) > ARM_REF_MAX or not re.fullmatch(ARM_REF, ref):
-            raise ValueError(f"{ref!r} is no arm's id - an arm goes by its card's id, as franka-panda, or a pair, as "
-                             "arx-x5:2 or franka-panda+ur5e")
-        first = seen.get(_one_arm(ref))
-        if first is not None:
-            raise ValueError(f"{ref} is named twice - name each arm once" if first == ref
-                             else f"{first} and {ref} are the one arm - name each arm once")
-        seen[_one_arm(ref)] = ref
+            raise ValueError(f"{ref!r} is no arm's name - an arm goes by its name, as franka-panda")
+        if ref in seen:
+            raise ValueError(f"{ref} is named twice - name each arm once")
+        seen.add(ref)
     return arm
 
 
@@ -470,7 +442,6 @@ class PolicySpec(BaseModel):
 
 
     max_wait_for_batch: float | None = Field(default=None, gt=0, le=60)
-
 
 
 

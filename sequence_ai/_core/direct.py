@@ -176,12 +176,22 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
     def __init__(self, gateway: Transport, model: str, *,
                  timeout_s: Optional[float] = None,
                  max_reconnects: int = 5, lines: Optional[Any] = None, pictures: str = "keyframes",
-                 arm: Optional[dict] = None) -> None:
+                 language_model: Optional[str] = None) -> None:
         self._gateway = gateway
         self._model = model
 
 
-        self._arm = arm
+
+
+
+
+
+
+
+
+
+
+        self._language_model = language_model
 
 
         self.pictures = pictures
@@ -942,7 +952,10 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
     def _connect_request(self, *, move: bool, again: bool = False) -> dict:
         """The body of one POST /v1/act/connect, the session marked as having reached it. Under _lock. `again`: a
         connect, not a renewal, of a robot that was connected before - one whose seat went with a worker that went away
-        is then seated by the platform as a robot moving off it (a free seat beside robots first), never as a new one."""
+        is then seated by the platform as a robot moving off it (a free seat beside robots first), never as a new one.
+        Every body names the language model the robot asked its robot agent to run on (connect(language_model=)), where
+        it asked for one: the first connect, each renewal, a move, a switch and a place asked early are all built here,
+        and a body that named none would be run and billed on the agent's default from that connect on."""
         request = {"model": self._model,
                    "session": self._session, "standby": True, **({"move": True} if move else {}),
                    **({"switched": True} if self._switched else {}),
@@ -950,6 +963,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
                    **({"stuck": True} if self._stuck else {}),
                    **({"again": True} if again else {}),
+
+
+                   **({"language_model": self._language_model} if self._language_model is not None else {}),
 
 
                    **({"on_version": self._epoch} if self._epoch is not None else {})}
@@ -1018,7 +1034,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             return
 
         new_worker = _WorkerTransport(worker_url, direct_secret, fingerprint, self._timeout_s, session=self._session,
-                                      lines=self._lines, arm=self._arm)
+                                      lines=self._lines)
         new_worker.connect_ms = connect_ms
 
         new_worker.prewarm()
@@ -1064,7 +1080,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                     fresh = old
                 else:
                     fresh = _WorkerTransport(url, secret, fingerprint, self._timeout_s, session=self._session,
-                                             lines=self._lines, arm=self._arm)
+                                             lines=self._lines)
                     fresh.prewarm()
                     self._standby_seen = time.monotonic()
                 self._standby_epoch, self._standby_ttl_s = epoch, ttl_s

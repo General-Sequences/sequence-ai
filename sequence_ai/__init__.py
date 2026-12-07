@@ -64,19 +64,29 @@ import importlib.util
 import re
 import types
 from collections.abc import Callable
-from typing import Any, Iterator
+from typing import TYPE_CHECKING, Any, Iterator
 
 
 
 
-from ._core.direct import DirectConnection
-from ._core.encode import DEFAULT_JPEG_QUALITY, encode, image_size, resize_image
+
+
+
+
+
+
+
+
+
+
+
 from ._core.plugins import first, install, needs_cloud
-from ._core.stale import Stale
-from .act import Interrupted, Policy, Ready
+
+
+
+
 from .chat import ChatResult, ChatStream, Conversation, cached, chat, image
 
-from .markers import Depth, Tactile, Video
 
 from .errors import (
     AuthError,
@@ -97,6 +107,28 @@ from .errors import (
     Unavailable,
     from_response,
 )
+
+
+
+if TYPE_CHECKING:
+    from ._core.encode import DEFAULT_JPEG_QUALITY, encode, image_size, resize_image
+    from ._core.stale import Stale
+    from .act import Interrupted, Policy, Ready
+
+
+    from .markers import Depth, Tactile, Video
+
+
+
+
+
+_LAZY = {
+    **dict.fromkeys(("Policy", "Interrupted", "Ready"), ".act"),
+    "DirectConnection": "._core.direct",
+    **dict.fromkeys(("encode", "resize_image", "image_size", "DEFAULT_JPEG_QUALITY"), "._core.encode"),
+    "Stale": "._core.stale",
+    **dict.fromkeys(("Video", "Depth", "Tactile"), ".markers"),
+}
 
 __all__ = [
     "connect",
@@ -181,7 +213,8 @@ def connect(
     on_resume: Callable[[Stale], None] | None = None,
     lines: list[str] | dict[str, str] | None = None,
     pictures: str = "keyframes",
-    arm: Any = None,
+    arm: str | None = None,
+    language_model: str | None = None,
 ) -> Policy | Any:
     """
     Open the robot's connection to a policy server of your own - `sequence serve` - by its address:
@@ -218,10 +251,29 @@ def connect(
                 of its bytes - or "exact", every byte as it is. A marked item goes as its marker says
                 (sequence_ai.Video, Depth, Tactile); sending a picture as video needs Python 3.10 or later
                 (3.11 on Windows ARM64), and without it it goes as it is, said once
-    arm         the arm this robot is: the id of one the platform holds ("so101", "piper:2" for one arm twice), or a
-                seq.ArmCard. Each episode's acts say it until one is answered, so the policy reads it as episode.arm
-                from the episode's first act; None: the policy reads None
-    base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its id
+    arm         the arm this robot is, by its name on GS's platform: "my-panda-user" - its latest version as connect()
+                is called - or "my-panda-user@v3" for that version. It is downloaded, checked by its sha256 and run in
+                this process: each observe(raw) sends its observation(raw), and each act() returns its
+                action(<the policy's answer>, <the raw this episode last observed>); what either raises is raised here.
+                Read with your key (api_key=, else SEQUENCES_API_KEY), even for a server of your own. None: what the
+                robot hands over goes as it is
+    language_model
+                which language model one of the platform's robot agents runs on for this robot: "claude-opus-5-5"
+                (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
+                (GPT-6.2 Astra) or "claude-fable-5-2" (Claude Fable 5.2), by that short name or its catalogue id
+                ("accounts/sequences/models/gpt-6-2-astra"), in any case. Named on every connect the robot's
+                connection sends, its renewals too, and the robot's time of use is billed at that one's hour: each
+                one's is in the agent's row of models(endpoint="act"), raw["pricing"]["by_language_model"], and
+                `sequence models` lists them under each agent. One that is none of the agent's is refused at the
+                robot's first connect: wait_until_ready() - or the first act(), where it is not called - raises
+                InvalidRequest (a 400), the ones there are in its details["choices"]. A robot agent's alone: refused
+                for a server of your own, and by the platform for a deployment of your own
+
+
+
+
+
+    base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its name
     *more, api_key, on_queue
                 a deployment on GS's platform by its name, connect("my_policy_user"), and its options: sequence-cloud's,
                 which `pip install sequence-ai` installs with it on every machine one of its wheels installs on
@@ -241,6 +293,11 @@ def connect(
     """
     for name in (model, *more):
         _not_an_address(name)
+    if arm is not None:
+
+        from .arms.robot import parse
+
+        parse(arm)
     if lines is not None:
         lines = _lines_of(lines, address="://" in model)
     from ._core.marked_observe import PICTURES
@@ -250,13 +307,24 @@ def connect(
         raise InvalidRequest(f"pictures= is one of {', '.join(map(repr, PICTURES))}, not {pictures!r}")
     if "://" in model:
 
-        unused = [name for name, given in (("api_key", api_key), ("on_queue", on_queue)) if given is not None]
+
+        unused = [name for name, given in (("api_key", api_key if arm is None else None), ("on_queue", on_queue))
+                  if given is not None]
         if unused:
             raise InvalidRequest(f"{unused[0]}= is the platform's, and {model} is a server of your own: it is reached "
                                  "with its token= (sequence serve --token), and it has no line to wait in")
+        if language_model is not None:
+
+
+
+
+            raise InvalidRequest(f"language_model= is the platform's, and {model} is a server of your own: it runs the "
+                                 "policy it serves - a language model is chosen for one of the platform's robot "
+                                 "agents, connected to by its name")
         return _own_server(model, more, timeout_s, token_of(token), fingerprint=fingerprint, lines=lines,
                            pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
-                           on_stale=on_stale, on_resume=on_resume, arm=_own_arm(arm, base_url))
+                           on_stale=on_stale, on_resume=on_resume,
+                           arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s))
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -266,24 +334,25 @@ def connect(
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
                              hint=install())
+
+
     return api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
                        startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
                        on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines, pictures=pictures,
-                       **({"arm": arm} if arm is not None else {}))
+                       **({"arm": arm} if arm is not None else {}),
 
 
-def _own_arm(arm: Any, base_url: str | None) -> dict | None:
-    """connect(arm=) for a server of your own, as its acts say it (_core/act_arm): an arm's id names one of the
-    platform's arms, read by sequence-cloud (its act_arm), refused without it; a seq.ArmCard as it is."""
-    from ._core.act_arm import act_arm
+                       **({"language_model": language_model} if language_model is not None else {}))
 
-    if not isinstance(arm, str):
-        return act_arm(arm)
-    api = first("sequence_ai.api")
-    if api is None:
-        raise MissingPackage(f"arm={arm!r} names one of the platform's arms, which sequence-cloud reads - or give the "
-                             "arm itself, a seq.ArmCard", hint=install())
-    return api.act_arm(arm, base_url=base_url)
+
+def _loaded(arm: str | None, *, api_key: str | None, base_url: str | None, timeout_s: float | None) -> Any:
+    """connect(arm=) for a server of your own: the arm named, loaded from the platform's arms with the account's key
+    (sequence_ai.arms.robot.load) - the robot's arm, whatever server its policy is on - or None for none."""
+    if arm is None:
+        return None
+    from .arms.robot import load
+
+    return load(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)
 
 
 def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | None = None, *,
@@ -291,7 +360,7 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
                 lines: list[str] | dict[str, str] | None = None, pictures: str = "keyframes",
                 startup_timeout_s: float | None = None, on_warming: Callable[[float, float], None] | None = None,
                 on_stale: Callable[[Stale], None] | None = None,
-                on_resume: Callable[[Stale], None] | None = None, arm: dict | None = None) -> Policy:
+                on_resume: Callable[[Stale], None] | None = None, arm: Any = None) -> Policy:
     """connect()'s way to a policy server of your own: the platform's own Policy on its address - the same robot's
     stream, its control plane answered here (_core/own_server.OwnGateway) - and nothing of the platform asked or told:
     `fingerprint`: an https:// server's certificate, the one its ping, stream and acts accept (_pinned) - pinned as the
@@ -317,13 +386,16 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
     pinged = _pinged(url, token, timeout_s, fingerprint)
     if fingerprint is None:
         _warn_public([url, *(lines.values() if isinstance(lines, dict) else ())])
+
+    from ._core.direct import DirectConnection
     from ._core.own_server import OwnGateway
+    from .act import Policy
 
     name = _named(pinged) or _name_of(url)
     gateway = OwnGateway(url, token=token, fingerprint=fingerprint, pinged=pinged)
-    return Policy(DirectConnection(gateway, model=name, timeout_s=timeout_s, lines=lines, pictures=pictures, arm=arm),
+    return Policy(DirectConnection(gateway, model=name, timeout_s=timeout_s, lines=lines, pictures=pictures),
                   model=name, startup_timeout_s=startup_timeout_s, on_warming=on_warming, on_stale=on_stale,
-                  on_resume=on_resume)
+                  on_resume=on_resume, arm=arm)
 
 
 def _pinged(url: str, token: str | None, timeout_s: float | None, fingerprint: str | None = None) -> Any:
@@ -499,9 +571,20 @@ def __getattr__(name: str) -> Any:
     it over), chat(server=...) staying this package's own.
 
     `serve` is none of them: `sequence serve` serves a @seq.policy class, and runs sequence_ai.engine.serve to do it.
-    """
 
-    if name in ("network", "engine", "voice"):
+    The names re-exported flat that this file does not import itself (_LAZY: Policy, Video, encode, ...) are read from
+    their modules here, the first time each is asked for, and bound in the module, so the package imports none of the
+    robot's client with it: what reads the contract alone (sequence_ai.base) loads pydantic and no httpx."""
+
+
+    where = _LAZY.get(name)
+    if where is not None:
+        value = getattr(importlib.import_module(where, __name__), name)
+        globals()[name] = value
+        return value
+
+
+    if name in ("network", "engine", "voice", "act", "markers"):
         return importlib.import_module(f".{name}", __name__)
 
 

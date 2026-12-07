@@ -26,7 +26,6 @@ if _sys.version_info < (3, 10):
 
 
 from sequence_ai.base.contract import (
-    ActArm,
     ActRequest,
     ActResponse,
     AddLocal,
@@ -146,7 +145,7 @@ from sequence_ai.base.contract.adapters import AdapterPair, parse_pairs
 __all__ = [
 
     "ImageFrame", "Proprioception", "Observation", "ActionSpace", "ActionStep", "ActionChunk",
-    "ActArm", "ActRequest", "ActResponse",
+    "ActRequest", "ActResponse",
     "ObserveFrame", "ObserveRequest", "ObserveResponse",
 
     "SeqFlags", "ImageStepUvPip", "ImageStepApt", "ImageStepEnv", "ImageStepRun", "AddLocal", "ImageStepAddLocal",

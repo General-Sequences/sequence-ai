@@ -1,0 +1,183 @@
+"""
+sequence_ai.arms.check: an arm's URDF is held to the four checks any URDF is - it reads, one tree, finite limits where
+URDF asks for them, its meshes there - and nothing of how it names its links, how many arms it has or which side is
+which; an arm's folder is pushed once its arm.py names one @seq.arm class with its two methods, and every problem is
+said at once.
+
+    python -m pytest -q tests/arms/test_check.py
+"""
+from __future__ import annotations
+
+import pytest
+
+# the arm checks need sequence_ai.base, which needs Python 3.10 or later
+pytest.importorskip("sequence_ai.base")
+
+from seq.arm import ArmDeclaration  # noqa: E402
+from seq.errors import SeqAuthoringError  # noqa: E402
+from sequence_ai.arms.check import arm_class, check, check_urdf  # noqa: E402
+from tests.arms.robots import ARM_PY, S1, write_arm  # noqa: E402
+
+
+def _urdf(tmp_path, text: str, name: str = "robot.urdf"):
+    path = tmp_path / name
+    path.write_text(text)
+    return path
+
+
+def _robot(links: str, joints: str) -> str:
+    return f'<robot name="r">{links}{joints}</robot>'
+
+
+def test_an_s1_shaped_robot_named_as_its_author_likes_passes(tmp_path):
+    folder = write_arm(tmp_path / "s1")
+    assert check_urdf(folder / "robot.urdf", folder=folder) == []
+
+
+def test_a_file_that_does_not_read_is_its_one_problem(tmp_path):
+    said = check_urdf(_urdf(tmp_path, "<robot><link name='a'>"))
+    assert len(said) == 1 and "does not read as a URDF" in said[0]
+    assert "does not read as a URDF" in check_urdf(tmp_path / "missing.urdf")[0]
+
+
+def test_links_that_are_not_one_tree_are_said(tmp_path):
+    two_roots = _robot('<link name="a"/><link name="b"/>', "")
+    assert any("2 root links (a, b)" in p for p in check_urdf(_urdf(tmp_path, two_roots, "two.urdf")))
+    joint = '<joint name="{n}" type="fixed"><parent link="{p}"/><child link="{c}"/></joint>'
+    twice = _robot('<link name="a"/><link name="b"/><link name="c"/>',
+                   joint.format(n="j1", p="a", c="c") + joint.format(n="j2", p="b", c="c"))
+    said = check_urdf(_urdf(tmp_path, twice, "twice.urdf"))
+    assert any("link c is moved by 2 joints (j1, j2)" in p for p in said)
+    unknown = _robot('<link name="a"/>', joint.format(n="j", p="a", c="ghost"))
+    assert any("joint j joins ghost, which is no link" in p for p in check_urdf(_urdf(tmp_path, unknown, "u.urdf")))
+    # a loop beside a tree: b and c move each other, so neither is reached from the root a
+    loop = _robot('<link name="a"/><link name="b"/><link name="c"/>',
+                  joint.format(n="j1", p="b", c="c") + joint.format(n="j2", p="c", c="b"))
+    assert any("links b, c are not reached from the root link a" in p for p in
+               check_urdf(_urdf(tmp_path, loop, "loop.urdf")))
+    named_twice = _robot('<link name="a"/><link name="a"/>', "")
+    assert any("names more than one link a" in p for p in check_urdf(_urdf(tmp_path, named_twice, "n.urdf")))
+
+
+def test_revolute_and_prismatic_joints_have_finite_limits_and_a_continuous_one_needs_none(tmp_path):
+    links = '<link name="a"/><link name="b"/><link name="c"/><link name="d"/><link name="e"/>'
+    joints = ('<joint name="free" type="revolute"><parent link="a"/><child link="b"/><limit effort="1" velocity="1"/>'
+              '</joint>'
+              '<joint name="inf" type="prismatic"><parent link="a"/><child link="c"/>'
+              '<limit lower="0" upper="inf" effort="1" velocity="1"/></joint>'
+              '<joint name="upside" type="revolute"><parent link="a"/><child link="d"/>'
+              '<limit lower="1" upper="-1" effort="1" velocity="1"/></joint>'
+              '<joint name="wheel" type="continuous"><parent link="a"/><child link="e"/></joint>')
+    said = check_urdf(_urdf(tmp_path, _robot(links, joints)))
+    assert said == ["joint free (revolute) has no finite lower and upper limit",
+                    "joint inf (prismatic) has no finite lower and upper limit",
+                    "joint upside has its lower limit 1.0 above its upper -1.0"]
+
+
+def test_each_mesh_is_on_disk_and_in_the_arms_folder(tmp_path):
+    folder = write_arm(tmp_path / "s1", meshes=("meshes/chassis.stl",))
+    said = check_urdf(folder / "robot.urdf", folder=folder)
+    assert len(said) == 2 and all("link torso's" in p and "is not there" in p for p in said)
+    outside = tmp_path / "shared" / "torso.obj"
+    outside.parent.mkdir()
+    outside.write_bytes(b"x")
+    urdf = S1.replace('filename="meshes/torso.obj"', f'filename="{outside}"')
+    folder = write_arm(tmp_path / "s2", urdf=urdf, meshes=("meshes/chassis.stl",))
+    said = check_urdf(folder / "robot.urdf", folder=folder)
+    assert len(said) == 2 and all("is outside the arm's folder" in p for p in said)
+    assert check_urdf(folder / "robot.urdf") == []                 # with no folder named, there is all it asks
+
+
+def test_a_folder_to_push_hands_back_its_declaration(tmp_path):
+    folder = write_arm(tmp_path / "s1")
+    decl = check(folder)
+    assert decl == ArmDeclaration("s1-user", "robot.urdf", folder.resolve())
+    assert check(folder, "s1-user").name == "s1-user"
+
+
+def test_every_problem_of_a_folder_is_said_at_once(tmp_path):
+    folder = write_arm(tmp_path / "s1", urdf=S1.replace('lower="-1.57" upper="1.57" ', ""),
+                       meshes=("meshes/chassis.stl",))
+    (folder / "link").symlink_to(tmp_path)
+    with pytest.raises(SeqAuthoringError) as said:
+        check(folder, "another-name")
+    lines = str(said.value).splitlines()
+    assert lines[0].endswith("is not an arm to push yet:")
+    assert any("named s1-user, not another-name" in line for line in lines)
+    assert any("is a symlink" in line for line in lines)
+    assert any("joint pan (revolute) has no finite lower and upper limit" in line for line in lines)
+    assert sum("is not there" in line for line in lines) == 2
+
+
+@pytest.mark.parametrize("arm_py, words", [
+    (None, "has no arm.py"),
+    ("import seq\nraise RuntimeError('calibration missing')\n", "does not import: RuntimeError: calibration missing"),
+    ("import seq\n", "names 0 @seq.arm classes"),
+    (ARM_PY.replace("{name}", "s1-user") + "\n\n@seq.arm(name='two-user')\nclass Two_user(S1_user):\n    pass\n",
+     "names 2 @seq.arm classes \\(S1_user, Two_user\\)"),
+    ("import seq\n\n@seq.arm(name='x')\nclass A_user:\n    pass\n", "an arm's name is lowercase letters"),
+])
+def test_an_arm_py_that_is_not_one_arm_is_said(tmp_path, arm_py, words):
+    folder = write_arm(tmp_path / "s1")
+    if arm_py is None:
+        (folder / "arm.py").unlink()
+    else:
+        (folder / "arm.py").write_text(arm_py)
+    with pytest.raises(SeqAuthoringError, match=words):
+        check(folder)
+
+
+def test_a_hardware_file_the_folder_lacks_is_said(tmp_path):
+    folder = write_arm(tmp_path / "s1")
+    (folder / "robot.urdf").unlink()
+    with pytest.raises(SeqAuthoringError, match="hardware='robot.urdf': .* is not there"):
+        check(folder)
+
+
+def test_an_arm_with_no_urdf_is_one_too(tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    (folder / "arm.py").write_text("import seq\n\n@seq.arm(name='plain-user')\nclass Plain_user:\n"
+                                   "    def observation(self, raw):\n        return raw\n"
+                                   "    def action(self, native, state):\n        return native\n")
+    assert check(folder) == ArmDeclaration("plain-user", None, folder.resolve())
+
+
+def test_two_folders_arm_py_are_two_modules(tmp_path):
+    a, b = write_arm(tmp_path / "a", "a-user"), write_arm(tmp_path / "b", "b-user")
+    first, second = arm_class(a), arm_class(b)
+    assert first is not second and first.__module__ != second.__module__
+    assert (first.__seq_arm__.name, second.__seq_arm__.name) == ("a-user", "b-user")
+
+
+@pytest.mark.parametrize("name", ["crx-5ia", "franka-fr3", "kuka-iiwa7", "rizon4"])
+def test_real_robots_files_pass_as_they_are(name):
+    """Four real arms' URDFs, their links and joints alone: each passes the four checks, whatever its names."""
+    import pathlib
+
+    import seq
+
+    path = pathlib.Path(__file__).with_name(f"{name}.urdf")
+    assert check_urdf(path) == []
+    said = seq.robot_description(path)
+    assert said["joints"] and all(j["type"] in ("revolute", "continuous", "prismatic") for j in said["joints"])
+
+
+def test_seq_arm_check_prints_the_arm_or_what_keeps_it_from_being_pushed(tmp_path, capsys):
+    """`sequence arm check <folder>` where no plugin has `sequence arm`: the arm and its package as JSON and 0, or each
+    problem and 2."""
+    import json
+    from types import SimpleNamespace
+
+    from seq.arm import check_report
+    from sequence_ai.arms.package import pack
+
+    folder = write_arm(tmp_path / "s1")
+    assert check_report(SimpleNamespace(folder=str(folder))) == 0
+    said = json.loads(capsys.readouterr().out)
+    data, sha = pack(folder)
+    assert said == {"name": "s1-user", "hardware": "robot.urdf", "sha256": sha, "bytes": len(data),
+                    "files": ["arm.py", "helpers.py", "meshes/chassis.stl", "meshes/torso.obj", "robot.urdf"]}
+    (folder / "meshes" / "torso.obj").unlink()
+    assert check_report(SimpleNamespace(folder=str(folder))) == 2
+    assert "is not there" in capsys.readouterr().err

@@ -25,7 +25,8 @@ WHY a gap is left out, not the episode's end: a robot sends an episode's video s
 post's frames can be kept before an earlier one is refused; it then forces a keyframe, so about a round trip's frames
 are left out, where ending the episode would stop the robot.
 
-Needs sequence-base's codecs where a frame holds a marked item (sequence-ai installs them on Python 3.10 or later).
+Needs the contract's codecs (sequence_ai.base) where a frame holds a marked item: Python 3.10 or later, where
+sequence-ai installs them.
 """
 from __future__ import annotations
 

@@ -22,8 +22,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sequence_ai.base.contract.wire import ActArm
-
 __all__ = ["FRAMES_MISSING", "FRAMES_OVER_LIMIT", "ObserveFrame", "ObserveRequest", "ObserveResponse"]
 
 
@@ -59,11 +57,6 @@ class ObserveRequest(BaseModel):
 
 
     params: dict[str, Any] | None = Field(default=None, description="An eval arm's inference parameters; none from a robot")
-
-
-
-    arm: ActArm | None = Field(default=None, description="The arm of its episode's observations, on its posts until "
-                                                          "one is answered")
 
 
 class ObserveResponse(BaseModel):

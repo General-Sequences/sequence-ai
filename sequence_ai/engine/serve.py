@@ -107,8 +107,8 @@ it, which must not happen on the event loop; msgpack carries numpy arrays.
 `App` is the ASGI app serve() runs, for an ASGI server of your own: uvicorn.run(WholeResponse(App(policy)),
 http=one_write_http(), ws=network.websocket.protocol()) is serve() without its listening sockets, logging and limits.
 
-Needs sequence-base (Python 3.10 or later), which sequence-ai installs there; uvicorn, which sequence-ai installs, is
-imported when serve() starts.
+Needs Python 3.10 or later, where the contract it reads a robot's stream with, sequence_ai.base, comes with sequence-ai;
+uvicorn, which sequence-ai installs, is imported when serve() starts.
 """
 from __future__ import annotations
 
@@ -140,7 +140,7 @@ from . import recorder as _record
 from . import slack, split_trials
 from . import tls as _tls
 
-try:                                    # the platform's data plane, where sequence-base is installed (Python 3.10+)
+try:                                    # the platform's data plane, on Python 3.10+: it reads sequence_ai.base
     from .data_plane import Refused as _Refused
 except ImportError:                     # none: App() says what to install (_data_plane), and nothing raises this
     class _Refused(Exception):          # type: ignore[no-redef]
@@ -179,10 +179,9 @@ _SESSION = b"x-seq-session"
 _RID = b"x-seq-request-id"
 _SERVER = SERVER_HEADER.lower().encode()
 # What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, that a robot may ask
-# whether there is room for an observation (GET /observe/room), that a robot's posts may say its episode's arm as its
-# acts do (ObserveRequest.arm), so the copy has it at the episode's first frame, and that the policy reads each act's
-# newest observation alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
-ROOM_FORMAT, ARM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-arm/1", "x-seq-latest/1"
+# whether there is room for an observation (GET /observe/room), and that the policy reads each act's newest observation
+# alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
+ROOM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-latest/1"
 # Each path answered, and the methods it is answered by.
 _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/room": "GET",
             "/act/episode_end": "POST", "/example": "GET"}
@@ -493,7 +492,7 @@ class App:
     """
     The ASGI app serve() runs (the module's docstring has what each part does): GET /stream, GET /record and each of
     _METHODS. The policy is warmed up when the server starts (its lifespan) or, with no lifespan, at the first request.
-    ImportError where sequence-base is not installed.
+    ImportError on Python 3.9, where the contract it reads a robot's stream with (sequence_ai.base) is not.
 
     policy     a function: an observation in, the response's value out. With `batch`, a function from a list of
                observations to a list of outputs, one for each, in order
@@ -604,12 +603,10 @@ class App:
         self._running: dict = {}
         self._running_began: dict = {}           # when each began, for a robot that asks after it (/ping?act=)
         self._kept = _Kept()
-        # how a robot sends to it: on its stream, its posts saying their episode's arm - and that each act reads its
-        # episode's latest observation alone, so a robot behind may leave one out, only where it does: a policy with an
-        # observe function is sent every one
+        # how a robot sends to it: on its stream - and that each act reads its episode's latest observation alone, so a
+        # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
         latest = getattr(self._plane.copy, "takes_latest", False)
-        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, ARM_FORMAT,
-                                   *([LATEST_FORMAT] if latest else [])]).encode()
+        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
                                     carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"),
                                     most=self._limit)
@@ -947,11 +944,6 @@ class App:
             said = {"server": "sequence-ai", "version": self._version, "up_s": round(time.monotonic() - self._began, 1),
                     "pid": os.getpid(), "policy": self._name,
                     "optimized": list(self.optimized.get("on") or [])}
-            # the arms the policy takes, as @seq.policy(arm=...) names them, one or several in its order: what a local
-            # eval reads to pick its arm as the platform does (the contract's PingAnswer.arm)
-            made_for = getattr(getattr(self._plane, "copy", None), "made_for", None)
-            if made_for:
-                said["arm"] = made_for[0] if len(made_for) == 1 else list(made_for)
             if self._fleet is not None:
                 # how its robots play an answer, which a robot's Policy counts what is left of one by; the robots
                 # seated against the seats the latest count gave; and what a batch of each size takes here, which
@@ -1105,8 +1097,6 @@ class App:
                 return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
         try:
             if call.get("call") == "act" and "inputs" not in call:     # the call alone, as the platform's worker
-                if call.get("arm") is not None:
-                    self._plane.arm(call["arm"], episode, robot=robot)
                 observation = await self._plane.act(episode, call.get("seq"), robot=robot,
                                                     resends=call.get("resends") is True)
             else:
@@ -1200,13 +1190,17 @@ class App:
 
 def _data_plane(copy: Any = None) -> Any:
     """The robots' data plane (engine.data_plane), its frames going to `copy` (engine.episodes.PolicyCopy) where one is
-    given. ImportError where sequence-base is not installed (Python 3.9): a robot's stream is the one way a robot
-    reaches the server."""
+    given. ImportError on Python 3.9, where the contract sequence_ai.base is not: a robot's stream is the one way a
+    robot reaches the server."""
     try:
         from .data_plane import DataPlane
     except ImportError as missing:
-        raise ImportError(f"serve() takes each robot's stream, which needs sequence-base: Python 3.10 or later, where "
-                          f"pip install sequence-ai installs it ({missing})") from missing
+        # what it takes since sequence-ai 0.70.0: the contract is sequence-ai's own (sequence_ai.base), built on
+        # pydantic, which sequence-ai installs on Python 3.10 or later; sequence-base, the contract's package until
+        # then, is installed with it on no Python, so a reader sent to install it would hold two contracts
+        raise ImportError(f"serve() takes each robot's stream, which needs sequence-ai's contract "
+                          f"(sequence_ai.base): Python 3.10 or later, where pip install sequence-ai installs pydantic, "
+                          f"which the contract is built on ({missing})") from missing
     return DataPlane(copy=copy)
 
 
@@ -1395,10 +1389,10 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                its robots seated by that instead of what is left of the answer it plays (its actions may run out)
 
     Raises what the policy raised on the example, once the server has stopped; OSError when the port is taken;
-    ImportError where sequence-base is not installed (Python 3.9), or where tls=True has neither the cryptography
-    package nor the openssl command to make its certificate with; ValueError for hz, action_chunk_valid_len,
-    action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer, or given with no example,
-    and for a tls= that does not hold a certificate and its key.
+    ImportError on Python 3.9, where the contract sequence_ai.base is not, or where tls=True has neither the
+    cryptography package nor the openssl command to make its certificate with; ValueError for hz,
+    action_chunk_valid_len, action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer,
+    or given with no example, and for a tls= that does not hold a certificate and its key.
     """
     # A robot's token unless told not to, as `seq serve` makes one: none given, none in $SEQ_SERVE_TOKEN and a port
     # beyond this machine's loopback - one made here, by the rank that serves the robots, and printed whole below to be

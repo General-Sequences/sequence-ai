@@ -367,9 +367,15 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
 
         named = {part.strip().lower() for part in response.headers.get(FORMATS_HEADER, "").split(",")}
         streams = STREAM_FORMAT in named
+
+
+
+
+
         stream = (f"takes the robot's stream ({STREAM_FORMAT})" if streams else
                   f"does not take the robot's stream (no {STREAM_FORMAT} in {FORMATS_HEADER}), which connect() sends "
-                  "observations and acts on: serve() takes it where sequence-base is installed (Python 3.10 or later)")
+                  "observations and acts on: serve() takes it on Python 3.10 or later, where its contract, "
+                  "sequence_ai.base, comes with sequence-ai")
         if name is not None:
             rows.append(Row("ok" if status == 200 and streams else "no", "server",
                             f"{name}, a deployment on GS's platform: its worker answers {PING} with {status} and "

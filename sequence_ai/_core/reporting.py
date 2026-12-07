@@ -181,12 +181,15 @@ def connect_record(connect: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One connect as the gateway's /v1/latency intake files it under `connects` (beside `records` and `runs`): how it
     ended, each stage's time and, for one that stopped, the stage and what it was told (connect_trace.ConnectTrace).
     No secret, no key, no worker's address: the gateway reads the owner and the robot's key from the request.
-    `connect_id` is the idempotency key."""
+    `connect_id` is the idempotency key. With `arm`, the arm the robot ran (connect(arm=)): {name, version, sha256}, for
+    finding out later which arm ran - an intake of before it leaves it unread.
+    """
     return {"connect_id": connect.get("connect_id"), "model_id": model, "deployment_id": model,
             "outcome": connect.get("outcome"), "reconnect": connect.get("reconnect"),
             "attempts": connect.get("attempts"), "total_ms": connect.get("total_ms"),
             "stages": connect.get("stages") or {}, **({"stage": connect["stage"]} if connect.get("stage") else {}),
-            **({"error": connect["error"]} if connect.get("error") else {})}
+            **({"error": connect["error"]} if connect.get("error") else {}),
+            **({"arm": dict(connect["arm"])} if connect.get("arm") else {})}
 
 
 class Reporter:

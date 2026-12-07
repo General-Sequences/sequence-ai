@@ -257,11 +257,6 @@ def _formats_of(value: Optional[str]) -> set:
     return {part.strip().lower() for part in (value or "").split(",") if part.strip()}
 
 
-
-
-ARM_TOLD_KEPT = 64
-
-
 class _WorkerTransport(StreamLink):
     """
     The robot's stream to a single worker (worker_link.StreamLink): its acts, observation posts and episodes' ends on one
@@ -276,14 +271,8 @@ class _WorkerTransport(StreamLink):
 
     def __init__(self, worker_url: str, direct_secret: str, fingerprint: Optional[str],
                  timeout_s: float, session: Optional[str] = None,
-                 lines: Optional[Any] = None, arm: Optional[dict] = None) -> None:
+                 lines: Optional[Any] = None) -> None:
         self._base = worker_url.rstrip("/")
-
-
-
-
-        self.arm = arm
-        self._arm_told: dict = {}
 
         self._lines = lines
         self._session = session
@@ -345,8 +334,6 @@ class _WorkerTransport(StreamLink):
 
 
         self._says_room = False
-
-        self._takes_arm = False
 
 
         self.frames_first: Optional[Callable[[Optional[str], float], bool]] = None
@@ -537,10 +524,6 @@ class _WorkerTransport(StreamLink):
             headers[ROUND_HEADER] = round
         if self.switched is not None and payload.get("episode_id") == self.switched:
             headers[_observe.SWITCHED_HEADER] = "1"
-        episode = payload.get("episode_id")
-        telling = self.arm is not None and isinstance(episode, str) and episode not in self._arm_told
-        if telling:
-            payload = {**payload, "arm": self.arm}
 
 
         said = self.outside.said()
@@ -613,10 +596,6 @@ class _WorkerTransport(StreamLink):
             metrics.tls_ms = _added(opened.ms("start_tls"), ahead.overlap("start_tls", *waited) if ahead else None)
 
         answer = Transport._unwrap(r)
-        if telling:
-            self._arm_told[episode] = None
-            while len(self._arm_told) > ARM_TOLD_KEPT:
-                self._arm_told.pop(next(iter(self._arm_told)))
 
         if not again:
             self._playing_asked = t0
@@ -734,15 +713,6 @@ class _WorkerTransport(StreamLink):
         self._resumes = _observe.RESUME_FORMAT in formats
         self._latest = _observe.LATEST_FORMAT in formats
         self._says_room = _observe.ROOM_FORMAT in formats
-        self._takes_arm = _observe.ARM_FORMAT in formats
-
-    def arm_to_post(self) -> Optional[dict]:
-        """What this robot's posts of observations say of an episode's arm until one of them is answered
-        (observe_stream.ObserveStream's `arm`): its arm (connect(arm=)), to a worker that takes it on posts as its
-        stream's upgrade or its latest answer named (observe_stream.ARM_FORMAT) - None to one that does not, whose
-        contract refuses what it does not know, and to one not heard from yet. Its acts say it as they did
-        (_post_act)."""
-        return self.arm if self._takes_arm else None
 
     def _send_act(self, payload: dict, timeout_s: Optional[float], headers: Optional[dict], opened: Any, *,
                   answer_s: Optional[float] = None) -> Any:
@@ -767,19 +737,13 @@ class _WorkerTransport(StreamLink):
         (plan 99 U8), as its latest answer said: None until it has answered."""
         return self._resumes
 
-    def post_observe(self, body: bytes, episode: Optional[str] = None, *,
-                     again: Optional[Callable[[], bytes]] = None) -> None:
+    def post_observe(self, body: bytes, episode: Optional[str] = None) -> None:
         """One POST /observe of a msgpack body (observe_stream.ObserveStream's, from any of its threads), of `episode`,
         that found no stream open as it was picked: the stream opened, the post queued on it, and waited for until taken
         - the worker asked at once, as an act that comes waits for this post before it goes (observe_stream.picked), and
-        nothing else may say it. `again()`: its body built once the stream is open, what the worker takes known by then
-        from the stream's answer - its episode's arm said to one that takes it (observe_stream.ARM_FORMAT). Raises what
-        the opening met, as an act's answer does - and httpx's own error when it did not land in time, its frames going
-        again.
-"""
+        nothing else may say it. Raises what the opening met, as an act's answer does - and httpx's own error when it did
+        not land in time, its frames going again."""
         self._open_stream(_OBSERVE_STALL_S)
-        if again is not None:
-            body = again()
         finished, said = threading.Event(), []
 
         def done(exc: Optional[BaseException], took: Optional[float]) -> None:

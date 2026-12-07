@@ -48,7 +48,7 @@ import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import httpx
 
@@ -77,6 +77,9 @@ from .waits import Interrupted, _StartWait, _Waits, _gpu_said
 from .._core.latency_stats import LatencyStats, now_us
 from ..errors import NOT_THE_PLATFORM, InvalidRequest, SequencesError, Unavailable
 from .types import Ready
+
+if TYPE_CHECKING:
+    from ..arms.robot import RobotArm
 
 
 
@@ -225,9 +228,17 @@ class Policy(_Waits):
                  reporter: "Reporter | None" = None,
                  on_queue: Callable[[Any, Any, float, Any], None] | None = None,
                  on_stale: Callable[[Stale], None] | None = None,
-                 on_resume: Callable[[Stale], None] | None = None) -> None:
+                 on_resume: Callable[[Stale], None] | None = None,
+                 arm: "RobotArm | None" = None) -> None:
         self._t = transport
         self._model = model
+
+
+
+        self._arm = arm
+
+
+        self._raw: OrderedDict[str, Any] = OrderedDict()
 
 
 
@@ -245,8 +256,13 @@ class Policy(_Waits):
 
         self._act_reporter = reporter
 
+
+
+
         if reporter is not None and hasattr(self._t, "on_trace"):
-            self._t.on_trace = lambda report: reporter.record({"connect": report})
+            said = None if arm is None else arm.said
+            self._t.on_trace = lambda report: reporter.record({"connect": report if said is None else
+                                                               {**report, "arm": said}})
 
 
 
@@ -436,6 +452,8 @@ class Policy(_Waits):
         with self._episode_lock:
             episode = ((self._open_as(episode_id) or episode_id) if episode_id
                        else self._episode or getattr(self._t, "open_episode", None))
+
+            getattr(self, "_raw", {}).pop(episode, None)
             if episode_id is None or episode == self._episode:
 
                 self._episode = None
@@ -490,6 +508,16 @@ class Policy(_Waits):
         observe = getattr(self._t, "observe", None)
         if observe is None:
             raise InvalidRequest("this connection takes no observations one by one: send them with the act")
+        arm = getattr(self, "_arm", None)
+        if arm is not None:
+
+
+            raw, inputs = inputs, arm.observation(inputs)
+            with self._episode_lock:
+                self._raw[episode] = raw
+                self._raw.move_to_end(episode)
+                while len(self._raw) > _NAMES_KEPT:
+                    self._raw.popitem(last=False)
         self._t.check(inputs, episode)
         first = getattr(self._t, "contract", None) is None
         if first and (self._startup_timeout_s is None or self._startup_timeout_s > 0):
@@ -888,7 +916,15 @@ class Policy(_Waits):
                 raise InvalidRequest("act() calls the policy's act function on its worker, which only a direct "
                                      "connection reaches")
             self._last_episode = options["episode_id"]
-            return self._answer(options)
+            answer = self._answer(options)
+            arm = getattr(self, "_arm", None)
+            if arm is None:
+                return answer
+
+
+            with self._episode_lock:
+                state = self._raw.get(options["episode_id"])
+            return arm.action(answer, state)
 
     def _answer(self, options: dict[str, Any]) -> Any:
         """

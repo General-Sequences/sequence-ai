@@ -263,7 +263,8 @@ def test_a_policy_says_why_its_episode_stopped_and_its_copy_reads_it_by_the_epis
     finally:
         pool.shutdown(wait=True)
     assert adapter.stopped("nope") is None and adapter.stopped(None) is None
-    from sequence_ai.engine.episode import Episode
+    # the contract's Episode, as a policy is handed it: the SDK adds nothing to it, and it carries no arm
+    from sequence_ai.base.episode import Episode
 
     with pytest.raises(ValueError, match="one of done, spend, turns"):
         Episode("e2").stopped = "limit"

@@ -279,8 +279,8 @@ sequence_ai/
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
-  arms/          an arm's model file read on any machine: a GS arm URDF (gs_urdf), any URDF (arm_urdf), its reach
-                 (arm_reach)
+  arms/          an arm, one robot: its package and sha256, its checks, its load on the robot (connect(arm=)),
+                 robot_description, and any URDF read into memory (arm_urdf)
   chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks

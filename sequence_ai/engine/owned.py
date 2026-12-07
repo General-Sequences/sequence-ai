@@ -45,8 +45,8 @@ try:
     from sequence_ai.base.codec.marked import is_marked
 except ImportError:                     # not installed (Python 3.9): no robot's stream, so no marked item, reaches it
     def is_marked(value: Any) -> bool:
-        """Whether a robot's stream marked `value` as one of its compressed items: never here, where sequence-base
-        is not installed (Python 3.9) and no robot's stream reaches it."""
+        """Whether a robot's stream marked `value` as one of its compressed items: never here, on Python 3.9, where
+        the contract sequence_ai.base is not and no robot's stream reaches it."""
         return False
 
 __all__ = ["Lazy", "LazyList", "Seen", "Steps", "own", "read"]

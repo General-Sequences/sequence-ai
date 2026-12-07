@@ -67,7 +67,7 @@ its policy's (N - k) / hz; it seats robots on a copy by their round trips.
 The headers a worker sends:
     X-Seq-Request-Id       on an act's answer, and on an error that names a request
     X-Seq-Act-Formats      on its answers, its stream's upgrade among them: what it takes (FORMATS), always
-                           STREAM_FORMAT and ARM_FORMAT; LATEST_FORMAT where its policy reads the latest observation
+                           STREAM_FORMAT; LATEST_FORMAT where its policy reads the latest observation
                            alone, RESUME_FORMAT where it reads an episode's checkpoint back. A robot goes by the latest
                            answer that says it, takes an error without it as one from in front of the worker, and uses
                            no worker that does not name STREAM_FORMAT
@@ -94,10 +94,8 @@ Episodes: an act's `episode_id`, a non-empty string, pins it to the copy holding
 observations, its recording and its checkpoint; its `seq` is how many observations the episode sent before it - an act
 takes no number, and several may come at one `seq` - and names its `episode_id`. A connection's new episode takes the
 place of its old one where the old one holds the only copy, whose next act is answered episode_lost, cause "replaced".
-An act's `arm` (contract.wire.ActArm) is the arm of its episode's observations: a robot that names an arm sends it on
-the episode's acts until one of them is answered by the worker it is on, as X-Seq-Switched, and the copy that makes the
-episode's Episode hands it the policy (the SDK's seq.Episode.arm); a robot that names none sends none, and its
-episodes' arm is None.
+An act and a post of observations say nothing of an arm: a robot's arm runs on the robot, and the worker is handed the
+observations it made.
 An episode no act came for in its idle time is ended (cause "idle"): constants.serving EPISODE_IDLE_S, raised to
 EPISODE_IDLE_FACTOR times its robot's own gap between acts, EPISODE_IDLE_MAX_S at most. POST /act/episode_end ends an
 episode: its observations are dropped, its checkpoint saved no more, its copy runs @seq.on_episode and returns to the
@@ -132,7 +130,7 @@ from sequence_ai.base.contract.policy import ArmRef, ArmRefs, check_arm
 
 __all__ = [
     "ACT_KEYS", "ACT_PATH", "ANSWERED_MOST", "ANSWERS_EXTRA_S", "ANSWERS_KEEP_S", "ANSWERS_MOST", "ANSWERS_MOST_BYTES",
-    "ARM_FORMAT", "BETWEEN_EPISODES_S", "CALL_ACT", "CARRIED", "CHUNK_LEFT_MAX_MS", "EPISODE_END_PATH",
+    "BETWEEN_EPISODES_S", "CALL_ACT", "CARRIED", "CHUNK_LEFT_MAX_MS", "EPISODE_END_PATH",
     "EPISODE_LABEL_PATH", "EpisodeEndAnswer", "EpisodeEndRequest", "EpisodeLabelAnswer", "EpisodeLabelRequest",
     "FORMATS", "HEALTH_PATH", "HEARTBEAT_EVERY_S", "HEARTBEAT_MOST_BYTES", "HEARTBEAT_STATES", "Heartbeat",
     "HeartbeatStale", "KEPT_CODES", "LABEL_NOTES_MAX", "LATEST_FORMAT", "LEAVING_MAX", "OBSERVE_PATH", "ON_A_TASK",
@@ -168,8 +166,7 @@ STREAM_PING_TIMEOUT_S = 310.0
 
 LATEST_FORMAT = "x-seq-latest/1"
 RESUME_FORMAT = "x-seq-resume/1"
-ARM_FORMAT = "x-seq-arm/1"
-FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT, ARM_FORMAT)
+FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT)
 
 
 SESSION_PATTERN = r"[A-Za-z0-9_-]{1,128}"

@@ -14,7 +14,7 @@ from sequence_ai.base.presets.robot_arm import (
 )
 
 
-from sequence_ai.base.contract.wire import ActArm, ActRequest, ActResponse
+from sequence_ai.base.contract.wire import ActRequest, ActResponse
 
 from sequence_ai.base.contract.observe import ObserveFrame, ObserveRequest, ObserveResponse
 
@@ -150,7 +150,7 @@ from sequence_ai.base.contract.adapters import AdapterPair, parse_pairs
 __all__ = [
 
     "ImageFrame", "Proprioception", "Observation", "ActionSpace", "ActionStep", "ActionChunk",
-    "ActArm", "ActRequest", "ActResponse",
+    "ActRequest", "ActResponse",
     "ObserveFrame", "ObserveRequest", "ObserveResponse",
 
     "SeqFlags",

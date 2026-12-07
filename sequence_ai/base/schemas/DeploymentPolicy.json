@@ -397,5 +397,5 @@
   ],
   "title": "DeploymentPolicy",
   "type": "object",
-  "x-contract-version": "0.5.66"
+  "x-contract-version": "0.5.67"
 }

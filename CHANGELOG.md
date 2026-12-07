@@ -3,6 +3,28 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.0 — 2026-12-07
+
+An arm is one robot's own code, run on the robot and described to its policy by `seq.robot_description()`, and a public
+server image deploys as it is.
+
+### Added
+
+- `@seq.arm(name=..., hardware="robot.urdf")` writes a robot's `observation(raw)` and `action(native, state)`, started by
+  `sequence arm init --for <policy>`, pushed with `sequence arm push` and run by `connect(arm="name@vN")`.
+- `seq.container_policy(...)` deploys a public server image as it is with `sequence deploy`, and `sequence connect <name>`
+  reaches it from the robot.
+
+### Removed
+
+- `episode.arm`, `seq.ArmCard`, every check of an arm against a policy and the `eval-libero` extra are removed.
+
+### Upgrading from 0.69 or earlier
+
+An environment upgraded from 0.69 or earlier still has `sequence-base` 0.8.27, a second and older copy of the contract:
+code that imports `sequence_base` runs there and raises `ModuleNotFoundError` on a fresh install. Import from
+`sequence_ai.base` instead, then `pip uninstall sequence-base`, which sequence-ai 0.70.0 and later do not use.
+
 ## 0.70.0 — 2026-12-07
 
 `pip install sequence-ai` is one package with the contract inside, a server of your own asks for a token and can serve

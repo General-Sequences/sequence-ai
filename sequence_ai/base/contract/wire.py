@@ -10,51 +10,19 @@ agreed between the two halves of the user's own code, never by the platform.
 
 
 Alongside the payload the envelope carries only what the platform itself acts on: a seed (determinism), the episode
-(per-episode state and `/act/episode_end`), the declared inference parameters, and the arm of the episode's
-observations, which the policy reads from its episode (the SDK's seq.Episode.arm).
+(per-episode state and `/act/episode_end`) and the declared inference parameters. Nothing of an arm: a robot's arm runs
+on the robot (connect(arm=)), and its policy is handed the observations that arm made.
+
 """
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from sequence_ai.base.episode import Stopped
-from sequence_ai.base.presets.arm import ArmCard
 
-__all__ = ["ActArm", "ActRequest", "ActResponse"]
-
-
-class ActArm(BaseModel):
-    """The arm of the observations an act's episode sends (contract 0.5.57): the card of the arm its robot connects as
-    (connect(arm=)); two arms - a pair, or one arm twice - `arms` 2, with their left and right cards. The copy that
-    makes the episode's Episode hands it the policy (the SDK's seq.Episode.arm), its model files where that machine
-    keeps an arm's.
-    WHY on the episode's acts, not on its policy's machine: one policy instance serves the episodes of many robots, each
-    on its own arm, under one bearer.
- 
-"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    arms: Literal[1, 2] = 1
-    card: ArmCard
-    left: ArmCard | None = None
-    right: ArmCard | None = None
-
-    @model_validator(mode="after")
-    def _sides(self) -> "ActArm":
-        if (self.left is None) != (self.right is None) or (self.left is not None) != (self.arms == 2):
-            raise ValueError("two arms (arms 2) send their left and their right card, one arm neither")
-        if self.card.arms == 2 and self.arms != 2:
-            raise ValueError(f"{self.card.id} is a pair: two arms, arms 2")
-        if self.left is not None and self.right is not None:
-            pair = self.card.pair
-            want = (pair.left, pair.right) if pair is not None else (self.card.id, self.card.id)
-            if (self.left.id, self.right.id) != want:
-                raise ValueError(f"{self.card.id}'s left and right are {want[0]} and {want[1]}, "
-                                 f"not {self.left.id} and {self.right.id}")
-        return self
+__all__ = ["ActRequest", "ActResponse"]
 
 
 class ActRequest(BaseModel):
@@ -72,11 +40,6 @@ class ActRequest(BaseModel):
 
     seq: int | None = Field(default=None, ge=0,
                             description="How many observations its episode sent before it (POST /observe)")
-
-
-
-    arm: ActArm | None = Field(default=None, description="The arm of its episode's observations, on the episode's acts "
-                                                          "until one is answered")
 
 
 class ActResponse(BaseModel):
