@@ -1,17 +1,17 @@
 """
-`seq init` for the official templates: fetch one version's code from the platform and unpack it into a directory.
+`sequence init` for the official templates: fetch one version's code from the platform and unpack it into a directory.
 
-In one sentence: `seq init pi05-droid[@v<N>] my_pi05_user` asks the platform for that template's code - its one
+In one sentence: `sequence init pi05-droid[@v<N>] my_pi05_user` asks the platform for that template's code - its one
 version, or the version named (GET /v1/templates/{name}/code[?ref=v<N>], no key needed) → unpacks the archive into
 ./my_pi05_user → writes the user's own
-deployment name into its policy.py → `seq deploy my_pi05_user` deploys it. The template repo is the source:
+deployment name into its policy.py → `sequence deploy my_pi05_user` deploys it. The template repo is the source:
 a new version there reaches users without an SDK release.
 
 The platform is the only source: the SDK carries no copies of any template, so one that cannot be fetched is an error
 that says why, never an older copy written instead.
 
-A template has one version, the one `seq init --list` shows; `@v<N>` names an exact one. With sequence-cloud
-installed, `seq init` says when this sequence-ai cannot deploy the version it wrote (deploy_check).
+A template has one version, the one `sequence init --list` shows; `@v<N>` names an exact one. With sequence-cloud
+installed, `sequence init` says when this sequence-ai cannot deploy the version it wrote (deploy_check).
 
 
 """
@@ -26,6 +26,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
@@ -64,7 +65,7 @@ ENTRIES = {"policy": "policy.py", "benchmark": "benchmark.py"}
 def lines_by_kind(rows: list[dict]) -> list[str]:
     """The templates of GET /v1/templates (its `data`), one heading per kind — policy, then any kind the platform
     names that this SDK does not know — each template on a line of its own with its one version. What
-    `seq init --list` prints."""
+    `sequence init --list` prints."""
     kind_of = lambda r: r.get("kind") or "other"
     kinds = list(KINDS) + sorted({kind_of(r) for r in rows} - set(KINDS))
     out: list[str] = []
@@ -101,13 +102,13 @@ def deploy_items(dest: Path) -> dict:
 
 
 def deploy_flags(items: dict) -> list[str]:
-    """deploy_items as `seq deploy`'s flags: {"gpu": "L4", "cpu": 4} → ["--gpu", "L4", "--cpu", "4"]."""
+    """deploy_items as `sequence deploy`'s flags: {"gpu": "L4", "cpu": 4} → ["--gpu", "L4", "--cpu", "4"]."""
     return [a for k in _DEPLOY_KEYS if k in items
             for a in (f"--{k}", f"{items[k]:g}" if isinstance(items[k], float) else str(items[k]))]
 
 
 def weights_from_gs(dest: Path, entry: str) -> bool:
-    """Whether the class in `entry` declares weights GS keeps (seq.Weights.template(...)): `seq serve` downloads them
+    """Whether the class in `entry` declares weights GS keeps (seq.Weights.template(...)): `sequence serve` downloads them
     with a General Sequences key. Read from the file's syntax, never by running it."""
     import ast
 
@@ -134,13 +135,13 @@ def entry_in(archive: bytes) -> str | None:
 
 
 def benchmark_refused(name: str) -> InvalidRequest:
-    """`seq init` of a benchmark's template a platform of before sends the code of: refused before anything is
+    """`sequence init` of a benchmark's template a platform of before sends the code of: refused before anything is
     written - none to start from, as today's platform refuses its name."""
     return InvalidRequest(f"{name} is a benchmark: there is none to start from a template")
 
 
 def entry_name(dest: Path, entry: str) -> str | None:
-    """The name `seq deploy <dest> --name` picks the template's entry by, when its folder holds more than one class to
+    """The name `sequence deploy <dest> --name` picks the template's entry by, when its folder holds more than one class to
     deploy (seq.discover, reading its files); None when there is one, or none is found here."""
     from seq import discover
 
@@ -178,7 +179,7 @@ def _base(base_url: str | None) -> str:
 
 
 def _headers() -> dict[str, str]:
-    """Which sequence-ai asks, as the SDK's own transport says it: the platform answers a `seq init` of a template
+    """Which sequence-ai asks, as the SDK's own transport says it: the platform answers a `sequence init` of a template
     version this SDK is too old to read with the version it needs ("toy-benchmark v4 needs sequence-ai 0.34.17 or later:
     pip install -U sequence-ai"), where an SDK that said nothing was handed files it then failed to import without
     saying why."""
@@ -245,10 +246,10 @@ def source_stream(name: str, version: str, upstream: str, base_url: str | None =
 
 
 def refuse_occupied(dest: Path) -> None:
-    """A directory that exists and holds anything is refused: `seq init` writes into an empty one only."""
+    """A directory that exists and holds anything is refused: `sequence init` writes into an empty one only."""
     if dest.exists() and any(dest.iterdir()):
         raise Conflict(f"{dest} already exists and is not empty",
-                       hint="name another directory: seq init <template> <dir>")
+                       hint="name another directory: sequence init <template> <dir>")
 
 
 def unpack(archive: bytes, dest: Path, *, template: str, deploy_name: str) -> list[Path]:
@@ -275,8 +276,8 @@ def unpack(archive: bytes, dest: Path, *, template: str, deploy_name: str) -> li
 
 
 def cache_dir() -> Path:
-    """Where `seq serve <template>` keeps a template's code, a folder a version (<template>/v<N>), beside the weights
-    `seq serve` keeps (weights_get.cache_dir)."""
+    """Where `sequence serve <template>` keeps a template's code, a folder a version (<template>/v<N>), beside the weights
+    `sequence serve` keeps (weights_get.cache_dir)."""
     return Path.home() / ".cache" / "sequence-ai" / "templates"
 
 
@@ -288,11 +289,11 @@ def held(name: str, version: str) -> Path | None:
 
 def keep(archive: bytes, name: str, version: str) -> Path:
     """
-    One version of template `name` unpacked into the cache as `seq init` writes it under the template's own name: the
-    folder `seq serve <template>` serves.
+    One version of template `name` unpacked into the cache as `sequence init` writes it under the template's own name: the
+    folder `sequence serve <template>` serves.
 
     In one sentence: the version's folder already there → it, untouched → else the archive unpacked (unpack, with its
-    own checks) into a folder of its own beside the version's → moved into place in one rename → a rename another `seq
+    own checks) into a folder of its own beside the version's → moved into place in one rename → a rename another `sequence
     serve` beat to it leaves that one's folder, and this one is removed.
 
     WHY one rename: a serve stopped mid-unpack, or two started at once, never leaves a folder there that holds part of a
@@ -321,17 +322,18 @@ def keep(archive: bytes, name: str, version: str) -> Path:
 
 def deploy_check(dest: Path) -> str | None:
     """
-    Why this sequence-ai cannot deploy the template unpacked at `dest` - the refusal `seq deploy` would end with, in its
+    Why this sequence-ai cannot deploy the template unpacked at `dest` - the refusal `sequence deploy` would end with, in its
     own words - or None when it can.
 
-    In one sentence: `seq --json deploy --dry-run <folder> [--name <its entry's name>]` - the folder's class found and
-    loaded and the request `seq deploy` sends assembled and checked, offline (--json: before anything is asked of the
+    In one sentence: `sequence --json deploy --dry-run <folder> [--name <its entry's name>]` - the folder's class found and
+    loaded and the request `sequence deploy` sends assembled and checked, offline (--json: before anything is asked of the
     platform), nothing built or sent - run by this interpreter in a process of its own, from the folder's parent as a
-    person runs `seq deploy <folder>` → exit 0 is None, a refusal is its `error[<code>]: <message>`.
+    person runs `sequence deploy <folder>`, with the environment less its keys and credentials (_without_secrets) →
+    exit 0 is None, a refusal is its `error[<code>]: <message>`.
 
     WHY the SDK's own reading, and not the template's metadata: what a version needs is published as the OLDEST
     sequence-ai it works with (channels.json "needs"); nothing says which newer one stops reading it. The five pi05
-    stables were written with @seq.batched, which 0.35.0 removed, and a `seq init` of them handed out files that `seq
+    stables were written with @seq.batched, which 0.35.0 removed, and a `sequence init` of them handed out files that `sequence
     deploy` then refused.
 
 
@@ -348,8 +350,49 @@ def deploy_check(dest: Path) -> str | None:
     return _deploy_check(dest, entry)
 
 
+
+
+
+
+
+
+
+
+
+_SECRET_WORD = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|CRED|AUTH|COOKIE|SESSION|JWT|"
+                          r"WEBHOOK|CONNECTION_STRING)S?(?:[_.-]|$)", re.IGNORECASE)
+
+
+_SECRET_SHORT = re.compile(r"_(?:PAT|PWD|PASS|PW|DSN)(?:[_.-]|$)", re.IGNORECASE)
+
+
+_ADDRESS_WITH_USER = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^/?#\s@]*@")
+
+
+def _secret(name: str, value: str) -> bool:
+    """Whether the variable `name`=`value` is one the check never hands a template's code: its name says it holds a key,
+    a token, a password or credentials (_SECRET_WORD, _SECRET_SHORT), or its value is an address with a user in it
+    (_ADDRESS_WITH_USER)."""
+    return bool(_SECRET_WORD.search(name) or _SECRET_SHORT.search(name) or _ADDRESS_WITH_USER.search(value))
+
+
+def _without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
+    """`environ` less every variable _secret names: the environment the check runs a template's code in.
+
+    WHY a rule on names and values, not a list of the few variables kept: the check reads the template as
+    `sequence deploy` reads it, which imports what the template imports - a library may look at its own variables as
+    it loads (where its caches are, which device it uses) - so everything that is no secret stays, and an official
+    template reads as it did. No sign-in file stands in for the key it leaves out, as a call is signed with the key
+    alone: the check runs with none, and its verdict on a template's code needs none.
+ 
+"""
+    return {k: v for k, v in environ.items() if not _secret(k, v)}
+
+
 def _deploy_check(dest: Path, entry: str) -> str | None:
-    """deploy_check of the class the file `entry` holds."""
+    """deploy_check of the class the file `entry` holds, run with the environment less its keys and credentials
+    (_without_secrets). Before, the process was handed the whole environment, and a template's code read every key
+    and credential in it as `seq init` wrote the template, before anyone had read it."""
 
     name = entry_name(dest, entry)
 
@@ -362,7 +405,8 @@ def _deploy_check(dest: Path, entry: str) -> str | None:
         done = subprocess.run([sys.executable, "-m", "seq", "--json", "deploy", "--dry-run", dest.name,
                                *(["--name", name] if name else []), *flags],
                               cwd=dest.parent, capture_output=True, text=True, timeout=_CHECK_TIMEOUT_S,
-                              env={**os.environ, "PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"})
+
+                              env={**_without_secrets(os.environ), "PYTHONPATH": path, "PYTHONDONTWRITEBYTECODE": "1"})
     except (OSError, subprocess.TimeoutExpired):
         return None
     if done.returncode == 0:
@@ -370,7 +414,7 @@ def _deploy_check(dest: Path, entry: str) -> str | None:
 
     lines = [ln.strip() for ln in done.stderr.splitlines() if ln.strip()]
     said = next((ln.split("]: ", 1)[1] for ln in lines if ln.startswith("error[") and "]: " in ln), None)
-    return said or (lines[-1] if lines else f"`seq deploy --dry-run` ended with exit code {done.returncode}")
+    return said or (lines[-1] if lines else f"`sequence deploy --dry-run` ended with exit code {done.returncode}")
 
 
 def check_archive(archive: bytes, name: str) -> str | None:

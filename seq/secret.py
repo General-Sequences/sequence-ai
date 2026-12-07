@@ -12,7 +12,7 @@ This is "not taking the value and dropping it" - the plaintext never has an argu
 """
 from __future__ import annotations
 
-from sequence_base.contract import SecretRef
+from sequence_ai.base.contract import SecretRef
 
 from seq.errors import PolicyDefinitionError
 

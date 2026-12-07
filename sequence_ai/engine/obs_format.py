@@ -12,7 +12,7 @@ handed (an act carries no data: every observation comes by observe). The same co
     latest = observed.latest(episode_id)               # what an act is handed
 
 In one sentence: a frame comes in (its episode and its step) → take() turns its marked items back with the episode's
-decoders (sequence_base.codec.marked.Streams) - the rest of it untouched, the same objects - and keeps it as the
+decoders (sequence_ai.base.codec.marked.Streams) - the rest of it untouched, the same objects - and keeps it as the
 episode's latest observation → latest() is that observation, for the act function; end() drops both. A frame one of
 whose video items follows a gap in its stream and is no keyframe is left out (DROPPED) until that stream's next
 keyframe: nothing before it to decode it from - frames the robot left out, a post the server refused. Until then the
@@ -33,7 +33,7 @@ import collections
 import logging
 from typing import Any, Callable, Optional
 
-from sequence_base.codec import marked
+from sequence_ai.base.codec import marked
 
 __all__ = ["DROPPED", "EPISODES_KEPT", "NO_FRAME", "NoObservation", "Observed", "holds_mark", "no_frame"]
 

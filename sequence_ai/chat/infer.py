@@ -1,16 +1,22 @@
 """
-chat: one `/v1/chat` turn, as a one-shot call — or a stream of it.
+chat: one chat turn, as a one-shot call — or a stream of it.
 
 In one sentence:
-`chat()` sends OpenAI-shaped messages and returns one message (or, with `stream=True`, a
-ChatStream that yields the text as it is generated), building the exact wire body the gateway's
-`extra="forbid"` schema accepts and resolving the model against the shared catalogue.
-
-With `server=`, the same turn goes to a language-model server of your choosing instead (servers.py):
-`server="openrouter"` with your own OpenRouter key, or a server of your own with the OpenAI chat completions API.
+`chat()` sends OpenAI-shaped messages and returns one message (or, with `stream=True`, a ChatStream that yields the
+text as it is generated): with `server=`, from a language-model server of your choosing (servers.py) -
+`server="openrouter"` with your own OpenRouter key, or a server of your own with the OpenAI chat completions API - and
+with a model of GS's platform, from sequence-cloud, GS's client for its platform, which this hands the turn to.
 
 Upstream trigger  - a caller, once per request (unlike act, there is no loop here)
-Downstream effect - POST /v1/chat (or `<server>/chat/completions`), or a local InvalidRequest naming the mismatch
+Downstream effect - POST `<server>/chat/completions`; sequence-cloud's chat (POST /v1/chat) for a model of the
+                    platform's, or MissingPackage saying what this machine lacks for it; or a local InvalidRequest
+
+WHY a model of the platform's goes to sequence-cloud: a name of the platform's - connect("name"), models(), speech(),
+transcribe() - is sequence-cloud's, an address of your own the open package's, and chat() with a model of the
+platform's goes as speech() and transcribe() go, sequence-cloud carrying it and sequence_ai saying it.
+
+
+
 
 WHY this is a function and not a Policy: act keeps a connection open and a buffer full because a
 robot consumes actions continuously. Chat is request/response — a message in, a message out. A
@@ -22,10 +28,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from .._core.catalogue import _resolve
-from .._core.transport import Transport
-from ..errors import InvalidRequest
-from .types import ChatResult, ChatStream, result_from_wire
+from .._core.plugins import first, needs_cloud
+from ..errors import InvalidRequest, MissingPackage
+from .types import ChatResult, ChatStream
 
 
 def chat(
@@ -64,7 +69,7 @@ def chat(
     server: str | None = None,
 ) -> ChatResult | ChatStream:
     """
-    One `/v1/chat` turn: messages in, one message out.
+    One chat turn: messages in, one message out.
 
     `messages` is the OpenAI-shaped list — `[{"role": "user", "content": "..."}]`. For a model that
     takes images, use a content block list and build the image block with `sequence_ai.image(...)`
@@ -123,6 +128,11 @@ def chat(
     system prompt is marked for the models that need a mark, as on General Sequences; `base_url` is
     General Sequences' own. Without `server`, the turn goes to General Sequences with
     $SEQUENCES_API_KEY.
+
+    A model of General Sequences is asked through sequence-cloud, GS's client for its platform, which
+    `pip install sequence-ai` brings with it on every machine one of its wheels installs on (`sequence doctor`
+    says whether this is one). Where it is not installed, chat() raises MissingPackage saying what this machine
+    lacks for it; `server=` asks a server of your choosing on any machine.
     """
     if server is not None:
         if options is not None:
@@ -136,64 +146,24 @@ def chat(
                             presence_penalty=presence_penalty, repetition_penalty=repetition_penalty,
                             logit_bias=logit_bias, logprobs=logprobs, top_logprobs=top_logprobs,
                             parallel_tool_calls=parallel_tool_calls, verbosity=verbosity)
-    m = _resolve(model, api_key, base_url, "chat")
-
-
-    if m.endpoint not in ("chat", "decide"):
-        raise InvalidRequest(
-            f"{m.short_id} is a {m.endpoint!r} model; chat() needs a chat model or a decision model. "
-            f"See models(endpoint='chat') and models(endpoint='decide')."
-        )
-    if not messages:
-        raise InvalidRequest("chat() needs at least one message")
-    if len(messages) > 256:
-        raise InvalidRequest(f"chat() allows up to 256 messages, got {len(messages)}")
 
 
 
-    body: dict[str, Any] = {"model": m.id, "messages": messages, "max_tokens": max_tokens}
-    if temperature is not None:
-        body["temperature"] = temperature
-    if tools is not None:
-        body["tools"] = tools
-    if tool_choice is not None:
-        body["tool_choice"] = tool_choice
-    if response_format is not None:
-        body["response_format"] = response_format
-    if options is not None:
-        body["options"] = options
-    if not cache:
-        body["cache"] = False
-    if stream:
-        body["stream"] = True
 
 
-    for name, value in (("reasoning", reasoning), ("include_reasoning", include_reasoning),
-                        ("reasoning_effort", reasoning_effort),
-                        ("max_completion_tokens", max_completion_tokens), ("seed", seed), ("stop", stop),
-                        ("top_p", top_p), ("top_k", top_k), ("min_p", min_p), ("top_a", top_a),
-                        ("frequency_penalty", frequency_penalty), ("presence_penalty", presence_penalty),
-                        ("repetition_penalty", repetition_penalty), ("logit_bias", logit_bias),
-                        ("logprobs", logprobs), ("top_logprobs", top_logprobs),
-                        ("parallel_tool_calls", parallel_tool_calls), ("verbosity", verbosity)):
-        if value is not None:
-            body[name] = value
-
-    t = Transport(api_key=api_key, base_url=base_url, timeout_s=timeout_s)
-    if stream:
-
-
-        try:
-            events = t.post_sse("/v1/chat", body, timeout_s=timeout_s)
-        except Exception:
-            t.close()
-            raise
-        return ChatStream(events, m.id, close=t.close)
-    try:
-        r = t.post("/v1/chat", body, timeout_s=timeout_s)
-    finally:
-        t.close()
-    return result_from_wire(r, m.id)
+    api = first("sequence_ai.api")
+    if api is None:
+        raise MissingPackage(needs_cloud("chat() with a model of GS's platform"),
+                             hint="chat(server=...) asks a language-model server of your choosing instead, on any "
+                                  "machine")
+    return api.chat(model, messages, max_tokens=max_tokens, temperature=temperature, tools=tools,
+                    tool_choice=tool_choice, response_format=response_format, cache=cache, stream=stream,
+                    reasoning=reasoning, include_reasoning=include_reasoning, reasoning_effort=reasoning_effort,
+                    max_completion_tokens=max_completion_tokens, seed=seed, stop=stop, top_p=top_p, top_k=top_k,
+                    min_p=min_p, top_a=top_a, frequency_penalty=frequency_penalty, presence_penalty=presence_penalty,
+                    repetition_penalty=repetition_penalty, logit_bias=logit_bias, logprobs=logprobs,
+                    top_logprobs=top_logprobs, parallel_tool_calls=parallel_tool_calls, verbosity=verbosity,
+                    options=options, api_key=api_key, base_url=base_url, timeout_s=timeout_s)
 
 
 def _at_server(server: str, model: Any, messages: list[dict[str, Any]], *, api_key: str | None,

@@ -14,6 +14,7 @@ server keeps the last minute in memory and writes nothing to its disk.
     record.video("run.rec", "head", "head.mp4")                           # one camera's video, playable, as it was sent
 
     python -m sequence_ai.network.record http://your-gpu:8000 run.rec [--seconds 60] [--robot ID] [--token T]
+    python -m sequence_ai.network.record https://your-gpu:8000 run.rec --token T --fingerprint F   # serve(tls=True)
 
 In one sentence: connect() opens one WebSocket to the server's GET /record (the token on it), from the record after the
 last one this recorder had where it is given one → the server sends {"t": "hello"} and then each record as it comes, a
@@ -52,8 +53,9 @@ class Recorder:
     read. Use it as a context manager, or close() it."""
 
     def __init__(self, url: str, *, token: Optional[str] = None, robot: Optional[str] = None,
-                 after: Optional[int] = None, timeout_s: float = OPEN_S) -> None:
+                 after: Optional[int] = None, timeout_s: float = OPEN_S, fingerprint: Optional[str] = None) -> None:
         from .._core import worker_stream
+        from .._core.pinned_tls import build_pinned_ssl_context
         from .._core.server_token import asked_for, token_of
         from ..errors import AuthError
 
@@ -68,7 +70,13 @@ class Recorder:
         if robot:
             query.append(f"robot={quote(robot)}")
         path = PATH + ("?" + "&".join(query) if query else "")
-        context = ssl.create_default_context() if urlsplit(url).scheme == "https" else None
+        # an https:// server of your own: its certificate the one `fingerprint` pins and no other, as connect() takes
+        # it (serve(tls=True) prints it); without one, a certificate a CA vouches for, as before
+        https = urlsplit(url).scheme == "https"
+        if fingerprint is not None and not https:
+            raise ValueError(f"fingerprint= pins an https:// server's certificate, and {url} is not https://")
+        context = build_pinned_ssl_context(fingerprint) if fingerprint is not None else \
+            ssl.create_default_context() if https else None
         try:
             sock, said, rest = worker_stream.open_websocket(url.rstrip("/"), context, headers, timeout_s=timeout_s,
                                                             path=path)
@@ -130,21 +138,22 @@ class Recorder:
 
 
 def connect(url: str, *, token: Optional[str] = None, robot: Optional[str] = None,
-            after: Optional[int] = None) -> Recorder:
+            after: Optional[int] = None, fingerprint: Optional[str] = None) -> Recorder:
     """A Recorder of the server at `url`: every robot's records, or `robot`'s alone; from the record after `after` (the
-    `last` of a recorder before), else from the oldest the server keeps."""
-    return Recorder(url, token=token, robot=robot, after=after)
+    `last` of a recorder before), else from the oldest the server keeps. `fingerprint`: an https:// server's
+    certificate, the SHA-256 it printed as it started (serve(tls=True)), the only one accepted."""
+    return Recorder(url, token=token, robot=robot, after=after, fingerprint=fingerprint)
 
 
 def save(url: str, path: str, *, seconds: Optional[float] = None, token: Optional[str] = None,
-         robot: Optional[str] = None) -> int:
+         robot: Optional[str] = None, fingerprint: Optional[str] = None) -> int:
     """Record the server at `url` into the file at `path` - for `seconds`, or until the connection ends (Ctrl-C stops
     it): one msgpack map after another behind a header, as sequence_ai.read_record reads them. The records written."""
     from .._core import recorder as _file
 
     written = 0
     end = None if seconds is None else time.monotonic() + seconds
-    with connect(url, token=token, robot=robot) as recorder, open(path, "wb") as out:
+    with connect(url, token=token, robot=robot, fingerprint=fingerprint) as recorder, open(path, "wb") as out:
         _file.write(out, _file.header(robot))
         try:
             while end is None or time.monotonic() < end:
@@ -219,11 +228,13 @@ def _main(argv: Optional[list] = None) -> int:
     ap.add_argument("--seconds", type=float, default=None, help="stop after this long (default: until Ctrl-C)")
     ap.add_argument("--robot", default=None, help="one robot's records alone")
     ap.add_argument("--token", default=None, help="the server's token (none given: $SEQ_SERVE_TOKEN)")
+    ap.add_argument("--fingerprint", default=None,
+                    help="an https:// server's certificate fingerprint, the SHA-256 it printed as it started")
     a = ap.parse_args(argv)
     from ..errors import AuthError
 
     try:
-        n = save(a.url, a.path, seconds=a.seconds, token=a.token, robot=a.robot)
+        n = save(a.url, a.path, seconds=a.seconds, token=a.token, robot=a.robot, fingerprint=a.fingerprint)
     except AuthError as refused:
         print(refused, file=sys.stderr)
         return 1

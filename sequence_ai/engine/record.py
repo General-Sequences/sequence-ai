@@ -7,7 +7,7 @@ step's observation answered} - kept as the episode goes, for a policy whose func
 last minute. A policy reads its own robot's recent history there, and what it reads of it is a copy of its own
 (engine.owned): what it writes into one reaches neither the record nor any later read - but for the compressed `data`
 of its video, depth and tactile items, handed as it is kept, which is to be decoded and never written into. A frame of
-it is decoded with sequence_base.codec.marked.frames. A deployment's worker and a policy server of your own keep it
+it is decoded with sequence_ai.base.codec.marked.frames. A deployment's worker and a policy server of your own keep it
 alike, this one module in both.
 
 In one sentence: a frame reaches the server (an observation streamed) → frame() keeps it at its step and notes when → an

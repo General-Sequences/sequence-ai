@@ -15,6 +15,10 @@ params_user = load.load("model_user.load", device="cuda", to="jax")   # {name: J
 `pack_from(..., dtype="bfloat16")` keeps a model's floats in the dtype it runs in, so a float32 checkpoint of a model
 that runs in bfloat16 is half the bytes to read.
 
+A `.pth`, `.pt`, `.bin` or `.ckpt` checkpoint is read with torch 2.6 or later: an older torch can run code a crafted
+file holds even with `weights_only=True` ([CVE-2025-32434](https://nvd.nist.gov/vuln/detail/CVE-2025-32434)), so
+`pack_from` refuses one there. Safetensors and orbax checkpoints are read with any version.
+
 ## What it saves
 
 The first load after a machine starts, with nothing of the files in memory, measured on one L4 whose disk reads at

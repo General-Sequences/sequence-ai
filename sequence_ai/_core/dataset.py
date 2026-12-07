@@ -1,7 +1,7 @@
 """
-A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `seq data export` writes
+A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `sequence data export` writes
 from recordings of your own - the files a policy server of your own's recorder saved (sequence_ai.network.record.save) -
-and what sequence-cloud's `seq policy data export` writes from what it downloads of a deployment's.
+and what sequence-cloud's `sequence policy data export` writes from what it downloads of a deployment's.
 
 In one sentence: each recording's items, read in order (sequence_ai.read_record) → episodes_of: by episode, each
 observation an "observe" row and each act's answer an "act" row placed by its step, each label its episode's →
@@ -341,7 +341,7 @@ def _state_names(in_state: list, leaves: dict, named: dict) -> list[str]:
 
 def _marked():
     """The observation format's decoders the worker used on the same items: the codec observe() encodes with
-    (marked_observe._codec, the one way this package reaches sequence_base), with PyAV and zstandard beside it."""
+    (marked_observe._codec, the one way this package reaches sequence_ai.base), with PyAV and zstandard beside it."""
     from sequence_ai._core.marked_observe import _codec
 
     try:
@@ -587,7 +587,7 @@ def recordings(paths: Iterable[str]) -> list[str]:
 
 
 def export(paths: Iterable[str], out: str, *, fmt: str = "lerobot", fps: float | None = None, echo: Any = None) -> dict:
-    """`seq data export`: the recordings `paths` name as a LeRobot v3.0 dataset in `out`, at `fps` - unset, the pace
+    """`sequence data export`: the recordings `paths` name as a LeRobot v3.0 dataset in `out`, at `fps` - unset, the pace
     its robots observed at - or (fmt "jsonl") every item of each as a line of JSON, its arrays and bytes in the tagged
     form JSON carries them in (_tagged), a file a recording."""
     from sequence_ai._core import recorder

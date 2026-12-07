@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "description": "A time-boxed grant of the direct coordinates. Renewed before `expires_at`; `epoch` is the\nworker/secret generation — a client holding a stale epoch against a new worker gets 401 and must\nre-connect.",
+  "properties": {
+    "epoch": {
+      "description": "Worker/secret generation counter; rolls on worker change",
+      "title": "Epoch",
+      "type": "integer"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "title": "Expires At",
+      "type": "string"
+    },
+    "ttl_s": {
+      "title": "Ttl S",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "ttl_s",
+    "expires_at",
+    "epoch"
+  ],
+  "title": "Lease",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

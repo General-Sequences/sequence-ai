@@ -2,13 +2,13 @@
 `seq` — write a robot policy, then deploy it.
 
 In one sentence: you decorate a class (`@seq.policy`) with what it needs — image, weights; its card is the deploy's,
-`seq deploy --gpu L4` — → `seq deploy [folder]` (or `seq.deploy(Cls)`) sends that declaration and the folder its code is
+`sequence deploy --gpu L4` — → `sequence deploy [folder]` (or `seq.deploy(Cls)`) sends that declaration and the folder its code is
 in to the platform, which builds and serves it. Nothing is built or run on this machine.
- An eval of a deployed policy on the platform's benchmarks,
-`seq eval run` or `seq.eval(...)`, went with evals.
+
+
 
 WHY this is a separate package from the `sequence_ai` client: the client is deliberately httpx-only and installs on a
-Python 3.9 robot, while authoring needs pydantic (through `sequence_base`) and Python 3.10+. Both ship in the one
+Python 3.9 robot, while authoring needs pydantic (through `sequence_ai.base`) and Python 3.10+. Both ship in the one
 `sequence-ai` distribution; on 3.9 only the client is installed.
 
 Usage::
@@ -22,9 +22,9 @@ Usage::
         @seq.infer
         def infer_user(self, inputs, *, seed=None): ...   # takes and returns whatever the robot's own code sends
 
-    reg_user = seq.registration(MyPolicy_user)            # -> sequence_base.PolicyRegistration
+    reg_user = seq.registration(MyPolicy_user)            # -> sequence_ai.base.PolicyRegistration
 
-The registration is a `sequence_base.PolicyRegistration` — a harness importing ONLY `sequence_base` reads it
+The registration is a `sequence_ai.base.PolicyRegistration` — a harness importing ONLY `sequence_ai.base` reads it
 back without importing `seq`.
 """
 from __future__ import annotations
@@ -38,14 +38,12 @@ from seq._partial import (
     reset,
     sample,
     shutdown,
-    step,
 )
 
-from seq.arm import ArmCard, ArmFits, arm
+
+from seq.arm import ArmCard, arm
 from seq.base import Policy
 from seq.errors import (
-    BenchmarkDefinitionError,
-    GpuRenderError,
     PolicyDefinitionError,
     SeqAuthoringError,
 )
@@ -54,39 +52,27 @@ from seq.policy import concurrent, policy
 from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
-from sequence_base.construct import config
+from sequence_ai.base.construct import config
 from sequence_ai.engine.episode import Episode
 from seq.volume import Volume
 from seq.weights import Weights
 
 
 
-from sequence_base.contract import (
+
+
+from sequence_ai.base.contract import (
     Camera,
-    BenchmarkSpec,
     DeploymentAccepted,
     DeploymentRequest,
     DeploymentState,
     DeploymentStatusResponse,
-    Estimate,
-    EvalReport,
-    EvalStatus,
-    MetricAgg,
     PolicyRegistration,
     PolicySpec,
-    ReplaySpec,
-    RolloutResult,
     SeqFlags,
-    TaskAgg,
 )
 
-
-
-Replay = ReplaySpec
-
 __all__ = [
-    "BenchmarkDefinitionError",
-    "GpuRenderError",
     "PolicyDefinitionError",
     "SeqAuthoringError",
     "safety",
@@ -101,11 +87,9 @@ __all__ = [
     "shutdown",
     "plan",
     "reset",
-    "step",
     "Policy",
     "ArmCard",
     "arm",
-    "ArmFits",
     "Image",
     "Volume",
     "Weights",
@@ -113,8 +97,6 @@ __all__ = [
     "config",
     "Range",
     "OneOf",
-    "Replay",
-    "RolloutResult",
     "DeploymentRequest",
     "DeploymentAccepted",
     "DeploymentState",
@@ -123,14 +105,11 @@ __all__ = [
     "PolicyRegistration",
     "PolicySpec",
     "SeqFlags",
-    "BenchmarkSpec",
-    "ReplaySpec",
-    "Estimate",
-    "EvalReport",
-    "EvalStatus",
-    "MetricAgg",
-    "TaskAgg",
 ]
+
+
+
+
 
 
 
@@ -144,15 +123,7 @@ __all__ = [
 
 _CLOUD_NAMES = frozenset({
     "DeploymentHandle",
-    "account_delete",
-    "account_person",
-    "account_set",
     "audit",
-    "billing_credits",
-    "billing_details",
-    "billing_invoices",
-    "billing_plan",
-    "billing_top_up",
     "deploy",
     "deployment_request",
     "gpu_add",
@@ -166,12 +137,6 @@ _CLOUD_NAMES = frozenset({
     "gpu_saved_remove",
     "gpu_ssh",
     "gpu_usage",
-    "key_add",
-    "key_list",
-    "key_revoke",
-    "key_set",
-    "login_list",
-    "login_revoke",
     "policy_fork",
     "policy_list",
     "policy_logs",
@@ -184,7 +149,6 @@ _CLOUD_NAMES = frozenset({
     "policy_status",
     "policy_stop",
     "policy_versions",
-    "redeem_promo_code",
 
 
     "storage",

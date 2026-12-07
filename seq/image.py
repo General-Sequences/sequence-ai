@@ -2,7 +2,7 @@
 `seq.Image` — a declarative, immutable image spec (NOT a built image).
 
 WHY every builder method returns a NEW `Image` and nothing is built here: the SDK never builds images; it
-accrues a spec that `seq deploy` hands to the gateway, which builds it on the platform. The chain is lazy, so a
+accrues a spec that `sequence deploy` hands to the gateway, which builds it on the platform. The chain is lazy, so a
 new config only adds a field, never a code path.
 
 
@@ -24,7 +24,7 @@ import os
 import sys
 from pathlib import Path
 
-from sequence_base.contract import (
+from sequence_ai.base.contract import (
     AddLocal,
     ImageSpec,
     ImageStep,
@@ -80,7 +80,7 @@ def _caller_file(up: int) -> str | None:
 def _local(local_path, caller: str | None) -> Path:
     """A local path a declaration gave, resolved relative to the file that declared it (`caller`, its __file__), else
     the working directory. The one rule for every local path in seq.Image - from_dockerfile's path and context,
-    add_local_file / add_local_dir - so `seq deploy <folder>` finds them from any directory. When the working
+    add_local_file / add_local_dir - so `sequence deploy <folder>` finds them from any directory. When the working
     directory is the file's own directory, the result is what it was before this rule."""
     p = Path(local_path)
     if not p.is_absolute():
@@ -185,7 +185,7 @@ class Image:
     def from_project(cls, *, exclude: list[str] | tuple[str, ...] = (), extra: list[str] | tuple[str, ...] = (),
                      python: str | None = None, requirements: str | None = None) -> "Image":
         """Start from the project's own dependency files, which the platform installs for Linux and the worker's
-        machine: those `seq deploy` finds from the entry file's folder up to the folder it uploads (a lock - uv.lock,
+        machine: those `sequence deploy` finds from the entry file's folder up to the folder it uploads (a lock - uv.lock,
         poetry.lock, a pinned requirements file - else pyproject.toml's dependencies, requirements.txt or setup.py,
         or a requirements-<name>.txt where a folder has nothing else), with the local packages the code imports and
         the versions this machine has. The chain then goes on as any other (.apt_install(), .run_commands(), ...),
@@ -195,11 +195,11 @@ class Image:
         wheel's URL as "name @ https://..."); a pyproject.toml's [tool.seq] exclude / extra add to both. `python` as
         debian_slim; by default the project's .python-version, else the Python this machine runs. `requirements`
         names the requirements file to install from, by its name in those folders - one of several
-        requirements-<name>.txt, which `seq deploy` refuses to pick from: requirements="requirements-05i.txt"; read
+        requirements-<name>.txt, which `sequence deploy` refuses to pick from: requirements="requirements-05i.txt"; read
         as a requirements.txt is (a .lock as the lock), in the nearest folder that holds it.
 
         A policy that declares no image= gets this image by default when its project has dependency files;
-        `seq deploy --dry-run` prints what it read."""
+        `sequence deploy --dry-run` prints what it read."""
         for arg, value, example in (("exclude", exclude, '["deepspeed"]'),
                                     ("extra", extra, '["causal-conv1d @ https://.../causal_conv1d-1.4.0-....whl"]')):
             if isinstance(value, str) or not isinstance(value, (list, tuple)) or \
@@ -210,7 +210,7 @@ class Image:
                                          or "\\" in requirements or not requirements.endswith((".txt", ".lock"))):
             raise PolicyDefinitionError(
                 'Image.from_project(requirements=...) takes a requirements file\'s name, e.g. '
-                'requirements="requirements-05i.txt": seq deploy reads it in the folders it reads the project\'s '
+                'requirements="requirements-05i.txt": sequence deploy reads it in the folders it reads the project\'s '
                 "files from, the entry file's up to the folder it uploads")
         try:
 
@@ -329,10 +329,10 @@ class Image:
         /seq/frozen, while the image builds: the sources at their pinned commits, every Python and system package its
         image installs, the assets it downloads, which the platform keeps - so the image builds the same whether or not
         the sites they came from still serve them. Nothing of them stays in the image unless a step copies or installs
-        it. One template version an image; `seq init` writes this step into the templates that have frozen files.
+        it. One template version an image; `sequence init` writes this step into the templates that have frozen files.
 
             seq.Image.from_registry("debian:12-slim@sha256:...")
-                .template_files("toy-benchmark", version=4)
+                .template_files("toy-policy", version=16)
                 .run_commands("pip install --no-index --find-links /seq/frozen/wheels -r /seq/frozen/requirements.lock")
 
         """
@@ -341,7 +341,7 @@ class Image:
         try:
             files = TemplateFiles(template=template, version=version)
         except ValidationError:
-            raise PolicyDefinitionError(f"template_files({template!r}, version={version!r}): name a template as `seq "
+            raise PolicyDefinitionError(f"template_files({template!r}, version={version!r}): name a template as `sequence "
                                         "init` takes it (e.g. 'pi05-droid') and a version from 1") from None
         return self._extend(ImageStepTemplateFiles(template_files=files))
 

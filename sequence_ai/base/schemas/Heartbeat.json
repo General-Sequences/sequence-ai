@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "HeartbeatStale": {
+      "additionalProperties": false,
+      "description": "The stretches a robot's actions ran out in: why the latest did (late: an act was on its way, its request_id;\nfailed: the act before raised; not asked: none was), how many there were, the seconds of all of them, and of the\none going on (for_s).",
+      "properties": {
+        "events": {
+          "minimum": 0,
+          "title": "Events",
+          "type": "integer"
+        },
+        "for_s": {
+          "anyOf": [
+            {
+              "maximum": 86400.0,
+              "minimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "For S"
+        },
+        "reason": {
+          "enum": [
+            "late",
+            "failed",
+            "not asked"
+          ],
+          "title": "Reason",
+          "type": "string"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "stale_s": {
+          "maximum": 86400.0,
+          "minimum": 0.0,
+          "title": "Stale S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "reason",
+        "events",
+        "stale_s"
+      ],
+      "title": "HeartbeatStale",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A robot's heartbeat, a message on its stream: the window it is held to, how it is (acting: asking ahead, its\ndeadline watched; waiting; stale), and its stale stretches, if it had any. A worker reads these fields alone, and\nleaves out any other.",
+  "properties": {
+    "stale": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HeartbeatStale"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "state": {
+      "enum": [
+        "acting",
+        "waiting",
+        "stale"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "t": {
+      "const": "heartbeat",
+      "default": "heartbeat",
+      "title": "T",
+      "type": "string"
+    },
+    "window_s": {
+      "default": 2.0,
+      "maximum": 60.0,
+      "minimum": 0.1,
+      "title": "Window S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "title": "Heartbeat",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

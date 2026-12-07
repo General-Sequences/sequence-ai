@@ -50,7 +50,7 @@ def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
     saved as my_policy_user/policy.py and served with `sequence serve`, on a free port where it says 8000, and its
     robot's lines run against it, the token the server printed where they leave it out ("..."), get a chunk of 10 steps
     of 7 joints."""
-    for need in ("uvicorn", "httpx", "numpy", "sequence_base", "av"):
+    for need in ("uvicorn", "httpx", "numpy", "pydantic", "av"):   # pydantic: the contract, sequence_ai.base
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
     quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
@@ -104,7 +104,7 @@ serve(model, host="127.0.0.1", port=int(sys.argv[1]),
 
 
 def test_the_quickstart_robot_plays_its_servers_answers():
-    for need in ("uvicorn", "httpx", "numpy", "sequence_base"):   # its server is serve(): sequence-base
+    for need in ("uvicorn", "httpx", "numpy", "pydantic"):   # its server is serve(): the contract, on pydantic
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
     port = _free_port()

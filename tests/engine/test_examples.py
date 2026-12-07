@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The inference layer's examples run: batching, graphing a module, three components together, a fleet on a clock, and a
-PyTorch policy built as `seq serve` builds it. Each component's own example is run by tests/network/test_examples.py. An
-example that stops running is a line in the README that stopped being true.
+PyTorch policy built as `sequence serve` builds it. Each component's own example is run by
+tests/network/test_examples.py. An example that stops running is a line in the README that stopped being true.
 """
 import importlib.util
 import os
@@ -31,9 +31,9 @@ def test_the_example_runs(name):
 
 
 def test_the_pytorch_policy_answers_as_seq_serve_builds_it():
-    """examples/pytorch_policy: its class built as `seq serve` builds it, and its sample's first observation answered
-    with a chunk of 8 steps of 7 joints."""
-    for need in ("torch", "sequence_base"):
+    """examples/pytorch_policy: its class built as `sequence serve` builds it, and its sample's first observation
+    answered with a chunk of 8 steps of 7 joints."""
+    for need in ("torch", "pydantic"):          # the contract, sequence_ai.base, stands on pydantic
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
     paths = filter(None, [str(EXAMPLES.parent), os.environ.get("PYTHONPATH")])

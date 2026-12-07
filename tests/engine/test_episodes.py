@@ -19,11 +19,10 @@ import types
 
 import pytest
 
-pytest.importorskip("sequence_base")
+pytest.importorskip("sequence_ai.base")
 
-from sequence_base import SeqFlags  # noqa: E402
-from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
+from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 from sequence_ai.engine import obs_format  # noqa: E402
 from sequence_ai.engine.adapter import RegisteredAdapter  # noqa: E402
 from sequence_ai.engine.episodes import PolicyCopy  # noqa: E402

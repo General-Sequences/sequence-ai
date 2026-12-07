@@ -6,15 +6,16 @@ code here is written.
 ## What is developed here
 
 Three parts of the package work with any policy server, and are developed in this repository: the inference layer
-(`sequence_ai/engine/`), the network layer (`sequence_ai/network/`) and evaluation in simulation (`sequence_ai/eval/`,
-its task catalog for now), with their tests, `examples/`, `bench/` and `docs/`. Pull requests to these are reviewed and
+(`sequence_ai/engine/`), the network layer (`sequence_ai/network/`) and an arm's model file readers
+(`sequence_ai/arms/`), with their tests, `examples/`, `bench/` and `docs/`. Pull requests to these are reviewed and
 merged here.
 
-The rest of the package, `seq/` and the other modules of `sequence_ai/`, holds what a policy is written with, `sequence init`,
-`sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the connection. It is developed in
-General Sequences' own repository and published here, as it ships, at each release, without its comments or its tests.
-The client of General Sequences' hosted service, `sequence-cloud`, is not in this repository. A pull request to those
-files cannot be merged as it is: open an issue, and the change is made upstream and arrives with the next release.
+The rest of the package, `seq/` and the other modules of `sequence_ai/`, holds what a policy is written with,
+`sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code under the
+connection. It is developed in General Sequences' own repository and published here, as it ships, at each release,
+without its comments or its tests. The client of General Sequences' hosted service, `sequence-cloud`, is not in this
+repository. A pull request to those files cannot be merged as it is: open an issue, and the change is made upstream and
+arrives with the next release.
 
 Each release publishes the whole tree again in one commit, tagged with its version, the merged changes in it.
 
@@ -43,7 +44,7 @@ Python 3.9 or later: the tests run on 3.9, 3.10, 3.11 and 3.12. We use `uv`; `py
 ```bash
 .venv/bin/python -m pytest -q                                  # all of them, under a minute
 .venv/bin/python -m pytest tests/network/test_window.py -q     # one component's
-.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/eval tests examples bench tools    # the lint
+.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools    # the lint
 ```
 
 The tests run on a machine with no GPU: the `cuda_graphs` tests substitute a fake graph for the GPU's, and the

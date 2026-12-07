@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "What `@seq.planner(members=[...])` says on the planner's spec (PolicySpec.planner): the policies and planners it\nplans for, by name, each once - deployed ones of its account, of its tier, in no other planner, making no loop, at\nmost MOST_LAYERS planners above a policy (the gateway checks those at its deploy).",
+  "properties": {
+    "members": {
+      "description": "the policies and planners this planner plans for, by name",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64,
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    }
+  },
+  "required": [
+    "members"
+  ],
+  "title": "PlannerSpec",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

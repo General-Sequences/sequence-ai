@@ -1,0 +1,93 @@
+{
+  "additionalProperties": false,
+  "description": "One worker's part of a change: `GET /change` on the worker, and each of DeploymentChangeState.workers.",
+  "properties": {
+    "digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Digest"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "how": {
+      "anyOf": [
+        {
+          "enum": [
+            "hot",
+            "restart"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "How"
+    },
+    "seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seconds"
+    },
+    "state": {
+      "enum": [
+        "starting",
+        "applying",
+        "ready",
+        "failed",
+        "behind"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "why": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Why"
+    },
+    "worker": {
+      "title": "Worker",
+      "type": "string"
+    }
+  },
+  "required": [
+    "worker",
+    "state"
+  ],
+  "title": "WorkerChange",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

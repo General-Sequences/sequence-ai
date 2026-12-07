@@ -5,7 +5,7 @@ while it asks ahead, "waiting" while it asks for none ahead, "stale" while the a
 in hand - why, and for how long - and its stretches so far. The worker says it on its GET /robots: a robot alive and
 acting, alive with its loop stuck, or not heard from for its window - its
 process gone, hung whole, or its link down. A stretch the worker hears under way is two lines of the policy's log,
-`seq policy logs`: heard begun, and heard ended.
+`sequence policy logs`: heard begun, and heard ended.
 Best effort, on a thread of its own, from the first observe() or act() until close(): with no stream open it is one not
 heard, and the robot's code hears nothing of it. It counts for nothing more than this: while it is heard from, its
 worker keeps the robot's place on its copy between two episodes, however long the reset

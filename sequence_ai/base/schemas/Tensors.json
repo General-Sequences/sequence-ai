@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "description": "A policy's inputs reach its code as torch tensors on its device - a batch dimension first when `batch` - and the\ntensors it answers with go back as arrays; float64 arrays arrive as float32. Converted in the replica, last before\nthe policy's code.",
+  "properties": {
+    "batch": {
+      "default": true,
+      "title": "Batch",
+      "type": "boolean"
+    }
+  },
+  "title": "Tensors",
+  "type": "object",
+  "x-contract-version": "0.5.45"
+}

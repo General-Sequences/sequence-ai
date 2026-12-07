@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "What a caller switches on. The wording of `detail` may change; a code does not.",
+      "enum": [
+        "invalid_request",
+        "payload_too_large",
+        "unauthenticated",
+        "forbidden",
+        "insufficient_credit",
+        "card_required",
+        "budget_exhausted",
+        "not_found",
+        "conflict",
+        "gone",
+        "busy",
+        "warming",
+        "unavailable",
+        "upstream_error",
+        "timeout",
+        "policy_error",
+        "internal",
+        "dependency_missing"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "503 while a worker loads: the one error whose remedy is purely to wait `retry_after_s`. A known\ntime-to-ready goes in `details[\"eta_s\"]`.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode",
+      "default": "warming"
+    },
+    "detail": {
+      "description": "One sentence for a person. Its wording may change; switch on `code`.",
+      "title": "Detail",
+      "type": "string"
+    },
+    "details": {
+      "additionalProperties": true,
+      "description": "Fields specific to the code: resource, name, reason, since, replacement, state, exception, ...",
+      "title": "Details",
+      "type": "object"
+    },
+    "hint": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The next step, e.g. a command to run",
+      "title": "Hint"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Quote it when reporting a problem",
+      "title": "Request Id"
+    },
+    "retry_after_s": {
+      "title": "Retry After S",
+      "type": "number"
+    },
+    "retryable": {
+      "description": "Whether the identical request can succeed later. Always ERRORS[code].retryable",
+      "title": "Retryable",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "detail",
+    "retryable",
+    "retry_after_s"
+  ],
+  "title": "WarmingError",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

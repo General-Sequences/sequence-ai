@@ -32,7 +32,7 @@ from sequence_ai.engine.serve import NOT_SEATED, App
 from sequence_ai.network import msgpack_io
 from tests.engine import _clock
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
 TIMES = {1: 0.080, 2: 0.110}                     # the stand-in's batches, in seconds
 PLAY = dict(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8)  # a 350 ms buffer, an act every 400 ms
@@ -78,7 +78,7 @@ async def _act(app: App, robot=None, outside=None, left=None):
     """An act as the platform's client sends it to serve(): its episode's next observation posted (POST /observe),
     then the act on it (POST /act), both naming its robot, the act its round trip and what is left of its chunk, each
     if given - the act's (status, headers, body). A robot keeps one episode; an act that names none, one of its own."""
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     headers = [(name, str(value)) for name, value in (("X-Seq-Session", robot), ("X-Seq-Outside-Ms", outside),
                                                       ("X-Seq-Chunk-Left-Ms", left)) if value is not None]
     episode = f"episode-{robot}" if robot is not None else f"episode-{len(_SENT)}-{time.perf_counter_ns()}"
@@ -334,7 +334,7 @@ def test_without_a_robots_time_a_request_waits_for_no_other_and_those_that_waite
 
 # ── an act that is not the call alone ─────────────────────────────────────────────────────────────────────────────────
 def test_an_act_that_is_not_the_call_alone_is_refused_with_the_reason_the_platforms_worker_gives():
-    """sequence_base.contract.dataplane's reasons, as the platform's worker answers them: a body that is no object
+    """sequence_ai.base.contract.dataplane's reasons, as the platform's worker answers them: a body that is no object
     "body"; a call other than "act", or an act that carries data, "call"."""
     async def go():
         app = _app()
@@ -413,7 +413,7 @@ def _reads(app: App) -> list:
 
 def _observation():
     np = pytest.importorskip("numpy")
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     return {"state": np.zeros(7, np.float32)}
 
 

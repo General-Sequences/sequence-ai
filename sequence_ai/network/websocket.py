@@ -144,7 +144,8 @@ class WebSocketProtocol(asyncio.Protocol):
         self.queue: asyncio.Queue = asyncio.Queue()
         self.request = bytearray()               # the upgrade request, until its headers end
         self.buf = bytearray()                   # what came of the frames after it
-        self.parts: list = []                    # a message's frames so far
+        self.parts: list = []                    # a message's frames so far: its first, or once one follows it, all of
+                                                 # them joined in one buffer (_frame)
         self.kind = _BINARY                      # its opcode: binary or text
         self.accepted = False                    # 101 sent
         self.answered = False                    # 101 or a refusal sent: no HTTP answer may follow
@@ -153,6 +154,7 @@ class WebSocketProtocol(asyncio.Protocol):
         self.paused = False                      # reading paused while the app has a message to take
         self.writable = asyncio.Event()
         self.writable.set()
+        self.pong_due: Optional[bytes] = None    # a ping's payload whose pong waits for room to write it (_frame)
         self.ping_timer: Optional[asyncio.TimerHandle] = None
         self.pong_timer: Optional[asyncio.TimerHandle] = None
 
@@ -198,8 +200,12 @@ class WebSocketProtocol(asyncio.Protocol):
         self.writable.clear()
 
     def resume_writing(self) -> None:
-        """The transport's buffer has room again: websocket.send goes on."""
+        """The transport's buffer has room again: websocket.send goes on - behind the pong a ping waits for, if one does
+        (set first: a pong that fills the buffer again clears it, as pause_writing is called from its write)."""
         self.writable.set()
+        if self.pong_due is not None:
+            payload, self.pong_due = self.pong_due, None
+            self._write(frame(_PONG, payload))
 
     def shutdown(self) -> None:
         """The server stops: the app is told, and the client is sent a close (1012, the server restarting)."""
@@ -258,7 +264,13 @@ class WebSocketProtocol(asyncio.Protocol):
     # ── frames ────────────────────────────────────────────────────────────────────────────────────────────────────
     def _frame(self, last: bool, opcode: int, payload: bytes) -> None:
         if opcode == _PING:
-            self._write(frame(_PONG, payload))
+            # A pong at once - unless the connection's buffer is full, its client reading nothing: then the latest
+            # ping's pong waits for room (resume_writing), as RFC 6455 section 5.5.3 allows, so pings sent by a client
+            # that reads no pong grow nothing here.
+            if self.writable.is_set():
+                self._write(frame(_PONG, payload))
+            else:
+                self.pong_due = payload
             return
         if opcode == _PONG:
             if self.pong_timer is not None:
@@ -278,11 +290,15 @@ class WebSocketProtocol(asyncio.Protocol):
         if opcode in (_TEXT, _BINARY):
             self.parts, self.kind = [payload], opcode
         elif opcode == _CONTINUATION and self.parts:
-            self.parts.append(payload)
+            # joined as it comes, in one buffer: neither what the message holds nor the time to size it grows with how
+            # many frames it came in - a message in a hundred thousand empty frames was summed a hundred thousand times
+            if not isinstance(self.parts[0], bytearray):
+                self.parts[0] = bytearray(self.parts[0])
+            self.parts[0] += payload
         else:
             self._close(1002, "a continuation with no message to continue")
             return
-        if sum(len(p) for p in self.parts) > self.limit:
+        if len(self.parts[0]) > self.limit:
             self._close(1009, f"a message over the {self.limit} bytes this server reads")
             return
         if last:

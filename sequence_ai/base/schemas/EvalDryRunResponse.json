@@ -1,0 +1,244 @@
+{
+  "$defs": {
+    "CardInUse": {
+      "additionalProperties": false,
+      "description": "The account's GPUs held now, serving and evals apart; None when it could not be read.",
+      "properties": {
+        "eval": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Eval"
+        },
+        "serving": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Serving"
+        }
+      },
+      "title": "CardInUse",
+      "type": "object"
+    },
+    "CardSide": {
+      "additionalProperties": false,
+      "description": "One side of an eval's machines: how many, on which card, and how many GPUs each holds.",
+      "properties": {
+        "cards_each": {
+          "title": "Cards Each",
+          "type": "integer"
+        },
+        "gpu": {
+          "title": "Gpu",
+          "type": "string"
+        },
+        "machines": {
+          "title": "Machines",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "machines",
+        "gpu",
+        "cards_each"
+      ],
+      "title": "CardSide",
+      "type": "object"
+    },
+    "Estimate": {
+      "additionalProperties": false,
+      "properties": {
+        "breakdown": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Breakdown"
+        },
+        "cost_usd": {
+          "title": "Cost Usd",
+          "type": "number"
+        },
+        "default_timing": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Timing"
+        },
+        "held_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held Usd"
+        },
+        "vlm_calls": {
+          "title": "Vlm Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_clock_s",
+        "cost_usd",
+        "vlm_calls"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    },
+    "EvalCards": {
+      "additionalProperties": false,
+      "description": "The dry-run's card report — the same checks a real submit runs, without starting or charging anything.\n    ",
+      "properties": {
+        "available": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Available"
+        },
+        "benchmark": {
+          "$ref": "#/$defs/CardSide"
+        },
+        "in_use": {
+          "$ref": "#/$defs/CardInUse"
+        },
+        "limit": {
+          "title": "Limit",
+          "type": "integer"
+        },
+        "policy": {
+          "$ref": "#/$defs/CardSide"
+        },
+        "queue_timeout_s": {
+          "default": 600,
+          "title": "Queue Timeout S",
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "gpu_limit_reached",
+                "gpu_busy",
+                "gpu_low_stock"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "short": {
+          "default": 0,
+          "title": "Short",
+          "type": "integer"
+        },
+        "total": {
+          "title": "Total",
+          "type": "integer"
+        },
+        "would_queue": {
+          "default": false,
+          "title": "Would Queue",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "policy",
+        "benchmark",
+        "total",
+        "limit",
+        "in_use"
+      ],
+      "title": "EvalCards",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`dry_run=true` — estimate only. No eval_id, no gpus_granted: nothing was built, nothing to GET.",
+  "properties": {
+    "cards": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EvalCards"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "estimate": {
+      "$ref": "#/$defs/Estimate"
+    },
+    "layout": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Layout"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "estimate"
+  ],
+  "title": "EvalDryRunResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

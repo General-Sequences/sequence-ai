@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "description": "One file a worker fetches itself: where it goes, relative to the root its field names (/data for weights; the\ncode bundle is \"code.tar.gz\"), a GET URL signed when it is handed, its size, and its digest - \"<algorithm>:<hex>\",\nsha256 or md5, as its source gives it - checked once it is fetched.",
+  "properties": {
+    "digest": {
+      "title": "Digest",
+      "type": "string"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    },
+    "size": {
+      "minimum": 0,
+      "title": "Size",
+      "type": "integer"
+    },
+    "url": {
+      "title": "Url",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "url",
+    "digest",
+    "size"
+  ],
+  "title": "LiveFile",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

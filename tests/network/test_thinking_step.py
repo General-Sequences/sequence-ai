@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-A step a policy answers with "thinking": true - one of the platform's robot models holding the arm still while its
+A step a policy answers with "thinking": true - one of the platform's robot agents holding the arm still while its
 model thinks - comes back to the robot's act() as it was answered: the key kept, nothing refused or dropped, as every
 key of an answer is the policy's own.
 
@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("uvicorn")
 pytest.importorskip("httpx")
-pytest.importorskip("sequence_base")
+pytest.importorskip("sequence_ai.base")
 
 import sequence_ai  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402

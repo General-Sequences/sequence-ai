@@ -30,7 +30,8 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | One write | Each response leaves the server in one write | always on |
 | Server time | Each act's answer says how long the server took (`perf`: `handler_ms` from the act's last byte to its answer, `inference_ms` the policy call's), so the robot does not count it as the link's | always on |
 | Recording | The last minute of the robots' steps kept in memory, for a recorder to read as they come (`GET /record`, `python -m sequence_ai.network.record`) | always on |
-| Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python asks for `$SEQ_SERVE_TOKEN` or none) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
+| Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python does the same, but asks for none where it listens on this machine alone, `host="127.0.0.1"`) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
+| TLS | Off: plain HTTP | `sequence serve --tls` (`serve(tls=True)`): HTTPS on a certificate made once for you and kept in `~/.config/sequence-ai/tls`; it prints the certificate's SHA-256 fingerprint, which the robot passes to `connect()` |
 | Idle connections | Kept open 5 minutes | always on |
 | Size | A request's body, or a message of a robot's stream, up to 64 MB | `limit=` |
 
@@ -48,10 +49,11 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on, and one when the machine restarts its window after a pause | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
+| Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
-`sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `lines=`, `pictures=` and
-`timeout_s=`.
+`sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
+`pictures=` and `timeout_s=`.
 
 ## Check what is on
 

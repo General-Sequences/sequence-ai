@@ -1,9 +1,11 @@
 """
-`seq serve [folder]`: a @seq.policy served from this machine's GPU - the class its folder declares, built as the platform
+`sequence serve [folder]`: a @seq.policy served from this machine's GPU - the class its folder declares, built as the platform
 builds it, with its template's own weights read with your key - to robots that connect to this machine with
-`sequence_ai.connect("http://<this machine>:8000", token="...")`, the token it prints as it starts.
+`sequence_ai.connect("http://<this machine>:8000", token="...")`, the token it prints as it starts - with --tls,
+`sequence_ai.connect("https://<this machine>:8000", token="...", fingerprint="...")`, its certificate's fingerprint
+printed beside the token.
 
-In one sentence: the folder's class, found and imported as `seq deploy` finds it (seq.loading) → each of its weights
+In one sentence: the folder's class, found and imported as `sequence deploy` finds it (seq.loading) → each of its weights
 parts a folder here: an official template's fetched by weights_get, an hf:// repo downloaded by huggingface_hub, or the
 folder `--weights` names → the class built and run by the platform worker's own adapter, the public
 sequence_ai.engine.adapter.RegisteredAdapter: its init= filled, its @seq.infer, @seq.observe, @seq.on_episode and
@@ -42,7 +44,7 @@ CHECKED_ACTS = 8
 
 @dataclass
 class Served:
-    """What `seq serve` hands the engine's serve(): the call, its batch sizes (None: one act a call), an observation to warm
+    """What `sequence serve` hands the engine's serve(): the call, its batch sizes (None: one act a call), an observation to warm
     it with, what to run when it stops, the copy each robot's stream goes to (its adapter: episodes, observe,
     on_episode, plans), the observations its speed-ups are checked on (its sample episode's), and how its answers play
     on its robots as serve() takes it (hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch; empty
@@ -91,7 +93,7 @@ def weights_dirs(spec: Any, given: dict[str | None, str], *, api_key: str | None
 def _local(uri: str, part: str | None, *, api_key: str | None, base_url: str | None,
            say: Callable[[str], Any]) -> str:
     """One weights URI as a folder of this machine."""
-    from sequence_base.contract.templates import TEMPLATE_SCHEME, parse_template
+    from sequence_ai.base.contract.templates import TEMPLATE_SCHEME, parse_template
 
     flag = f"--weights {part}=<folder>" if part else "--weights <folder>"
     if uri.startswith(TEMPLATE_SCHEME):
@@ -118,7 +120,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     (checked_call)."""
     from types import SimpleNamespace
 
-    from sequence_base.contract import SeqFlags
+    from sequence_ai.base.contract import SeqFlags
 
     from seq.loading import load_folder
     from seq.registry import models_declared, registration
@@ -136,13 +138,13 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
 
     models = models_declared(cls)
     if SeqFlags.PLAN in reg.bindings and models:
-        raise PolicyDefinitionError(f"{spec.name}'s plan declares models={_names(models)}, models seq serve cannot "
+        raise PolicyDefinitionError(f"{spec.name}'s plan declares models={_names(models)}, models sequence serve cannot "
                                     "call: have its plan call a model with your own key - sequence_ai.chat(model, "
                                     'messages, server="openrouter") - and drop models=')
 
 
     if spec.secrets:
-        say(f"{spec.name} declares secrets {', '.join(ref.name for ref in spec.secrets)}: seq serve puts nothing in its "
+        say(f"{spec.name} declares secrets {', '.join(ref.name for ref in spec.secrets)}: sequence serve puts nothing in its "
             "environment - set the variables they hold yourself before it serves")
     dirs = weights_dirs(spec, parse_weights(weights), api_key=api_key, base_url=base_url, say=say)
 
@@ -210,10 +212,10 @@ def _examples(sample: Any, call: Callable) -> list:
 def checked_call(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None, list]:
     """What an instance of a @seq.policy class is checked by: the call (one act's example in, its answer out; with
     batch sizes, a batch's acts), its batch sizes (None: one act a call), and the examples of its sample episode - what
-    sequence_ai.engine.optimize checks its speed-ups with, alike under `seq serve` and on the platform, where a hosted
+    sequence_ai.engine.optimize checks its speed-ups with, alike under `sequence serve` and on the platform, where a hosted
     version's check runs it in its worker and each worker of the version applies what it kept
     (sequence_ai.engine.optimize.apply) to the call built the same way."""
-    from sequence_base.contract import SeqFlags
+    from sequence_ai.base.contract import SeqFlags
 
     from seq.registry import registration
 
@@ -223,7 +225,7 @@ def checked_call(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None,
 
 
 def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
-    """checked_call's call and batch sizes, its sample episode left unread: seq serve's copy is handed the call
+    """checked_call's call and batch sizes, its sample episode left unread: sequence serve's copy is handed the call
     (PolicyCopy's `checked`), and reads the sample through its adapter.
 
     A policy whose act function is handed one observation as it came, and no episode, is called directly. Any other -
@@ -239,7 +241,7 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     around it (_call) - so the same policy's modules have the same names whichever way it is called here."""
     from types import SimpleNamespace
 
-    from sequence_base.contract import SeqFlags
+    from sequence_ai.base.contract import SeqFlags
 
     from seq.registry import registration
     from sequence_ai.engine.adapter import RegisteredAdapter
@@ -346,7 +348,7 @@ class _Episodes:
         other, which the adapter reads."""
         if self._adapter.io_mode == "raw" or not self._adapter.takes_latest:
             return None
-        from sequence_base import Observation
+        from sequence_ai.base import Observation
 
         return Observation.model_validate(self._adapter.latest(episode))
 
@@ -370,7 +372,7 @@ def time_acts(folder: str | os.PathLike, name: str | None = None, *, weights: li
               cuda_graphs: bool | None = None, whole_graph: bool | None = None, torch_compile: bool = False,
               fused_kernels: bool = False, tensorrt: bool = False, precision: str | None = None,
               tolerance: Any = None) -> int:
-    """`seq serve --time`: the folder's policy built as `seq serve` builds it and warmed up as it warms up - the
+    """`sequence serve --time`: the folder's policy built as `sequence serve` builds it and warmed up as it warms up - the
     speed-ups that keep its answers the same tried, and kept where faster - then timed on its sample episode on this
     machine: each batch size's first call (a compile in it) and the p50, p95 and p99 of `runs` more, the speed-ups kept
     and the GPU memory held. Nothing is served: what a robot's act would take here, known before deploying it."""
@@ -398,7 +400,7 @@ def time_acts(folder: str | os.PathLike, name: str | None = None, *, weights: li
 
 
 def _times(name: str, said: dict, runs: int, *, batched: bool) -> str:
-    """What `seq serve --time` prints of time_policy's measure: a line each batch size, the speed-ups and the memory."""
+    """What `sequence serve --time` prints of time_policy's measure: a line each batch size, the speed-ups and the memory."""
     import math
 
     from sequence_ai.engine.serve import _duration
@@ -422,18 +424,20 @@ def _times(name: str, said: dict, runs: int, *, batched: bool) -> str:
 
 
 def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | None = None, port: int = 8000,
-          weights: list[str] | None = None, token: str | None = None, api_key: str | None = None,
+          weights: list[str] | None = None, token: str | None = None, tls: bool = False, api_key: str | None = None,
           base_url: str | None = None, cuda_graphs: bool | None = None, whole_graph: bool | None = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: str | None = None, tolerance: Any = None, cfg_parallel: bool = False,
           pipeline_parallel: bool = False, eval: bool = False) -> int:
-    """`seq serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
+    """`sequence serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
     says it is ready, the speed-ups that keep its answers the same are tried on its sample episode's observations and
     kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried. What
     JAX compiles, and what those checks turned on, are kept on disk for the next start (sequence_ai.engine.kept).
     torch_compile, fused_kernels, tensorrt, precision, cfg_parallel (two processes, torchrun --nproc-per-node 2) and
-    pipeline_parallel (two or more) change the answers, and are tried only with `tolerance`."""
+    pipeline_parallel (two or more) change the answers, and are tried only with `tolerance`. `tls`: HTTPS on this
+    user's own certificate (sequence_ai.engine.tls), its fingerprint in the line that says how a robot connects."""
     from sequence_ai._core.server_token import token_of
+    from sequence_ai.engine import tls as engine_tls
     from sequence_ai.engine.kept import jax_cache
     from sequence_ai.engine.optimize import check_switches
     from sequence_ai.engine import ranks as _ranks
@@ -456,6 +460,10 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
             answered_at(host, port)
         except OSError as taken:
             raise Conflict(taken.strerror or str(taken)) from None
+
+
+    certificate = engine_tls.files(True) if tls and leads else None
+    pin = engine_tls.fingerprint(certificate[0]) if certificate else None
     jax_cache()
     served = build(folder, name, weights=weights, api_key=api_key, base_url=base_url)
     plays = served.plays or {}
@@ -471,19 +479,22 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     made = secrets.token_urlsafe(16) if token is None and leads and token_of(None) is None else None
     token = made or token
     asks = f', token="{made or "..."}"' if token_of(token) else ""
+
+    scheme, pinned = ("https", f', fingerprint="{pin}"') if pin else ("http", "")
     print(f"serving {served.name} on port {port}"
           + (f", in batches of {served.batch}" if served.batch else "")
           + (f", planning each episode every {served.copy.plan_every_s:g} s"
              if served.copy is not None and served.copy.plan_every_s else "")
           + (", for an eval: each round of acts batched together, no robot held or seated by its time" if eval
              else f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
-          + (f": a robot connects with sequence_ai.connect(\"http://<this machine>:{port}\"{asks})" if leads else ""),
+          + (f": a robot connects with sequence_ai.connect(\"{scheme}://<this machine>:{port}\"{asks}{pinned})"
+             if leads else ""),
           flush=True)
     try:
         engine_serve(served.call, host=host, port=port, batch=served.batch, example=served.example, token=token,
-                     examples=served.examples, cuda_graphs=cuda_graphs, whole_graph=whole_graph,
-                     torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
-                     precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
+                     tls=certificate or False, examples=served.examples, cuda_graphs=cuda_graphs,
+                     whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels,
+                     tensorrt=tensorrt, precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
                      pipeline_parallel=pipeline_parallel, copy=served.copy, eval=eval, **plays)
     except OSError as failed:
         if failed.errno != errno.EADDRINUSE:

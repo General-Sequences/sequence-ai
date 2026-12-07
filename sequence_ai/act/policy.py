@@ -63,7 +63,7 @@ from .._core.heartbeat import Heartbeat
 from .._core.stale import Stale, StaleState, StaleWatch
 from .._core.transport import Transport
 from .._core.rid import new_rid
-from .._core.names import segment
+from .._core.names import name_or_id
 from .._core.warn import warn
 from .._core.reporting import (
     OUTCOME_ERROR,
@@ -189,7 +189,7 @@ def _end_reports(reason: str) -> None:
     sent now, as the reporter's next batch will not come - its run under way first (late.py), as its close() would end
     it, under `reason`. Best effort, never raises. SIGKILL ends a process before any of this runs.
     WHY the run too: a robot whose script ended, or was stopped with Ctrl+C, without closing its Policy - run for less
-    than RUN_REPORT_S, or ending no episode - had its acts reported and its run never, so `seq usage --policy` said its
+    than RUN_REPORT_S, or ending no episode - had its acts reported and its run never, so `sequence usage --policy` said its
     on-time share as "—".
 
     """
@@ -539,7 +539,7 @@ class Policy(_Waits):
         `with`) or its process exits or is told to end (SIGTERM, SIGHUP), and within 60 s of a crash; while the Policy
         is open it is kept by a background keepalive, and a seat holds its worker, billed as it runs, whether or not the
         robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. One of the
-        platform's robot models ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
+        platform's robot agents ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
         account while it runs, and refuses the acts after it until end_episode() starts another. Its worker's
         `idle_timeout` runs from when the robot goes. So is what its connect gives this robot before its first act - its
         seat, the worker started
@@ -562,7 +562,8 @@ class Policy(_Waits):
 """
         self._assert_open()
         session = getattr(self._t, "session", None)
-        query = f"model={segment(self._model)}" + (f"&session={session}" if session else "")
+
+        query = f"model={name_or_id(self._model)}" + (f"&session={session}" if session else "")
         try:
             return self._t.get(f"/v1/act/ready?{query}")
         except Unavailable as exc:
@@ -600,7 +601,7 @@ class Policy(_Waits):
 
         **Call this before your control loop, not inside it.** Loading pi0.5 on an L4 takes
         117-125 s for a worker that reads its deployment's compile cache - what a robot waking a
-        scaled-to-zero deployment waits for; the first worker, the build check `seq deploy` waits
+        scaled-to-zero deployment waits for; the first worker, the build check `sequence deploy` waits
         for, compiles and takes 275-363 s - and a chunk's execution budget is 533 ms, so a cold
         first `act()` is hundreds of times the budget it lives in, and there is no way for the
         loop to tell that apart from a slow model, because both arrive as one long request.
@@ -839,18 +840,18 @@ class Policy(_Waits):
         it goes under this handle's current episode, the one observe() goes under, so the observations handed over
         before the act reach the policy first.
 
-        `seed`: the sampling seed the policy's act function is handed, for a reproducible answer - an eval's; None,
-        none. Nothing else goes with an act: how many steps of an answer are valid, when the next is asked for and at
+        `seed`: the sampling seed the policy's act function is handed, for a reproducible answer; None, none. Nothing
+        else goes with an act: how many steps of an answer are valid, when the next is asked for and at
         what rate is the policy's to declare (@seq.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and
         what differs
         between robots goes in their observations.
 
         `round`: an eval's - (its id, how many acts it sends at once), said as X-Seq-Round - which a server serving an
-        eval (seq serve --eval) batches as one; an eval's runner sends it with its worlds' acts, and a robot none.
+        eval (sequence serve --eval) batches as one; an eval's runner sends it with its worlds' acts, and a robot none.
 
         What the platform noted of an answer is said with warnings.warn, once for each kind.
 
-        A step one of the platform's robot models answers while its model is still thinking says so, "thinking": true:
+        A step one of the platform's robot agents answers while its model is still thinking says so, "thinking": true:
         it holds the arm where it is, and is played as any step - nothing in this library reads, refuses or drops a key
         of an answer.
 
@@ -1120,7 +1121,7 @@ class Policy(_Waits):
                 if metrics.rid_echo is not None and metrics.rid_echo != rid:
                     metrics.rid_mismatch = True
                     warn("the worker answered this act under another request id than the one it was sent, so "
-                         "`seq policy logs --rid` cannot join the worker's lines to it")
+                         "`sequence policy logs --rid` cannot join the worker's lines to it")
                 self._report(metrics)
                 break
             except Unavailable as exc:

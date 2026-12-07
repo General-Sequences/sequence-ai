@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Lifecycle bitmask (IntFlag). One bit per lifecycle entrypoint.",
+  "enum": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    1024,
+    4096,
+    16384,
+    32768,
+    65536,
+    131072,
+    262144,
+    524288
+  ],
+  "title": "SeqFlags",
+  "type": "integer",
+  "x-contract-version": "0.5.66",
+  "x-flag-names": {
+    "CHECK": 65536,
+    "INFER": 16,
+    "LOAD": 2,
+    "OBSERVE": 131072,
+    "ON_EPISODE": 1024,
+    "PLAN": 4,
+    "RESET": 32768,
+    "SAMPLE": 524288,
+    "SCORE": 16384,
+    "SETUP": 4096,
+    "SHUTDOWN": 8,
+    "STEP": 262144,
+    "WARMUP": 1
+  }
+}

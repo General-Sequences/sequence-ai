@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "breakdown": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Breakdown"
+    },
+    "cost_usd": {
+      "title": "Cost Usd",
+      "type": "number"
+    },
+    "default_timing": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default Timing"
+    },
+    "held_usd": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Held Usd"
+    },
+    "vlm_calls": {
+      "title": "Vlm Calls",
+      "type": "integer"
+    },
+    "wall_clock_s": {
+      "title": "Wall Clock S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "wall_clock_s",
+    "cost_usd",
+    "vlm_calls"
+  ],
+  "title": "Estimate",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

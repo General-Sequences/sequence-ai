@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "description": "Where one file goes: POST `url` with `headers` to open a resumable session, then send the bytes to the\nsession address that answer returns. Valid only for this file's object and only until the upload expires.",
+  "properties": {
+    "headers": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Headers",
+      "type": "object"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    },
+    "url": {
+      "title": "Url",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "url"
+  ],
+  "title": "UploadTarget",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

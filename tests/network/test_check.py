@@ -23,7 +23,7 @@ import pytest
 
 pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
-pytest.importorskip("sequence_base")         # the robot's stream: serve() takes it where sequence-base is installed
+pytest.importorskip("sequence_ai.base")         # the robot's stream: serve() takes it where sequence-base is installed
 
 from sequence_ai import check  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
@@ -185,13 +185,13 @@ def test_a_deployment_is_checked_by_its_name_on_its_worker_whose_address_is_neve
     with serving_on(serving.App(model)) as url:
         platform = Platform(url)
         monkeypatch.setattr(sequence_ai, "first", lambda group: platform if group == "sequence_ai.api" else None)
-        rows, status = check.run("my_policy_user", api_key="seq_robot_xxxxxxxxxxxx", observation=observation(), pings=5)
+        rows, status = check.run("my_policy_user", api_key="seq_inference_xxxxxxxx", observation=observation(), pings=5)
         with pytest.raises(SystemExit) as ended:
-            check.main(["my_policy_user", "--api-key", "seq_robot_xxxxxxxxxxxx",
+            check.main(["my_policy_user", "--api-key", "seq_inference_xxxxxxxx",
                         "--observation", str(tmp_path / "observation.npz")])
         out = capsys.readouterr().out
     got = by_name(rows)
-    assert platform.asked == [("my_policy_user", "seq_robot_xxxxxxxxxxxx")] * 2
+    assert platform.asked == [("my_policy_user", "seq_inference_xxxxxxxx")] * 2
     assert status == 0 and ended.value.code == 0, (rows, out)
     for name in ("server", "round trip", "pings when idle", *ACTS):
         assert got[name].status == "ok", got[name]
@@ -237,7 +237,7 @@ def test_seq_check_is_python_m_sequence_ai_check_its_arguments_lines_and_exit_st
     (tmp_path / "observation.json").write_text('{"state": [0.1]}')
     rows = [check.Row("ok", "server", "it answers"), check.Row("no" if status else "ok", "round trip", "3 pings")]
     for argv in (["http://127.0.0.1:9", "--token", "s3cret", "--wait", "5"],
-                 ["my_policy_user", "--api-key", "seq_robot_xxxxxxxxxxxx", "--observation",
+                 ["my_policy_user", "--api-key", "seq_inference_xxxxxxxx", "--observation",
                   str(tmp_path / "observation.json")]):
         calls = _checked(monkeypatch, rows, status)
         with pytest.raises(SystemExit) as ended:

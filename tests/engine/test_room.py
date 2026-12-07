@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
 import sequence_ai  # noqa: E402
 from sequence_ai.engine.serve import ROOM_FORMAT, App  # noqa: E402
@@ -153,8 +153,7 @@ def test_while_the_policy_reads_nothing_a_robots_client_sends_nothing_again_and_
     and posts again once there is some. The large ones are random bytes, which nothing makes smaller: the worst case."""
     pytest.importorskip("uvicorn")
     pytest.importorskip("httpx")
-    from sequence_base import SeqFlags
-
+    from sequence_ai.base import SeqFlags
     from tests.engine.test_episodes import _copy
     from tests.network.test_refused import _Keeps
     from tests.network.test_stream import _serving

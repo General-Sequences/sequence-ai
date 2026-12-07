@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "description": "PATCH /v1/deployments/{name}/settings: each key to its new value, None for back to what the code says (else the\nplatform's default) - all taken or none. `rev` is the deployment's settings as the change was made from them: a\nchange since is refused (409) with the settings as they are now, so two pages never write over each other.",
+  "properties": {
+    "changes": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "maxProperties": 64,
+      "minProperties": 1,
+      "title": "Changes",
+      "type": "object"
+    },
+    "rev": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Rev"
+    }
+  },
+  "required": [
+    "changes"
+  ],
+  "title": "SettingsChange",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

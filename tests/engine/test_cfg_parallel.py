@@ -199,7 +199,7 @@ def test_a_server_of_two_processes_keeps_the_split_and_answers_as_one_process_do
     its warm-up finds the denoiser, splits it on both ranks and keeps it - /ping says so - and every act is answered
     within a millionth of one process's answer, rank 1's half computed on rank 0's noise; one process alone says it is
     one, and tries nothing. [fails before serve() took cfg_parallel]"""
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     np = pytest.importorskip("numpy")
     rng = np.random.default_rng(3)
     states = [rng.standard_normal(7).astype(np.float32) for _ in range(4)]

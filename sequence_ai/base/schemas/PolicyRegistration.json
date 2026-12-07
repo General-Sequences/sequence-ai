@@ -1,0 +1,794 @@
+{
+  "$defs": {
+    "AddLocal": {
+      "additionalProperties": false,
+      "description": "One local file or directory the author declared (`seq.Image.add_local_file / add_local_dir`): shipped inside the\ndeploy's code bundle at `src` and placed at `dst` in the image when it builds. Only the entry file (or its package)\nis shipped otherwise.",
+      "properties": {
+        "dst": {
+          "description": "Absolute path in the image",
+          "maxLength": 512,
+          "minLength": 2,
+          "title": "Dst",
+          "type": "string"
+        },
+        "src": {
+          "description": "Path inside the code bundle (relative)",
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Src",
+          "type": "string"
+        }
+      },
+      "required": [
+        "src",
+        "dst"
+      ],
+      "title": "AddLocal",
+      "type": "object"
+    },
+    "Concurrency": {
+      "additionalProperties": false,
+      "description": "How one worker serves robots, every field optional. `gpus_per_replica` cards make one copy (None: every card of\n    the worker makes its own copy).\n\n    `sizes` (contract 0.5.31) - from `@seq.concurrent(sizes=[1, 2, 4, 8])` on the policy's infer method - are the batch\n    sizes its infer is called with, ascending, the largest the most acts one forward takes (None: one robot a copy,\n    each act alone): the sizes its code is built for, which only its author knows - each timed on its sample episode by\n    its version's build check, whose timing its workers on that card seat by (one on another card times them beside its\n    first robots, a robot a copy until then)\n, and a\n    batch of some other number of acts split into them - 1 always among them, a lone robot's act being a batch of one.\n    A copy seats as many robots\n    as the largest size whose batch answers their control loops in time, and its worker holds an early act a little so\n    robots fall into one batch.\n The SDK takes `gpus_per_replica` and `replica_start` in\n    `@seq.policy(...)`.\n    ",
+      "properties": {
+        "gpus_per_replica": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpus Per Replica"
+        },
+        "replica_start": {
+          "anyOf": [
+            {
+              "enum": [
+                "together",
+                "one_by_one"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replica Start"
+        },
+        "sizes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 256,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The batch sizes infer is called with, ascending; the largest the most",
+          "title": "Sizes"
+        }
+      },
+      "title": "Concurrency",
+      "type": "object"
+    },
+    "ImageSpec": {
+      "additionalProperties": false,
+      "description": "Declarative image, built by the platform. Exactly one of\n`base` (a pullable registry ref) or `dockerfile` (inline Dockerfile source) is set — the Dockerfile\nis its OWN component, never smuggled into the `base` string, so the gateway can tell a\nregistry build from a Dockerfile build. `steps` is an ordered list of the step variants above\n(a bare list[dict] is refused), extending whichever base was chosen.",
+      "properties": {
+        "base": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base"
+        },
+        "clear_entrypoint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clear Entrypoint"
+        },
+        "dockerfile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dockerfile"
+        },
+        "python": {
+          "anyOf": [
+            {
+              "pattern": "^(3\\.(11|12|13)|image)$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Python"
+        },
+        "steps": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ImageStepUvPip"
+              },
+              {
+                "$ref": "#/$defs/ImageStepApt"
+              },
+              {
+                "$ref": "#/$defs/ImageStepEnv"
+              },
+              {
+                "$ref": "#/$defs/ImageStepRun"
+              },
+              {
+                "$ref": "#/$defs/ImageStepAddLocal"
+              },
+              {
+                "$ref": "#/$defs/ImageStepTemplateFiles"
+              },
+              {
+                "$ref": "#/$defs/ImageStepProject"
+              }
+            ]
+          },
+          "title": "Steps",
+          "type": "array"
+        }
+      },
+      "title": "ImageSpec",
+      "type": "object"
+    },
+    "ImageStepAddLocal": {
+      "additionalProperties": false,
+      "properties": {
+        "add_local": {
+          "$ref": "#/$defs/AddLocal"
+        }
+      },
+      "required": [
+        "add_local"
+      ],
+      "title": "ImageStepAddLocal",
+      "type": "object"
+    },
+    "ImageStepApt": {
+      "additionalProperties": false,
+      "properties": {
+        "apt_install": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Apt Install",
+          "type": "array"
+        }
+      },
+      "required": [
+        "apt_install"
+      ],
+      "title": "ImageStepApt",
+      "type": "object"
+    },
+    "ImageStepEnv": {
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "ImageStepEnv",
+      "type": "object"
+    },
+    "ImageStepProject": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "title": "ImageStepProject",
+      "type": "object"
+    },
+    "ImageStepRun": {
+      "additionalProperties": false,
+      "properties": {
+        "run_commands": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Commands",
+          "type": "array"
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SecretRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secrets"
+        }
+      },
+      "required": [
+        "run_commands"
+      ],
+      "title": "ImageStepRun",
+      "type": "object"
+    },
+    "ImageStepTemplateFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "template_files": {
+          "$ref": "#/$defs/TemplateFiles"
+        }
+      },
+      "required": [
+        "template_files"
+      ],
+      "title": "ImageStepTemplateFiles",
+      "type": "object"
+    },
+    "ImageStepUvPip": {
+      "additionalProperties": false,
+      "properties": {
+        "uv_pip_install": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uv Pip Install",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uv_pip_install"
+      ],
+      "title": "ImageStepUvPip",
+      "type": "object"
+    },
+    "PlannerSpec": {
+      "additionalProperties": false,
+      "description": "What `@seq.planner(members=[...])` says on the planner's spec (PolicySpec.planner): the policies and planners it\nplans for, by name, each once - deployed ones of its account, of its tier, in no other planner, making no loop, at\nmost MOST_LAYERS planners above a policy (the gateway checks those at its deploy).",
+      "properties": {
+        "members": {
+          "description": "the policies and planners this planner plans for, by name",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "title": "PlannerSpec",
+      "type": "object"
+    },
+    "PolicyConstructor": {
+      "additionalProperties": false,
+      "description": "How the worker builds a policy's, a planner's or a benchmark's class (`init=`): its own constructor, or the factory\nit names (`make`: a classmethod of it, e.g. LeRobot's `from_pretrained`, or a module's function,\n\"package.module:function\", whose return is the instance its methods are called on), called with `args` and `kwargs`\n- a policy's at the replica's cold start, the weights on disk, where one deployed before sequence-ai 0.51.1 ran its\n`@seq.load`; a benchmark's after the machine's snapshot (BenchmarkSpec.constructor). The values are the user's own,\nas JSON carries them, but for the forms the worker fills in first (sequence_ai.base.construct.expand): a config file's\ncontents, `{\"$config\": <its path from the class's file>, \"$set\": {<keys laid over it>}}`, YAML or JSON, and in any\nstring a policy's `\"{weights}\"` (the weights directory) or `\"{weights.<part>}\"` (a named part's), a benchmark's\n`\"{num_worlds}\"` (how many worlds this eval builds) or `\"{policy.<field>}\"` (what the evaluated policy declares).",
+      "properties": {
+        "args": {
+          "description": "positional arguments, in order",
+          "items": {},
+          "title": "Args",
+          "type": "array"
+        },
+        "kwargs": {
+          "additionalProperties": true,
+          "description": "keyword arguments",
+          "title": "Kwargs",
+          "type": "object"
+        },
+        "make": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "pattern": "^(?:[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*:)?[A-Za-z_][A-Za-z0-9_]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "a classmethod or staticmethod that returns the instance, or a module's function, 'package.module:function' (contract 0.5.27); None: the class",
+          "title": "Make"
+        }
+      },
+      "title": "PolicyConstructor",
+      "type": "object"
+    },
+    "PolicySpec": {
+      "additionalProperties": false,
+      "description": "What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs\nare its own (north star 5): the platform hands it what its robot sends, and its robot what it answers.",
+      "properties": {
+        "action_chunk_replan_at": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Chunk Replan At"
+        },
+        "action_chunk_valid_len": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Chunk Valid Len"
+        },
+        "arm": {
+          "anyOf": [
+            {
+              "maxLength": 81,
+              "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+              "type": "string"
+            },
+            {
+              "items": {
+                "maxLength": 81,
+                "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arm"
+        },
+        "buffer_containers": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Buffer Containers"
+        },
+        "concurrency": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Concurrency"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "episodes": {
+          "anyOf": [
+            {
+              "enum": [
+                "shared",
+                "own"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Episodes"
+        },
+        "extra_weights": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Extra Weights"
+        },
+        "gpu": {
+          "description": "The one card a worker runs on: \"L4\", \"H100:2\" for two of one type, or \"cpu\"",
+          "title": "Gpu",
+          "type": "string"
+        },
+        "hz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hz"
+        },
+        "image": {
+          "$ref": "#/$defs/ImageSpec"
+        },
+        "max_gpus": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Gpus"
+        },
+        "max_wait_for_batch": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 60,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Wait For Batch"
+        },
+        "min_containers": {
+          "default": 0,
+          "title": "Min Containers",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "planner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlannerSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretRef"
+          },
+          "title": "Secrets",
+          "type": "array"
+        },
+        "weights": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Weights URI: template:// (an official template), hf:// or vol:// (an uploaded volume); none for a policy without a checkpoint",
+          "title": "Weights"
+        },
+        "weights_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weights Name"
+        }
+      },
+      "required": [
+        "name",
+        "gpu",
+        "image"
+      ],
+      "title": "PolicySpec",
+      "type": "object"
+    },
+    "Project": {
+      "additionalProperties": false,
+      "description": "A project's own dependency files, which the image installs from (`seq.Image.from_project`, or a policy that\ndeclares no image and whose project has them): each read from the deploy's code bundle. The platform turns them into\nthe install when the image builds - for Linux and the worker's card, whatever machine the author wrote them on: the\nlock's exact versions, else the declared ones held to the versions the author's machine has (`pins`), the local\npackages the code imports with their own, less `exclude`, then `extra`.",
+      "properties": {
+        "declared": {
+          "description": "Its declared dependency files, relative to root: pyproject.toml, requirements*.txt, setup.cfg, setup.py",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Declared",
+          "type": "array"
+        },
+        "exclude": {
+          "description": "Packages left out, by name",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "title": "Exclude",
+          "type": "array"
+        },
+        "extra": {
+          "description": "Requirements added after the project's own: 'name==version', or 'name @ https://…' for a wheel",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Extra",
+          "type": "array"
+        },
+        "lock": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its lock file, relative to root: uv.lock, poetry.lock, pdm.lock, Pipfile.lock or a requirements file whose every line pins a version",
+          "title": "Lock"
+        },
+        "packages": {
+          "description": "Folders inside the code bundle, each a package of its own (a pyproject.toml or setup.py) the code imports, installed with its dependencies",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Packages",
+          "type": "array"
+        },
+        "pins": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The version of each package the author's machine has, which an install from declared ranges keeps",
+          "maxProperties": 4096,
+          "title": "Pins",
+          "type": "object"
+        },
+        "root": {
+          "default": "",
+          "description": "The project's folder inside the code bundle ('' its root)",
+          "maxLength": 512,
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "title": "Project",
+      "type": "object"
+    },
+    "SecretRef": {
+      "additionalProperties": false,
+      "description": "A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretRef",
+      "type": "object"
+    },
+    "SeqFlags": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Lifecycle bitmask (IntFlag). One bit per lifecycle entrypoint.",
+      "enum": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        1024,
+        4096,
+        16384,
+        32768,
+        65536,
+        131072,
+        262144,
+        524288
+      ],
+      "title": "SeqFlags",
+      "type": "integer",
+      "x-contract-version": "0.5.66",
+      "x-flag-names": {
+        "CHECK": 65536,
+        "INFER": 16,
+        "LOAD": 2,
+        "OBSERVE": 131072,
+        "ON_EPISODE": 1024,
+        "PLAN": 4,
+        "RESET": 32768,
+        "SAMPLE": 524288,
+        "SCORE": 16384,
+        "SETUP": 4096,
+        "SHUTDOWN": 8,
+        "STEP": 262144,
+        "WARMUP": 1
+      }
+    },
+    "TemplateFiles": {
+      "additionalProperties": false,
+      "description": "An official template version's frozen build files - the source at its pinned commit, every Python package and\nsystem package its image installs, the assets it downloads - which the platform keeps itself, so a build never\nreaches the sites they came from (`seq.Image.template_files`). Each run_commands step after this one reads them,\nread-only, at FROZEN_PATH; nothing of them stays in the image unless a step copies or installs it.",
+      "properties": {
+        "template": {
+          "description": "the official template's name",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Template",
+          "type": "string"
+        },
+        "version": {
+          "description": "the template version whose files these are",
+          "maximum": 999999999,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template",
+        "version"
+      ],
+      "title": "TemplateFiles",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What the harness loader introspects: the spec, the SeqFlags→method-name bindings, and the\n`handler_ref` it importlib-loads the policy class from. From one of these the loader recovers which\nmethod is which lifecycle entrypoint (load / infer / on_episode / plan …).\n\nA class that names its own methods (`constructor` set) is built by its constructor or factory, so it binds no LOAD,\nand its bindings name its own methods: INFER (what answers an act), and as declared OBSERVE (each observation an\nact carries, before INFER is called with none) and ON_EPISODE (as an episode begins and as it ends, its\nepisode.phase \"start\" or \"end\"); a policy binds no RESET, a benchmark's alone (by_name.RESET_GONE).\n\nAny policy may bind SAMPLE (contract 0.5.24, `@seq.policy(sample=\"<method>\")`): the method returning one episode's\ncalls in order, as a robot makes them - (\"observe\", x) for its observe(x) and (\"act\",) for its act(), which carries\nnothing, every input going through observe - what its build check plays as the robot's own calls go, and its worker\ntimes its infer on (the acts) when no contract says what it reads.",
+  "properties": {
+    "bindings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "lifecycle flag → method name on the handler",
+      "propertyNames": {
+        "enum": [
+          "1",
+          "2",
+          "4",
+          "8",
+          "16",
+          "1024",
+          "4096",
+          "16384",
+          "32768",
+          "65536",
+          "131072",
+          "262144",
+          "524288"
+        ],
+        "type": "string"
+      },
+      "title": "Bindings",
+      "type": "object"
+    },
+    "constructor": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyConstructor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "handler_ref": {
+      "description": "\"module.path:ClassName\" for importlib load",
+      "title": "Handler Ref",
+      "type": "string"
+    },
+    "plan_every_s": {
+      "anyOf": [
+        {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Seconds between @seq.plan calls; set iff a PLAN binding exists",
+      "title": "Plan Every S"
+    },
+    "spec": {
+      "$ref": "#/$defs/PolicySpec"
+    }
+  },
+  "required": [
+    "spec",
+    "bindings",
+    "handler_ref"
+  ],
+  "title": "PolicyRegistration",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

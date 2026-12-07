@@ -1,5 +1,5 @@
 """
-An eval episode's record read back: what its policy was sent and what it answered, step by step, as `seq eval report
+An eval episode's record read back: what its policy was sent and what it answered, step by step, as `sequence eval report
 --records` saved each episode (eval-<id>-<n>.rec.zst) before evals went
 .
 

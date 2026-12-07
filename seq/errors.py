@@ -1,12 +1,12 @@
 """
 The errors `seq` raises, of two kinds kept apart on purpose.
 
-What is wrong with how a policy or benchmark was written — `SeqAuthoringError` and its subclasses — is found
-here, before anything is sent, and is never a server's answer.
+What is wrong with how a policy was written — `SeqAuthoringError` and its subclasses — is found here, before
+anything is sent, and is never a server's answer.
 
 What the platform answered, or could not be asked, is the one hierarchy the client raises (`sequence_ai.errors`:
 InvalidRequest, AuthError, PermissionDenied, OutOfCredit, NotFound, Conflict, Gone, Unavailable, InternalError …),
-built by its one mapping, `from_response`. So a refusal reads the same from `seq deploy`, `seq.eval(...)` and
+built by its one mapping, `from_response`. So a refusal reads the same from `sequence deploy`, `seq.deploy(...)` and
 `connect()`: switch on `.code`, show `.hint`, quote `.request_id`. The helpers at the bottom are how every `seq` module
 gets there.
 
@@ -19,7 +19,6 @@ readable error, never left as a string that blows up when the harness loads it".
 """
 from __future__ import annotations
 
-import json
 from typing import Any, Iterable
 
 from sequence_ai.errors import AuthError, Unavailable, from_response
@@ -35,34 +34,8 @@ class PolicyDefinitionError(SeqAuthoringError):
     """A decorated policy class (or a decorator argument) is malformed and cannot be registered."""
 
 
-class BenchmarkDefinitionError(SeqAuthoringError):
-    """A `@seq.benchmark` class (or a decorator argument) is malformed.
-
-    It is written with the same decorator and lifecycle pattern as a policy, so a malformed declaration gets its own
-    readable exception where it is written, symmetric to `PolicyDefinitionError`, rather than an AttributeError later.
-
-    """
 
 
-class GpuRenderError(RuntimeError):
-    """A GPU benchmark's cameras cannot be drawn on this machine's card. A benchmark raises it from its `__init__` (or
-    anything it calls) when the renderer did not reach the GPU - EGL or Vulkan would not start, or the GL it got is a
-    software one (Mesa's llvmpipe) - rather than drawing on the CPU: the platform starts the benchmark machine again on
-    another GPU, and with none left ends the eval (stop reason `no_gpu_render`, this error's fields in its sentence). A
-    machine that could not draw is not billed. A GPU benchmark is never drawn in software.
-
-        raise seq.GpuRenderError(gl=gl_renderer, backend="egl", egl=str(err))
-
-    `gl`: the GL (or device) the renderer got, when it got one; `backend`: what it drew with (egl, osmesa, vulkan);
-    `egl`: that backend's own error. All three are optional and kept as `gpu_render`, which the platform reads.
-    
-"""
-
-    def __init__(self, message: str | None = None, *, gl: str | None = None, backend: str | None = None,
-                 egl: str | None = None) -> None:
-        self.gpu_render = {"gl": gl, "backend": backend, "egl": egl}
-
-        super().__init__(f"{message or 'this GPU cannot draw the cameras'}: {json.dumps(self.gpu_render)}")
 
 
 
@@ -122,9 +95,8 @@ def transport_said(exc: Exception) -> str:
 
 
 def no_api_key() -> AuthError:
-    """Refused before any request: nothing is ever sent without a key or your sign-in."""
-    return AuthError("no API key: set SEQUENCES_API_KEY, or sign in with seq login "
-                     "(keys are made at https://app.generalsequences.com/)")
+    """Refused before any request: nothing is ever sent without a key."""
+    return AuthError("no API key: set SEQUENCES_API_KEY (keys are made at https://app.generalsequences.com/)")
 
 
 

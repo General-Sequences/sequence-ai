@@ -16,7 +16,7 @@ import asyncio
 
 import pytest
 
-pytest.importorskip("sequence_base")       # engine.stream reads sequence-base's codec and limits: Python 3.10 or later
+pytest.importorskip("sequence_ai.base")       # engine.stream reads the contract's codec and limits: Python 3.10+
 
 from sequence_ai.engine.failed import SAID, FailedEpisodes  # noqa: E402
 from sequence_ai.engine.stream import EpisodeFailed, StreamError, StreamStore  # noqa: E402
@@ -371,7 +371,7 @@ class _Cuts:
 
     def __init__(self, store):
         np = pytest.importorskip("numpy")
-        self.blocks = pytest.importorskip("sequence_base.codec.blocks")
+        self.blocks = pytest.importorskip("sequence_ai.base.codec.blocks")
         self.store, self.held, self.sent = store, self.blocks.Retention(), {}
         self.rng = np.random.default_rng(0)
 

@@ -2,14 +2,14 @@
 The source a deployment runs, said as one hash, and a template's large upstream sources.
 
 In one sentence: `files_sha256` is one sha256 over a set of files - each file's path, size and sha256 on a line of its
-own, the lines in path order - which `seq deploy` prints for what it uploads and the platform keeps beside the version;
+own, the lines in path order - which `sequence deploy` prints for what it uploads and the platform keeps beside the version;
 `tree_sha256` is the same over a directory → a template whose image installs an upstream too large to upload with a
 deploy (LIBERO, robosuite) names it in third_party/SOURCES.json, by its official package's sha256 and the tree_sha256 of
-what that package unpacks to → `seq init` downloads the package into third_party/<name>/ - or the folder of the
-template's own its `path` names, where the template's files look for it there - and checks both → `seq deploy`
+what that package unpacks to → `sequence init` downloads the package into third_party/<name>/ - or the folder of the
+template's own its `path` names, where the template's files look for it there - and checks both → `sequence deploy`
 leaves that directory out of the upload while it is as published (the image installs the same package, by its
 sha256), refuses while it was changed (the image would not run the change), and goes on when it was never downloaded
-(`seq init --no-source`).
+(`sequence init --no-source`).
 
 WHY one line per file and not a hash of the archive: anyone can recompute it from their own folder, with no tar
 settings to match. WHY a changed large upstream is refused rather than run as published: the user would be shown one
@@ -114,7 +114,7 @@ def read_sources(folder: Path) -> list[Source]:
     except (ValueError, KeyError, TypeError, AttributeError):
         from seq.errors import PolicyDefinitionError
 
-        raise PolicyDefinitionError(f"{path} is not what a template version writes there; take it from `seq init` "
+        raise PolicyDefinitionError(f"{path} is not what a template version writes there; take it from `sequence init` "
                                     "again") from None
 
 
@@ -145,7 +145,7 @@ def check_sources(folder: Path) -> list[SourceState]:
 
 
 def changed_refusal(states: list[SourceState], folder: Path | None = None) -> str | None:
-    """Why `seq deploy` stops when a large upstream was changed, and what to do; None when none was. `folder`: the
+    """Why `sequence deploy` stops when a large upstream was changed, and what to do; None when none was. `folder`: the
     deployed folder, its upstreams then named as the person who ran the command holds them (discover.shown)."""
     changed = [s for s in states if s.state == "changed"]
     if not changed:
@@ -157,7 +157,7 @@ def changed_refusal(states: list[SourceState], folder: Path | None = None) -> st
     return (f"{paths} differs from what this template version installs (its tree sha256 is "
             f"{changed[0].local_sha256[:12]}, the official package's {changed[0].source.tree_sha256[:12]}). The image "
             "installs a large upstream only from its official package, so a change to it cannot run yet - and it is "
-            f"never run in its place. Undo the change, or delete {named[0]} to deploy as published (`seq init` "
+            f"never run in its place. Undo the change, or delete {named[0]} to deploy as published (`sequence init` "
             "downloads it again to read).")
 
 

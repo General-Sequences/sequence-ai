@@ -14,13 +14,12 @@ import types
 
 import pytest
 
-pytest.importorskip("sequence_base")
-
-from sequence_base import SeqFlags  # noqa: E402
-from sequence_base import episode as contract  # noqa: E402
-from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
+pytest.importorskip("sequence_ai.base")
 
 import seq  # noqa: E402
+from sequence_ai.base import SeqFlags  # noqa: E402
+from sequence_ai.base import episode as contract  # noqa: E402
+from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 from sequence_ai.engine import adapter, obs_format  # noqa: E402
 
 PANDA = seq.ArmCard({"id": "franka-panda"})

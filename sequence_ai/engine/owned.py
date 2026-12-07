@@ -14,7 +14,7 @@ warm-up's, a speed-up's trial - is handed own(value): its dicts, lists and tuple
 buffer, number of numpy's and bytes in them copied, at any depth; text and Python's own numbers, which nothing can write
 into, as they are → a record is read a value at a time (read): a small one copied whole, as a plain dict or list, a
 large one a Lazy or a LazyList, whose own values are copied as they are read - so a policy that reads one number of each
-of 900 observations copies no picture → in a record, the `data` of a marked item (sequence_base.codec.marked: a video
+of 900 observations copies no picture → in a record, the `data` of a marked item (sequence_ai.base.codec.marked: a video
 frame, a depth map or a tactile picture, compressed) is the one thing handed as it is kept, and is not to be written
 into: it is decoded before any use, and copying a minute of it at each act would be tens of megabytes.
 
@@ -42,7 +42,7 @@ from typing import Any
 import numpy as np
 
 try:
-    from sequence_base.codec.marked import is_marked
+    from sequence_ai.base.codec.marked import is_marked
 except ImportError:                     # not installed (Python 3.9): no robot's stream, so no marked item, reaches it
     def is_marked(value: Any) -> bool:
         """Whether a robot's stream marked `value` as one of its compressed items: never here, where sequence-base

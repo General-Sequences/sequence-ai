@@ -29,7 +29,7 @@ from sequence_ai.engine import serve as serving
 from sequence_ai.engine.serve import App
 from sequence_ai.network import msgpack_io
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
 # what a robot's requests carry: its observations in msgpack, its act in JSON, the act's answer asked for in msgpack
 _OBSERVE = [("Content-Type", msgpack_io.MEDIA_TYPE)]
@@ -693,9 +693,9 @@ def test_a_port_another_server_answers_on_this_machines_loopback_is_taken_for_ev
 
 
 def test_answered_at_raises_for_a_server_there_and_returns_for_a_free_port():
-    """answered_at is what `seq serve` calls before it says it is serving, so a taken port is one worded line, not a
-    bind traceback after the "serving ..." line: it raises for a server answering on this machine (no host, wildcard, or
-    the loopback itself) and returns for a port nothing listens on."""
+    """answered_at is what `sequence serve` calls before it says it is serving, so a taken port is one worded line, not
+    a bind traceback after the "serving ..." line: it raises for a server answering on this machine (no host, wildcard,
+    or the loopback itself) and returns for a port nothing listens on."""
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()

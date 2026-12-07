@@ -25,10 +25,9 @@ import time
 
 import pytest
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
-from sequence_base import SeqFlags  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
 from sequence_ai.network import msgpack_io  # noqa: E402
 from tests.engine.test_episodes import _copy  # noqa: E402
@@ -207,7 +206,7 @@ class _Camera:
     """A robot's camera stream as its SDK encodes it, its clock still: a keyframe first, then where one is asked for."""
 
     def __init__(self):
-        marked = pytest.importorskip("sequence_base.codec.marked")
+        marked = pytest.importorskip("sequence_ai.base.codec.marked")
         pytest.importorskip("av")
         self._np = pytest.importorskip("numpy")
         self._encoder, self._shade = marked.encoder("video", clock=lambda: 0.0), 0

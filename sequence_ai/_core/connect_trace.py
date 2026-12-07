@@ -2,7 +2,7 @@
 A robot's connect as it went, stage by stage: how long each stage took and where one that never served its first act
 stopped, reported once - when that act is answered, or when the connect gives up - beside the act reports (Reporter,
 `connects` of POST /v1/latency), for the platform to say a deployment's connect times and failures by stage
-(`seq policy status`).
+(`sequence policy status`).
 
 
 In one sentence: a connect with no worker (DirectConnection._connect, a first one or a reconnect) begins a trace → the

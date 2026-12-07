@@ -9,7 +9,7 @@ optimize()'s checks turned on.
     kept.jax_cache()                                # before jax is imported: JAX keeps what it compiles on disk
     fast = kept.checked_once(policy, examples)      # optimize(), its checks run once for this policy on this machine
 
-`seq serve` does both by default, and serve() the second. Everything is under ~/.cache/sequence-ai:
+`sequence serve` does both by default, and serve() the second. Everything is under ~/.cache/sequence-ai:
 
     jax        the programs JAX compiled, in JAX's own format and under its own keys (the computation, the GPU, jaxlib):
                at most 4 GiB, what was unused longest removed first as a server starts. Where JAX_COMPILATION_CACHE_DIR

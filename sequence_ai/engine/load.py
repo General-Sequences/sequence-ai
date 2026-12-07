@@ -78,6 +78,11 @@ RESIDENT = 0.9                # a chunk this much in the page cache is in it
 SPARE = 1 << 30               # memory left over once the cache holds what a file lacks there
 SAMPLE_BYTES = 16 << 20       # each sampled read, when the kernel says nothing is cached
 HOT_GBPS = 5.0                # a sampled read faster than this is from memory
+# The first torch whose torch.load(weights_only=True) runs no code a crafted file holds: through 2.5.1 a file in the
+# legacy .tar format was still read with the full unpickler (CVE-2025-32434, GHSA-53q9-r3pm-6pq6, fixed in 2.6.0 by
+# pytorch/pytorch#145020). A checkpoint read here is often someone else's - downloaded, shared - so an older torch
+# refuses it before it is opened.
+SAFE_TORCH = "2.6.0"
 
 # a dtype's name in the header: its element's bytes and numpy's name for it, where it has one
 _DTYPES = {
@@ -137,8 +142,9 @@ def pack_from(source: str | os.PathLike, path: str | os.PathLike, *, dtype: Opti
 
 def read_checkpoint(source: str | os.PathLike) -> dict:
     """A checkpoint's tensors by name, as its own format reads them: safetensors (a file, or each in a folder), a
-    torch file (.pth, .pt, .bin; its state_dict, its nested dicts' names joined by "."), or orbax (a folder holding
-    _METADATA or a checkpoint; its names joined by "/"). ValueError for anything else."""
+    torch file (.pth, .pt, .bin, .ckpt; its state_dict, its nested dicts' names joined by "."), or orbax (a folder
+    holding _METADATA or a checkpoint; its names joined by "/"). ValueError for anything else, and for a torch file on
+    a torch older than SAFE_TORCH, which a crafted file can run code on."""
     source = Path(source)
     if source.is_dir():
         shards = sorted(source.glob("*.safetensors"))
@@ -166,8 +172,17 @@ def _safetensors(path: Path) -> dict:
 
 
 def _torch_file(path: Path) -> dict:
+    """A torch file's tensors, read with weights_only=True on a torch that holds to it (SAFE_TORCH); ValueError on an
+    older one, before the file is opened."""
     import torch
 
+    # torch.__version__ compares as a version (PEP 440): 2.6.0's release candidates and nightlies, some built before
+    # the fix, count as older than 2.6.0, and a build's local label (2.6.0+cu124) does not
+    if torch.__version__ < SAFE_TORCH:
+        raise ValueError(f"{path}: torch {torch.__version__} can run code a crafted .pth, .pt, .bin or .ckpt file "
+                         f"holds, even with weights_only=True (CVE-2025-32434), so the file is not read: upgrade "
+                         f"torch to {SAFE_TORCH} or later (pip install -U torch), or use a safetensors copy of the "
+                         "checkpoint")
     state = torch.load(str(path), map_location="cpu", weights_only=True)
     for key in ("state_dict", "model", "module"):
         if isinstance(state, dict) and isinstance(state.get(key), dict) and len(state) <= 4:

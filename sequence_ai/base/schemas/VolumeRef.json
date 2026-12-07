@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "description": "A volume a benchmark mounts (BenchmarkSpec.assets): at least a `uri`; a `mount` may pin the container path.",
+  "properties": {
+    "mount": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mount"
+    },
+    "uri": {
+      "title": "Uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri"
+  ],
+  "title": "VolumeRef",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

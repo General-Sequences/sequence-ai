@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "description": "One file of an upload: its path inside the volume, its size, and the base64 md5 of its bytes (the form\nthe storage layer reports back, so the commit compares like with like).",
+  "properties": {
+    "md5": {
+      "title": "Md5",
+      "type": "string"
+    },
+    "path": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "title": "Path",
+      "type": "string"
+    },
+    "size": {
+      "minimum": 0,
+      "title": "Size",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "path",
+    "size",
+    "md5"
+  ],
+  "title": "VolumeFile",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

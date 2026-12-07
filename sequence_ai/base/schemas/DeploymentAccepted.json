@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "202 — the build is async; the id comes back first, status pinned to `building`.",
+  "properties": {
+    "deployment_id": {
+      "title": "Deployment Id",
+      "type": "string"
+    },
+    "status": {
+      "const": "building",
+      "default": "building",
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "deployment_id"
+  ],
+  "title": "DeploymentAccepted",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

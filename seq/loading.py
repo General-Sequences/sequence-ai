@@ -1,6 +1,6 @@
 """
 Loading what a command names — a file, file.py:Class, pkg.module:Class, or -m pkg.module[:Class] — and what the class
-it finds is: a @seq.policy or a @seq.benchmark. `seq deploy` (its --dry-run too) loads through here; `seq eval`, which
+it finds is: a @seq.policy or a @seq.benchmark. `sequence deploy` (its --dry-run too) loads through here; `sequence eval`, which
 did too, went with evals.
 
 
@@ -58,7 +58,12 @@ def load_deployable(ref: str) -> tuple[str, type]:
 
 
 
-_OWN_DISTS = {"seq": "sequence-ai", "sequence_ai": "sequence-ai", "sequence_base": "sequence-base"}
+
+
+_OWN_DISTS = {"seq": "sequence-ai", "sequence_ai": "sequence-ai"}
+
+
+_MOVED = {"sequence_base": "sequence_ai.base"}
 
 
 def _version_of(dist: str) -> str:
@@ -74,7 +79,7 @@ def _version_of(dist: str) -> str:
 def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
     """A package the policy file imports that is not installed here, when that - not the policy module itself - is why
     its import failed: ModuleNotFoundError.name is the missing top-level module, and here it differs from the policy's
-    own name. seq deploy imports the file on this machine to build the deployment, so what it imports at the top must
+    own name. sequence deploy imports the file on this machine to build the deployment, so what it imports at the top must
     be installed here too; naming the package and the fix beats re-raising "No module named 'numpy'". None when the
     policy module itself was not found (a different problem, with its own words)."""
     missing = getattr(exc, "name", None)
@@ -86,17 +91,21 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
 
 
 
+    moved = _MOVED.get(missing.split(".", 1)[0])
+    if moved:
+
+        return f"imports {missing!r}: since sequence-ai 0.70.0 that is {moved} - import from there"
     dist = _OWN_DISTS.get(missing.split(".", 1)[0]) if "." in missing else None
     if dist:
         return f"imports {missing!r}, which this {dist}{_version_of(dist)} does not have: a module of its own, not a " \
                "package to install"
-    return (f"imports {missing!r}, which is not installed here. seq deploy reads your policy file on this machine to "
+    return (f"imports {missing!r}, which is not installed here. sequence deploy reads your policy file on this machine to "
             f"build the deployment, so a package it imports at the top must be installed here too - pip install "
             f"{missing} (or move a heavy import into the method that uses it)")
 
 
 def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, type]:
-    """The class `seq deploy [folder]` deploys, or `seq serve` serves (`verb`), and what it is: found by reading the
+    """The class `sequence deploy [folder]` deploys, or `sequence serve` serves (`verb`), and what it is: found by reading the
     folder's files (seq.discover) and imported by its path in the folder - the folder first on sys.path and the class's
     own folder second, as running that file would put it - so what imports here imports on the worker, where the folder
     is the code's top.
@@ -108,7 +117,7 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         place = path.parent if str(path.parent) not in ("", ".") else Path(".")
         if verb not in ("serve", "arm check") or not path.is_file():
 
-            raise SeqAuthoringError(f"seq {verb} takes a folder, all of whose files are its code: seq {verb} {place} - "
+            raise SeqAuthoringError(f"sequence {verb} takes a folder, all of whose files are its code: sequence {verb} {place} - "
                                     f"the folder {path.name} is in (add --name <name> when it holds several)")
 
 
@@ -198,9 +207,10 @@ def _record(name: str, before: set[str], *, fresh: bool = False) -> None:
 
 
 def _newer_contract(exc: Exception) -> str:
-    """What to add when a policy file declares a contract field this machine's sequence-base does not know - a file
+    """What to add when a policy file declares a contract field this machine's sequence-ai does not know - a file
     written for a newer SDK, as a template's next version is: pydantic's own words ("Extra inputs are not permitted")
-    do not say to upgrade. "" for any other failure."""
+    do not say to upgrade. "" for any other failure. The contract is
+    sequence-ai's own since 0.70.0 (sequence_ai.base), so its release is the one to name."""
     errors = getattr(exc, "errors", None)
     try:
         extra = [e for e in errors() if e.get("type") == "extra_forbidden"] if callable(errors) else []
@@ -211,11 +221,11 @@ def _newer_contract(exc: Exception) -> str:
     try:
         from importlib.metadata import version
 
-        have = version("sequence-base")
+        have = version("sequence-ai")
     except Exception:
         have = "here"
     names = ", ".join(sorted({".".join(str(p) for p in e.get("loc", ())) for e in extra}))
-    return (f"\n{names}: this sequence-base ({have}) does not know that field, so the file was written for a newer "
+    return (f"\n{names}: this sequence-ai ({have}) does not know that field, so the file was written for a newer "
             f"one: pip install -U sequence-ai")
 
 

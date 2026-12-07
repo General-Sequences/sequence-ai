@@ -1,7 +1,7 @@
 """
 The observation format on the robot: observe() data that holds markers
 (sequence_ai.Video, Depth, Tactile) has each marked item replaced by the map its encoder writes
-(sequence_base.codec.marked) before it is packed, so the worker can turn it back; data with no marker is packed as it
+(sequence_ai.base.codec.marked) before it is packed, so the worker can turn it back; data with no marker is packed as it
 always was.
 
 In one sentence: observe(x) → each marker in x, by its path (keys and indices from the top), goes to its encoder - one
@@ -12,7 +12,7 @@ before the refusal, which the worker could no longer decode, go as left out with
 
 WHY one encoder set per worker-side episode: an episode the platform starts anew (a copy that stopped, another worker)
 is a fresh decoder at the worker, whose first frame must be a keyframe - a new episode id, new encoders, so it is.
-WHY imported only for a marker: sequence_base and the encoders need Python 3.10; a robot that marks
+WHY imported only for a marker: sequence_ai.base and the encoders need Python 3.10; a robot that marks
 nothing needs neither, and this core stays 3.9 and httpx-only.
 """
 from __future__ import annotations
@@ -161,7 +161,7 @@ def holds(value: Any) -> bool:
 
 def _codec():
     try:
-        from sequence_base.codec import marked
+        from sequence_ai.base.codec import marked
     except ImportError:
         raise MissingPackage(_NEEDS, hint=_INSTALL) from None
     return marked

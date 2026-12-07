@@ -11,6 +11,9 @@ and line.
 A warning given on one of the SDK's own threads (an act sent from its pool) has no line of the caller's under it: the
 pool's frames are walked past too, and it is said as Python says one with no frame left ("sys:1", "<sys>:1" from 3.13),
 never at a file of the SDK's or of the thread machinery's.
+sequence-cloud's frames are walked past as well, wherever its distribution is installed: chat() with a model of the
+platform's is answered through its chat, between the caller's line and the answer that warns.
+
 
 """
 from __future__ import annotations
@@ -28,9 +31,20 @@ _OWN = (*(os.path.join(os.path.dirname(_HERE), name) + os.sep for name in ("sequ
         os.path.abspath(threading.__file__), os.path.dirname(os.path.abspath(concurrent.futures.__file__)) + os.sep)
 
 
+
+
+_CLOUD = "sequence_cloud"
+
+
 def warn(message: str, category: type[Warning] = UserWarning) -> None:
     """Warn with `message`, as said at the first line of the caller's own code (outside this SDK) on the stack."""
     level, frame = 2, sys._getframe(1)
-    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(_OWN):
+    while frame is not None and _ours(frame):
         frame, level = frame.f_back, level + 1
     warnings.warn(message, category, stacklevel=level)
+
+
+def _ours(frame) -> bool:
+    """Whether `frame` runs this distribution's code, the thread machinery's, or sequence-cloud's."""
+    return (os.path.abspath(frame.f_code.co_filename).startswith(_OWN)
+            or frame.f_globals.get("__name__", "").partition(".")[0] == _CLOUD)

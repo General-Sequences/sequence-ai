@@ -89,6 +89,25 @@ Without `wait_until_ready()`, the first act meets the same thing as it opens the
 sequence_ai.errors.Unavailable: worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: a robot reaches its worker on one WebSocket (wss): check that this machine's network lets it through)
 ```
 
+### `UserWarning: connect(): http://... is a public address, and nothing sent over http:// is encrypted`
+
+The server's address is one the internet routes to, and over `http://` the token, the observations and the actions
+cross it as they are: any network on the way can read them, or change an action. Start the server with
+`sequence serve --tls` (`serve(policy, tls=True)` in Python) and connect to its `https://` address with the
+fingerprint it prints: the robot then accepts that server's certificate alone, and everything between them is
+encrypted. An address of this machine or of a private network is not warned of.
+
+```python
+policy_user = sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")   # the two it printed
+```
+
+### `CertPinError: the server at https://... presented another certificate than fingerprint= pins`
+
+What answered at the address serves another certificate than the one whose fingerprint the robot gave, so nothing was
+sent to it. Either the server's certificate was made again - it is kept in `~/.config/sequence-ai/tls`, and made anew
+only once that file is gone - or something between the robot and the server answers in its place. The server prints
+its fingerprint each time it starts: compare it with the one the robot passes.
+
 ## Sending and reading
 
 ### `AuthError: the server at ... refused this robot's ping (401)`
@@ -226,7 +245,7 @@ python quickstart_robot.py http://127.0.0.1:8001
 `sequence serve` prints, and exits with 5:
 
 ```text
-error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier seq serve still running?); stop it, or give seq serve another --port
+error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier sequence serve still running?); stop it, or give sequence serve another --port
 ```
 
 A uvicorn server of your own prints:

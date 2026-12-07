@@ -374,6 +374,7 @@ class WorkerStream:
         self._lock = threading.Lock()
         self._room = threading.Condition(self._lock)
         self._frames: deque = deque()
+        self._pong_due: Optional[bytes] = None
         self._control: deque = deque()
         self._bulk: deque = deque()
         self._last_bulk: dict = {}
@@ -388,6 +389,7 @@ class WorkerStream:
         self._closed: Optional[str] = None
         self._in = bytearray(rest)
         self._parts: list = []
+
         self._read_wants_write = False
         self.last_sent = time.monotonic()
         self._quiet_s, self._on_quiet = quiet_s, on_quiet
@@ -537,6 +539,7 @@ class WorkerStream:
                     if self._closed is not None:
                         return
                     writing = bool(self._buf) or bool(self._frames or self._control or self._bulk)
+                    writing = writing or self._pong_due is not None
                     writing = writing or self._read_wants_write
                 selector.modify(sock, selectors.EVENT_READ | (selectors.EVENT_WRITE if writing else 0))
                 for key, events in selector.select(self._quiet_left()):
@@ -601,8 +604,14 @@ class WorkerStream:
 
     def _frame_in(self, fin: int, opcode: int, payload: bytes) -> None:
         if opcode == 0x9:
+
+
+
             with self._lock:
-                self._frames.append(client_frame(0xA, payload))
+                if self._buf or self._frames:
+                    self._pong_due = payload
+                else:
+                    self._frames.append(client_frame(0xA, payload))
             return
         if opcode == 0xA:
             return
@@ -612,8 +621,16 @@ class WorkerStream:
         if opcode in (0x1, 0x2):
             self._parts = [payload]
         elif opcode == 0x0:
-            self._parts.append(payload)
-            if sum(map(len, self._parts)) > MOST_HELD_BYTES:
+
+
+
+            if not self._parts:
+                self._parts = [payload]
+            else:
+                if not isinstance(self._parts[0], bytearray):
+                    self._parts[0] = bytearray(self._parts[0])
+                self._parts[0] += payload
+            if len(self._parts[0]) > MOST_HELD_BYTES:
                 raise StreamClosed(f"the worker sent a message in fragments of more than {MOST_HELD_BYTES:,} bytes")
         if fin and self._parts:
             message, self._parts = b"".join(self._parts), []
@@ -733,6 +750,9 @@ class WorkerStream:
             size += len(frame)
             marks.append((size, pending, last, bulk))
 
+        if not self._frames and self._pong_due is not None:
+            self._frames.append(client_frame(0xA, self._pong_due))
+            self._pong_due = None
         if self._frames:
             frame = self._frames.popleft()
             frames.append(frame)

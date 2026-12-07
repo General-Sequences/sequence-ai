@@ -1,7 +1,7 @@
 """
 The class a folder deploys: found by reading the folder's files, never by running them.
 
-In one sentence: `seq deploy [folder]` reads each .py the folder's upload holds (seq.code_bundle's rules: what a
+In one sentence: `sequence deploy [folder]` reads each .py the folder's upload holds (seq.code_bundle's rules: what a
 .seqignore leaves out is not looked at) and parses it with `ast` - only a file that names `seq` at all - → a class whose
 decorator is @seq.policy or @seq.benchmark, however `seq` was imported (`import seq`, `import seq as s`,
 `from seq import policy as p`) - or to which its module applies one by hand (`Model = seq.policy(...)(Model)`), a class
@@ -10,7 +10,7 @@ declares a class left as it is) - is a candidate, named by its decorator's name=
 the name the file holds the class by else, and imported by the path in the folder of the file that applies it
 (policy/OpenWAM/model.py → policy.OpenWAM.model) → one policy or benchmark is the one deployed, and of several,
 `--name` picks. A class decorated @seq.arm is found the same way, for
-`seq arm check`, and never deployed or served here.
+`sequence arm check`, and never deployed or served here.
 
 WHY by reading: importing every module of a folder to find its classes runs every script it holds, and the class to
 deploy is known from its decorator before anything runs.
@@ -68,7 +68,7 @@ def module_of(path: str) -> tuple[str, str | None]:
 
 def shown(root: str | Path, path: str) -> str:
     """`path`, a file of the folder at `root`, as the person who ran the command holds it: from where it runs
-    (`seq deploy my_x_user` → my_x_user/policy.py, `seq deploy` → policy.py), else whole - what they can open or delete
+    (`sequence deploy my_x_user` → my_x_user/policy.py, `sequence deploy` → policy.py), else whole - what they can open or delete
     as said.
     """
     full = Path(root).resolve() / path
@@ -181,7 +181,7 @@ def table(found: list[Found]) -> str:
 def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb: str = "deploy") -> Found:
     """The class the folder deploys: the one `name` names (name= or the class name), else its only policy or benchmark.
     Raises SeqAuthoringError, listing them, when there is none or no telling which. `verb` "serve": the class
-    `seq serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload.
+    `sequence serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload.
     `verb` "arm check": its @seq.arm class, the one kind no other verb takes."""
     files = f"read {read} .py file{'' if read == 1 else 's'}"
     if verb == "arm check":
@@ -194,7 +194,7 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
 
             does = ("does not take an arm of your own yet" if verb == "deploy" else
                     f"takes a @seq.policy, and it holds none")
-            raise SeqAuthoringError(f"{folder} holds an @seq.arm ({arms[0].name}): seq {verb} {does} - `seq arm check "
+            raise SeqAuthoringError(f"{folder} holds an @seq.arm ({arms[0].name}): sequence {verb} {does} - `sequence arm check "
                                     f"{folder}` prints the arm")
     if verb == "serve":
         found = [f for f in found if f.kind == "policy"]

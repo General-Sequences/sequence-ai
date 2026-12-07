@@ -28,7 +28,7 @@ def error_of(exc: BaseException) -> Dict[str, Optional[str]]:
     attached, is a policy_error. Each cut: the code at 64 characters, the message and the hint at 500. Never the request.
 
     An error the platform answered also carries the request id it was answered under and why (its details.reason:
-    stopped, queue_timeout): the refusal's own line in `seq policy logs` is under that id, so the act's line names it
+    stopped, queue_timeout): the refusal's own line in `sequence policy logs` is under that id, so the act's line names it
     and `--rid` follows to it.
 """
     policy_own = getattr(exc, "remote_traceback", None) is not None

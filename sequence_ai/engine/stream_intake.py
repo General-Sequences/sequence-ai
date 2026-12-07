@@ -48,8 +48,12 @@ FORMAT = "x-seq-stream/3"
 PIECE_BYTES = 16 * 1024
 # What each answer names: the last request of the stream's queue served, every answer it had gone before.
 THROUGH_HEADER = "x-seq-stream-through"
-# The requests the stream's queue holds served or waiting before it reads no more: the robot's side waits then.
+# The requests the stream's queue holds served or waiting before it reads no more: the robot's side waits then. As many
+# acts running at once, too: the next is read once one of them is answered.
 QUEUED = 64
+# The requests begun and not yet whole a stream holds: a robot's side begins one act and one other at most, each sent
+# whole before the next of its kind (worker_stream._piece_of) - one that begins more ends its stream.
+MOST_BEGUN = 8
 # The connection's headers each request on it carries, as a request over HTTP would (StreamIntake's `carried`).
 CARRIED = (b"authorization", b"user-agent", b"host", b"x-seq-robot")
 # What frames a body over HTTP/1.1, which a message's own body length takes the place of.
@@ -59,6 +63,10 @@ _ON_A_TASK = {("POST", "/act")}
 _END = "/act/episode_end"
 # Requests whose 2xx answer is none: the robot counts each taken from X-Seq-Stream-Through.
 _SILENT = {("POST", "/observe")}
+
+
+class _Overrun(Exception):
+    """A robot's side sent what none does: its stream ends."""
 
 
 class _Outbox:
@@ -156,14 +164,18 @@ class StreamIntake:
     on_stream   called with (the scope, push) once a stream is accepted - push(message) sends the robot a message of
                 its own, whole, ahead of every answer, from any thread - and returning what to call as the stream ends,
                 or None
+    most        the most bytes of a request's body held while it comes: past them the rest is not held, and the request
+                is served with its length alone - the app refuses a body over its limit by its Content-Length, as over
+                HTTP, where no more of it is read either (engine.serve passes its limit). None: no bound
     None of them may hold the stream up.
     """
 
     def __init__(self, app: Any, *, headers: Any = (), authorized: Optional[Callable[[dict], bool]] = None,
                  carried: tuple = CARRIED, opened: Optional[Callable[[dict], None]] = None,
                  told: Optional[Callable[[dict, dict, int], None]] = None,
-                 on_stream: Optional[Callable[[dict, Callable[[dict], None]], Any]] = None) -> None:
-        self.app, self.headers, self.authorized = app, headers, authorized
+                 on_stream: Optional[Callable[[dict, Callable[[dict], None]], Any]] = None,
+                 most: Optional[int] = None) -> None:
+        self.app, self.headers, self.authorized, self.most = app, headers, authorized, most
         self.carried, self.opened, self.told, self.on_stream = tuple(carried), opened, told, on_stream
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
@@ -206,6 +218,7 @@ class StreamIntake:
 
         writer = asyncio.ensure_future(outbox.run(send, closed))
         server = asyncio.ensure_future(in_turn())
+        # each request begun and not yet whole: [method, path, headers, its body's pieces held, its body's length]
         parts: dict = {}
         try:
             while not closed.is_set():
@@ -221,18 +234,35 @@ class StreamIntake:
                         continue
                     number = int(piece["i"])
                     if number not in parts:
-                        parts[number] = [str(piece["m"]).upper(), str(piece["p"]), piece.get("h") or (), []]
-                    parts[number][3].append(bytes(piece.get("b") or b""))
+                        if len(parts) >= MOST_BEGUN:
+                            raise _Overrun(f"more than {MOST_BEGUN} requests begun on the stream, none of them whole")
+                        parts[number] = [str(piece["m"]).upper(), str(piece["p"]), piece.get("h") or (), [], 0]
+                    begun = parts[number]
+                    chunk = bytes(piece.get("b") or b"")
+                    begun[4] += len(chunk)
+                    # past what is held of a body, none of it is: it is answered by its length, as over HTTP (`most`)
+                    if self.most is None or begun[4] <= self.most:
+                        begun[3].append(chunk)
+                    else:
+                        begun[3].clear()
+                except _Overrun:
+                    # what no robot's side does: the stream ends, as one whose robot went
+                    await send({"type": "websocket.close", "code": 1008})
+                    break
                 except Exception:  # noqa: BLE001 - one that does not read is answered so, and the next is read
                     outbox.answer(-1, {"s": 400, "h": [], "b": b"a message on the stream is a piece of a request: "
                                                                 b"msgpack {i, m, p, h, b, more}"}, control=True)
                     continue
                 if piece.get("more"):
                     continue
-                method, path, headers, chunks = parts.pop(number)
-                request = {"m": method, "p": path, "h": headers, "b": b"".join(chunks)}
+                method, path, headers, chunks, length = parts.pop(number)
+                request = {"m": method, "p": path, "h": headers, "b": b"".join(chunks), "n": length}
                 route = (method, path.split("?", 1)[0])
                 if route in _ON_A_TASK:
+                    if len(acting) >= QUEUED:
+                        # as many acts running as the queue holds requests: the next is read once one is answered, and
+                        # the robot's side waits meanwhile, as it does for the queue
+                        await asyncio.wait(set(acting), return_when=asyncio.FIRST_COMPLETED)
                     task = asyncio.ensure_future(act(number, request))
                     acting.add(task)
                     task.add_done_callback(acting.discard)
@@ -253,7 +283,8 @@ class StreamIntake:
         own = [(k, v) for k, v in own if k not in _FRAMING]
         named = {k for k, _ in own}
         body = bytes(request.get("b") or b"")
-        headers = [*own, *((k, v) for k, v in carried if k not in named), (b"content-length", str(len(body)).encode())]
+        length = request.get("n", len(body))     # its body's length, whether or not all of it was held (`most`)
+        headers = [*own, *((k, v) for k, v in carried if k not in named), (b"content-length", str(length).encode())]
         scope = {k: v for k, v in ws_scope.items() if k not in ("subprotocols", "extensions", "state")}
         scope.update({"type": "http", "http_version": "1.1", "method": str(request["m"]).upper(),
                       "scheme": "https" if ws_scope.get("scheme") == "wss" else "http", "path": path,

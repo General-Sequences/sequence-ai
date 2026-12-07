@@ -121,7 +121,7 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
 
 
         used = d.get("in_use") if isinstance(d.get("in_use"), Mapping) else {}
-        ways = ((["remove a GPU (`seq gpu remove`)"] if (used.get("gpu") or 0) > 0 else []) + ["stop a deployment"]
+        ways = ((["remove a GPU (`sequence gpu remove`)"] if (used.get("gpu") or 0) > 0 else []) + ["stop a deployment"]
                 + (["wait for a build check to finish"] if (used.get("build") or 0) > 0 else []))
         either = " or ".join(ways) if len(ways) < 3 else f"{ways[0]}, {ways[1]}, or {ways[2]}"
         then = f"; {in_line} until enough free up." if queued else f"; {either}, then try again."
@@ -151,7 +151,7 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
         cap = f"max_gpus={count(d.get('max_gpus'))}"
         return (f"This deployment already holds its {cap} GPUs and every slot is taken; "
                 + (f"{in_line}." if queued else
-                   "raise its max_gpus with `seq policy set <name> max_gpus=N`, or try again when a robot finishes."))
+                   "raise its max_gpus with `sequence policy set <name> max_gpus=N`, or try again when a robot finishes."))
     if reason == "queue_timeout":
         waited = d.get("waited_s")
         took = f"Waited {float(waited):.0f} s" if isinstance(waited, (int, float)) else "Waited"
@@ -170,7 +170,7 @@ def queue_phrase(reason: Optional[str]) -> str:
 
 
 
-            "platform_full": "this robot model is at the most machines it may use now"}.get(
+            "platform_full": "this robot agent is at the most machines it may use now"}.get(
                 reason or "", "waiting for a free slot")
 
 

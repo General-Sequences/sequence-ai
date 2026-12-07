@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "episode_idle": {
+      "anyOf": [
+        {
+          "maximum": 86400,
+          "minimum": 10,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Episode Idle"
+    },
+    "request": {
+      "maximum": 3600,
+      "minimum": 1,
+      "title": "Request",
+      "type": "integer"
+    },
+    "startup": {
+      "maximum": 18000,
+      "minimum": 60,
+      "title": "Startup",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "request",
+    "startup"
+  ],
+  "title": "Timeouts",
+  "type": "object",
+  "x-contract-version": "0.5.45"
+}

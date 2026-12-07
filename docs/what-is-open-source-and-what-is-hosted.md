@@ -18,7 +18,8 @@ Everything a robot and its GPU run, and what a policy is written with:
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
 - **Datasets:** `sequence data export`, which makes a LeRobot dataset of a robot's recordings.
-- **Language models:** `sequence_ai.chat()`, with your own key or at a server of your own.
+- **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
+  your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its
   server, and `bench/`, which measures what a pause, a ping and a camera stream cost on your link.
 
@@ -34,9 +35,41 @@ What decides where a policy runs, and what it costs:
 - **Hosted deployments.** The same policy folder built and served for you, scaled.
 - **Your account.** Keys, limits and billing.
 
-The service's client is not in this package: `sequence-cloud` is its own package, and lets `connect()` take a
-deployment's name. [generalsequences.com/docs](https://generalsequences.com/docs/) covers the
-service.
+The service's client, `sequence-cloud`, is not in this package: it has the section below.
+[generalsequences.com/docs](https://generalsequences.com/docs/) covers the service.
+
+## sequence-cloud, the service's client
+
+`sequence-cloud` is General Sequences' client for its hosted service. It is not open source: it is published on PyPI
+under a proprietary license, the LICENSE it carries, and is not in this repository.
+
+`pip install sequence-ai` installs it with sequence-ai on every machine one of its wheels is built for: CPython 3.10
+or later on macOS, Linux x86_64 and aarch64, and Windows AMD64. Elsewhere sequence-ai is installed alone, and
+`sequence doctor` says which this machine is.
+
+It adds what is called by a name on the platform:
+
+- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the id of one of
+  the platform's arms.
+- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
+- `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
+- The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
+  `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.
+
+What is called at an address of your own is sequence-ai's, on any machine: `connect("http://...")`,
+`chat(server=...)` and `sequence serve`.
+
+**One version for both.** The two are released together under one version, and each requires the other's: sequence-ai
+X.Y requires `sequence-cloud~=X.Y.0`, and sequence-cloud X.Y requires `sequence-ai~=X.Y.0`, so pip installs and
+upgrades them together.
+
+**Only the open part.** Either of these leaves sequence-ai without sequence-cloud. Its own parts all work, and a name
+of the platform's says it is sequence-cloud's:
+
+- In a fork of this repository, delete the `sequence-cloud` line from `dependencies` in `pyproject.toml` before you
+  install it.
+- After `pip install sequence-ai`, run `pip uninstall sequence-cloud`. A later `pip install -U sequence-ai` installs it
+  again.
 
 ## On the robot, only what `connect()` is given changes
 

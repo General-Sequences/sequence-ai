@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "SettingChanged": {
+      "additionalProperties": false,
+      "description": "One key a change set: its value before and after, and who reads it - when it takes effect.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "After"
+        },
+        "before": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Before"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "reads": {
+          "enum": [
+            "gateway",
+            "workers",
+            "new_workers",
+            "episodes",
+            "new_version"
+          ],
+          "title": "Reads",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "reads"
+      ],
+      "title": "SettingChanged",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a PATCH did: the keys it changed, the settings' new `rev`, the version it started building when a key it\nset takes a new version, and the alerts' signing secret when it set their webhook - said this once.",
+  "properties": {
+    "changed": {
+      "items": {
+        "$ref": "#/$defs/SettingChanged"
+      },
+      "title": "Changed",
+      "type": "array"
+    },
+    "deployment": {
+      "title": "Deployment",
+      "type": "string"
+    },
+    "rev": {
+      "minimum": 0,
+      "title": "Rev",
+      "type": "integer"
+    },
+    "signing_secret": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Signing Secret"
+    },
+    "version": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Version"
+    }
+  },
+  "required": [
+    "deployment",
+    "rev",
+    "changed"
+  ],
+  "title": "SettingsChanged",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

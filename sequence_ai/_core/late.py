@@ -7,7 +7,7 @@ answer's action_chunk_valid_len steps at hz from when it was asked for, less the
 its act told the worker (worker_transport.post_act; a robot asks at its action_chunk_replan_at step or, having one act
 on its way at a time, when the answer before came, whichever is later) → an answer slower than that is late, the arm
 standing still for the difference → each stretch of such acts a run: its answers held to the one before, the late
-ones and the time stood still, reported as one row (reporting.run_record: what `seq policy status`, `seq usage
+ones and the time stood still, reported as one row (reporting.run_record: what `sequence policy status`, `sequence usage
 --policy` and the console say as its on-time share) as its episode ends, its Policy closes, its robot stops asking in
 time (its loop's own pace) or RUN_REPORT_S goes by → and the first late answer starts a count, said SAY_AFTER_S on, or
 as its Policy closes before then, once a process: how many came late, and the step to ask at that leaves time for the

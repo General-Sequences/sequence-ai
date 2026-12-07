@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Every error code the platform sends, with what each one means for the caller.",
+  "enum": [
+    "invalid_request",
+    "payload_too_large",
+    "unauthenticated",
+    "forbidden",
+    "insufficient_credit",
+    "card_required",
+    "budget_exhausted",
+    "not_found",
+    "conflict",
+    "gone",
+    "busy",
+    "warming",
+    "unavailable",
+    "upstream_error",
+    "timeout",
+    "policy_error",
+    "internal",
+    "dependency_missing"
+  ],
+  "title": "ErrorCode",
+  "type": "string",
+  "x-contract-version": "0.5.66",
+  "x-errors": {
+    "budget_exhausted": {
+      "exit_code": 6,
+      "retryable": false,
+      "sdk_class": "OutOfCredit",
+      "status": 402
+    },
+    "busy": {
+      "exit_code": 7,
+      "retryable": true,
+      "sdk_class": "Unavailable",
+      "status": 429
+    },
+    "card_required": {
+      "exit_code": 6,
+      "retryable": false,
+      "sdk_class": "CardRequired",
+      "status": 402
+    },
+    "conflict": {
+      "exit_code": 5,
+      "retryable": false,
+      "sdk_class": "Conflict",
+      "status": 409
+    },
+    "dependency_missing": {
+      "exit_code": 1,
+      "retryable": false,
+      "sdk_class": "InternalError",
+      "status": 424
+    },
+    "forbidden": {
+      "exit_code": 3,
+      "retryable": false,
+      "sdk_class": "PermissionDenied",
+      "status": 403
+    },
+    "gone": {
+      "exit_code": 4,
+      "retryable": false,
+      "sdk_class": "Gone",
+      "status": 410
+    },
+    "insufficient_credit": {
+      "exit_code": 6,
+      "retryable": false,
+      "sdk_class": "OutOfCredit",
+      "status": 402
+    },
+    "internal": {
+      "exit_code": 1,
+      "retryable": false,
+      "sdk_class": "InternalError",
+      "status": 500
+    },
+    "invalid_request": {
+      "exit_code": 2,
+      "retryable": false,
+      "sdk_class": "InvalidRequest",
+      "status": 400
+    },
+    "not_found": {
+      "exit_code": 4,
+      "retryable": false,
+      "sdk_class": "NotFound",
+      "status": 404
+    },
+    "payload_too_large": {
+      "exit_code": 2,
+      "retryable": false,
+      "sdk_class": "InvalidRequest",
+      "status": 413
+    },
+    "policy_error": {
+      "exit_code": 1,
+      "retryable": false,
+      "sdk_class": "PolicyError",
+      "status": 500
+    },
+    "timeout": {
+      "exit_code": 7,
+      "retryable": true,
+      "sdk_class": "Unavailable",
+      "status": 504
+    },
+    "unauthenticated": {
+      "exit_code": 3,
+      "retryable": false,
+      "sdk_class": "AuthError",
+      "status": 401
+    },
+    "unavailable": {
+      "exit_code": 7,
+      "retryable": true,
+      "sdk_class": "Unavailable",
+      "status": 503
+    },
+    "upstream_error": {
+      "exit_code": 7,
+      "retryable": true,
+      "sdk_class": "Unavailable",
+      "status": 502
+    },
+    "warming": {
+      "exit_code": 7,
+      "retryable": true,
+      "sdk_class": "Unavailable",
+      "status": 503
+    }
+  }
+}

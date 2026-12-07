@@ -1,0 +1,419 @@
+{
+  "$defs": {
+    "Applied": {
+      "additionalProperties": false,
+      "description": "How far a change workers read has reached: the running workers that took it, of how many, and when the last of\nthem took it (None until every one has).",
+      "properties": {
+        "at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "At"
+        },
+        "of": {
+          "minimum": 0,
+          "title": "Of",
+          "type": "integer"
+        },
+        "workers": {
+          "minimum": 0,
+          "title": "Workers",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workers",
+        "of"
+      ],
+      "title": "Applied",
+      "type": "object"
+    },
+    "Setting": {
+      "additionalProperties": false,
+      "description": "One setting: its key, what it holds and its bounds (inclusive, `above` exclusive), who reads it, its unit, what\nthe policy's code calls it (None: it is set live alone), the platform's own value when neither the code nor a change\nsays (None: none), its group on the page and one sentence of what it is.",
+      "properties": {
+        "about": {
+          "title": "About",
+          "type": "string"
+        },
+        "above": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Above"
+        },
+        "choices": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choices"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "group": {
+          "enum": [
+            "scaling",
+            "inference",
+            "spend",
+            "planner",
+            "machine",
+            "about"
+          ],
+          "title": "Group",
+          "type": "string"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "int",
+            "float",
+            "bool",
+            "str",
+            "list",
+            "param"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "max_length": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Length"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum"
+        },
+        "reads": {
+          "enum": [
+            "gateway",
+            "workers",
+            "new_workers",
+            "episodes",
+            "new_version"
+          ],
+          "title": "Reads",
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        }
+      },
+      "required": [
+        "key",
+        "kind",
+        "reads",
+        "group",
+        "about"
+      ],
+      "title": "Setting",
+      "type": "object"
+    },
+    "SettingState": {
+      "additionalProperties": false,
+      "description": "One setting of a deployment as it is: the value in effect, what the serving version's code says (None: it says\nnothing), where the value comes from, who reads it, the last change to it and by whom, - for one workers read - how\nfar that change has reached, or - for one a new version reads - the version building with it, and its row of the\ntable.\n\n`source`: \"set\" - changed since its deploy (`seq policy set`, the SDK, the console); \"code\" - the serving version's\ncode; \"deploy\" - what a deploy carried, a policy's code or a flag of `seq deploy`, which the deployment keeps\nacross its versions as its own (its scaling: a later version's code says nothing of it); \"platform\" - the\nplatform's own.",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Applied"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "changed_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed At"
+        },
+        "changed_by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Changed By"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Code"
+        },
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "reads": {
+          "enum": [
+            "gateway",
+            "workers",
+            "new_workers",
+            "episodes",
+            "new_version"
+          ],
+          "title": "Reads",
+          "type": "string"
+        },
+        "setting": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "source": {
+          "enum": [
+            "platform",
+            "code",
+            "set",
+            "deploy"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        }
+      },
+      "required": [
+        "key",
+        "source",
+        "reads"
+      ],
+      "title": "SettingState",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "GET /v1/deployments/{name}/settings: every setting, in the table's order, with its inference parameters by name,\nand `rev`, the change the settings are at.",
+  "properties": {
+    "deployment": {
+      "title": "Deployment",
+      "type": "string"
+    },
+    "rev": {
+      "minimum": 0,
+      "title": "Rev",
+      "type": "integer"
+    },
+    "settings": {
+      "items": {
+        "$ref": "#/$defs/SettingState"
+      },
+      "title": "Settings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "deployment",
+    "rev",
+    "settings"
+  ],
+  "title": "SettingsView",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

@@ -1,5 +1,5 @@
 """
-`seq weights get` and `seq serve`'s weights: an official template's weights on this machine - one version's files, each
+`sequence weights get` and `sequence serve`'s weights: an official template's weights on this machine - one version's files, each
 checked by its sha256, kept under ~/.cache/sequence-ai/weights/<template>/v<N> ($SEQ_WEIGHTS_DIR, or a folder named).
 
 In one sentence: GET /v1/templates/{name}/weights with your key → each file's size, sha256 and a URL signed for an hour
@@ -8,7 +8,7 @@ place only when its size and sha256 are the listed ones → a file whose URL ran
 written last, so a folder that has it holds every file.
 
 WHY by sha256: they are the bytes a deployment of the template reads, so a policy served here answers as it does on the
-platform. WHY kept: pi05-libero's are 12.4 GB, and a second `seq serve` reads none of them again.
+platform. WHY kept: pi05-libero's are 12.4 GB, and a second `sequence serve` reads none of them again.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def listing(name: str, version: str | None = None, *, api_key: str | None = None
 
     base = template_fetch._base(base_url)
     try:
-        with httpx.Client(headers=auth_headers(credential(api_key, base_url)), timeout=60,
+        with httpx.Client(headers=auth_headers(credential(api_key)), timeout=60,
                           transport=RetryReads()) as client:
             r = client.get(f"{base}/v1/templates/{template_fetch.segment(name)}/weights",
                            params={"version": version} if version else None)

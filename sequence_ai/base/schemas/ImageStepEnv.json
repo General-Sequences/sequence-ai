@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "env": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Env",
+      "type": "object"
+    }
+  },
+  "required": [
+    "env"
+  ],
+  "title": "ImageStepEnv",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

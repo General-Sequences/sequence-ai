@@ -68,7 +68,7 @@ def why_not_opened(exc: BaseException) -> str:
 def _built_before() -> InvalidRequest:
     """What a robot is told of a worker built before a robot's requests went on its stream alone - never its address."""
     return InvalidRequest("the worker was built before a robot's requests went on one WebSocket alone",
-                          hint="`seq deploy` the same code again")
+                          hint="`sequence deploy` the same code again")
 
 
 

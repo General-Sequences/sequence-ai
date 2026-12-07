@@ -1,0 +1,75 @@
+{
+  "additionalProperties": false,
+  "description": "The hardware a worker runs on. `gpu` is list[str], the PolicySpec's one card as a list of one - the shape a\ndeployment's spec is kept in, so one stored from before a list was refused (0.4.15) still reads.",
+  "properties": {
+    "cpu": {
+      "anyOf": [
+        {
+          "maximum": 64,
+          "minimum": 0.125,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cpu"
+    },
+    "cpu_limit": {
+      "anyOf": [
+        {
+          "maximum": 128,
+          "minimum": 0.125,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cpu Limit"
+    },
+    "gpu": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Gpu",
+      "type": "array"
+    },
+    "memory_gb": {
+      "anyOf": [
+        {
+          "maximum": 1024,
+          "minimum": 0.125,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Memory Gb"
+    },
+    "memory_limit_gb": {
+      "anyOf": [
+        {
+          "maximum": 1024,
+          "minimum": 0.125,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Memory Limit Gb"
+    }
+  },
+  "required": [
+    "gpu"
+  ],
+  "title": "Resources",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

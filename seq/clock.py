@@ -6,14 +6,14 @@ epoch seconds, or epoch milliseconds - → this machine's zone (`local_zone()`: 
 another day, to the second or the millisecond where a line needs it; a stream of log lines gets a line naming the day and
 the zone whenever the day changes, and each line just its time of day.
 
-WHY one module: each command had its own way - `seq audit` printed the gateway's UTC cut to 19 characters and said
-nothing of the zone, the `ls` lists cut it to 16, `seq policy logs` printed epoch milliseconds, the eval and capacity
-lines converted to UTC and said so, `seq robot` converted to local time and did not say which - while `seq usage` and the
+WHY one module: each command had its own way - `sequence audit` printed the gateway's UTC cut to 19 characters and said
+nothing of the zone, the `ls` lists cut it to 16, `sequence policy logs` printed epoch milliseconds, the eval and capacity
+lines converted to UTC and said so, `sequence robot` converted to local time and did not say which - while `sequence usage` and the
 console show your own zone.
 
-Usage and bills are the exception: `seq usage` and a policy's monthly budget go by the billing period, the UTC month,
+Usage and bills are the exception: `sequence usage` and a policy's monthly budget go by the billing period, the UTC month,
 and say UTC (usage_hist.py, ops_cli.py), as the console's Usage pages and invoices do; and every day of the bill - the
-free credit's renewal (`seq account`), a credit's day, a plan's end and an invoice's period (`seq billing`) - is the UTC
+free credit's renewal (`sequence account`), a credit's day, a plan's end and an invoice's period - is the UTC
 day and says UTC (`utc=True`), as the console's Billing page says them.
 
 
@@ -27,7 +27,6 @@ from typing import Any
 
 
 _UNITS = {"minute": "%H:%M", "second": "%H:%M:%S", "milli": "%H:%M:%S"}
-
 
 
 

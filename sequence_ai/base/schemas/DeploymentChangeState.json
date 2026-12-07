@@ -1,0 +1,216 @@
+{
+  "$defs": {
+    "ChangeKind": {
+      "description": "What differs between a deployment's state and a DeploymentChange's request, as the gateway reads it.\nA change can be of several kinds; one with REBUILD is built whole, the rest of it riding with the new image.",
+      "enum": [
+        "code",
+        "restart",
+        "weights",
+        "packages",
+        "settings",
+        "rebuild"
+      ],
+      "title": "ChangeKind",
+      "type": "string"
+    },
+    "RebuildState": {
+      "additionalProperties": false,
+      "description": "A REBUILD's new image: building; built, its workers moving to it once no robot is on them; or failed, the old\nimage serving on.",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seconds"
+        },
+        "state": {
+          "enum": [
+            "building",
+            "built",
+            "failed"
+          ],
+          "title": "State",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "RebuildState",
+      "type": "object"
+    },
+    "WorkerChange": {
+      "additionalProperties": false,
+      "description": "One worker's part of a change: `GET /change` on the worker, and each of DeploymentChangeState.workers.",
+      "properties": {
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "how": {
+          "anyOf": [
+            {
+              "enum": [
+                "hot",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "How"
+        },
+        "seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seconds"
+        },
+        "state": {
+          "enum": [
+            "starting",
+            "applying",
+            "ready",
+            "failed",
+            "behind"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Why"
+        },
+        "worker": {
+          "title": "Worker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "state"
+      ],
+      "title": "WorkerChange",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "`GET /v1/deployments/{name}/changes`, and the answer to its POST.",
+  "properties": {
+    "digest": {
+      "title": "Digest",
+      "type": "string"
+    },
+    "kinds": {
+      "items": {
+        "$ref": "#/$defs/ChangeKind"
+      },
+      "title": "Kinds",
+      "type": "array"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "rebuild": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RebuildState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "robots": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Robots"
+    },
+    "weights_stale": {
+      "default": false,
+      "title": "Weights Stale",
+      "type": "boolean"
+    },
+    "workers": {
+      "items": {
+        "$ref": "#/$defs/WorkerChange"
+      },
+      "title": "Workers",
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "digest"
+  ],
+  "title": "DeploymentChangeState",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

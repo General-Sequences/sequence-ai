@@ -18,7 +18,7 @@ Two hard rules, both falsifiable:
     bounded and drops the OLDEST report when full, so a long episode against a dead gateway can
     never grow the robot's memory without limit.
 
-3.9-clean, httpx is reached only through the injected `send` callable, never imports sequence_base.
+3.9-clean, httpx is reached only through the injected `send` callable, never imports sequence_ai.base.
 """
 from __future__ import annotations
 
@@ -169,7 +169,7 @@ def run_record(run: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One stretch of a robot's acts as the gateway's /v1/latency intake files it under `runs` (beside the per-act
     `records`, into run_outcomes): its chunks - the answers held to the one before - how many came after the robot had
     played the one before (underruns) and the time it stood waiting for them (underrun_s), its wall time, why it ended,
-    and how long one answer plays (chunk_s). What `seq policy status`, `seq usage --policy` and the console read as its
+    and how long one answer plays (chunk_s). What `sequence policy status`, `sequence usage --policy` and the console read as its
     on-time share. No observation, no key: the gateway reads the owner and the robot's key from the request. `run_id`
     is the idempotency key."""
     return {"run_id": run.get("run_id"), "model_id": model, "deployment_id": model, "chunks": run.get("chunks"),

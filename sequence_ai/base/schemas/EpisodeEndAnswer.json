@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "episode_id": {
+      "title": "Episode Id",
+      "type": "string"
+    },
+    "ok": {
+      "const": true,
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "episode_id"
+  ],
+  "title": "EpisodeEndAnswer",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

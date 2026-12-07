@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "description": "One local file or directory the author declared (`seq.Image.add_local_file / add_local_dir`): shipped inside the\ndeploy's code bundle at `src` and placed at `dst` in the image when it builds. Only the entry file (or its package)\nis shipped otherwise.",
+  "properties": {
+    "dst": {
+      "description": "Absolute path in the image",
+      "maxLength": 512,
+      "minLength": 2,
+      "title": "Dst",
+      "type": "string"
+    },
+    "src": {
+      "description": "Path inside the code bundle (relative)",
+      "maxLength": 512,
+      "minLength": 1,
+      "title": "Src",
+      "type": "string"
+    }
+  },
+  "required": [
+    "src",
+    "dst"
+  ],
+  "title": "AddLocal",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

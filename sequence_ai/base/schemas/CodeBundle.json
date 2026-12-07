@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "description": "The policy's own source, shipped with the deploy so the worker can import `policy.handler_ref`\n— the entrypoint module, mounted for it. A gzip'd tar of the handler's top-level module\nor package, base64 on the wire, with the sha256 of the decoded bytes so a truncated or altered upload\nis refused at the edge instead of failing as an ImportError on a GPU.",
+  "properties": {
+    "data": {
+      "title": "Data",
+      "type": "string"
+    },
+    "format": {
+      "const": "tar.gz",
+      "default": "tar.gz",
+      "title": "Format",
+      "type": "string"
+    },
+    "sha256": {
+      "title": "Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "data",
+    "sha256"
+  ],
+  "title": "CodeBundle",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

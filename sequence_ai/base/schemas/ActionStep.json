@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "index": {
+      "title": "Index",
+      "type": "integer"
+    },
+    "values": {
+      "items": {
+        "type": "number"
+      },
+      "title": "Values",
+      "type": "array"
+    }
+  },
+  "required": [
+    "index",
+    "values"
+  ],
+  "title": "ActionStep",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

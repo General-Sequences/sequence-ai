@@ -1,0 +1,611 @@
+{
+  "$defs": {
+    "Concurrency": {
+      "additionalProperties": false,
+      "description": "How one worker serves robots, every field optional. `gpus_per_replica` cards make one copy (None: every card of\n    the worker makes its own copy).\n\n    `sizes` (contract 0.5.31) - from `@seq.concurrent(sizes=[1, 2, 4, 8])` on the policy's infer method - are the batch\n    sizes its infer is called with, ascending, the largest the most acts one forward takes (None: one robot a copy,\n    each act alone): the sizes its code is built for, which only its author knows - each timed on its sample episode by\n    its version's build check, whose timing its workers on that card seat by (one on another card times them beside its\n    first robots, a robot a copy until then)\n, and a\n    batch of some other number of acts split into them - 1 always among them, a lone robot's act being a batch of one.\n    A copy seats as many robots\n    as the largest size whose batch answers their control loops in time, and its worker holds an early act a little so\n    robots fall into one batch.\n The SDK takes `gpus_per_replica` and `replica_start` in\n    `@seq.policy(...)`.\n    ",
+      "properties": {
+        "gpus_per_replica": {
+          "anyOf": [
+            {
+              "maximum": 256,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gpus Per Replica"
+        },
+        "replica_start": {
+          "anyOf": [
+            {
+              "enum": [
+                "together",
+                "one_by_one"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replica Start"
+        },
+        "sizes": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "integer"
+              },
+              "maxItems": 256,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The batch sizes infer is called with, ascending; the largest the most",
+          "title": "Sizes"
+        }
+      },
+      "title": "Concurrency",
+      "type": "object"
+    },
+    "DeploymentPolicy": {
+      "additionalProperties": false,
+      "description": "The policy block of the deployments body. Only `handler_ref` is required. Its inputs and outputs are its own\n(north star 5): they pass through the worker untouched.\n\n`secrets` carries the policy's declared secret BUNDLES BY NAME ONLY (list[SecretRef]) — the gateway\nvalidates each name exists and belongs to the deployer at submit time, and the\nworker bootstrap fetches the matching env group by name. A secret VALUE never travels here: SecretRef is\nname-only, so this field cannot carry one. Defaults to `[]` so a policy with no secrets is\nunaffected.",
+      "properties": {
+        "action_chunk_replan_at": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Chunk Replan At"
+        },
+        "action_chunk_valid_len": {
+          "anyOf": [
+            {
+              "maximum": 100000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Action Chunk Valid Len"
+        },
+        "arm": {
+          "anyOf": [
+            {
+              "maxLength": 81,
+              "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+              "type": "string"
+            },
+            {
+              "items": {
+                "maxLength": 81,
+                "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arm"
+        },
+        "episodes": {
+          "anyOf": [
+            {
+              "enum": [
+                "shared",
+                "own"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Episodes"
+        },
+        "handler_ref": {
+          "title": "Handler Ref",
+          "type": "string"
+        },
+        "hz": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hz"
+        },
+        "max_wait_for_batch": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 60,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Wait For Batch"
+        },
+        "models": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Models"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/InferParam"
+              },
+              "maxProperties": 32,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Params"
+        },
+        "plan_every_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plan Every S"
+        },
+        "planner": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlannerSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "secrets": {
+          "items": {
+            "$ref": "#/$defs/SecretRef"
+          },
+          "title": "Secrets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "handler_ref"
+      ],
+      "title": "DeploymentPolicy",
+      "type": "object"
+    },
+    "InferParam": {
+      "additionalProperties": false,
+      "description": "One inference parameter the policy declares - a keyword argument with a default of its `@seq.infer` method, or\nof its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. An eval\nmay set it, and its deployment's settings (`params.<name>`); the worker passes only declared names, cast to this\ntype, and refuses any other.\n\n`min` / `max` (a number's bounds, inclusive) and `choices` (the values it may take) — declared as\n`Annotated[int, seq.Range(1, 10)]` / `seq.OneOf(...)` — refuse any other value before inference, saying which are\nallowed; None (left off the wire) holds it to its type alone.\nA \"list\" parameter (`list[float]`) is a list of at most MAX_LIST_ITEMS numbers - a camera's crop, as\n`crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.\n\n\nAn \"arm\" parameter is a benchmark's arm - `def __init__(self, arm: seq.ArmCard = \"franka-panda\")` - its default the\nid of the arm the benchmark was made with (a pair's `<id>:2` too), which an eval sets to its policy's arm, or to the\none it names; it takes no bounds or choices. The benchmark builds that arm, and the policy runs on it there as it\nis: nothing converts one arm into another. `families` are the simulator families of model file it builds an arm\nfrom, and `needs` what it needs of an arm's card besides - `wrist_camera`, where it is; `gripper`, one of any kind;\n`two_fingers`, one that closes two fingers on a thing, never one jaw -, so an eval of an arm without them is\nrefused before anything starts; None: the families its engine takes, and nothing more. `arms`: the arms it builds,\nby id - an eval whose arm is another is refused before anything starts; None: any arm with a model file of its\nfamilies. `builds`: the arms it builds itself, from its own models, by id - an eval of one of them is taken\nwhatever its card's model files and meshes; any other arm needs a model file of its families, with its\nmeshes.",
+      "properties": {
+        "arms": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arms"
+        },
+        "builds": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Builds"
+        },
+        "choices": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 64,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Choices"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "families": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "mujoco",
+                  "urdf",
+                  "usd"
+                ],
+                "type": "string"
+              },
+              "maxItems": 3,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Families"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "needs": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "wrist_camera",
+                  "gripper",
+                  "two_fingers"
+                ],
+                "type": "string"
+              },
+              "maxItems": 8,
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Needs"
+        },
+        "type": {
+          "enum": [
+            "int",
+            "float",
+            "bool",
+            "str",
+            "list",
+            "arm"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "InferParam",
+      "type": "object"
+    },
+    "LiveFile": {
+      "additionalProperties": false,
+      "description": "One file a worker fetches itself: where it goes, relative to the root its field names (/data for weights; the\ncode bundle is \"code.tar.gz\"), a GET URL signed when it is handed, its size, and its digest - \"<algorithm>:<hex>\",\nsha256 or md5, as its source gives it - checked once it is fetched.",
+      "properties": {
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "url",
+        "digest",
+        "size"
+      ],
+      "title": "LiveFile",
+      "type": "object"
+    },
+    "LiveState": {
+      "additionalProperties": false,
+      "description": "A deployment's state past its image, as a worker is handed it; a field that is None is the image's own.",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveFile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "concurrency": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Concurrency"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "digest": {
+          "title": "Digest",
+          "type": "string"
+        },
+        "env": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Env"
+        },
+        "pip": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pip"
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeploymentPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "weights": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/LiveFile"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Weights"
+        }
+      },
+      "required": [
+        "digest"
+      ],
+      "title": "LiveState",
+      "type": "object"
+    },
+    "PlannerSpec": {
+      "additionalProperties": false,
+      "description": "What `@seq.planner(members=[...])` says on the planner's spec (PolicySpec.planner): the policies and planners it\nplans for, by name, each once - deployed ones of its account, of its tier, in no other planner, making no loop, at\nmost MOST_LAYERS planners above a policy (the gateway checks those at its deploy).",
+      "properties": {
+        "members": {
+          "description": "the policies and planners this planner plans for, by name",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Members",
+          "type": "array"
+        }
+      },
+      "required": [
+        "members"
+      ],
+      "title": "PlannerSpec",
+      "type": "object"
+    },
+    "SecretRef": {
+      "additionalProperties": false,
+      "description": "A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "What a worker puts in place: the body of `POST /change` on an up worker (behind its version's secret), and SEQ_LIVE\n(its JSON) on one starting. `fallback` is what it goes back to when `next` fails: None on an up worker, which goes\nback to what it runs; on a starting one the last state a worker ran, None there being the image's own.",
+  "properties": {
+    "fallback": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LiveState"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "hot": {
+      "default": false,
+      "title": "Hot",
+      "type": "boolean"
+    },
+    "next": {
+      "$ref": "#/$defs/LiveState"
+    }
+  },
+  "required": [
+    "next"
+  ],
+  "title": "WorkerOrder",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

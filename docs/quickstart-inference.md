@@ -14,7 +14,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 ```
 
-Its last line names each package it installed, `sequence-ai` and `sequence-base` among them.
+Its last line names each package it installed, `sequence-ai` among them.
 
 The inference components import only the standard library. `optimize` operates on a torch model, or a JAX one, and
 uses the torch or JAX your model already has.

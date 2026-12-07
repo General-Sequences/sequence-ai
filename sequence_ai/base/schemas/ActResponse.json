@@ -1,0 +1,81 @@
+{
+  "additionalProperties": false,
+  "description": "200 from /act, version 2. `outputs` is infer()'s return value, unchanged; the rest is platform metadata.",
+  "properties": {
+    "outputs": {
+      "description": "infer()'s return value, exactly as the policy returned it",
+      "title": "Outputs"
+    },
+    "perf": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Per-phase timings of this call",
+      "title": "Perf"
+    },
+    "request_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "This call's id; quote it when reporting a problem",
+      "title": "Request Id"
+    },
+    "stopped": {
+      "anyOf": [
+        {
+          "enum": [
+            "done",
+            "spend",
+            "turns",
+            "time",
+            "away",
+            "failed",
+            "refused",
+            "unknown_task",
+            "observation"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Why the act's episode stopped, as its policy said it (Episode.stopped); none until it says",
+      "title": "Stopped"
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What this call counted towards the account",
+      "title": "Usage"
+    }
+  },
+  "required": [
+    "outputs"
+  ],
+  "title": "ActResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

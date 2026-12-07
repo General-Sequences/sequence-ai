@@ -1,10 +1,10 @@
 """
-The open `seq` command tree: `seq init`, `seq serve` and `seq weights get`, their arguments and their help -
+The open `seq` command tree: `sequence init`, `sequence serve` and `sequence weights get`, their arguments and their help -
 `build_parser()`, which seq/cli.py's `main` parses argv with (seq/cli.py keeps the dispatch). sequence-cloud, GS's
 client for its platform, mounts the platform's commands - deploy, policy, gpu, account and the rest - on the same tree
 through the `seq.commands` entry point (sequence_ai/_core/plugins.py), its overview with them; without it, typing
 one of their names says where it is.
-Building the parser stays cheap: a command's heavy imports live inside the command, so `seq --help` loads neither numpy
+Building the parser stays cheap: a command's heavy imports live inside the command, so `sequence --help` loads neither numpy
 nor mujoco.
 """
 from __future__ import annotations
@@ -45,8 +45,7 @@ _SAME = {"delete": "rm", "remove": "rm", "list": "ls"}
 
 
 
-_CLOUD_COMMANDS = frozenset(("deploy policy key volume secret login logout profile audit models gpus gpu account "
-                             "billing storage usage").split())
+_CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage".split())
 
 
 
@@ -104,7 +103,7 @@ PROG = "sequence"
 class _Help(argparse.HelpFormatter):
     """argparse's help with each word whole on its line: a task's, an arm's or a range's name (stack-blocks=20,*=5,
     franka-fr3:2, 10-19) is never broken at its hyphen, nor a word longer than the line cut, so what a reader copies
-    off `seq <command> --help` is the name as it is typed."""
+    off `sequence <command> --help` is the name as it is typed."""
 
     def _split_lines(self, text: str, width: int) -> list:
         return textwrap.wrap(self._whitespace_matcher.sub(" ", text).strip(), width, break_on_hyphens=False,
@@ -116,7 +115,7 @@ class _Help(argparse.HelpFormatter):
 
 
 class _RawHelp(argparse.RawDescriptionHelpFormatter, _Help):
-    """`seq --help`'s: its overview as it is written, its options' words whole (_Help)."""
+    """`sequence --help`'s: its overview as it is written, its options' words whole (_Help)."""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -188,7 +187,7 @@ def _group(ap: argparse.ArgumentParser, sub: Any, name: str, description: str) -
 
 
 def _overview() -> str:
-    """`seq --help`'s overview."""
+    """`sequence --help`'s overview."""
     return _OVERVIEW
 
 
@@ -250,6 +249,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--token", default=None,
                    help="the token each robot must send, sequence_ai.connect(url, token=...): none given, "
                         "$SEQ_SERVE_TOKEN, or one made and printed as it starts ('': no token)")
+    p.add_argument("--tls", action="store_true",
+                   help="serve HTTPS, on a certificate made for this user the first time and kept in "
+                        "~/.config/sequence-ai/tls: a robot connects to https://<this machine>:<port> with the "
+                        "SHA-256 fingerprint it prints, sequence_ai.connect(url, token=..., fingerprint=...), and "
+                        "accepts no other certificate")
     p.add_argument("--no-cuda-graphs", action="store_const", const=False, dest="cuda_graphs", default=None,
                    help="do not replay the policy's modules from CUDA graphs (tried by default on a PyTorch policy, "
                         "kept where the answers stay the same, bit for bit, on its sample episode, and acts are at "

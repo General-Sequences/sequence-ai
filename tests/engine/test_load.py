@@ -6,7 +6,8 @@ Weights packed into one contiguous file and read back in parallel (load.py). On 
   floats packed in a dtype given (bfloat16) come back as what that cast gives;
   blocks start 4096-aligned, and every chunk after a block's head starts aligned for O_DIRECT;
   a chunk the page cache holds is read through it and one it does not hold is not, each decided apart;
-  a torch checkpoint and a safetensors one are read with their names and packed.
+  a torch checkpoint and a safetensors one are read with their names and packed;
+  a torch checkpoint is refused on a torch older than 2.6.0, which a crafted file can run code on (CVE-2025-32434).
 
     python -m pytest -q tests/engine/test_load.py
 """
@@ -119,6 +120,45 @@ def test_a_torch_checkpoint_and_a_safetensors_one_are_read_with_their_names(tmp_
     safetensors.save_file({"a": state["encoder.weight"]}, str(folder / "model-00001.safetensors"))
     safetensors.save_file({"b": state["encoder.bias"]}, str(folder / "model-00002.safetensors"))
     assert sorted(load.read_checkpoint(folder)) == ["a", "b"]
+
+
+@pytest.mark.parametrize("version", ["2.5.1", "2.5.1+cu121", "1.13.1", "2.6.0rc1", "2.6.0a0+ecf3bae40a",
+                                     "2.6.0.dev20241112"])
+def test_a_torch_file_is_refused_on_a_torch_a_crafted_file_can_run_code_on(tmp_path, monkeypatch, version):
+    """torch 2.5.1 and earlier run code a crafted file holds even with weights_only=True (CVE-2025-32434, fixed in
+    2.6.0): there a .pth, .pt, .bin or .ckpt is refused before torch.load opens it, the error saying to upgrade torch
+    or use safetensors - a 2.6.0 release candidate, alpha or nightly too, since some were built before the fix."""
+    for name in ("model.pth", "model.pt", "model.bin", "model.ckpt"):
+        torch.save(_state(), tmp_path / name)
+    opened = []
+    monkeypatch.setattr(torch, "load", lambda *args, **kwargs: opened.append(args))
+    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion(version))
+    for name in ("model.pth", "model.pt", "model.bin", "model.ckpt"):
+        with pytest.raises(ValueError, match=r"CVE-2025-32434.*upgrade torch to 2\.6\.0 or later.*safetensors") as said:
+            load.read_checkpoint(tmp_path / name)
+        assert f"torch {version} " in str(said.value)
+        with pytest.raises(ValueError, match="CVE-2025-32434"):
+            load.pack_from(tmp_path / name, tmp_path / "model.load")
+    assert opened == [] and not (tmp_path / "model.load").exists()
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "2.6.0+cu124", "2.10.0"])
+def test_a_torch_file_is_read_on_a_torch_that_holds_to_weights_only(tmp_path, monkeypatch, version):
+    """From 2.6.0 on - a build's local label included, and 2.10 read as the version it is, not as text - a torch file
+    is read as before."""
+    state = _state()
+    torch.save(state, tmp_path / "model.pth")
+    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion(version))
+    assert _same(load.read_checkpoint(tmp_path / "model.pth")["steps"], state["steps"])
+
+
+def test_safetensors_are_read_on_any_torch(tmp_path, monkeypatch):
+    """safetensors runs no code of the file's, so an older torch reads it as before."""
+    safetensors = pytest.importorskip("safetensors.torch")
+    state = _state()
+    safetensors.save_file({"a": state["encoder.weight"]}, str(tmp_path / "model.safetensors"))
+    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion("2.5.1"))
+    assert _same(load.read_checkpoint(tmp_path / "model.safetensors")["a"], state["encoder.weight"])
 
 
 def test_a_file_that_is_not_packed_is_refused(tmp_path):

@@ -22,7 +22,7 @@ its robot left out, as its policy never sees it; an episode past what a server k
 frames_over_limit) - but for a post that may shed (`put`'s shed: a robot a person drives, whose policy is reading
 nothing), which lets the episode's oldest unread observations go in its place, so the picture its operators watch and
 what its recorders keep go on.
-An observation whose large arrays, bytes and text came as references to blocks (sequence_base.codec.blocks: a post's
+An observation whose large arrays, bytes and text came as references to blocks (sequence_ai.base.codec.blocks: a post's
 blocks, kept by episode) is turned back as its turn comes, in order, before anything reads it - what each episode holds
 counted as its robot counts it (blocks.Retention) - and one naming a block this server does not hold refuses its
 episode's next act at once, from it (409 frames_missing): its robot sends it again with every block.
@@ -53,8 +53,8 @@ import asyncio
 import time
 from typing import Awaitable, Callable
 
-from sequence_base.codec import blocks as blocks_codec
-from sequence_base.constants.limits import (
+from sequence_ai.base.codec import blocks as blocks_codec
+from sequence_ai.base.constants.limits import (
     MAX_STREAM_BYTES,
     MAX_STREAM_FRAMES,
     MAX_WORKER_BLOCK_BYTES,

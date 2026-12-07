@@ -1,7 +1,7 @@
 """
-The files of a folder a policy is read from: what `seq serve` looks for classes in and `seq deploy` uploads - every file
+The files of a folder a policy is read from: what `sequence serve` looks for classes in and `sequence deploy` uploads - every file
 but version control, caches, a virtualenv or build output at the folder's root, a version's build context, a .env file,
-and what a .seqignore leaves out - each left one said with why. Open, so the folder `seq serve` reads on your own GPU is
+and what a .seqignore leaves out - each left one said with why. Open, so the folder `sequence serve` reads on your own GPU is
 the one a deployment would hold; the deployment's own packing (sequence-cloud) reads it from here.
 """
 from __future__ import annotations
@@ -38,7 +38,7 @@ _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "ve
 
 
 
-_ENV_WHY = "a .env file: secrets go through `seq secret`; a .seqignore line !.env uploads it"
+_ENV_WHY = "a .env file: secrets go through `sequence secret`; a .seqignore line !.env uploads it"
 
 
 def _why(name: str, is_dir: bool) -> str:

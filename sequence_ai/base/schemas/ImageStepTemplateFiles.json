@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "TemplateFiles": {
+      "additionalProperties": false,
+      "description": "An official template version's frozen build files - the source at its pinned commit, every Python package and\nsystem package its image installs, the assets it downloads - which the platform keeps itself, so a build never\nreaches the sites they came from (`seq.Image.template_files`). Each run_commands step after this one reads them,\nread-only, at FROZEN_PATH; nothing of them stays in the image unless a step copies or installs it.",
+      "properties": {
+        "template": {
+          "description": "the official template's name",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Template",
+          "type": "string"
+        },
+        "version": {
+          "description": "the template version whose files these are",
+          "maximum": 999999999,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template",
+        "version"
+      ],
+      "title": "TemplateFiles",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "template_files": {
+      "$ref": "#/$defs/TemplateFiles"
+    }
+  },
+  "required": [
+    "template_files"
+  ],
+  "title": "ImageStepTemplateFiles",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

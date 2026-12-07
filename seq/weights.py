@@ -14,8 +14,8 @@ layers.
 """
 from __future__ import annotations
 
-from sequence_base.contract import VolumeMount
-from sequence_base.contract.templates import TEMPLATE_SCHEME, parse_template
+from sequence_ai.base.contract import VolumeMount
+from sequence_ai.base.contract.templates import TEMPLATE_SCHEME, parse_template
 
 from seq.errors import PolicyDefinitionError
 
@@ -36,7 +36,7 @@ class Weights:
     The platform resolves the name (and the version, when none is pinned) at deploy. While the policy's code is that
     template's, unchanged, its machines read the platform's read-only copy of that version - nothing copied, nothing
     billed as storage; with any line of its code changed, the deployment keeps a copy of its own, billed as storage.
-    Your own weights are an hf:// repo or a volume you uploaded with `seq volume put`
+    Your own weights are an hf:// repo or a volume you uploaded with `sequence volume put`
     (weights=seq.Volume.from_name("my_ckpt_user")).
 
 
@@ -58,7 +58,7 @@ def validate_weights_uri(uri) -> str:
     unsupported scheme.
 
     An uploaded volume is accepted as `seq.Volume.from_name("my_ckpt_user")` or `"vol://my_ckpt_user[@v<n>]"` — what
-    `seq volume put` made; the platform resolves the name under the deploying account."""
+    `sequence volume put` made; the platform resolves the name under the deploying account."""
     from seq.volume import Volume
 
     if isinstance(uri, Volume):
@@ -70,7 +70,7 @@ def validate_weights_uri(uri) -> str:
             raise PolicyDefinitionError(f"weights {exc}") from None
         return uri
     if isinstance(uri, str) and uri.startswith("vol://"):
-        from sequence_base.contract.volumes import parse_vol
+        from sequence_ai.base.contract.volumes import parse_vol
 
         try:
             parse_vol(uri)

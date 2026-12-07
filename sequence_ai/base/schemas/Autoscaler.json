@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "description": "How the deployment scales. Defaults mirror PolicySpec so an omitted block scales to zero: machines always on,\nspare ones beside those in use, and the most GPUs it holds - the rest the platform's (contract 0.5.31).",
+  "properties": {
+    "buffer_containers": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Buffer Containers"
+    },
+    "max_gpus": {
+      "anyOf": [
+        {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max Gpus"
+    },
+    "min_containers": {
+      "default": 0,
+      "title": "Min Containers",
+      "type": "integer"
+    }
+  },
+  "title": "Autoscaler",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

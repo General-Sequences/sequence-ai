@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "description": "A container deployment's own block. Its image runs as it is - nothing of the platform's is built into it or runs\nin it - and a robot reaches the port it serves on, whatever it speaks there. `start` replaces the image's CMD and\nkeeps its ENTRYPOINT, as `docker run IMAGE <start...>` does; None runs the image's own ENTRYPOINT and CMD. `port`\nis the one it listens on, 8000 unless it says another. `ready` is a path that answers a GET with 200 once it\nserves; None: it serves once its port takes a connection.",
+  "properties": {
+    "port": {
+      "default": 8000,
+      "maximum": 65535,
+      "minimum": 1,
+      "title": "Port",
+      "type": "integer"
+    },
+    "ready": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ready"
+    },
+    "start": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Start"
+    }
+  },
+  "title": "ContainerSpec",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

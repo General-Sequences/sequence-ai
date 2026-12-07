@@ -23,7 +23,7 @@ class Model:
     kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "chat",
                       "decide" or "speech" (text to speech), the rest of the row (pricing, supported_parameters, a
                       speech model's voices and formats, ...) is in `raw`.
-    kind="template" — a starting point for `seq init <name>` (GET /v1/templates): `template_kind` is "policy",
+    kind="template" — a starting point for `sequence init <name>` (GET /v1/templates): `template_kind` is "policy",
                       `version` its one version, `usage` the command; it has no endpoint.
 
     A robot policy has no entry: it runs as its own deployment, and what it reads and returns is its own, not a
@@ -80,9 +80,19 @@ def _catalogue(api_key: str | None, base_url: str | None) -> dict[str, Model]:
         by_id: dict[str, Model] = {}
 
 
-        for m in (api.models(kind="model", api_key=api_key, base_url=base_url) if api is not None else ()):
+        models = list(api.models(kind="model", api_key=api_key, base_url=base_url) if api is not None else ())
+        for m in models:
             by_id[m.short_id] = m
             by_id[m.id] = m
+
+
+
+
+        for m in models:
+            for alias in m.raw.get("aliases") or ():
+                if isinstance(alias, str) and alias:
+                    by_id.setdefault(alias, m)
+                    by_id.setdefault(alias.rsplit("/", 1)[-1], m)
         _CATALOGUE[key] = cat = by_id
     return cat
 

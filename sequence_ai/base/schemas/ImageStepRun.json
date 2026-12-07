@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "SecretRef": {
+      "additionalProperties": false,
+      "description": "A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "run_commands": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Run Commands",
+      "type": "array"
+    },
+    "secrets": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/SecretRef"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Secrets"
+    }
+  },
+  "required": [
+    "run_commands"
+  ],
+  "title": "ImageStepRun",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

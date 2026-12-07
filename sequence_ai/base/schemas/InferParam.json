@@ -1,0 +1,189 @@
+{
+  "additionalProperties": false,
+  "description": "One inference parameter the policy declares - a keyword argument with a default of its `@seq.infer` method, or\nof its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. An eval\nmay set it, and its deployment's settings (`params.<name>`); the worker passes only declared names, cast to this\ntype, and refuses any other.\n\n`min` / `max` (a number's bounds, inclusive) and `choices` (the values it may take) — declared as\n`Annotated[int, seq.Range(1, 10)]` / `seq.OneOf(...)` — refuse any other value before inference, saying which are\nallowed; None (left off the wire) holds it to its type alone.\nA \"list\" parameter (`list[float]`) is a list of at most MAX_LIST_ITEMS numbers - a camera's crop, as\n`crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.\n\n\nAn \"arm\" parameter is a benchmark's arm - `def __init__(self, arm: seq.ArmCard = \"franka-panda\")` - its default the\nid of the arm the benchmark was made with (a pair's `<id>:2` too), which an eval sets to its policy's arm, or to the\none it names; it takes no bounds or choices. The benchmark builds that arm, and the policy runs on it there as it\nis: nothing converts one arm into another. `families` are the simulator families of model file it builds an arm\nfrom, and `needs` what it needs of an arm's card besides - `wrist_camera`, where it is; `gripper`, one of any kind;\n`two_fingers`, one that closes two fingers on a thing, never one jaw -, so an eval of an arm without them is\nrefused before anything starts; None: the families its engine takes, and nothing more. `arms`: the arms it builds,\nby id - an eval whose arm is another is refused before anything starts; None: any arm with a model file of its\nfamilies. `builds`: the arms it builds itself, from its own models, by id - an eval of one of them is taken\nwhatever its card's model files and meshes; any other arm needs a model file of its families, with its\nmeshes.",
+  "properties": {
+    "arms": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Arms"
+    },
+    "builds": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Builds"
+    },
+    "choices": {
+      "anyOf": [
+        {
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Choices"
+    },
+    "default": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Default"
+    },
+    "families": {
+      "anyOf": [
+        {
+          "items": {
+            "enum": [
+              "mujoco",
+              "urdf",
+              "usd"
+            ],
+            "type": "string"
+          },
+          "maxItems": 3,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Families"
+    },
+    "max": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Max"
+    },
+    "min": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Min"
+    },
+    "needs": {
+      "anyOf": [
+        {
+          "items": {
+            "enum": [
+              "wrist_camera",
+              "gripper",
+              "two_fingers"
+            ],
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Needs"
+    },
+    "type": {
+      "enum": [
+        "int",
+        "float",
+        "bool",
+        "str",
+        "list",
+        "arm"
+      ],
+      "title": "Type",
+      "type": "string"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "InferParam",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

@@ -371,7 +371,7 @@ A robot in line had no seat: it is told it is no longer in line. `why` is the pl
                  else f"the platform no longer holds this robot's seat on {self._model}")
         then = "the next act " + ("puts it in line again" if in_line else "takes a seat again, or waits in line")
         if why == "stopped":
-            cause = (f"{self._model} was stopped; its acts are refused until `seq policy start {self._model}` lets "
+            cause = (f"{self._model} was stopped; its acts are refused until `sequence policy start {self._model}` lets "
                      "robots connect again")
         elif not in_line and self._another_version(serving):
             cause = (f"version {serving} went live, which ended version {self._epoch}'s workers; this connection is "

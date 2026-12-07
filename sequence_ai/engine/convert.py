@@ -13,7 +13,7 @@ alike, this one module in both.
   * Every policy's answer, declared or not (`arrays`): each torch tensor in it, at any depth of its dicts and lists,
     leaves as a numpy array of its dtype - bfloat16 and the float8 kinds as float32, complex32 as complex64, which numpy
     has no dtype for and which hold each of their values exactly - so an act answered in msgpack carries an array, one
-    in JSON its list, and an eval's the same as a robot's.
+    in JSON its list.
 
 In one sentence: the policy's adapter (engine.adapter) builds its Conversions at load from its methods' annotations
 (`of`) → converts each observation before its observe or infer method is handed it (`observation`) → converts what

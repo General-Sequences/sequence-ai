@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 
-from sequence_base.constants.limits import MAX_ENVS
 
 from seq.errors import PolicyDefinitionError
 
@@ -40,7 +39,6 @@ _ALLOWED_KWARGS = frozenset({
 
 
     "max_wait_for_batch",
-
 
 
 
@@ -86,7 +84,7 @@ def _template_of(made_in: str | None) -> tuple[str, str | None] | None:
     is in, as that folder's CHANGELOG.md names them; None for a policy of one's own: no file (a notebook), no
     CHANGELOG.md beside it, or one no template's.
 
-    WHY the CHANGELOG.md: `seq init` writes the template's files and nothing else (template_fetch.unpack), so the
+    WHY the CHANGELOG.md: `sequence init` writes the template's files and nothing else (template_fetch.unpack), so the
     template's own notes are the one thing in the folder that says which template it is. Whether its code was changed
     since is not in the folder at all - the platform tells it from the code a deploy sends, compared with the
     template's published files - so it is never guessed here."""
@@ -106,7 +104,7 @@ def _template_of(made_in: str | None) -> tuple[str, str | None] | None:
 def _robot_refused(made_in: str | None) -> str:
     """What `robot=` is refused with, by where it is written.
 
-    In one sentence: a folder `seq init` wrote before 0.68 (_template_of) → init the template again first, which gets
+    In one sentence: a folder `sequence init` wrote before 0.68 (_template_of) → init the template again first, which gets
     its current version, arm= included → then the other way, arm= by hand, with what it costs: a template whose code is
     changed deploys as its owner's own copy, its weights copied into their storage, its first deploy making that copy
     → anywhere else, a policy of one's own: arm= alone, as since 0.68.
@@ -124,8 +122,8 @@ def _robot_refused(made_in: str | None) -> str:
     name, version = template
     which = f"{version} of the {name} template" if version else f"the {name} template"
 
-    return (f"'robot' is not a @seq.policy argument since sequence-ai 0.68, and this folder is {which}, from seq init "
-            f"before then: seq init {name} <new folder> gets its current version.\n"
+    return (f"'robot' is not a @seq.policy argument since sequence-ai 0.68, and this folder is {which}, from sequence init "
+            f"before then: sequence init {name} <new folder> gets its current version.\n"
             f"Or write arm= in place of robot=, the id of the arm it was made for (franka-panda, ur5e, ...): a template "
             f"whose code is changed, by this too, deploys as your own copy - its weights are copied into your storage, "
             f"and its first deploy makes that copy first.")
@@ -156,11 +154,11 @@ def _deploy_kwargs_dropped(kwargs: dict[str, Any]) -> dict[str, Any]:
 
         name = f" {kwargs['name']}" if kwargs.get("name") else ""
         print(f"@seq.policy{name} no longer takes {', '.join(moved)}: ignored here, as its deployment sets {them} "
-              f"(seq deploy <folder> {flags}).", file=sys.stderr)
+              f"(sequence deploy <folder> {flags}).", file=sys.stderr)
         return {k: v for k, v in kwargs.items() if k not in DEPLOY_KWARGS}
 
-    raise PolicyDefinitionError(f"@seq.policy no longer takes {', '.join(moved)}. Delete {them}: seq serve needs none, "
-                                f"and the platform takes {them} on the deploy command (seq deploy <folder> {flags}).")
+    raise PolicyDefinitionError(f"@seq.policy no longer takes {', '.join(moved)}. Delete {them}: sequence serve needs none, "
+                                f"and the platform takes {them} on the deploy command (sequence deploy <folder> {flags}).")
 
 
 
@@ -241,11 +239,10 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
     action_chunk_valid_len, at hz (@seq.policy) - and holds an early act within that time, so they fall into one batch;
     acts that fill no listed size go as the sizes that fit them (3 of [1, 2, 4] as 2, then 1); a policy that asks at
     its last valid step, or declares no action_chunk_valid_len, batches no robots, one robot a copy. When no copy can take a new robot, another worker starts within
-    max_gpus. An eval batches its environments' acts in the listed sizes. On a vectorized benchmark's `@seq.step` it is
-    one number, `@seq.concurrent(sizes=[N])`: the most worlds one call steps.
+    max_gpus.
 
     The declaration rides on the function (`__seq_concurrent__`) and `@seq.policy` puts it into the deploy request
-    (PolicySpec.concurrency). gpus_per_replica and replica_start are the deploy's (`seq deploy --gpus-per-replica N
+    (PolicySpec.concurrency). gpus_per_replica and replica_start are the deploy's (`sequence deploy --gpus-per-replica N
     --replica-start one_by_one`).
 
 
@@ -256,12 +253,9 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
     if (not isinstance(sizes, (list, tuple)) or not sizes
             or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in sizes)):
 
+
         raise PolicyDefinitionError(f"@seq.concurrent(sizes=...) on a policy's infer lists whole numbers from 1 to "
-                                    f"{_MOST}, got {sizes!r}: {CONCURRENT_HOW}. On a vectorized benchmark's @seq.step "
-                                    f"it is one number from 1 to {MAX_ENVS}, the most worlds one call steps: "
-                                    "@seq.concurrent(sizes=[64])")
-
-
+                                    f"{_MOST}, got {sizes!r}: {CONCURRENT_HOW}")
 
     if not isinstance(collate, bool):
         raise PolicyDefinitionError(f"@seq.concurrent(collate=...) is True - infer handed one batch, the platform "
@@ -277,7 +271,7 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
         if isinstance(target, type):
             raise PolicyDefinitionError(f"@seq.concurrent goes on the @seq.infer method, not on the class "
                                         f"{target.__name__}: {CONCURRENT_HOW}. A worker's card groups are the "
-                                        "deploy's: seq deploy --gpus-per-replica N --replica-start one_by_one")
+                                        "deploy's: sequence deploy --gpus-per-replica N --replica-start one_by_one")
 
         getattr(target, "raw_fn", target).__seq_concurrent__ = dict(declared)
         return target
@@ -303,8 +297,8 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
     """`@seq.policy(hz=..., action_chunk_valid_len=..., ...)` — capture the policy's declaration and register the class.
 
     WHY it must be called with parens (never bare `@seq.policy`): a policy has no valid zero-arg form — at
-    minimum `hz` is required — so a bare application is always a mistake. Where it runs is none of it: `seq serve`
-    serves it on the machine it is typed on, `seq deploy <folder> --gpu L4` on the platform's card.
+    minimum `hz` is required — so a bare application is always a mistake. Where it runs is none of it: `sequence serve`
+    serves it on the machine it is typed on, `sequence deploy <folder> --gpu L4` on the platform's card.
     """
     from seq._partial import keeping, refused
 

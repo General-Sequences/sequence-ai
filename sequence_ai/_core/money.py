@@ -11,8 +11,8 @@ the console rounds, so the two never differ in a last digit: from $1 the figure 
 toLocaleString: $3.465 is $3.47, where Python's own format says $3.46), under $1 the number itself rounded half up (its
 toFixed: $0.03125 is $0.0313).
 
-WHY one module: each command wrote its own - `seq eval` four places, `seq usage` two, `seq gpus` a price an hour and
-another a second, `seq policy estimate` cents an hour - so one eval's cost read three ways across the CLI and the
+WHY one module: each command wrote its own - `sequence eval` four places, `sequence usage` two, `sequence gpus` a price an hour and
+another a second, `sequence policy estimate` cents an hour - so one eval's cost read three ways across the CLI and the
 console.
 It is the library's, not the CLI's, because a chat's repr says its cost too; what a call returns keeps its numbers
 (cost_usd), only what is printed is said here.
@@ -47,7 +47,7 @@ def money(v: Any) -> str:
 def price(v: Any) -> str:
     """A price - a card's hour, a core-hour, a GiB-hour, a GB-month, or a worker's hour from them: as money() says it,
     but to the cent where it is a whole number of cents (`$0.84`, `$5.10`, `$0.12`), so a price list reads one way - four
-    places only where it has a fraction of a cent (`$0.0396`, `$0.2021`). Before, every price under $1 had four, so `seq
+    places only where it has a fraction of a cent (`$0.0396`, `$0.2021`). Before, every price under $1 had four, so `sequence
     gpus` listed an L4 at $0.8400/h beside an A100 at $5.10/h.
 """
     four = Decimal(abs(float(v or 0))).quantize(_PLACES4, rounding=ROUND_HALF_UP)

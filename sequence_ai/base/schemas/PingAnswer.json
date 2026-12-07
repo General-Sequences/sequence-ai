@@ -1,0 +1,392 @@
+{
+  "$defs": {
+    "OverRobot": {
+      "additionalProperties": false,
+      "description": "A robot its copy cannot hold in time, its session's first 8 characters: its round trip, the episodes it began;\n`moved_off`, one moved off this worker that it keeps off.",
+      "properties": {
+        "episodes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Episodes"
+        },
+        "moved_off": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Moved Off"
+        },
+        "outside_ms": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outside Ms"
+        },
+        "session": {
+          "title": "Session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "OverRobot",
+      "type": "object"
+    },
+    "PingAct": {
+      "additionalProperties": false,
+      "description": "GET /ping?act=<request id>: whether that act runs, for how long; else whether it was answered.",
+      "properties": {
+        "answered": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answered"
+        },
+        "for_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "For S"
+        },
+        "running": {
+          "title": "Running",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "running"
+      ],
+      "title": "PingAct",
+      "type": "object"
+    },
+    "WorkerChange": {
+      "additionalProperties": false,
+      "description": "One worker's part of a change: `GET /change` on the worker, and each of DeploymentChangeState.workers.",
+      "properties": {
+        "digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Digest"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "how": {
+          "anyOf": [
+            {
+              "enum": [
+                "hot",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "How"
+        },
+        "seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seconds"
+        },
+        "state": {
+          "enum": [
+            "starting",
+            "applying",
+            "ready",
+            "failed",
+            "behind"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "why": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Why"
+        },
+        "worker": {
+          "title": "Worker",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worker",
+        "state"
+      ],
+      "title": "WorkerChange",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "GET /ping's answer, always 200 and asked with no token: the worker's status, its policy, why it failed to load if\n   it did - in a sentence, as {\"reason\", \"details\"} when it failed, and what its load raised ({\"type\", \"message\",\n   \"traceback\"}) -, and how long its oldest act runs; once healthy, when it became so; for a policy that batches, the\n   robots it seats and those over them; with ?act=, that act; for a model across several machines, its group; for a\n   debug machine, where its run is; and the arms its policy takes (`arm`: its @seq.policy(arm=...) as written, one\n   arm, a list of them, or none), so a local eval picks its arm as the platform does - the first, unless it names\n   one of them.\nAnd where the worker is in a change of its deployment put in place\n   (`change`, a WorkerChange: the state it runs, applying, ready or failed), which the gateway answers a robot that\n   connects meanwhile by; a worker from before such changes says none.",
+  "properties": {
+    "act": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PingAct"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "arm": {
+      "anyOf": [
+        {
+          "maxLength": 81,
+          "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+          "type": "string"
+        },
+        {
+          "items": {
+            "maxLength": 81,
+            "pattern": "^[a-z0-9][a-z0-9-]{1,39}(:2|\\+[a-z0-9][a-z0-9-]{1,39})?$",
+            "type": "string"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Arm"
+    },
+    "change": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorkerChange"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "debug": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Debug"
+    },
+    "details": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Details"
+    },
+    "group": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Group"
+    },
+    "load_error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Load Error"
+    },
+    "load_exception": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Load Exception"
+    },
+    "oldest_act_s": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Oldest Act S"
+    },
+    "over": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/OverRobot"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Over"
+    },
+    "policy": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Policy"
+    },
+    "ready_at": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Ready At"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
+    },
+    "robots": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Robots"
+    },
+    "status": {
+      "enum": [
+        "not-ready",
+        "failed",
+        "draining",
+        "healthy",
+        "error",
+        "loading"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "PingAnswer",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

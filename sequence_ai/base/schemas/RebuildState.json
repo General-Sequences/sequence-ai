@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "description": "A REBUILD's new image: building; built, its workers moving to it once no robot is on them; or failed, the old\nimage serving on.",
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seconds"
+    },
+    "state": {
+      "enum": [
+        "building",
+        "built",
+        "failed"
+      ],
+      "title": "State",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "title": "RebuildState",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

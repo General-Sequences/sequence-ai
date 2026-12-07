@@ -12,7 +12,7 @@ pip install sequence-ai
 ```
 
 The package brings httpx, which `connect()` uses for its connection, uvicorn, which runs the server, numpy and
-zstandard for arrays, Pillow and (on Python 3.10 or later) PyAV for pictures, and what the `seq` command needs (pydantic and `sequence-base`).
+zstandard for arrays, Pillow and (on Python 3.10 or later) PyAV for pictures, and what the `sequence` command needs (pydantic).
 
 ## 2. Write a policy
 

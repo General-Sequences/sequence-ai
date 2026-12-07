@@ -26,8 +26,8 @@ class Episode:
 
 
 def _encoder():
-    """A camera's H.264 encoder as a robot marks its frames with (sequence_base.codec.marked, which needs PyAV)."""
-    marked = pytest.importorskip("sequence_base.codec.marked")
+    """A camera's H.264 encoder as a robot marks its frames with (sequence_ai.base.codec.marked, which needs PyAV)."""
+    marked = pytest.importorskip("sequence_ai.base.codec.marked")
     pytest.importorskip("av")
     return marked
 

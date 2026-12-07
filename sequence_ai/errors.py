@@ -57,7 +57,7 @@ class SequencesError(Exception):
         words.
 
         An answer the platform gave, which carries its request's id, also says why - its reason (stopped, queue_timeout,
-        budget, ...), else its code - and that id, the same way for every refusal: the id is what `seq policy logs
+        budget, ...), else its code - and that id, the same way for every refusal: the id is what `sequence policy logs
         <name> --rid <id>` finds the request by. A check of this library's own (no id) reads as before.
         
 """
@@ -99,8 +99,9 @@ class AuthError(SequencesError):
 
 
 class PermissionDenied(SequencesError):
-    """403. The key is valid but may not do this: a robot key used for chat, a key bound to another
-    deployment. Use a key that is allowed."""
+    """403. The key is valid but may not do this: an inference key (seq_inference_...), which runs the account's
+    deployed policies and nothing else, asked for anything else or for a policy it was not made for. Use a key that
+    does everything (seq_admin_...), or one made for that policy, both made on the console's Keys page."""
 
     default_code = "forbidden"
 
@@ -111,7 +112,8 @@ class OutOfCredit(SequencesError):
     the 1st), or the key's own credit limit is reached - the detail says which; `code == "budget_exhausted"`: the
     deployment's own monthly budget is. An account with no card on file is refused 402 before any use, in the
     platform's words: every feature needs a card on file, and the free credit is still spent first once one is
-    added (on the console's Billing page) - a CardRequired, `code == "card_required"`, which is an OutOfCredit.
+    added (on the console's Billing page) - a CardRequired, `code == "card_required"`, which is an OutOfCredit; so
+    is one whose card on file cannot be used (declined, not a credit card, or one its bank asks to confirm).
 
     Distinct from AuthError because the remedy is different and so is the urgency: the key is
     fine, the account simply cannot pay for the next call. A control loop should stop and
@@ -123,9 +125,12 @@ class OutOfCredit(SequencesError):
 
 class CardRequired(OutOfCredit):
     """
-    402, `code == "card_required"`: the account has no card on file, and every feature needs one - its free credit is
-    still spent first once one is added (on the console's Billing page). An OutOfCredit, so code that holds on one
-    holds on this too.
+    402, `code == "card_required"`: the account has no card on file, or the one on file cannot be used - its bank
+    declined it, it is not a credit card (only credit cards are accepted), or its bank asks you to confirm it - and
+    every feature needs one; its free credit is still spent first once one is added, replaced or confirmed (on the
+    console's Billing page). An OutOfCredit, so code that holds on one holds on this too.
+
+
     """
 
     default_code = "card_required"
@@ -133,7 +138,7 @@ class CardRequired(OutOfCredit):
 
 class NotFound(SequencesError):
     """404. It does not exist, or it is not yours — another account's deployment reads as missing.
-    To start from a template: `seq init <template>`, then `seq deploy`."""
+    To start from a template: `sequence init <template>`, then `sequence deploy`."""
 
     default_code = "not_found"
 

@@ -5,11 +5,12 @@ The inference layer of sequence-ai: components for serving a robot policy fast o
 your code.
 
     serve          a policy server in one call: your model as a function (or a batch function), served to robots
-                   elsewhere, with the batcher below and the network's server side on by default (what `seq serve` runs)
+                   elsewhere, with the batcher below and the network's server side on by default (what `sequence serve`
+                   runs)
     optimize       your policy made faster, each speed-up turned on only once its outputs are checked on your own
                    observations; serve() runs it by default (sequence_ai.engine.optimize)
     kept           what a server keeps on disk so that the next one starts sooner: the programs JAX compiles, and the
-                   speed-ups optimize's checks turned on (serve() and `seq serve` use it by default)
+                   speed-ups optimize's checks turned on (serve() and `sequence serve` use it by default)
     cuda_graphs    a torch module your model calls many times per run, replayed from CUDA graphs captured from its
                    own eager kernels, and kept only when its output is the same, byte for byte
     batcher        the calls waiting for a model, batched into one call to it

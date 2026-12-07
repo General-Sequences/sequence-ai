@@ -1,0 +1,352 @@
+{
+  "$defs": {
+    "AddLocal": {
+      "additionalProperties": false,
+      "description": "One local file or directory the author declared (`seq.Image.add_local_file / add_local_dir`): shipped inside the\ndeploy's code bundle at `src` and placed at `dst` in the image when it builds. Only the entry file (or its package)\nis shipped otherwise.",
+      "properties": {
+        "dst": {
+          "description": "Absolute path in the image",
+          "maxLength": 512,
+          "minLength": 2,
+          "title": "Dst",
+          "type": "string"
+        },
+        "src": {
+          "description": "Path inside the code bundle (relative)",
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Src",
+          "type": "string"
+        }
+      },
+      "required": [
+        "src",
+        "dst"
+      ],
+      "title": "AddLocal",
+      "type": "object"
+    },
+    "ImageStepAddLocal": {
+      "additionalProperties": false,
+      "properties": {
+        "add_local": {
+          "$ref": "#/$defs/AddLocal"
+        }
+      },
+      "required": [
+        "add_local"
+      ],
+      "title": "ImageStepAddLocal",
+      "type": "object"
+    },
+    "ImageStepApt": {
+      "additionalProperties": false,
+      "properties": {
+        "apt_install": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Apt Install",
+          "type": "array"
+        }
+      },
+      "required": [
+        "apt_install"
+      ],
+      "title": "ImageStepApt",
+      "type": "object"
+    },
+    "ImageStepEnv": {
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "ImageStepEnv",
+      "type": "object"
+    },
+    "ImageStepProject": {
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "$ref": "#/$defs/Project"
+        }
+      },
+      "required": [
+        "project"
+      ],
+      "title": "ImageStepProject",
+      "type": "object"
+    },
+    "ImageStepRun": {
+      "additionalProperties": false,
+      "properties": {
+        "run_commands": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Run Commands",
+          "type": "array"
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/SecretRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secrets"
+        }
+      },
+      "required": [
+        "run_commands"
+      ],
+      "title": "ImageStepRun",
+      "type": "object"
+    },
+    "ImageStepTemplateFiles": {
+      "additionalProperties": false,
+      "properties": {
+        "template_files": {
+          "$ref": "#/$defs/TemplateFiles"
+        }
+      },
+      "required": [
+        "template_files"
+      ],
+      "title": "ImageStepTemplateFiles",
+      "type": "object"
+    },
+    "ImageStepUvPip": {
+      "additionalProperties": false,
+      "properties": {
+        "uv_pip_install": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uv Pip Install",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uv_pip_install"
+      ],
+      "title": "ImageStepUvPip",
+      "type": "object"
+    },
+    "Project": {
+      "additionalProperties": false,
+      "description": "A project's own dependency files, which the image installs from (`seq.Image.from_project`, or a policy that\ndeclares no image and whose project has them): each read from the deploy's code bundle. The platform turns them into\nthe install when the image builds - for Linux and the worker's card, whatever machine the author wrote them on: the\nlock's exact versions, else the declared ones held to the versions the author's machine has (`pins`), the local\npackages the code imports with their own, less `exclude`, then `extra`.",
+      "properties": {
+        "declared": {
+          "description": "Its declared dependency files, relative to root: pyproject.toml, requirements*.txt, setup.cfg, setup.py",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Declared",
+          "type": "array"
+        },
+        "exclude": {
+          "description": "Packages left out, by name",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "title": "Exclude",
+          "type": "array"
+        },
+        "extra": {
+          "description": "Requirements added after the project's own: 'name==version', or 'name @ https://…' for a wheel",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Extra",
+          "type": "array"
+        },
+        "lock": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its lock file, relative to root: uv.lock, poetry.lock, pdm.lock, Pipfile.lock or a requirements file whose every line pins a version",
+          "title": "Lock"
+        },
+        "packages": {
+          "description": "Folders inside the code bundle, each a package of its own (a pyproject.toml or setup.py) the code imports, installed with its dependencies",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Packages",
+          "type": "array"
+        },
+        "pins": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The version of each package the author's machine has, which an install from declared ranges keeps",
+          "maxProperties": 4096,
+          "title": "Pins",
+          "type": "object"
+        },
+        "root": {
+          "default": "",
+          "description": "The project's folder inside the code bundle ('' its root)",
+          "maxLength": 512,
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "title": "Project",
+      "type": "object"
+    },
+    "SecretRef": {
+      "additionalProperties": false,
+      "description": "A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "SecretRef",
+      "type": "object"
+    },
+    "TemplateFiles": {
+      "additionalProperties": false,
+      "description": "An official template version's frozen build files - the source at its pinned commit, every Python package and\nsystem package its image installs, the assets it downloads - which the platform keeps itself, so a build never\nreaches the sites they came from (`seq.Image.template_files`). Each run_commands step after this one reads them,\nread-only, at FROZEN_PATH; nothing of them stays in the image unless a step copies or installs it.",
+      "properties": {
+        "template": {
+          "description": "the official template's name",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
+          "title": "Template",
+          "type": "string"
+        },
+        "version": {
+          "description": "the template version whose files these are",
+          "maximum": 999999999,
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "template",
+        "version"
+      ],
+      "title": "TemplateFiles",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Declarative image, built by the platform. Exactly one of\n`base` (a pullable registry ref) or `dockerfile` (inline Dockerfile source) is set — the Dockerfile\nis its OWN component, never smuggled into the `base` string, so the gateway can tell a\nregistry build from a Dockerfile build. `steps` is an ordered list of the step variants above\n(a bare list[dict] is refused), extending whichever base was chosen.",
+  "properties": {
+    "base": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Base"
+    },
+    "clear_entrypoint": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Clear Entrypoint"
+    },
+    "dockerfile": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dockerfile"
+    },
+    "python": {
+      "anyOf": [
+        {
+          "pattern": "^(3\\.(11|12|13)|image)$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Python"
+    },
+    "steps": {
+      "items": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ImageStepUvPip"
+          },
+          {
+            "$ref": "#/$defs/ImageStepApt"
+          },
+          {
+            "$ref": "#/$defs/ImageStepEnv"
+          },
+          {
+            "$ref": "#/$defs/ImageStepRun"
+          },
+          {
+            "$ref": "#/$defs/ImageStepAddLocal"
+          },
+          {
+            "$ref": "#/$defs/ImageStepTemplateFiles"
+          },
+          {
+            "$ref": "#/$defs/ImageStepProject"
+          }
+        ]
+      },
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "title": "ImageSpec",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

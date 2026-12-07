@@ -26,7 +26,7 @@ import pytest
 
 pytest.importorskip("uvicorn")
 pytest.importorskip("httpx")
-pytest.importorskip("sequence_base")
+pytest.importorskip("sequence_ai.base")
 
 import sequence_ai  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402

@@ -15,7 +15,7 @@ class Ready(tuple):
     worker serves, the card it runs on, read as attributes:
 
     - `card`: the deployment's card ("L4", "H100:2");
-    - `usd_per_hour`: what one worker costs an hour on it, as billed (the price `seq policy status` says for it).
+    - `usd_per_hour`: what one worker costs an hour on it, as billed (the price `sequence policy status` says for it).
 
     Each None while no worker serves, or for a worker on CPU.
 

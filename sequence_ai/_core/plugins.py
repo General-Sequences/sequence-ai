@@ -1,16 +1,24 @@
 """
 The open sequence-ai's few doors for a package that adds to it - sequence-cloud, GS's own client for its platform: its
-commands on `seq`, its names on `seq.*` and `sequence_ai.*`, connect() by a deployment's name, and a `seq login`
-sign-in. Each door is a group of entry points, read once, the first that loads answering; with none installed the open
-package is all there is, and a name of the platform's says how to get it.
+commands on `seq`, its names on `seq.*` and `sequence_ai.*`, and connect() and chat() by a name of the platform's. Each
+door is a group of entry points, read once, the first that loads answering; with none installed the open package is all
+there is, and a name of the platform's says what this machine lacks for it, or how to get it. No door is a sign-in: a
+call is sent with the key alone, `sequence login` gone
+.
 
     seq.commands       a module with register(ap, sub), split(argv), json_ok(args), prepare(args), dispatch(args) and
                        report(exc, command): its `seq` subcommands (seq/cli.py, seq/cli_parser.py)
     seq.api            a module whose __all__ are its names on `seq` (seq.deploy, seq.policy_list, ...)
     sequence_ai.api    a module whose __all__ are its names on `sequence_ai` (sequence_ai.models, ...), with
                        by_name(name, *more, **options) for connect() by a name - the connection after it the open
-                       Policy
-    sequence_ai.signin a module with login_for(base), auth_of(login) and is_login(value)
+                       Policy - and chat(model, messages, **options) for chat() with a model of the platform's
+
+
+
+
+What a machine lacks for sequence-cloud is read off sequence-ai's own requirement on it - pyproject.toml's line, its
+marker as the installed metadata keeps it - with the marker's own grammar (PEP 508), so the machines named here are the
+ones pip brings sequence-cloud to, and no list of them is kept anywhere else (tests/test_dependency_markers.py).
 
 
 
@@ -18,12 +26,16 @@ package is all there is, and a name of the platform's says how to get it.
 from __future__ import annotations
 
 import functools
+import operator
+import os
+import platform
+import re
+import sys
 from importlib import metadata
 from typing import Any
 
 
-
-INSTALL = "sequence-cloud comes with sequence-ai on Python 3.10 or later: pip install -U sequence-ai"
+INSTALLS = "pip install -U sequence-ai brings it here"
 
 
 @functools.lru_cache(maxsize=None)
@@ -64,5 +76,164 @@ def first(group: str) -> Any | None:
 
 
 def needs_cloud(what: str) -> str:
-    """The sentence a name of the platform's says with sequence-cloud not installed."""
-    return f"{what} is part of sequence-cloud, GS's client for its platform: {INSTALL}"
+    """The sentence a name of the platform's says with sequence-cloud not installed: what this machine lacks for it, or
+    how to get it."""
+    return f"{what} is part of sequence-cloud, GS's client for its platform: {install()}"
+
+
+def install() -> str:
+    """What this machine lacks for sequence-cloud, each thing it lacks said, or - where its wheels install - that
+    `pip install -U sequence-ai` brings it: what a name of the platform's, and sequence doctor, say of it."""
+    lacking = lacks()
+    return "; ".join(lacking) if lacking else INSTALLS
+
+
+def lacks() -> list[str]:
+    """Each part of sequence-ai's requirement on sequence-cloud this machine does not meet, said: its Python, its
+    implementation, or the machine itself; [] where pip brings sequence-cloud, and where no marker limits it."""
+    marker = _marker()
+    if marker is None:
+        return []
+    here = _here()
+    tree = _Marker(marker).parse()
+
+    parts = tree[1] if tree[0] == "and" else [tree]
+    return [_said(part, here) for part in parts if not _holds(part, here)]
+
+
+def _marker() -> str | None:
+    """The marker on sequence-ai's own requirement on sequence-cloud, as the installed metadata keeps pyproject.toml's
+    line - or None: no sequence-ai installed (a checkout run as it is), or no marker on the line."""
+    try:
+        lines = metadata.requires("sequence-ai") or []
+    except metadata.PackageNotFoundError:
+        return None
+    for line in lines:
+
+        name = re.match(r"[A-Za-z0-9._-]*", line).group()
+        if re.sub(r"[-_.]+", "-", name).lower() == "sequence-cloud":
+            return line.partition(";")[2].strip() or None
+    return None
+
+
+def _here() -> dict[str, str]:
+    """What a marker reads of this machine, by PEP 508's names, as pip reads them when it chooses what to install."""
+    v = sys.implementation.version
+
+    tail = "" if v.releaselevel == "final" else f"{v.releaselevel[0]}{v.serial}"
+    return {"python_version": ".".join(platform.python_version_tuple()[:2]),
+            "python_full_version": platform.python_version(),
+            "platform_python_implementation": platform.python_implementation(),
+            "implementation_name": sys.implementation.name,
+            "implementation_version": f"{v.major}.{v.minor}.{v.micro}{tail}",
+            "sys_platform": sys.platform, "platform_machine": platform.machine(), "platform_system": platform.system(),
+            "platform_release": platform.release(), "platform_version": platform.version(), "os_name": os.name}
+
+
+
+_COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le, ">": operator.gt,
+            ">=": operator.ge, "in": lambda a, b: a in b, "not in": lambda a, b: a not in b}
+_VERSIONS = ("python_version", "python_full_version", "implementation_version")
+
+_WORD = re.compile(r"""\s*(?:('[^']*'|"[^"]*")|(==|!=|<=|>=|<|>|\(|\))|([A-Za-z_][A-Za-z0-9_.]*))""")
+
+
+class _Marker:
+    """A marker read as a tree, by PEP 508's grammar - `or` of `and`s of comparisons and bracketed markers:
+    ("or", [...]), ("and", [...]) or ("compare", left, op, right), a side ("var", name) or ("str", text)."""
+
+    def __init__(self, text: str) -> None:
+        self.words: list[str] = []
+        at, end = 0, len(text.rstrip())
+        while at < end:
+            m = _WORD.match(text, at)
+            if m is None or m.end() == at:
+                raise ValueError(f"a marker sequence-ai does not read, at {text[at:]!r}: {text!r}")
+            self.words.append(m.group(m.lastindex))
+            at = m.end()
+        self.at = 0
+
+    def parse(self) -> tuple:
+        tree = self._either("or")
+        if self.at != len(self.words):
+            raise ValueError(f"a marker sequence-ai does not read, at {' '.join(self.words[self.at:])!r}")
+        return tree
+
+    def _take(self) -> str:
+        if self.at == len(self.words):
+            raise ValueError("a marker sequence-ai does not read: it ends mid-comparison")
+        self.at += 1
+        return self.words[self.at - 1]
+
+    def _either(self, word: str) -> tuple:
+        """One or more of what is below `word` - an `and` below an `or`, a comparison below an `and` - joined by it."""
+        below = (lambda: self._either("and")) if word == "or" else self._one
+        parts = [below()]
+        while self.at < len(self.words) and self.words[self.at] == word:
+            self.at += 1
+            parts.append(below())
+        return parts[0] if len(parts) == 1 else (word, parts)
+
+    def _one(self) -> tuple:
+        """A bracketed marker, or a comparison: a side, its operator (`not in` two words), a side."""
+        if self.words[self.at] == "(":
+            self.at += 1
+            inside = self._either("or")
+            if self._take() != ")":
+                raise ValueError("a marker sequence-ai does not read: a bracket is not closed")
+            return inside
+        left, op = self._side(), self._take()
+        if op == "not":
+            op = f"not {self._take()}"
+        if op not in _COMPARE:
+            raise ValueError(f"a marker sequence-ai does not read: the operator {op!r}")
+        return ("compare", left, op, self._side())
+
+    def _side(self) -> tuple:
+        word = self._take()
+        return ("str", word[1:-1]) if word[0] in "'\"" else ("var", word)
+
+
+def _holds(node: tuple, here: dict[str, str]) -> bool:
+    """Whether this machine meets `node` of a marker's tree."""
+    if node[0] == "or":
+        return any(_holds(part, here) for part in node[1])
+    if node[0] == "and":
+        return all(_holds(part, here) for part in node[1])
+    _, left, op, right = node
+    a, b = (here.get(side[1], "") if side[0] == "var" else side[1] for side in (left, right))
+
+    if op not in ("in", "not in") and any(side == ("var", name) for side in (left, right) for name in _VERSIONS):
+        x, y = _numbers(a), _numbers(b)
+        width = max(len(x), len(y))
+        a, b = x + (0,) * (width - len(x)), y + (0,) * (width - len(y))
+    return _COMPARE[op](a, b)
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    """A version's release numbers, each part's leading digits: 3.14.0b2 is (3, 14, 0)."""
+    return tuple(int(re.match(r"\d*", part).group() or 0) for part in version.split("."))
+
+
+
+_WANTED = {">=": "{} or later", ">": "later than {}", "<=": "{} or earlier", "<": "earlier than {}", "==": "{}",
+           "!=": "other than {}"}
+
+_TURNED = {">=": "<=", ">": "<", "<=": ">=", "<": ">", "==": "==", "!=": "!="}
+
+
+def _said(node: tuple, here: dict[str, str]) -> str:
+    """What this machine lacks, as `node` (a part of the marker it does not meet) names it: a Python version, an
+    implementation, else the machine itself - as sequence doctor says it, "not made for this machine"."""
+    if node[0] == "compare":
+        _, left, op, right = node
+        if right[0] == "var" and left[0] == "str":
+            left, op, right = right, _TURNED.get(op, op), left
+        name, value = left[1], right[1]
+        if left[0] == "var" and right[0] == "str" and name in ("python_version", "python_full_version"):
+            return (f"it needs Python {_WANTED.get(op, op + ' {}').format(value)}, and this machine has Python "
+                    f"{here.get('python_full_version', '')}")
+        if left[0] == "var" and right[0] == "str" and op == "==" and name in ("platform_python_implementation",
+                                                                              "implementation_name"):
+            return f"it needs {value}, and this machine runs {here.get('platform_python_implementation', '')}"
+    return f"it is not made for this machine ({here.get('platform_system', '')} {here.get('platform_machine', '')})"

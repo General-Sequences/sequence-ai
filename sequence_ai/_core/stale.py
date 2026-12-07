@@ -46,7 +46,7 @@ class Stale:
                 has its error); "not asked": no act was on its way - the robot's loop asked for none in time
     at          when the answer the robot played ran out (UTC)
     episode_id  the episode it was in
-    request_id  the act on its way ("late"): `seq policy logs --rid` finds the worker's lines of it
+    request_id  the act on its way ("late"): `sequence policy logs --rid` finds the worker's lines of it
     stale_s     on_resume's: how long the arm went without an answer; None in on_stale's, said as it ran out
     """
     reason: str

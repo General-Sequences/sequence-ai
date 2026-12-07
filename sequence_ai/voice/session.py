@@ -18,9 +18,9 @@ what they returned → a person speaking over it holds the audio, and their word
 WHY the model is called early: the wait for a turn to be over is time the answer can be made in; nothing of an early
 answer is spoken and none of its tools run until the turn is over, so one that is dropped moved nothing.
 
-The calls are this package's own - chat(), and the platform's transcribe() and speech() - each on a thread of the
-session's, so hear() and read() never wait for the network. Two hooks tell a robot what a person's voice means before
-any reply does: `on_speech_started()` the moment they begin to speak, and `on_heard(text)` when what they said is
+The calls are chat() - sequence-cloud's with a model of the platform's, this package's own with `server` - and the
+platform's transcribe() and speech(), each on a thread of the session's, so hear() and read() never wait for the
+network. Two hooks tell a robot what a person's voice means before any reply does: `on_speech_started()` the moment they begin to speak, and `on_heard(text)` when what they said is
 known - its words, or "" when it was none, or no model could say, or it was said over the session's own voice in the
 echo canceller's warm-up (hearing.py), where a sound is not written as text.
 

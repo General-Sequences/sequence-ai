@@ -1,0 +1,103 @@
+{
+  "$defs": {
+    "ActionSpace": {
+      "description": "Must be explicit: the same floats mean opposite things across spaces — executing an absolute\njoint position as a delta flings the arm into its limit stops.",
+      "enum": [
+        "joint_absolute",
+        "joint_delta",
+        "ee_absolute",
+        "ee_delta",
+        "joint_velocity"
+      ],
+      "title": "ActionSpace",
+      "type": "string"
+    },
+    "ActionStep": {
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "values": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Values",
+          "type": "array"
+        }
+      },
+      "required": [
+        "index",
+        "values"
+      ],
+      "title": "ActionStep",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A chunk of actions. `covers_seconds` is what the robot schedules the next request against —\nit must ask again before this much motion finishes playing out.",
+  "properties": {
+    "action_dim": {
+      "title": "Action Dim",
+      "type": "integer"
+    },
+    "action_space": {
+      "$ref": "#/$defs/ActionSpace"
+    },
+    "control_frequency_hz": {
+      "title": "Control Frequency Hz",
+      "type": "number"
+    },
+    "covers_seconds": {
+      "title": "Covers Seconds",
+      "type": "number"
+    },
+    "open_loop_horizon": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Open Loop Horizon"
+    },
+    "robot": {
+      "title": "Robot",
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/ActionStep"
+      },
+      "title": "Steps",
+      "type": "array"
+    },
+    "sustains_seconds": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Sustains Seconds"
+    }
+  },
+  "required": [
+    "steps",
+    "robot",
+    "action_space",
+    "action_dim",
+    "control_frequency_hz",
+    "covers_seconds"
+  ],
+  "title": "ActionChunk",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

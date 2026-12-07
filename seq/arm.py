@@ -1,34 +1,25 @@
 
 
 """
-seq.ArmCard - an arm as a benchmark is handed it: the arm as the platform holds it (its joints in order and their
+seq.ArmCard - an arm as a policy's episode says it: the arm as the platform holds it (its joints in order and their
 limits, its gripper, its reach, its model files), and where each of its model files is on this machine.
 
-In one sentence: an arm - one JSON a kind of arm, the platform's in its table of arms (`seq arm show <id>` prints it),
-a user's sent with `seq deploy` → the platform hands a benchmark one ArmCard, `ArmCard(card, models={family: path})`
-→ the benchmark reads `.card`, the arm's JSON whole, and `.model_path(family)`, its model file for the simulation
-family the benchmark runs (mujoco, urdf or usd), and puts that arm in its world.
-
-    class MyBenchmark_user:
-        def __init__(self, arm: seq.ArmCard = "franka-panda"):    # by default the arm it was made with
-            arm = seq.ArmCard.of(arm)                           # its id alone is an arm of that id and nothing more
-            if arm.id != "franka-panda":
-                xml = arm.model_path("mujoco")                  # refused, saying what it has, where it has none
+In one sentence: an arm - one JSON a kind of arm, the platform's in its table of arms (`sequence arm show <id>` prints it),
+a user's sent with `sequence deploy` → a robot connects as one (connect(arm=)), and each act of its episode says it
+(the platform's contract's ActArm) → the policy reads it as `episode.arm`, one ArmCard: `.card`, the arm's JSON whole,
+and `.model_path(family)`, its model file of a family (mujoco, urdf or usd) where this machine keeps one (said_on_act).
 
 seq.arm - an arm of your own: @seq.arm(...) on a class says its id and its GS arm URDF, and the arm is read from that
-file - `seq arm check <folder>` prints it, or says each rule the file breaks.
+file - `sequence arm check <folder>` prints it, or says each rule the file breaks.
 
     @seq.arm(name="my-arm-user", model="arm.urdf")      # base, joint_1..N, link_1..N, hand, tcp, gripper, wrist_camera
     class MyArm_user:
         pass
 
 An arm's JSON carries its kinematics whole - each joint placed in its chain, its hand, its tcp, its wrist camera - so
-a real robot reads that alone; a file with no meshes is a real arm's ("meshes": false), and a benchmark that builds
-a simulation takes one with them. A benchmark reads the file itself by its fixed names: `seq.arm.read_gs_urdf(path)`,
-and `seq.arm.check_gs_urdf(path)` says each rule a file breaks.
+a real robot reads that alone; a file with no meshes is a real arm's ("meshes": false). Code of your own reads the
+file by its fixed names: `seq.arm.read_gs_urdf(path)`, and `seq.arm.check_gs_urdf(path)` says each rule a file breaks.
 
-WHY `of`: a benchmark's default arm is written by its id, and the platform hands it the arm whole; `of` makes the two
-one type, so the code after it reads one kind of thing.
 WHY an arm is read from its model file, never typed: a joint order or a limit that differs between its JSON and the
 file a simulator loads is a wrong action with no error. WHY fixed names: which joint drives the gripper, which end of
 its travel is open and which frame a grasp is measured from are the file's own names (gripper's lower limit closed,
@@ -36,6 +27,7 @@ tcp), so none of them is guessed or said twice. WHY its gripper's
 kind and where it starts are said on the decorator: a URDF says neither - by its joints, a three-finger hand whose
 fingers have more than one each is a linkage - so its author says them; a kind not said is taken by its joints, and
 noted.
+
 
 
 
@@ -55,15 +47,13 @@ from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple, Unio
 
 from seq.errors import SeqAuthoringError
 
-__all__ = ["ARM_ATTR", "FAMILIES", "NEEDS", "ROBOSUITE", "ArmCard", "ArmDeclaration", "ArmFits", "GsArm", "GsGripper",
-           "arm", "card_of", "check_gs_urdf", "check_report", "read_gs_urdf"]
+__all__ = ["ARM_ATTR", "ArmCard", "ArmDeclaration", "GsArm", "GsGripper", "arm", "card_of", "check_gs_urdf",
+           "check_report", "read_gs_urdf"]
 
 
 
-FAMILIES = ("mujoco", "urdf", "usd")
 
-
-NEEDS = ("wrist_camera", "gripper", "two_fingers")
+_FAMILIES = ("mujoco", "urdf", "usd")
 
 
 _PLACE = ("parent", "child", "origin", "axis")
@@ -81,9 +71,9 @@ ARM_ATTR = "__seq_arm__"
 
 class ArmCard:
     """One arm as the platform holds it, and its model files on this machine. `card`: the arm as its JSON says it, an
-    `id` at the least; `models`: each simulation family's model file here, where the platform placed one; `left` and
-    `right`: a pair's two arms, each an ArmCard of its own - the arms its `pair` names - where it is handed them, or
-    one arm twice (an eval's `piper:2`), each the arm itself."""
+    `id` at the least; `models`: each family's model file here, where the platform placed one; `left` and `right`: a
+    pair's two arms, each an ArmCard of its own - the arms its `pair` names - where it is handed them, or one arm twice
+    (`piper:2`), each the arm itself."""
 
     def __init__(self, card: Mapping[str, Any], models: Optional[Mapping[str, Union[str, os.PathLike]]] = None, *,
                  left: Optional[ArmCard] = None, right: Optional[ArmCard] = None) -> None:
@@ -96,9 +86,9 @@ class ArmCard:
         if made and (pair.get("left"), pair.get("right")) != (made[1], made[2]):
             raise ValueError(f"arm {arm_id} is two arms named by their sides, <left>+<right>: its pair is "
                              f"{made[1]} and {made[2]}")
-        other = sorted(set(models or {}) - set(FAMILIES))
+        other = sorted(set(models or {}) - set(_FAMILIES))
         if other:
-            raise ValueError(f"model files for {', '.join(other)}: an arm's are for {', '.join(FAMILIES)}")
+            raise ValueError(f"model files for {', '.join(other)}: an arm's are for {', '.join(_FAMILIES)}")
         if (left is None) != (right is None):
             raise ValueError(f"arm {arm_id}: a pair's arms are its left and its right, both or neither")
         if left is not None and "pair" not in card and not left.id == right.id == arm_id:
@@ -108,34 +98,22 @@ class ArmCard:
 
         if any(not isinstance(j, Mapping) or any(j.get(k) is None for k in _PLACE) for j in card.get("joints") or ()):
             raise ValueError(f"arm {arm_id} says its joints and not where each sits in its chain ({', '.join(_PLACE)}): "
-                             "an arm's URDF says both, and seq arm check reads them from it")
+                             "an arm's URDF says both, and sequence arm check reads them from it")
         self.card: dict = dict(card)
         self._models = {family: pathlib.Path(path) for family, path in (models or {}).items()}
         self.left: Optional[ArmCard] = left
         self.right: Optional[ArmCard] = right
 
-    @classmethod
-    def of(cls, arm: Union[ArmCard, Mapping[str, Any], str]) -> ArmCard:
-        """`arm` as an ArmCard: one as it is; an arm's JSON, with no model file here; an id alone, as an arm of that id
-        and nothing more - a benchmark's default arm, which it writes by its id."""
-        if isinstance(arm, ArmCard):
-            return arm
-        if isinstance(arm, str):
-            return cls({"id": arm})
-        if isinstance(arm, Mapping):
-            return cls(arm)
-        raise TypeError(f"an arm is a seq.ArmCard, the dict one is made of or its id, not {type(arm).__name__}")
-
     @property
     def id(self) -> str:
-        """The arm's id, as `--arm` and `@seq.policy(arm=...)` name it."""
+        """The arm's id, as `@seq.policy(arm=...)` and connect(arm=) name it."""
         return self.card["id"]
 
     def model_path(self, family: str) -> pathlib.Path:
         """The arm's model file for `family` - mujoco, urdf or usd - on this machine; refused, saying the families it
         has here, where it has none for that one."""
-        if family not in FAMILIES:
-            raise ValueError(f"no family {family!r}: an arm's model files are for {', '.join(FAMILIES)}")
+        if family not in _FAMILIES:
+            raise ValueError(f"no family {family!r}: an arm's model files are for {', '.join(_FAMILIES)}")
         if family not in self._models:
             raise LookupError(f"arm {self.id} has no {family} model file here "
                               f"(it has: {', '.join(sorted(self._models)) or 'none'})")
@@ -154,7 +132,7 @@ def placed(card: Mapping[str, Any]) -> dict:
     found: dict = {}
     for model in card.get("models") or []:
         family, path = model.get("family"), pathlib.PurePosixPath(str(model.get("path") or ""))
-        if family not in FAMILIES or family in found or path.is_absolute() or ".." in path.parts:
+        if family not in _FAMILIES or family in found or path.is_absolute() or ".." in path.parts:
             continue
         if (folder / path).is_file():
             found[family] = folder / path
@@ -167,36 +145,6 @@ def said_on_act(said: Mapping[str, Any]) -> ArmCard:
     sides = {side: ArmCard(said[side], placed(said[side])) for side in ("left", "right")
              if isinstance(said.get(side), Mapping)}
     return ArmCard(said["card"], placed(said["card"]), **sides)
-
-
-class ArmFits:
-    """What a benchmark's arm parameter takes, beside its type - `Annotated[seq.ArmCard, seq.ArmFits(families=("urdf",),
-    needs=("wrist_camera",), arms=("franka-panda", "ur5e"))]`: the simulation families whose model file it reads, what
-    it needs of an arm (its `wrist_camera`; a `gripper`, of any kind; `two_fingers`, a gripper that closes two on a
-    thing, never one jaw), and the arms it builds, by their ids, where it cannot build any - an eval of an arm
-    without them, or of another, is refused before it starts. `builds`: the arms it builds itself, from its own models
-    (LIBERO's six, robosuite's), taken whatever their own model files and meshes; any other arm needs a model file of
-    its families with its meshes. The benchmark builds the arm a policy was made for and the policy runs on it there as
-    it is: nothing converts one arm into another. Each left out: any family the benchmark's engine reads, nothing more,
-    any arm, and none it builds itself."""
-
-    def __init__(self, families: tuple = (), needs: tuple = (), arms: tuple = (), builds: tuple = ()) -> None:
-        other = sorted(set(families) - set(FAMILIES))
-        if other:
-            raise ValueError(f"families {', '.join(other)}: an arm's model files are for {', '.join(FAMILIES)}")
-        other = sorted(set(needs) - set(NEEDS))
-        if other:
-            raise ValueError(f"needs {', '.join(other)}: a benchmark may need an arm's {', '.join(NEEDS)}")
-        bad = [a for a in arms if not (isinstance(a, str) and _ID.fullmatch(a))]
-        if bad:
-            raise ValueError(f"arms {', '.join(map(repr, bad))}: each is an arm's id - lowercase letters, digits and "
-                             "dashes, 2 to 40 of them, never a dash first")
-        bad = [a for a in builds if not (isinstance(a, str) and _ID.fullmatch(a))]
-        if bad:
-            raise ValueError(f"builds {', '.join(map(repr, bad))}: each is an arm's id - lowercase letters, digits and "
-                             "dashes, 2 to 40 of them, never a dash first")
-        self.families, self.needs = tuple(families), tuple(needs)
-        self.arms, self.builds = tuple(arms), tuple(builds)
 
 
 @dataclass(frozen=True)
@@ -220,20 +168,20 @@ class ArmDeclaration:
 def arm(name: str, *, model: str, title: Optional[str] = None, maker: Optional[str] = None,
         mount: Optional[dict] = None, home: Optional[Sequence[float]] = None,
         gripper: Optional[str] = None) -> Callable[[type], type]:
-    """@seq.arm(name, model=...) on a class: an arm of your own, read from its GS arm URDF - `seq arm check`
+    """@seq.arm(name, model=...) on a class: an arm of your own, read from its GS arm URDF - `sequence arm check`
     prints it.
 
-    `name`: its id, as `--arm` and `@seq.policy(arm=...)` name it. `model`: its GS arm URDF (.urdf), its path from the
+    `name`: its id, as `@seq.policy(arm=...)` and connect(arm=) name it. `model`: its GS arm URDF (.urdf), its path from the
     class's file's folder - its joints base to tip, each placed in its chain, its gripper's two ends, its hand, its
     tcp, its wrist camera and whether it has meshes are read from it by their fixed names; check_gs_urdf says each rule
     a file breaks. `title`: what a list of arms calls it ("Franka Panda"), the arm's name - its id where none is said;
     `maker`: who makes it ("Franka Robotics"), where said. `mount`: how its base is turned so that the arm faces its
     work along +x, `{"rpy": [roll, pitch, yaw]}` in radians - said where its model's own +x does not face the work
     (one that reaches back along -x: `{"rpy": [0, 0, 3.14159]}`). `home`: where it starts, each joint's value base to
-    tip - radians, metres for a prismatic joint - a pose clear of a table, which a benchmark sets before its first
-    step; each within its joint's limits. `gripper`: its gripper's kind - two-finger, three-finger, one-jaw, linkage,
+    tip - radians, metres for a prismatic joint - a pose clear of a table to start from; each within its joint's
+    limits. `gripper`: its gripper's kind - two-finger, three-finger, one-jaw, linkage,
     suction or none - where said; not said, it is taken by its joints, the gripper and its followers (one a one-jaw,
-    two a two-finger, three a three-finger, more a linkage; no gripper joint, none), and `seq arm check` notes it. A
+    two a two-finger, three a three-finger, more a linkage; no gripper joint, none), and `sequence arm check` notes it. A
     suction cup, or none, has no gripper joint in its file; every other kind is driven by one.
  
 
@@ -303,7 +251,7 @@ def card_of(cls: type) -> Tuple[Optional[dict], List[str], List[str]]:
     decl = cls.__dict__.get(ARM_ATTR)
     if not isinstance(decl, ArmDeclaration):
         raise SeqAuthoringError(f"{cls.__name__} is not decorated @seq.arm")
-    from sequence_ai.eval.embodiments import arm_reach, gs_urdf
+    from sequence_ai.arms import arm_reach, gs_urdf
 
     path = decl.folder / decl.model
     if not path.is_file():
@@ -344,7 +292,7 @@ def card_of(cls: type) -> Tuple[Optional[dict], List[str], List[str]]:
     card["reach_m"] = round(round(reach, 9), 3)
     card["hints"] = hints
     try:
-        from sequence_base.presets.arm import ArmCard as _Card, card_sha256
+        from sequence_ai.base.presets.arm import ArmCard as _Card, card_sha256
     except ImportError:
         return None, hints, ["checking an arm takes sequence-base: Python 3.10 or later, pip install -U sequence-base"]
     card["sha256"] = card_sha256(card)
@@ -366,7 +314,7 @@ def _refusal(exc: Exception) -> str:
 
 
 def check_report(args: Any) -> int:
-    """`seq arm check <folder> [--name NAME]`: the folder's @seq.arm class (a file of it, too), the arm printed as JSON
+    """`sequence arm check <folder> [--name NAME]`: the folder's @seq.arm class (a file of it, too), the arm printed as JSON
     and what was guessed in making it, each a note; or what keeps it from being an arm, each a line. 0 with an arm,
     2 without."""
     from seq.loading import load_folder
@@ -374,13 +322,13 @@ def check_report(args: Any) -> int:
     try:
         _, cls = load_folder(args.folder, getattr(args, "name", None), verb="arm check")
     except SeqAuthoringError as exc:
-        print(f"seq arm check: {exc}", file=sys.stderr)
+        print(f"sequence arm check: {exc}", file=sys.stderr)
         return 2
     card, hints, problems = card_of(cls)
     for line in hints:
         print(f"note: {line}", file=sys.stderr)
     for line in problems:
-        print(f"seq arm check: {line}", file=sys.stderr)
+        print(f"sequence arm check: {line}", file=sys.stderr)
     if card is None:
         return 2
     print(json.dumps(card, indent=2))
@@ -393,16 +341,11 @@ _GS = {"read_gs_urdf": "read", "check_gs_urdf": "check", "GsArm": "GsArm", "GsGr
 
 
 def __getattr__(name: str) -> Any:
-    """ROBOSUITE: each of robosuite's arms by its id ({"franka-panda": "Panda", ...}), the one table of them
-    (sequence_ai.eval.embodiments.robosuite_arms); read_gs_urdf, check_gs_urdf, GsArm and GsGripper: a GS arm URDF's
-    reader and its rules (sequence_ai.eval.embodiments.gs_urdf) - each read when asked for, so that `import seq` loads
-    no engine and no numpy."""
-    if name == "ROBOSUITE":
-        from sequence_ai.eval.embodiments.robosuite_arms import ROBOSUITE
-
-        return ROBOSUITE
+    """read_gs_urdf, check_gs_urdf, GsArm and GsGripper: a GS arm URDF's reader and its rules (sequence_ai.arms.gs_urdf),
+    read when asked for, so that `import seq` loads no numpy."""
     if name in _GS:
-        from sequence_ai.eval.embodiments import gs_urdf
+
+        from sequence_ai.arms import gs_urdf
 
         return getattr(gs_urdf, _GS[name])
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

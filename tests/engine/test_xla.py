@@ -242,6 +242,6 @@ def test_a_jax_policys_command_buffers_are_tried_only_when_asked_and_nothing_is_
     assert fast.on == [] and calls == []                                       # nothing run, nothing compiled
     for name in ("cuda_graphs", "whole_graph"):
         assert fast.report["switches"][name]["why"] == JAX_GRAPHS
-    assert said == [f"optimize: {name} off - {JAX_GRAPHS}; turn it on to try it: {name}=True, seq serve --{flag}"
+    assert said == [f"optimize: {name} off - {JAX_GRAPHS}; turn it on to try it: {name}=True, sequence serve --{flag}"
                     for name, flag in (("cuda_graphs", "cuda-graphs"), ("whole_graph", "whole-graph"))]
     assert "(True)" not in JAX_GRAPHS and "asked" not in JAX_GRAPHS     # its words, which a platform shows as they are

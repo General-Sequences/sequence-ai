@@ -280,7 +280,7 @@ def test_the_modules_are_found_wherever_the_policy_reaches_them():
     model = _Flow().eval()
     assert cuda_graphs.modules_of(_namespace(_policy_of(model))) == {"model": model}
     assert cuda_graphs.modules_of(_namespace(functools.partial(_with_model, model))) == {"arg0": model}
-    # seq serve's call: a function holding the policy's infer, bound to the policy
+    # sequence serve's call: a function holding the policy's infer, bound to the policy
     infer = holder.act
     assert cuda_graphs.modules_of(_namespace(lambda observation: infer(observation))) == {"infer.model": holder.model}
 
@@ -402,7 +402,7 @@ def test_a_switch_that_changes_the_outputs_is_timed_with_cuda_graphs_on_in_both_
     switch = under.report["switches"]["torch_compile"]
     assert under.on == ["cuda_graphs", "torch_compile"] and switch["timed_with"] == "cuda_graphs"
     assert any(line.startswith("optimize: torch_compile on - ") and line.endswith(" ms with cuda_graphs on in both")
-               and " runs (largest differences: max_abs " in line for line in said)     # what `seq serve` prints
+               and " runs (largest differences: max_abs " in line for line in said)     # what `sequence serve` prints
     # eager mode's time is its own, timed in the same turns, and not the graphs' the switch was timed against
     assert under.report["act_ms"]["eager"] > switch["act_ms"]["before"]
     # saving only launches: faster alone, and no faster under the graphs, which save them anyway

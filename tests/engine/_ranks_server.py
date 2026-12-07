@@ -8,7 +8,8 @@ the environment says (WORLD_SIZE, RANK, MASTER_ADDR, MASTER_PORT, SEQ_SERVE_RANK
                                                          # across two ranks over gloo (torch), or both here alone
     python tests/engine/_ranks_server.py plain <port>    # numpy alone: each rank the same, every call it ran written
                                                          # to $SEQ_TEST_CALLS.<rank>
-    python tests/engine/_ranks_server.py class <port>    # a @seq.policy class under seq serve (its observe function
+    python tests/engine/_ranks_server.py class <port>    # a @seq.policy class under sequence serve (its observe
+    function
                                                          # and on_episode), each rank's calls written there too
 """
 from __future__ import annotations
@@ -108,7 +109,7 @@ class CountingUser(seq.Policy):
 
 
 def serve_class(port: int) -> None:
-    """COUNTING under `seq serve`, its folder in $SEQ_TEST_FOLDER."""
+    """COUNTING under `sequence serve`, its folder in $SEQ_TEST_FOLDER."""
     import pathlib
 
     from seq import serve_local

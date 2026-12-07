@@ -3,8 +3,8 @@ Introspection → `PolicyRegistration`. Given a `@seq.policy`-decorated class, a
 collect the `SeqFlags → method-name` bindings from the lifecycle decorators, validate the whole thing, and
 produce the `PolicyRegistration` the harness loader introspects.
 
-WHY the registration is built from the SHARED `sequence_base` types and nothing SDK-specific: a harness that
-imports ONLY `sequence_base` (never any SDK authoring package) must be able to importlib-load the handler and
+WHY the registration is built from the SHARED `sequence_ai.base` types and nothing SDK-specific: a harness that
+imports ONLY `sequence_ai.base` (never any SDK authoring package) must be able to importlib-load the handler and
 resolve every lifecycle entrypoint from a `PolicyRegistration` alone.
 
 
@@ -18,7 +18,7 @@ import re
 import sys
 from typing import Any
 
-from sequence_base.contract import (
+from sequence_ai.base.contract import (
     Concurrency,
     ImageSpec,
     InferParam,
@@ -27,8 +27,8 @@ from sequence_base.contract import (
     SecretRef,
     SeqFlags,
 )
-from sequence_base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE
-from sequence_base.constants.serving import MACHINE_CARDS, MAX_WARM_WORKERS
+from sequence_ai.base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE
+from sequence_ai.base.constants.serving import MACHINE_CARDS, MAX_WARM_WORKERS
 
 from seq._partial import Refused, hook, hooks_along, keeping, refused
 from seq import named
@@ -134,9 +134,9 @@ def _register(cls: type, policy_kwargs: dict[str, Any], bindings: dict[SeqFlags,
 
 
 def _check_plan(cls: type, bindings: dict[SeqFlags, str]) -> None:
-    """The policy's @seq.plan, held to the words the worker says (sequence_base.by_name.plan_refused): `def plan(self,
+    """The policy's @seq.plan, held to the words the worker says (sequence_ai.base.by_name.plan_refused): `def plan(self,
     robot)`, plain or async, returning what it says, and an act function that takes `episode` to read the plans."""
-    from sequence_base.by_name import plan_refused
+    from sequence_ai.base.by_name import plan_refused
 
     infer = bindings.get(SeqFlags.INFER)
     why = plan_refused(hook(cls, bindings[SeqFlags.PLAN]),
@@ -293,7 +293,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
         parts = dict(kw["weights"])
         if not parts:
             raise PolicyDefinitionError("@seq.policy(weights={...}) needs at least one named part")
-        from sequence_base.contract.policy import check_weights_parts
+        from sequence_ai.base.contract.policy import check_weights_parts
 
         weights_name = next(iter(parts))
         try:
@@ -393,7 +393,7 @@ def check_new_name(name: Any) -> str:
 def _name(kw: dict[str, Any], cls: type) -> str:
     """name=: what robots connect to and the console lists — the platform's deployment-name rule (check_new_name),
     checked here so a bad one fails where it is written. Without it the class name, lower-case with hyphens (MyReacher
-    → my-reacher, as pi05-droid is written), which `seq deploy --name` may still override, held to the same rule.
+    → my-reacher, as pi05-droid is written), which `sequence deploy --name` may still override, held to the same rule.
     """
     v = kw.get("name")
     if v is None:
@@ -424,14 +424,14 @@ def check_size(name: str, value: Any) -> float | None:
 
 
 def check_scaling(*, max_gpus: Any = None, min_workers: Any = None, buffer_workers: Any = None) -> None:
-    """A deployment's scaling (`seq deploy --max-gpus / --min-workers / --buffer-workers`, deployment_request's
+    """A deployment's scaling (`sequence deploy --max-gpus / --min-workers / --buffer-workers`, deployment_request's
     max_gpus= / min_workers= / buffer_workers=), refused with what each means."""
     v = max_gpus
 
 
     if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 256):
         raise PolicyDefinitionError(f"max_gpus is the most GPUs this deployment may hold at once (counted in cards), a "
-                                    f"whole number from 1 up to your account's limit (`seq account` shows it); got {v!r}")
+                                    f"whole number from 1 up to your account's limit (`sequence account` shows it); got {v!r}")
 
     for knob, v, what in (("min_workers", min_workers, "warm workers kept running, robot or not"),
                           ("buffer_workers", buffer_workers, "spare workers kept running while robots are connected")):
@@ -466,7 +466,7 @@ def _concurrency(cls: type, bindings: dict[SeqFlags, str]) -> Concurrency | None
 
 
 def with_layout(concurrency: Concurrency | None, gpus_per_replica: Any = None, replica_start: Any = None) -> Concurrency:
-    """A deployment's card groups on its policy's concurrency: the cards one copy of the model spans (`seq deploy
+    """A deployment's card groups on its policy's concurrency: the cards one copy of the model spans (`sequence deploy
     --gpus-per-replica`) and whether its copies start together or one by one (`--replica-start`) - the layout of one
     model on a worker of several cards, nothing to do with robots sharing a worker."""
     per, start = gpus_per_replica, replica_start
@@ -505,7 +505,7 @@ def check_card_split(gpu: Any, concurrency: Any) -> None:
 
 
 def check_gpu(gpu: Any) -> str:
-    """The card a deployment runs on (`seq deploy --gpu`, deployment_request(gpu=)): one card type, "TYPE:N" for N of
+    """The card a deployment runs on (`sequence deploy --gpu`, deployment_request(gpu=)): one card type, "TYPE:N" for N of
     one type, or "cpu" - one card a deployment, which a start waits for and never switches from
 . A list was a fallback order until a deployment ran on its
     first card alone; it is refused in words that say how to write it."""
@@ -520,7 +520,7 @@ def check_gpu(gpu: Any) -> str:
 
 def one_worker(gpu: str) -> int | None:
     """The most GPUs a deployment holds when its deploy names none: the cards of one worker (`--gpu L4`: 1, `--gpu
-    H100:2`: 2) - the least a GPU deployment may run on, which `seq policy set <name> max_gpus=N` raises without a
+    H100:2`: 2) - the least a GPU deployment may run on, which `sequence policy set <name> max_gpus=N` raises without a
     redeploy; None on "cpu", which holds none. The platform refuses a GPU deployment without a cap (billing_settings
     require_max_gpus), and the decorator no longer names one."""
     return None if str(gpu).lower() == "cpu" else _cards(gpu)
@@ -528,7 +528,7 @@ def one_worker(gpu: str) -> int | None:
 
 def _models(kw: dict[str, Any]) -> tuple[str, ...]:
     """models=: the platform models the policy calls, each a catalogue name ("qwen3-8-27b") or full id, as full ids.
-    Whether each exists is the platform's to say — `seq deploy` is refused with the list when one does not — so this
+    Whether each exists is the platform's to say — `sequence deploy` is refused with the list when one does not — so this
     only checks the shape: a list of names, each once."""
     v = kw.get("models")
     if v is None:
@@ -648,11 +648,11 @@ def plan_layout(gpu: Any) -> str | None:
 def infer_params(cls: type, left: list[str] | None = None) -> dict[str, InferParam]:
     """The inference parameters a policy declares - its @seq.infer's and its @seq.observe's - `def infer(self, obs, *,
     seed=None, replan_steps: int = 5)` declares `replan_steps` - each with its type (the annotation, else its
-    default's) and default. The deployment's defaults (`seq policy set`) or an eval may set them, never an act, which
-    carries none; the worker passes each method only the ones it takes, cast to their type. The same rules as a
-    benchmark's (seq/params.py). A method that takes its inputs by name declares none: each of its
+    default's) and default. The deployment's defaults (`sequence policy set`) set them, never an act, which carries
+    none; the worker passes each method only the ones it takes, cast to their type (seq/params.py). A method that takes
+    its inputs by name declares none: each of its
     arguments is a key of the inputs; one that takes them whole declares those of its arguments with a default that can
-    be one, the others keeping their defaults - those of them typed added to `left` as written, for `seq deploy` to say
+    be one, the others keeping their defaults - those of them typed added to `left` as written, for `sequence deploy` to say
     (keyword_params). A name both declare is declared the same by both, or refused.
     
 """
@@ -700,7 +700,7 @@ def _applied_name(cls: type, applied: tuple[str, dict] | None) -> tuple[str, str
     """(module, qualname) the worker finds `cls` by: its own, or - the decorator applied by hand at the top of
     another module - that module's and the name it holds the class by. A declaring file that holds it by
     no name is refused where it is written, saying how to import it there: the fix is that file's, and nothing later
-    would say it (`seq deploy` reads the folder and finds no class to deploy)."""
+    would say it (`sequence deploy` reads the folder and finds no class to deploy)."""
     module = cls.__module__
     qualname = cls.__qualname__
     if applied is not None and applied[0] != module:
@@ -749,10 +749,10 @@ _UNIMPORTABLE_ATTR = "__seq_unimportable__"
 
 
 def _ref_kept(cls: type, applied: tuple[str, dict] | None = None) -> str:
-    """`cls`'s handler_ref, for a @seq.policy or @seq.benchmark class -
+    """`cls`'s handler_ref, for a @seq.policy class -
     and, for one no other process can import (written in a script run as `python file.py` or in a notebook, __main__;
     inside a function; in a module that cannot be imported), its module:qualname as written, the refusal kept on the
-    class (_UNIMPORTABLE_ATTR) and raised where the platform needs the import (importable: seq deploy and its dry run).
+    class (_UNIMPORTABLE_ATTR) and raised where the platform needs the import (importable: sequence deploy and its dry run).
     Where the class is written it runs as it did before the decorator: its methods are its author's.
     
 
@@ -767,8 +767,8 @@ def _ref_kept(cls: type, applied: tuple[str, dict] | None = None) -> str:
 
 def importable(cls: type) -> None:
     """Raise why another process cannot import `cls`, when its decorator kept a reason (_ref_kept): asked where its
-    handler_ref is put to use - seq.deploy.deployment_request (`seq deploy`, its dry run, seq.deploy()) and a
-    benchmark's benchmark_request. A class `seq deploy` imports from its file is that file's module, never __main__."""
+    handler_ref is put to use - seq.deploy.deployment_request (`sequence deploy`, its dry run, seq.deploy()). A class
+    `sequence deploy` imports from its file is that file's module, never __main__."""
     why = cls.__dict__.get(_UNIMPORTABLE_ATTR)
     if why is not None:
         raise why.with_traceback(None)

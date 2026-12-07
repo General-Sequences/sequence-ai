@@ -8,7 +8,7 @@ order by the data plane (engine.data_plane), each act, each episode's end, and i
     adapter = RegisteredAdapter(cls, registered)      # engine.adapter: registered.registration, @seq.policy's
     adapter.load(weights_dir)
     copy = PolicyCopy(adapter)
-    serve(copy.call, batch=copy.batch, copy=copy)        # engine.serve, as `seq serve` runs it
+    serve(copy.call, batch=copy.batch, copy=copy)        # engine.serve, as `sequence serve` runs it
 
 In one sentence: the data plane hands an episode's frames in order (observe) → each goes to the adapter on the policy's
 thread - kept as the episode's latest observation, handed to its observe function - and each it took tells the plan
@@ -40,8 +40,8 @@ import itertools
 import logging
 from typing import Any, Callable, Optional
 
-from sequence_base import SeqFlags
-from sequence_base.contract.policy import arms_of, takes_arm
+from sequence_ai.base import SeqFlags
+from sequence_ai.base.contract.policy import arms_of, takes_arm
 
 from . import obs_format
 from .convert import ConversionError
@@ -76,9 +76,8 @@ def act_arm_card(said: Any) -> Any:
     """The seq.ArmCard of the arm a robot's act said of its episode (the platform's contract's ActArm: connect(arm=)),
     with its model files here (seq.arm said_on_act): ValueError, saying why as the contract's first error does, for one
     that is not an arm as the contract has one."""
-    from sequence_base.contract.wire import ActArm
-
     from seq.arm import said_on_act
+    from sequence_ai.base.contract.wire import ActArm
 
     try:
         ActArm.model_validate(said)
@@ -91,7 +90,7 @@ def act_arm_card(said: Any) -> Any:
 
 
 def arm_named(arm: Any) -> str:
-    """The name an act's arm (a seq.ArmCard) goes by, as a policy's arm= or an eval's names one: its id - a pair's
+    """The name an act's arm (a seq.ArmCard) goes by, as a policy's arm= names one: its id - a pair's
     "<left>+<right>" - and one arm twice "<id>+<id>"."""
     card = arm.card
     if arm.left is not None and card.get("arms") != 2:
@@ -101,8 +100,8 @@ def arm_named(arm: Any) -> str:
 
 def not_its_arm(named: str, made_for: Any) -> str:
     """What an act of the arm `named` is refused with where the policy takes it not (sequence-base's takes_arm): the
-    arms it takes, `made_for` (one, or several in its order), and how a policy takes another - the words of `seq serve`
-    and of the platform's worker alike."""
+    arms it takes, `made_for` (one, or several in its order), and how a policy takes another - the words of `sequence
+    serve` and of the platform's worker alike."""
     arms = [made_for] if isinstance(made_for, str) else list(made_for)
     words = arms[0] if len(arms) == 1 else f"{', '.join(arms[:-1])} and {arms[-1]}"
     those = "that arm" if len(arms) == 1 else "those arms"
@@ -133,10 +132,11 @@ class PolicyCopy:
     adapter    a loaded engine.adapter.RegisteredAdapter
     executor   the server's policy thread (serve() attaches it: attach); every call of the policy's code goes there
     checked    the call serve() tries its speed-ups on (engine.optimize), taking what `call` takes: the policy's act
-               function called directly, as the platform tries a version's (seq serve's: seq.serve_local.checked_call);
-               None: `call`. engine.optimize looks for a policy's torch modules a few attributes down from what its
-               call holds, and `call` holds this copy, which holds the adapter, which holds the policy: a model the
-               policy keeps two attributes down (self.policy.model) is beyond its reach from `call`
+               function called directly, as the platform tries a version's (sequence serve's:
+               seq.serve_local.checked_call); None: `call`. engine.optimize looks for a policy's torch modules a few
+               attributes down from what its call holds, and `call` holds this copy, which holds the adapter, which
+               holds the policy: a model the policy keeps two attributes down (self.policy.model) is beyond its reach
+               from `call`
     checked_on   the examples `checked` is tried on; None: serve()'s observations"""
 
     def __init__(self, adapter: Any, *, executor: Optional[concurrent.futures.Executor] = None,

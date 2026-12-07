@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "description": "One camera frame at one instant. Repeat a `view` (ordered by timestamp_ms) for a series.",
+  "properties": {
+    "data": {
+      "description": "Base64-encoded image (PNG or JPEG). URLs are not fetched.",
+      "title": "Data",
+      "type": "string"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "rgb",
+            "depth"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "rgb (the default) or depth: a 16-bit PNG of millimetres, 0 where there is no reading",
+      "title": "Kind"
+    },
+    "timestamp_ms": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Orders multiple frames of a view; array order used when omitted",
+      "title": "Timestamp Ms"
+    },
+    "view": {
+      "description": "Logical view name, e.g. top / wrist_left / exterior_1. May appear more than once to express a time series",
+      "title": "View",
+      "type": "string"
+    }
+  },
+  "required": [
+    "view",
+    "data"
+  ],
+  "title": "ImageFrame",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

@@ -3,7 +3,7 @@
 """
 A `@seq.policy` class as the server runs it: its class built, its acts answered, each robot's episode kept from its
 start to its end, its observations handed to its observe function, its plans run - a deployment's worker and a policy
-server of your own (`seq serve`) alike, this one class in both.
+server of your own (`sequence serve`) alike, this one class in both.
 
     adapter = RegisteredAdapter(cls, registered)     # registered.registration: what @seq.policy attached to cls
     adapter.load(weights_dir)                        # the class built by its init=, its weights' folder filled in
@@ -37,9 +37,9 @@ from collections import OrderedDict
 from functools import partial
 from typing import Any
 
-from sequence_base import ActionChunk, Observation, SeqFlags
-from sequence_base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE, plan_refused, wake_on_refused
-from sequence_base.contract.policy import arms_of
+from sequence_ai.base import ActionChunk, Observation, SeqFlags
+from sequence_ai.base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE, plan_refused, wake_on_refused
+from sequence_ai.base.contract.policy import arms_of
 
 from . import convert, obs_format, plan_clock, record, stack
 from . import robot_view as robot
@@ -130,8 +130,8 @@ class RegisteredAdapter:
     anything (a policy's @seq.reset is refused: RESET_GONE): the binding is the contract. Its constructor is its load:
     it is built at load(), its weights staged, by `cls()` - or, a class whose constructor takes the author's arguments
     (init=, PolicyConstructor), by its constructor, its config files read and its weights filled
-    (sequence_base.construct.build) - and its methods keep their own names, so a subclass of a class from the author's
-    repository runs here as it runs on the author's machine.
+    (sequence_ai.base.construct.build) - and its methods keep their own names, so a subclass of a class from the
+    author's repository runs here as it runs on the author's machine.
 
     What the server hands its functions beside their inputs is the episode (seq.Episode, its arm as the server says
     it: set_arm) and an eval's seed, each only when the function takes it. A policy that keeps its episodes - handed
@@ -144,7 +144,7 @@ class RegisteredAdapter:
     Its inputs come by observe: each frame of an episode to its observe function, oldest first, and kept as the
     episode's latest observation (obs_format); an act carries no data - it calls its act function with none beside an
     observe function, else hands it the episode's latest - whole to one argument, by name to two or more without a
-    default (sequence_base.by_name)."""
+    default (sequence_ai.base.by_name)."""
 
     observes = False                 # whether it takes its inputs by observe, set once it is bound
     takes_latest = False             # whether a call hands its act function its episode's latest observation (_bind)
@@ -215,7 +215,7 @@ class RegisteredAdapter:
         wake = getattr(getattr(type(instance), named, None), "__seq_plan_wake_on__", None) if named else None
         said = wake_on_refused(wake)
         if said:
-            raise TypeError(said)                   # in the SDK's words (sequence_base.by_name)
+            raise TypeError(said)                   # in the SDK's words (sequence_ai.base.by_name)
         self.plan_wake_on = frozenset(wake) if wake else None
         # What the platform hands each function, when it takes it, by name or **kwargs: an act function its episode and
         # an eval's seed - an `infer(self, obs)` without a seed is valid authoring, and passing it anyway raised
@@ -224,7 +224,7 @@ class RegisteredAdapter:
         self._infer_kw = _accepts(self._infer, ("seed", "episode"))
         self._observe_kw = _accepts(self._observe, ("step", "episode")) if self._observe is not None else set()
         # Its act function's annotations decide the I/O it speaks (io_mode_of): a PolicySpec holds no robot-arm contract
-        # since contract 0.5.31, a kept one dropped as it is read (sequence_base contract.policy).
+        # since contract 0.5.31, a kept one dropped as it is read (sequence_ai.base contract.policy).
         self.io_mode = io_mode_of(self._infer)
         # It keeps its episodes - handed them, or on itself by its observe function or its hooks - each one's Episode
         # kept on this copy from its first act or frame to its end.
@@ -234,7 +234,7 @@ class RegisteredAdapter:
             # its plans are kept in its episode's Episode, which its act function must be handed and this copy keep
             why = plan_refused(self._plan, infer_takes_episode="episode" in self._infer_kw and self._keeps_episodes)
             if why:
-                raise TypeError(why)                # in the SDK's words (sequence_base.by_name)
+                raise TypeError(why)                # in the SDK's words (sequence_ai.base.by_name)
         # Whether it keeps what it was handed of each episode: by its observe function, begun by its hook, in its plans,
         # or in the Episode its act function is handed - its state, and the robot's record of it (seq.observations,
         # seq.actions). A server that has none of an episode of such a policy cannot answer it (data_plane: one begun
@@ -268,7 +268,7 @@ class RegisteredAdapter:
         except (TypeError, ValueError):
             self._infer_defaults = {}
         # a function of its own I/O that takes two or more arguments without a default is handed what it takes by name,
-        # each key to its argument (sequence_base.by_name, the SDK's rule when it was declared); None: whole - a
+        # each key to its argument (sequence_ai.base.by_name, the SDK's rule when it was declared); None: whole - a
         # robot-arm preset's act function its Observation, always
         self._infer_by = _by_name(self._infer, INFER_PLATFORM) if self._observe is None and self.io_mode == "raw" \
             else None
@@ -679,7 +679,7 @@ class RegisteredAdapter:
 
     def stopped(self, episode_id: str | None) -> str | None:
         """Why the episode's policy said it stopped - its seq.Episode's `stopped`, one of
-        sequence_base.episode.STOPPED - None where it said nothing, or this copy holds no such episode: what the
+        sequence_ai.base.episode.STOPPED - None where it said nothing, or this copy holds no such episode: what the
         platform's server carries beside an act's outputs (ActResponse.stopped) to the eval's result of the episode.
         Read alone, as plan_episode is."""
         episode = self._episodes.get(episode_id) if episode_id else None
@@ -1050,8 +1050,8 @@ class RegisteredAdapter:
 
     def _end(self, episode_id: str, episode) -> None:
         """@seq.on_episode at `episode_id`'s end: handed its Episode, `episode`, its phase "end" - its id is episode.id
-        (sequence_base.by_name.ends). What it raises is said on the server's log (say) and goes no further: the episode
-        has ended."""
+        (sequence_ai.base.by_name.ends). What it raises is said on the server's log (say) and goes no further: the
+        episode has ended."""
         if self._on_episode is None:
             return
         at(episode, "end")
@@ -1082,10 +1082,10 @@ def _say(line: str) -> None:
 def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any) -> object:
     """A policy's instance, as its load builds it: `cls()`, or - a class that declares its constructor's arguments
     (init=, a PolicyConstructor) - its constructor called with them, its config files read from `base_dir` and
-    "{weights}" filled with `weights` (sequence_base.construct.build)."""
+    "{weights}" filled with `weights` (sequence_ai.base.construct.build)."""
     if constructor is None:
         return cls()
-    from sequence_base.construct import build
+    from sequence_ai.base.construct import build
 
     return build(cls, constructor, base_dir=base_dir, weights=weights)
 
@@ -1122,8 +1122,8 @@ _BEGAN = "start"
 
 
 def _by_name(method, platform: frozenset):
-    """How `method` (bound) takes what it is handed (sequence_base.by_name): its ByName, or None - whole."""
-    from sequence_base.by_name import takes_by_name
+    """How `method` (bound) takes what it is handed (sequence_ai.base.by_name): its ByName, or None - whole."""
+    from sequence_ai.base.by_name import takes_by_name
 
     try:
         params = inspect.signature(method).parameters.values()

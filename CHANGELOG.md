@@ -3,7 +3,23 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
-## 0.69.0
+## 0.70.0 — 2026-12-07
+
+`pip install sequence-ai` is one package with the contract inside, a server of your own asks for a token and can serve
+HTTPS, a `.pth` checkpoint needs torch 2.6 or later, and `sequence_ai.eval` is gone.
+
+### Changed
+
+- `sequence_base` is now `sequence_ai.base`: change `from sequence_base import ...` to
+  `from sequence_ai.base import ...`.
+- After a deploy the first robot waits while a worker starts, unless `min_workers` keeps some running.
+
+### Removed
+
+- `sequence login`, `sequence logout`, `sequence profile` and the account, key and billing commands are removed: every
+  call is sent with `SEQUENCES_API_KEY` alone, a key made in the console.
+
+## 0.69.0 — 2026-12-05
 
 From this release a policy keeps the version it was deployed as, and evals and benchmarks are no longer run on the
 platform.

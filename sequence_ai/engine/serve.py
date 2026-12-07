@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-A policy server in one call: your model as a function, served to robots elsewhere - what `seq serve` runs a
+A policy server in one call: your model as a function, served to robots elsewhere - what `sequence serve` runs a
 @seq.policy class on.
 
     from sequence_ai.engine.serve import serve
@@ -57,7 +57,11 @@ What each part does by default, and how to change it:
                          inference_ms, the policy call's
     recording            the last minute of the robots' steps in memory, for a recorder to read as     record=False
                          they come (GET /record: engine.recorder, network.record)
-    token                none, unless $SEQ_SERVE_TOKEN is set                                         token="..."
+    token                $SEQ_SERVE_TOKEN where it is set, else one made as it starts and printed      token="...",
+                         whole; none where it listens on this machine's loopback alone                 token=""
+    TLS                  off: plain HTTP. With tls=True, HTTPS on a certificate made once for this     tls=True
+                         user and kept (engine.tls), whose SHA-256 fingerprint it prints: a robot
+                         pins it, connect("https://...", fingerprint=...), and accepts no other
     keep-alive           an idle connection is kept open 5 minutes                                    -
     each robot's time    off: no act waits for another. Told how a robot plays an answer, an act      hz=20, ...
                          waits for others only as long as its own robot's answer leaves it time, and
@@ -118,6 +122,7 @@ import inspect
 import json
 import logging
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -133,6 +138,7 @@ from ..network.loop import steps as _steps
 from . import ranks as _ranks
 from . import recorder as _record
 from . import slack, split_trials
+from . import tls as _tls
 
 try:                                    # the platform's data plane, where sequence-base is installed (Python 3.10+)
     from .data_plane import Refused as _Refused
@@ -543,9 +549,9 @@ class App:
                              "times on the example: pass example=, an observation as a robot sends it")
         # the robots it schedules by their answers' slack: with hz (and action_chunk_valid_len or _replan_at), else None
         self._fleet = None if played is None else _Fleet(*played, sizes=list(self._sizes or (1,)))
-        # how its robots play an answer, said on /ping where it seats none by it: what its copy's policy declares (seq
-        # serve of a policy with no @seq.sample to time its batches on), which its robots' Policy reads its hz and
-        # chunk from - the declarations as serve() takes them, or none where they say no playback
+        # how its robots play an answer, said on /ping where it seats none by it: what its copy's policy declares
+        # (sequence serve of a policy with no @seq.sample to time its batches on), which its robots' Policy reads its hz
+        # and chunk from - the declarations as serve() takes them, or none where they say no playback
         self._play_said: Optional[dict] = None
         if self._fleet is None and copy is not None:
             declared = getattr(copy, "plays", None) or {}
@@ -605,7 +611,8 @@ class App:
         self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, ARM_FORMAT,
                                    *([LATEST_FORMAT] if latest else [])]).encode()
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
-                                    carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"))
+                                    carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"),
+                                    most=self._limit)
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
         self._version, self._began = _version(), time.monotonic()
         self._name = getattr(policy, "__qualname__", None) or type(policy).__name__
@@ -774,7 +781,7 @@ class App:
         log.info("ready")
 
     def time_acts(self, runs: int = 100) -> dict:
-        """`seq serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the
+        """`sequence serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the
         examples and kept where they are as fast and as exact (a capture or a compile in it), each batch size called on
         the example - then `runs` more calls of each size on the policy's thread, nothing served: {"warm_s": the
         warm-up's seconds, "sizes": {n: {"ms": the runs' times, in order}}, "on": the speed-ups kept, "card_bytes",
@@ -1301,7 +1308,7 @@ def _gpu_memory() -> tuple:
 
 
 def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, **options: Any) -> dict:
-    """`seq serve --time`'s measure (App.time_acts) of `policy` as serve() would serve it with `options` - batch,
+    """`sequence serve --time`'s measure (App.time_acts) of `policy` as serve() would serve it with `options` - batch,
     example, examples, copy, how its answers play and the speed-ups: no port opened, no robot taken."""
     app = App(policy, record=False, **options)
     try:
@@ -1312,7 +1319,7 @@ def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, **options: Any
 
 # ── serve() ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int = 8000,
-          batch: Optional[Iterable[int]] = None, token: Optional[str] = None, example: Any = None,
+          batch: Optional[Iterable[int]] = None, token: Optional[str] = None, tls: Any = False, example: Any = None,
           limit: int = LIMIT, log_level: str = "info", record: bool = True, copy: Any = None,
           hz: Optional[float] = None, action_chunk_valid_len: Optional[int] = None,
           action_chunk_replan_at: Optional[int] = None, max_wait_for_batch: Optional[float] = None,
@@ -1338,7 +1345,12 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                observations and returns a list of outputs, one for each, in order, and is called with the largest
                listed number of the observations waiting; examples/serve_openpi_batched.py has one
     token      a robot must send Authorization: Bearer <token> (connect(url, token=...)); None: $SEQ_SERVE_TOKEN if
-               it is set, else no token; "": no token
+               it is set, else one made as it starts and printed whole - none where `host` is this machine's
+               loopback alone (127.0.0.1, ::1), which only this machine reaches; "": no token
+    tls        True: robots reach it over HTTPS (https://), on a certificate made for this user the first time and
+               kept (engine.tls), whose SHA-256 fingerprint it prints as it starts: a robot passes it as
+               connect(url, fingerprint=...) and accepts no other certificate. (certfile, keyfile): a certificate of
+               your own, pinned the same way. False, the default: plain HTTP, nothing encrypted
     example    an observation the policy is run on before /ping says ready, at each batch size, and that GET /example
                hands out (the check command uses it)
     limit      the most bytes a request's body, or a message of a robot's stream, may hold: 64 MB
@@ -1363,13 +1375,14 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                the stages in parts - a diffusion transformer's tokens in patches, or rows of its batch - tried during
                rank 0's warm-up and kept where its outputs stay within `tolerance` and acts are faster
                (engine.pipeline_parallel)
-    eval       True for a server an eval runs on (`seq serve --eval` and `seq eval run --local` went with evals): an act
-               that names its round (X-Seq-Round: <id>/<n>, as the eval's runner sends its worlds' acts) is batched
-               with its round - the batch going once the round is in, at most 250 ms after it began gathering - and
-               seated by no robot's time. Never a server real robots share: its eval's acts take their time from them
+    eval       True for a server an eval runs on (`sequence serve --eval` and `sequence eval run --local` went with
+               evals): an act that names its round (X-Seq-Round: <id>/<n>, as the eval's runner sends its worlds'
+               acts) is batched with its round - the batch going once the round is in, at most 250 ms after it began
+               gathering - and seated by no robot's time. Never a server real robots share: its eval's acts take their
+               time from them
     copy       the copy of the policy each episode's frames go to (engine.episodes.PolicyCopy: a @seq.policy class's
                episodes, observe function, on_episode and plans, as a deployment's worker runs them); `policy` is then
-               its call - `seq serve` gives both
+               its call - `sequence serve` gives both
     hz, action_chunk_valid_len, action_chunk_replan_at
                how a robot plays an answer, as @seq.policy declares it: how many of an answer's steps it plays a second,
                how many of them it may play (N; None: action_chunk_replan_at) and the step, counted from when an act was
@@ -1382,10 +1395,24 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                its robots seated by that instead of what is left of the answer it plays (its actions may run out)
 
     Raises what the policy raised on the example, once the server has stopped; OSError when the port is taken;
-    ImportError where sequence-base is not installed (Python 3.9); ValueError for hz, action_chunk_valid_len,
-    action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer, or given with no example.
+    ImportError where sequence-base is not installed (Python 3.9), or where tls=True has neither the cryptography
+    package nor the openssl command to make its certificate with; ValueError for hz, action_chunk_valid_len,
+    action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer, or given with no example,
+    and for a tls= that does not hold a certificate and its key.
     """
-    token = token_of(token)
+    # A robot's token unless told not to, as `seq serve` makes one: none given, none in $SEQ_SERVE_TOKEN and a port
+    # beyond this machine's loopback - one made here, by the rank that serves the robots, and printed whole below to be
+    # pasted. Without one, whoever reaches the port runs the policy, reads the robots' steps on GET /record and posts
+    # observations into their episodes. A server on loopback alone is reached from this machine only: none, as before.
+    group = _ranks.from_env()
+    leads = group is None or group.leads
+    made = secrets.token_urlsafe(16) if token is None and token_of(None) is None and leads and \
+        not _here_only(host, port) else None
+    token = made or token_of(token)
+    # HTTPS where asked for, by the rank that serves the robots: its certificate, made the first time (engine.tls), and
+    # the fingerprint robots pin - had before anything is built, so a certificate that cannot be had is said first
+    certificate = _tls.files(tls) if tls is not False and tls is not None and leads else None
+    pin = _tls.fingerprint(certificate[0]) if certificate else None
     app = App(policy, batch=batch, token=token, example=example, limit=limit, record=record, copy=copy, hz=hz,
               action_chunk_valid_len=action_chunk_valid_len, action_chunk_replan_at=action_chunk_replan_at,
               max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
@@ -1395,14 +1422,14 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     if app._group is not None and not app._group.leads:
         _follow(app, log_level)                       # a rank other than 0: no port of robots', rank 0's calls alone
         return
-    server = _uvicorn(app, log_level, limit=limit)
+    server = _uvicorn(app, log_level, limit=limit, certificate=certificate)
     sockets = _listen(host, port)
     # the policy failed on the example: /ping says so with why for FAILED_SAID_S - a robot waiting on it hears the
     # reason, where a server gone at once left it waiting out its whole bound - then the server stops
     app.on_failure = lambda: threading.Timer(FAILED_SAID_S, lambda: setattr(server, "should_exit", True)).start()
     _log_with(log_level)
 
-    where = " and ".join(_url(sock) for sock in sockets)
+    where = " and ".join(_url(sock, tls=pin is not None) for sock in sockets)
     paths = ("GET /stream, POST /observe, POST /act, GET /ping"
              + (", GET /example" if example is not None or examples else "")
              + (", GET /record" if record else ""))
@@ -1415,9 +1442,18 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                  plays["hz"], plays["action_chunk_valid_len"], plays["action_chunk_replan_at"],
                  f", answers waited for {plays['max_wait_for_batch']:g} s at most" if "max_wait_for_batch" in plays
                  else "")
-    if token:
+    # what a robot must be told to connect, printed at once and whole, whatever the log level hides: the token made here
+    # and, over HTTPS, the fingerprint it pins. A token of its own the robot has already: never printed.
+    pinned = f', fingerprint="{pin}"' if pin else ""
+    if made:
+        print(f'a robot connects with sequence_ai.connect("{"https" if pin else "http"}://<this machine>:'
+              f'{sockets[0].getsockname()[1]}", token="{made}"{pinned})', flush=True)
+    elif pin:
+        print(f"serving HTTPS: its certificate's SHA-256 fingerprint is {pin}, which a robot passes as "
+              "connect(url, fingerprint=...)", flush=True)
+    if token and not made:
         log.info("a robot needs the token: connect(url, token=...)")
-    elif not all(_loopback(sock) for sock in sockets):
+    elif not token and not all(_loopback(sock) for sock in sockets):
         log.warning("no token: anyone who can reach port %d can run the policy (a token given, or $%s, asks for one)",
                     sockets[0].getsockname()[1], TOKEN_ENV)
     try:
@@ -1462,10 +1498,12 @@ def _follow(app: App, log_level: Optional[str]) -> None:
     log.info("%s: rank 0 stopped, and so does this rank", group)
 
 
-def _uvicorn(app: App, log_level: Optional[str], *, limit: int = LIMIT) -> Any:
+def _uvicorn(app: App, log_level: Optional[str], *, limit: int = LIMIT,
+             certificate: Optional[tuple] = None) -> Any:
     """The uvicorn server serve() runs `app` on: each response in one write, the app's lifespan for its warm-up, a
     robot's stream on the WebSocket network.websocket serves - a message as large as a request may be, the robot pinged
-    every WS_PING_S -, no line per request, idle connections kept KEEP_ALIVE_S."""
+    every WS_PING_S -, no line per request, idle connections kept KEEP_ALIVE_S. `certificate`, (certfile, keyfile)
+    as engine.tls.files gives it: HTTPS on it, else plain HTTP."""
     try:
         import uvicorn
     except ImportError as missing:
@@ -1474,10 +1512,15 @@ def _uvicorn(app: App, log_level: Optional[str], *, limit: int = LIMIT) -> Any:
     from ..network import websocket
     from ..network.one_write import WholeResponse, one_write_http
 
+    # HTTPS: the certificate and its key, and the forward-secret AEAD suites alone for TLS 1.2 (TLS 1.3's are its own) -
+    # the "TLSv1" uvicorn sets by default in the releases this package takes up to 0.39 leaves TLS 1.2 to CBC suites
+    # with SHA-1 (0.54 sets none, and Python's own list stands)
+    secure = {} if certificate is None else {"ssl_certfile": certificate[0], "ssl_keyfile": certificate[1],
+                                             "ssl_ciphers": "ECDHE+AESGCM:ECDHE+CHACHA20"}
     config = uvicorn.Config(WholeResponse(app), http=one_write_http(), lifespan="on",
                             ws=websocket.protocol(), ws_max_size=limit + (1 << 20),
                             ws_ping_interval=WS_PING_S, ws_ping_timeout=WS_PONG_S, log_level=log_level,
-                            access_log=False, timeout_keep_alive=KEEP_ALIVE_S, server_header=False)
+                            access_log=False, timeout_keep_alive=KEEP_ALIVE_S, server_header=False, **secure)
     return uvicorn.Server(config)
 
 
@@ -1497,8 +1540,8 @@ def _resolve(host: Optional[str], port: int) -> tuple:
 
 def answered_at(host: Optional[str], port: int) -> None:
     """Raise OSError(EADDRINUSE), worded, when a server already answers at `host`:`port` on this machine; return when
-    nothing does. `seq serve` calls this before it prints that it is serving, so a taken port is one line, not a bind
-    traceback after the "serving ..." line. `host` is as serve() takes it: None is this machine's loopback."""
+    nothing does. `sequence serve` calls this before it prints that it is serving, so a taken port is one line, not a
+    bind traceback after the "serving ..." line. `host` is as serve() takes it: None is this machine's loopback."""
     _unanswered(port, _resolve(host, port)[1])
 
 
@@ -1537,8 +1580,8 @@ def _unanswered(port: int, loopbacks: list) -> None:
                 continue                              # refused, or no such address here: nothing answers there
         where = f"[{address}]:{port}" if family == socket.AF_INET6 else f"{address}:{port}"
         raise OSError(errno.EADDRINUSE, f"port {port} is taken: a server already answers at {where} on this machine "
-                                        "(an earlier seq serve still running?); stop it, or give seq serve another "
-                                        "--port")
+                                        "(an earlier sequence serve still running?); stop it, or give sequence serve "
+                                        "another --port")
 
 
 def _bind(family: int, address: str, port: int, *, v6only: Optional[bool] = None) -> socket.socket:
@@ -1553,19 +1596,33 @@ def _bind(family: int, address: str, port: int, *, v6only: Optional[bool] = None
         sock.close()
         if e.errno == errno.EADDRINUSE:
             raise OSError(e.errno, f"port {port} on {address} is taken: another server listens there (an earlier "
-                                   "seq serve still running?); stop it, or give seq serve another --port") from e
+                                   "sequence serve still running?); stop it, or give sequence serve another "
+                                   "--port") from e
         raise
     return sock
 
 
-def _url(sock: socket.socket) -> str:
+def _url(sock: socket.socket, *, tls: bool = False) -> str:
+    """The address `sock` listens at, as a URL: https:// where the server serves HTTPS on it."""
     address, port = sock.getsockname()[:2]
-    return f"http://[{address}]:{port}" if sock.family == socket.AF_INET6 else f"http://{address}:{port}"
+    scheme = "https" if tls else "http"
+    return f"{scheme}://[{address}]:{port}" if sock.family == socket.AF_INET6 else f"{scheme}://{address}:{port}"
 
 
 def _loopback(sock: socket.socket) -> bool:
-    address = sock.getsockname()[0]
+    return _loopback_address(sock.getsockname()[0])
+
+
+def _loopback_address(address: str) -> bool:
+    """Whether `address` is this machine's loopback: 127.0.0.0/8, or ::1."""
     return address == "::1" or address.startswith("127.")
+
+
+def _here_only(host: Optional[str], port: int) -> bool:
+    """Whether serve() will listen on this machine's loopback alone, by the one address `host` binds (_resolve) - known
+    before it binds, as the token it makes is. None, every address of this machine, is not."""
+    bind_to = _resolve(host, port)[0]
+    return bind_to is not None and _loopback_address(bind_to[1])
 
 
 def _log_with(level: Optional[str]) -> None:

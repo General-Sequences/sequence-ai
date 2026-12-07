@@ -1,6 +1,6 @@
 """
-`seq` — the open command line: start from a template (`seq init`), serve a policy from this machine's GPU (`seq serve`)
-and download a template's weights (`seq weights get`). sequence-cloud, GS's client for its platform, adds the
+`seq` — the open command line: start from a template (`sequence init`), serve a policy from this machine's GPU (`sequence serve`)
+and download a template's weights (`sequence weights get`). sequence-cloud, GS's client for its platform, adds the
 platform's commands - deploy, policy, gpu, account and the rest - to this same `seq` through the `seq.commands`
 entry point (sequence_ai/_core/plugins.py): this file parses argv, runs its own three commands and hands every other to
 it - a shell command's own words (split), whether it prints JSON (json_ok), your clock (prepare), the run (dispatch)
@@ -8,8 +8,8 @@ and a failure's report (report); the command tree is seq/cli_parser.py, which it
 
 WHY running `seq` is import-deterministic where `python -c` is not: a console script's `sys.path[0]` is the
 launcher directory, so the current directory is never prepended to the path. `python -c` prepends the cwd, so
-running it from a checkout that ships a top-level `sequence_base/` shadows the installed one — the exact trap a
-monorepo dev hits. `seq` sidesteps it: the user types `seq deploy` / `seq policy` / `seq secret`, never `python -c`.
+running it from a checkout that ships a top-level `sequence_ai/base/` shadows the installed one — the exact trap a
+monorepo dev hits. `seq` sidesteps it: the user types `sequence deploy` / `sequence policy` / `sequence secret`, never `python -c`.
 """
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 _OWN = ("init", "serve", "weights", "data", "check", "doctor")
 
-
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
 
 
@@ -42,7 +41,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 def main(argv: list[str] | None = None) -> int:
     """`seq …`: parse, run the command, and the exit code. While it runs, the library's transport sends through
-    RetryReads too, so a read it makes (`seq models`, `seq gpus`, `seq account`, a policy's status) rides out a failing
+    RetryReads too, so a read it makes (`sequence models`, `sequence gpus`, `sequence account`, a policy's status) rides out a failing
     connection as the command's own clients' reads do; put back once it ends - a robot's process never runs this.
     
 """
@@ -59,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def _line_by_line(stream: Any) -> None:
     """Each line `seq` prints written as it is printed, whatever its stdout is: a script's, CI's or a pipe's held it until
-    it filled, and a command that waits - `seq gpu logs --follow` - kept its lines from whoever reads them until it
+    it filled, and a command that waits - `sequence gpu logs --follow` - kept its lines from whoever reads them until it
     ended. A stream that cannot be set so is left as it is.
 """
     if getattr(stream, "line_buffering", True):
@@ -95,7 +94,7 @@ def _main(argv: list[str] | None = None) -> int:
 
 
     if args.json and not (plugin is not None and plugin.json_ok(args)):
-        return _failed(plugin, InvalidRequest(f"`seq {_command(args)}` has no JSON output"), as_json=True)
+        return _failed(plugin, InvalidRequest(f"`sequence {_command(args)}` has no JSON output"), as_json=True)
     if plugin is not None:
         plugin.prepare(args)
     said = _Said(sys.stdout) if args.json else None
@@ -120,9 +119,9 @@ def _main(argv: list[str] | None = None) -> int:
 
 
 class _Said:
-    """stdout while a `seq --json` command runs, noting whether the command printed on it: stdout holds one JSON
+    """stdout while a `sequence --json` command runs, noting whether the command printed on it: stdout holds one JSON
     document - what the command read, or, where it failed before it printed any, its error (_failed) - so a script
-    parses it whole; a command that printed what it read and then ends in a refusal (`seq policy status` of a policy
+    parses it whole; a command that printed what it read and then ends in a refusal (`sequence policy status` of a policy
     whose build failed) keeps that document. Everything else is the stream's own."""
 
     def __init__(self, stream: Any) -> None:
@@ -142,7 +141,7 @@ class _Said:
 
 def _failed(plugin: Any, exc: BaseException, command: str | None = None, *, as_json: bool = False) -> int:
     """A failed command's report: sequence-cloud's (its commands' own words under a refusal) where it is installed, else
-    _report with this CLI's (_OPEN_FLAGS). `as_json`: a `seq --json` command that printed nothing yet (_Said) - its error
+    _report with this CLI's (_OPEN_FLAGS). `as_json`: a `sequence --json` command that printed nothing yet (_Said) - its error
     is printed on stdout first, as the platform's own error body has it (_error_body), so a script reads why it was
     refused - its details' reason - where the report on stderr says it in words.
 """
@@ -169,7 +168,7 @@ def _report(exc: BaseException, command: str | None = None, *, titles: dict | No
     tells retry from give up without reading the text. A declaration error is the request's (2).
     Every line goes out as a terminal may be handed it (_printable): what the platform says of a failure - its message,
     its lists, a policy's traceback, its hint - can hold what a policy or its build printed, whose control characters
-    would drive the terminal. `seq --json`'s error body (_failed) is printed as it was read.
+    would drive the terminal. `sequence --json`'s error body (_failed) is printed as it was read.
 
     """
     from sequence_ai._core.error_codes import CODES
@@ -210,7 +209,7 @@ def _code(exc: BaseException) -> str:
 
 def _error_body(exc: BaseException) -> dict:
     """A failure as the platform's error body has it - the keys sequence_ai.errors.from_response reads - for
-    `seq --json`: a check of this library's own, which the platform never answered, has no request_id."""
+    `sequence --json`: a check of this library's own, which the platform never answered, has no request_id."""
     return {"code": _code(exc), "detail": getattr(exc, "message", None) or str(exc),
             "details": dict(getattr(exc, "details", None) or {}), "hint": getattr(exc, "hint", None),
             "request_id": getattr(exc, "request_id", None), "retryable": bool(getattr(exc, "retryable", False)),
@@ -230,13 +229,13 @@ def _dispatch(args: argparse.Namespace) -> int:
         if args.time:
             if args.cfg_parallel or args.pipeline_parallel:
                 raise InvalidRequest("--time times the policy in one process: a policy split across processes is "
-                                     "timed by seq serve itself, as it warms up")
+                                     "timed by sequence serve itself, as it warms up")
             return serve_local.time_acts(folder, args.name, weights=args.weights, base_url=args.base_url,
                                          cuda_graphs=args.cuda_graphs, whole_graph=args.whole_graph,
                                          torch_compile=args.torch_compile, fused_kernels=args.fused_kernels,
                                          tensorrt=args.tensorrt, precision=args.precision, tolerance=args.tolerance)
         return serve_local.serve(folder, args.name, host=args.host, port=args.port, weights=args.weights,
-                                 token=args.token, base_url=args.base_url, cuda_graphs=args.cuda_graphs,
+                                 token=args.token, tls=args.tls, base_url=args.base_url, cuda_graphs=args.cuda_graphs,
                                  whole_graph=args.whole_graph, torch_compile=args.torch_compile,
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
@@ -268,18 +267,18 @@ def _command(args: argparse.Namespace) -> str:
 
 def _served(given: str, base_url: str | None) -> str:
     """
-    What `seq serve <given>` serves: the folder or .py file of that name here, as before - or, where there is none and
-    the name is a template's (pi05-droid, pi05-droid@v12), that template's code as `seq init` writes it, kept on this
-    machine (template_fetch.keep), whose weights `seq serve` then downloads with your key as it does for any folder.
+    What `sequence serve <given>` serves: the folder or .py file of that name here, as before - or, where there is none and
+    the name is a template's (pi05-droid, pi05-droid@v12), that template's code as `sequence init` writes it, kept on this
+    machine (template_fetch.keep), whose weights `sequence serve` then downloads with your key as it does for any folder.
 
     In one sentence: a path here, or a name in no template's form → as given → a version named that is kept here → its
     folder, the platform asked nothing → else the template's one version, or the one named, fetched → kept here
     already: its folder → else kept, and its folder.
 
-    WHY a folder here wins: `seq serve pi05-droid` in the folder `seq init pi05-droid` made serves what was written and
+    WHY a folder here wins: `sequence serve pi05-droid` in the folder `sequence init pi05-droid` made serves what was written and
     perhaps edited there, as it did before a name could mean the template.
-    WHY no check of whether it deploys (seq init's _say_undeployable): serving it here is no deploy.
-    WHY no third_party sources (`seq init --no-source`): they are the upstream's code to read, which its image installs
+    WHY no check of whether it deploys (sequence init's _say_undeployable): serving it here is no deploy.
+    WHY no third_party sources (`sequence init --no-source`): they are the upstream's code to read, which its image installs
     from the official package; what serves here is what this machine has installed (requirements-policy.lock).
     
 
@@ -298,7 +297,7 @@ def _served(given: str, base_url: str | None) -> str:
         got = template_fetch.fetch(name, ref, base_url)
         if got is None:
             raise NotFound(f"{given}: no such folder, and no template by that name",
-                           hint="seq init --list shows the templates")
+                           hint="sequence init --list shows the templates")
         archive, version = got
         kept = template_fetch.held(name, version) or template_fetch.keep(archive, name, version)
     print(f"{name} {kept.name}: the template's code, in {kept}")
@@ -313,7 +312,7 @@ def _served(given: str, base_url: str | None) -> str:
 
 
 def _print_templates(base_url: str | None) -> None:
-    """Every template `seq init` can write, by kind, with the version each channel points at."""
+    """Every template `sequence init` can write, by kind, with the version each channel points at."""
     from seq import template_fetch
 
     rows = template_fetch.list_remote(base_url)
@@ -324,12 +323,12 @@ def _print_templates(base_url: str | None) -> None:
 
     rows = [r for r in rows if r.get("kind") == "policy"]
     print("\n".join(template_fetch.lines_by_kind(rows)))
-    print("\nseq init <template>[@vN] [directory]")
+    print("\nsequence init <template>[@vN] [directory]")
 
 
 
 def _cmd_weights(args: argparse.Namespace) -> int:
-    """`seq weights get <template>[@vN] [--dir DIR]`: one version of a template's weights here; prints the folder."""
+    """`sequence weights get <template>[@vN] [--dir DIR]`: one version of a template's weights here; prints the folder."""
     from seq import template_fetch, weights_get
 
     name, ref = template_fetch.split_ref(args.template)
@@ -341,14 +340,14 @@ def _cmd_weights(args: argparse.Namespace) -> int:
 
 def _cmd_init(template: str | None, dest: str | None, list_only: bool, base_url: str | None, *,
               no_source: bool = False) -> int:
-    """`seq init <template> [directory]`: a template's one version from the platform, or the version named (@vN),
+    """`sequence init <template> [directory]`: a template's one version from the platform, or the version named (@vN),
     unpacked into the directory, with the large upstream sources its image installs unless `--no-source`. `--list`
     shows them all."""
     if list_only or not template:
         _print_templates(base_url)
         return 0 if list_only else 2
     if _init_official(template, dest, base_url, no_source=no_source) is None:
-        raise NotFound(f"no template named {template.partition('@')[0]!r}", hint="seq init --list shows the templates")
+        raise NotFound(f"no template named {template.partition('@')[0]!r}", hint="sequence init --list shows the templates")
     return 0
 
 
@@ -396,27 +395,26 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
         client = f"{dest}/client.py" if (dest / "client.py").exists() else None
         after = (f"; on the robot, see {' and '.join(filter(None, (readme, client)))}" if client
                  else f"; see {readme}" if readme else "")
-        print(f"next: `seq serve {dest}` serves it from this machine - a robot connects with "
+        print(f"next: `sequence serve {dest}` serves it from this machine - a robot connects with "
               f'sequence_ai.connect("http://<this machine>:8000", token="...") and the token it prints{after}')
         if template_fetch.weights_from_gs(dest, entry):
-            print("its weights download with a General Sequences key: seq serve reads it from "
-                  + ("`seq login` or " if cloud else "") + "SEQUENCES_API_KEY")
+            print("its weights download with a General Sequences key: sequence serve reads it from SEQUENCES_API_KEY")
         if cloud:
 
             pick = template_fetch.entry_name(dest, entry)
             flags = template_fetch.deploy_flags(template_fetch.deploy_items(dest)) or ["--gpu", "CARD"]
-            print(f"on the General Sequences platform: `seq deploy {dest}{f' --name {pick}' if pick else ''} "
+            print(f"on the General Sequences platform: `sequence deploy {dest}{f' --name {pick}' if pick else ''} "
                   f"{' '.join(flags)}`")
     return 0
 
 
 def _say_undeployable(name: str, archive: bytes, version: str) -> None:
     """
-    A warning when this sequence-ai cannot deploy the version `seq init` writes: the version read as `seq deploy` reads
+    A warning when this sequence-ai cannot deploy the version `sequence init` writes: the version read as `sequence deploy` reads
     it (template_fetch.check_archive), its refusal said under the warning; nothing when it deploys.
 
     WHY a warning and nothing written instead: a template has one version, so there is none to write in its place - the
-    newest-that-deploys choice went with the stable and beta channels - and what is left to say, before a `seq deploy`
+    newest-that-deploys choice went with the stable and beta channels - and what is left to say, before a `sequence deploy`
     finds it out, is that this sequence-ai cannot deploy it.
 
     """
@@ -446,7 +444,7 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
         return
     if no_source:
         names = ", ".join(f"{s.place} ({s.size / 1e6:.0f} MB)" for s in wanted)
-        print(f"left out (--no-source): {names} - the image installs it from its official package; `seq init` "
+        print(f"left out (--no-source): {names} - the image installs it from its official package; `sequence init` "
               "without --no-source downloads the same package to read")
         return
     for s in wanted:
@@ -458,7 +456,7 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
             raise
         except SequencesError as exc:
             print(f"  could not download it ({exc}); the folder still deploys - the image installs it from its "
-                  f"official package - and `seq init {name}@{version} <another directory>` tries again")
+                  f"official package - and `sequence init {name}@{version} <another directory>` tries again")
             continue
         for done, n in got:
             print(f"  {done.place}: {n / 1e6:.0f} MB, as published (package sha256 "

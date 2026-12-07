@@ -3,7 +3,7 @@ Correlation id — one value threads a logical `act()` through sdk → worker �
 happened to that call" is one grep instead of three log stores and a stopwatch.
 
 ── Why this file is a copy, not an import ─────────────────────────────
-The convention lives in `sequence_base.obs.rid`, but the SDK deliberately does NOT depend on
+The convention lives in `sequence_ai.base.obs.rid`, but the SDK deliberately does NOT depend on
 sequence-base at runtime: it stays httpx-only / Python 3.9 so it installs on the robot platforms
 base's pydantic + 3.11 floor would exclude (ROS 2 Humble ships 3.10; JetPack older still). The two
 sides only ever exchange JSON — never Python objects — so importing base would buy nothing on the
@@ -11,7 +11,7 @@ wire and cost the platform matrix. This module reproduces base's format *bit for
 exactly 8 lowercase hex characters) and `tests/test_rid_convention.py` pins the two together as a
 TEST-ONLY check, so a drift in either spelling fails CI rather than silently breaking correlation.
 
-3.9-clean (no `X | Y` at runtime, no `match`), stdlib only, never imports sequence_base.
+3.9-clean (no `X | Y` at runtime, no `match`), stdlib only, never imports sequence_ai.base.
 """
 from __future__ import annotations
 

@@ -16,10 +16,10 @@ saying how it is written now.
 
 In one sentence: `refuse(cls, kw)` turns away infer= / observe= / reset= / end= / sample= - methods named on
 @seq.policy - and make=, each with how it is written now → `constructor(cls, kw)` reads init=, the constructor's
-arguments, config files read and "{weights}" filled where it runs (sequence_base.construct) - without it, a constructor
+arguments, config files read and "{weights}" filled where it runs (sequence_ai.base.construct) - without it, a constructor
 that needs arguments refused, as the worker builds it with none → `check(cls, bindings)` holds each marked
 method to what the worker hands it: observe each observation - whole, or each key by name to a method of two or more
-arguments without a default (sequence_base.by_name), with the platform's step= and episode= by name - infer nothing for a
+arguments without a default (sequence_ai.base.by_name), with the platform's step= and episode= by name - infer nothing for a
 class that observes, reset and sample nothing.
 
 WHY decorators alone: one way to mark a method, and the numbers a method carries (sizes, every_s) fit only on a
@@ -34,10 +34,10 @@ import os
 import sys
 from typing import Any
 
-from sequence_base import SeqFlags
-from sequence_base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, ByName, ends, takes_by_name
-from sequence_base.construct import CONFIG_KEY, FORMS, POLICY_FIELDS, SET_KEY, is_config
-from sequence_base.contract.policy import PolicyConstructor
+from sequence_ai.base import SeqFlags
+from sequence_ai.base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, ByName, ends, takes_by_name
+from sequence_ai.base.construct import CONFIG_KEY, FORMS, SET_KEY, is_config
+from sequence_ai.base.contract.policy import PolicyConstructor
 
 from seq.errors import PolicyDefinitionError
 
@@ -56,27 +56,23 @@ _BY_NAME = {"infer": INFER_PLATFORM, "observe": OBSERVE_PLATFORM}
 
 PER_STEP = {"select_action": "predict_action_chunk"}
 
-def constructor(cls: type, kw: dict[str, Any], *, benchmark: bool = False, worlds: int | None = None,
+def constructor(cls: type, kw: dict[str, Any], *,
                 error: type[Exception] = PolicyDefinitionError) -> PolicyConstructor | None:
     """init=: the arguments the worker builds the class with - a dict by name or a list by position - held to its
-    constructor, each seq.config(...) a file beside its file; a policy's "{weights}" only with weights= declared, a
-    benchmark's "{num_worlds}" only when it is vectorized (`worlds`: N of @seq.concurrent(sizes=[N]) on its step) - which
-    must name it - and "{policy.<field>}" only of what a policy declares (sequence_base.construct.POLICY_FIELDS). None
-    without init=: the worker builds it with no arguments, refused here for a constructor that needs some - a policy
-    loads its model in the constructor, so a class written to take its weights' directory and declared without init=
-    is the mistake to catch before a build. Refused with `error`, the declaration's own.
-
+    constructor, each seq.config(...) a file beside its file, "{weights}" only with weights= declared (_check_weights).
+    None without init=: the worker builds it with no arguments, refused here for a constructor that needs some - a
+    policy loads its model in the constructor, so a class written to take its weights' directory and declared without
+    init= is the mistake to catch before a build. Refused with `error`, the declaration's own.
+ 
 """
     if "init" not in kw:
-        if benchmark and worlds is not None:
-            raise error(_vectorized(cls, worlds))
         try:
             inspect.signature(cls).bind()
         except TypeError:
             needed = ", ".join(f'"{p.name}": ...' for p in inspect.signature(cls).parameters.values()
                                if p.default is p.empty and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD))
-            fills = ('"{policy.hz}" the evaluated policy\'s rate' if benchmark
-                     else '"{weights}" its weights\' directory where it runs')
+
+            fills = '"{weights}" its weights\' directory where it runs'
             raise error(f"{cls.__name__}{_signature(cls)}: the worker builds it with no arguments unless init= hands "
                         f"it some - init={{{needed}}}, {fills}") from None
         except ValueError:
@@ -92,8 +88,6 @@ def constructor(cls: type, kw: dict[str, Any], *, benchmark: bool = False, world
     else:
         raise error(f"{cls.__name__}: init= is its constructor's arguments - a dict by name (init={{\"cfg\": ...}}) or "
                     f"a list by position (init=[seq.config(\"deploy.yml\")]); got {type(init).__name__}")
-    if benchmark:
-        _check_benchmark_forms(cls, [args, kwargs], worlds, error)
     try:
         inspect.signature(cls).bind(*args, **kwargs)
     except TypeError as exc:
@@ -106,48 +100,11 @@ def constructor(cls: type, kw: dict[str, Any], *, benchmark: bool = False, world
         if not os.path.isfile(path):
             raise error(f"{cls.__name__}: seq.config({ref[CONFIG_KEY]!r}) - no such file beside its file ({path}); "
                         "the worker reads it from where the upload puts it")
-    if not benchmark:
-        _check_weights(cls, [args, kwargs], kw.get("weights"))
+    _check_weights(cls, [args, kwargs], kw.get("weights"))
     try:
         return PolicyConstructor(args=args, kwargs=kwargs)
     except ValueError as exc:
         raise error(f"{cls.__name__}: init=: {exc}") from None
-
-
-def _vectorized(cls: type, worlds: int) -> str:
-    """What a vectorized benchmark whose init= hands it no "{num_worlds}" is told: its constructor's own first argument
-    handed how many, the way it builds them."""
-    try:
-        first = next((p.name for p in inspect.signature(cls).parameters.values()
-                      if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)), "worlds")
-    except (TypeError, ValueError):
-        first = "worlds"
-    return (f"{cls.__name__} is vectorized (@seq.concurrent(sizes=[{worlds}]) on its @seq.step): its constructor "
-            f"builds the worlds an eval runs, at most {worlds}, after the machine's snapshot, handed how many by init= "
-            f'- init={{"{first}": "{{num_worlds}}"}}')
-
-
-def _check_benchmark_forms(cls: type, value: Any, worlds: int | None, error: type[Exception]) -> None:
-    """Each form in a benchmark's init= held to what the eval fills it with (sequence_base.construct): "{num_worlds}" only
-    when it is vectorized - and then named somewhere - "{policy.<field>}" a field a policy declares, no "{weights}".
-"""
-    named = False
-    for form in _forms(value):
-        if form.group("worlds"):
-            if worlds is None:
-                raise error(f"{cls.__name__}: init= names {{num_worlds}}, how many worlds one call of a vectorized env's "
-                            "@seq.step takes - mark it @seq.concurrent(sizes=[N]), N the most it takes; an env that "
-                            "steps one world at a time takes none")
-            named = True
-        elif form.group("field") is not None:
-            if form.group("field") not in POLICY_FIELDS:
-                raise error(f"{cls.__name__}: init= names {form.group(0)}, and a policy declares "
-                            f"{', '.join(POLICY_FIELDS)} - \"{{policy.hz}}\" its control rate")
-        else:
-            raise error(f"{cls.__name__}: init= names {form.group(0)}, and a benchmark has no weights - its assets= "
-                        "volumes are mounted at /assets")
-    if worlds is not None and not named:
-        raise error(_vectorized(cls, worlds))
 
 
 def check(cls: type, bindings: dict[SeqFlags, str]) -> None:
@@ -168,7 +125,7 @@ def check(cls: type, bindings: dict[SeqFlags, str]) -> None:
 
 
 def per_step(cls: type) -> str | None:
-    """What `seq deploy` says, once, of a class whose @seq.infer method is one of PER_STEP's - one that answers an action
+    """What `sequence deploy` says, once, of a class whose @seq.infer method is one of PER_STEP's - one that answers an action
     a control step - and which to mark instead: the method beside it that returns the whole chunk, when the class has
     it. None for any other.
 """
@@ -209,7 +166,7 @@ def _takes(cls: type, arg: str, name: str | None, positional: int) -> None:
     name: the worker hands observe one observation - with step= and episode= when it takes them - infer the act's
     inputs, or nothing in a class that observes (with episode= and its other platform arguments), reset and sample
     nothing. An observe or infer method handed one that takes two or more arguments without a default takes it by name
-    instead, each key to its argument (sequence_base.by_name)."""
+    instead, each key to its argument (sequence_ai.base.by_name)."""
     if name is None:
         return
     params = _params(cls, name)
@@ -268,13 +225,15 @@ def _configs(value: Any):
 
 def _check_weights(cls: type, value: Any, weights: Any) -> None:
     """Each "{weights}" and "{weights.<part>}" in init= against the weights= it is filled from, refused here as the
-    worker would refuse it building the class (sequence_base.construct), after a build: none declared, a part the
+    worker would refuse it building the class (sequence_ai.base.construct), after a build: none declared, a part the
     weights do not have - its parts named - a part of weights that come whole, or the whole of weights in parts.
     """
     for form in _forms(value):
         if form.group("worlds") or form.group("field") is not None:
-            raise PolicyDefinitionError(f"{cls.__name__}: init= names {form.group(0)}, which a benchmark's init= is "
-                                        'handed - a policy\'s names "{weights}", its weights\' directory')
+
+
+            raise PolicyDefinitionError(f"{cls.__name__}: init= names {form.group(0)}, which the worker never fills "
+                                        'for a policy - a policy\'s init= names "{weights}", its weights\' directory')
         part = form.group("part")
         named = "{weights}" if part is None else f"{{weights.{part}}}"
         if weights is None:
@@ -293,8 +252,8 @@ def _check_weights(cls: type, value: Any, weights: Any) -> None:
 
 
 def _forms(value: Any):
-    """Each form a string in `value` holds, at any depth, by sequence_base construct's own pattern (FORMS): a policy's
-    "{weights}" / "{weights.<part>}", a benchmark's "{num_worlds}" / "{policy.<field>}"."""
+    """Each form a string in `value` holds, at any depth, by sequence_ai.base construct's own pattern (FORMS): a policy's
+    "{weights}" / "{weights.<part>}", and the two the worker fills for no policy, "{num_worlds}" / "{policy.<field>}"."""
     if isinstance(value, str):
         yield from FORMS.finditer(value)
     elif isinstance(value, dict):

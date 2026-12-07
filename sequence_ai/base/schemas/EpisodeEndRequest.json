@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "description": "POST /act/episode_end: the episode a robot ended.",
+  "properties": {
+    "episode_id": {
+      "minLength": 1,
+      "title": "Episode Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "episode_id"
+  ],
+  "title": "EpisodeEndRequest",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

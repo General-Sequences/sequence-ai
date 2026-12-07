@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "description": "200 from POST /observe: the highest number up to which the worker holds every observation of the episode, or has\nbeen told one is skipped (-1: none yet). A number sent again is answered the same, never kept twice.",
+  "properties": {
+    "through": {
+      "minimum": -1,
+      "title": "Through",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "through"
+  ],
+  "title": "ObserveResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

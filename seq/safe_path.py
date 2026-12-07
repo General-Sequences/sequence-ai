@@ -8,7 +8,7 @@ them.
 
 WHY on the user's machine as well as on the platform: the platform refuses such names where they enter it
 , and what a download names is written on the user's machine, which must not need that
-to hold. Before, `seq volume get` and `seq policy data export` joined a listed "../x" or "/x" to the folder as it came,
+to hold. Before, `sequence volume get` and `sequence policy data export` joined a listed "../x" or "/x" to the folder as it came,
 and the export opened - so emptied - such a file before its download was refused.
 
 """

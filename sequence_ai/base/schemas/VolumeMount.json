@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "description": "A concrete mount: where the data lives and where it lands in the container. Both required.",
+  "properties": {
+    "mount": {
+      "title": "Mount",
+      "type": "string"
+    },
+    "uri": {
+      "title": "Uri",
+      "type": "string"
+    }
+  },
+  "required": [
+    "uri",
+    "mount"
+  ],
+  "title": "VolumeMount",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

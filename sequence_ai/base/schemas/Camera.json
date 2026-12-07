@@ -1,0 +1,76 @@
+{
+  "additionalProperties": false,
+  "description": "One camera view a policy reads: the size its colour frames arrive at. The worker refuses a frame of another size\n(400 invalid_request naming the view, the size it got and the SDK call that fits it) and never resizes one: the\nrobot fits its frames before sending - with `sequence_ai.resize_image`, the way `resize` and `filter` say the policy\nwas trained.",
+  "properties": {
+    "depth": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the view also sends a depth frame (a robot-arm contract's observation)",
+      "title": "Depth"
+    },
+    "filter": {
+      "anyOf": [
+        {
+          "enum": [
+            "nearest",
+            "box",
+            "bilinear",
+            "hamming",
+            "bicubic",
+            "lanczos"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "the resampling filter a frame is fitted with (Pillow's names)",
+      "title": "Filter"
+    },
+    "height": {
+      "exclusiveMinimum": 0,
+      "maximum": 8192,
+      "title": "Height",
+      "type": "integer"
+    },
+    "resize": {
+      "anyOf": [
+        {
+          "enum": [
+            "pad",
+            "stretch"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "how a frame is fitted to width x height: \"pad\" (letterbox) or \"stretch\"",
+      "title": "Resize"
+    },
+    "width": {
+      "exclusiveMinimum": 0,
+      "maximum": 8192,
+      "title": "Width",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "width",
+    "height"
+  ],
+  "title": "Camera",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

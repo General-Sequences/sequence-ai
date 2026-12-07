@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "description": "Proprioceptive state. Every field is optional: a policy's observation contract (proprio) says which it reads,\nand its worker requires those, each at its length.",
+  "properties": {
+    "end_effector_pose": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 7,
+          "minItems": 7,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "End Effector Pose"
+    },
+    "gripper": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gripper"
+    },
+    "joint_positions": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Joint angles, in radians",
+      "title": "Joint Positions"
+    },
+    "joint_velocities": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "number"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Joint Velocities"
+    }
+  },
+  "title": "Proprioception",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

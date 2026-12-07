@@ -1,0 +1,157 @@
+{
+  "$defs": {
+    "Estimate": {
+      "additionalProperties": false,
+      "properties": {
+        "breakdown": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Breakdown"
+        },
+        "cost_usd": {
+          "title": "Cost Usd",
+          "type": "number"
+        },
+        "default_timing": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default Timing"
+        },
+        "held_usd": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Held Usd"
+        },
+        "vlm_calls": {
+          "title": "Vlm Calls",
+          "type": "integer"
+        },
+        "wall_clock_s": {
+          "title": "Wall Clock S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "wall_clock_s",
+        "cost_usd",
+        "vlm_calls"
+      ],
+      "title": "Estimate",
+      "type": "object"
+    },
+    "EvalQueue": {
+      "additionalProperties": false,
+      "description": "An eval waiting for the account's GPUs: what it needs, what is free, how long it has waited, when it gives up.",
+      "properties": {
+        "available": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Available"
+        },
+        "cards": {
+          "title": "Cards",
+          "type": "integer"
+        },
+        "gives_up_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gives Up At"
+        },
+        "waited_s": {
+          "default": 0,
+          "title": "Waited S",
+          "type": "number"
+        }
+      },
+      "required": [
+        "cards"
+      ],
+      "title": "EvalQueue",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A real run — carries the built-machine artifacts (eval_id to GET, gpus_granted actually reserved).",
+  "properties": {
+    "arms": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Arms"
+    },
+    "estimate": {
+      "$ref": "#/$defs/Estimate"
+    },
+    "eval_id": {
+      "title": "Eval Id",
+      "type": "string"
+    },
+    "gpus_granted": {
+      "title": "Gpus Granted",
+      "type": "integer"
+    },
+    "queue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EvalQueue"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "eval_id",
+    "gpus_granted",
+    "estimate"
+  ],
+  "title": "EvalResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

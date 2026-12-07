@@ -24,11 +24,10 @@ import types
 import numpy as np
 import pytest
 
-pytest.importorskip("sequence_base")
+pytest.importorskip("sequence_ai.base")
 
-from sequence_base import SeqFlags  # noqa: E402
-from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
+from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 from sequence_ai.engine.adapter import RegisteredAdapter  # noqa: E402
 from sequence_ai.engine.batcher import Failed  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402

@@ -10,7 +10,7 @@ A policy made faster on its own GPU, each speed-up turned on only once it is che
     print(fast.report["on"])                                 # ["cuda_graphs", "whole_graph"]
     serve(fast, example=examples[0])
 
-serve() and `seq serve` run it by default, on the observations they warm up on (serve(examples=...) takes more).
+serve() and `sequence serve` run it by default, on the observations they warm up on (serve(examples=...) takes more).
 
 Each technique is a switch of its own name. On by default, the two that leave the outputs exactly as they are:
 
@@ -60,7 +60,7 @@ taken out otherwise, the report saying why.
 
 WHY a fixed random state for each run of an example: a flow or diffusion policy draws its noise on every act, and two
 runs compare only when they draw the same noise; seeded alike, eager mode and each switch begin from the same noise,
-so the whole sampling loop is compared and not one step of it. A policy that takes `seed=` (as `seq serve`'s call
+so the whole sampling loop is compared and not one step of it. A policy that takes `seed=` (as `sequence serve`'s call
 does, for a template that derives its noise from a seed) is given each run's seed too.
 WHY eager mode twice before anything is turned on: a value that changes from one run to the next with the same random
 state is either a measurement of the run (a timing the policy reports), which is then left out of every comparison,
@@ -81,8 +81,8 @@ after them should be what they would have been.
 WHY a policy may have something around its act (its call's `around_act`: a context manager that takes a run's item and
 gives what the call is handed in its place): a policy that keeps its robots' episodes answers from what came before.
 Each run is then an episode of its own, begun and handed its observations before the act and ended after it (as
-`seq serve`'s call does), so every run starts from the same state. Only the act itself is timed, and only its modules'
-calls counted.
+`sequence serve`'s call does), so every run starts from the same state. Only the act itself is timed, and only its
+modules' calls counted.
 WHY a policy that raises with nothing turned on is reported as not tried (`report["tried"]` False, and why): its answers
 cannot be compared, and nothing was captured or changed, so it runs as it did.
 
@@ -424,7 +424,7 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
     for name in EXACT:
         if on[name] is None:                     # not asked for: left off, and said why (JAX_GRAPHS) and how to
             say(f"optimize: {name} off - {JAX_GRAPHS}; turn it on to try it: {name}=True, "
-                f"seq serve --{name.replace('_', '-')}")
+                f"sequence serve --{name.replace('_', '-')}")
             report["switches"][name] = {"on": False, "why": JAX_GRAPHS}
             on[name] = False
     cast = on["precision"] and asked["precision"] != "fp8"
@@ -542,7 +542,7 @@ class _Trial:
         if self.seed_with is not None:
             self.seed_with(run.seed)
         kwargs = {}
-        if self.takes_seed:                       # a batch function's acts each their own seed, as an eval's are
+        if self.takes_seed:                       # a batch function's acts each their own seed, from the run's
             kwargs["seed"] = [run.seed * 1000 + j for j in range(len(item))] if isinstance(item, list) else run.seed
         with self.around(item) as handed, counted():
             started = time.perf_counter()
@@ -1129,8 +1129,8 @@ def _runs(examples: list, sizes: Optional[list[int]], seed: int) -> list[_Run]:
 def _namespace(policy: Any) -> dict[str, Any]:
     """What a policy reaches, by name, for its torch modules to be found in (cuda_graphs.modules_of): a bound method's
     object and a callable object, as "self"; a function's closure, and the globals its code names - also in the
-    functions it calls by name, two levels down; a bound method among them by its object (`seq serve`'s call holds the
-    policy's infer, bound to the policy)."""
+    functions it calls by name, two levels down; a bound method among them by its object (`sequence serve`'s call holds
+    the policy's infer, bound to the policy)."""
     import functools
 
     out: dict[str, Any] = {}

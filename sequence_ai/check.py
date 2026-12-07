@@ -5,8 +5,9 @@ What is on, and what is not, between this machine and a policy server: run it on
 
     python -m sequence_ai.check http://<gpu>:8000
     python -m sequence_ai.check http://<gpu>:8000 --token "$TOKEN" --observation observation.npz
+    python -m sequence_ai.check https://<gpu>:8000 --token "$TOKEN" --fingerprint <its SHA-256>   # sequence serve --tls
     python -m sequence_ai.check my_policy_user --observation observation.npz      # a deployment on GS's platform
-    seq check http://<gpu>:8000                                                    # the same, on `seq`
+    sequence check http://<gpu>:8000                                                    # the same, on `seq`
 
 It reaches the server as a robot does - sequence_ai.connect(url, token=...), then wait_until_ready() - and each line is
 one thing that changes how long the robot waits for its answers, marked `ok` (on), `no` (off: the line says how to turn
@@ -238,15 +239,23 @@ def _pings_in_inference(url: str, headers: dict, ping_path: str, act: Any, idle_
                                            "inference; serve() runs the model on a thread of its own"), totals
 
 
-def _ping_status(url: str, headers: dict) -> int | None:
-    """The status the server answers one ping with now, as this machine asks it (its token, where given); None when
-    nothing answers: what a server that was not ready by the end of the wait says."""
+def _ping_status(url: str, headers: dict, verify: Any = True) -> int | None:
+    """The status the server answers one ping with now, as this machine asks it (its token, where given; over HTTPS
+    on the certificate `verify` pins); None when nothing answers: what a server that was not ready by the end of the
+    wait says."""
     import httpx
 
     try:
-        return httpx.get(url.rstrip("/") + PING, headers=headers, timeout=5.0).status_code
+        return httpx.get(url.rstrip("/") + PING, headers=headers, timeout=5.0, verify=verify).status_code
     except httpx.HTTPError:
         return None
+
+
+def _verify(fingerprint: Optional[str]) -> Any:
+    """How a server of your own's certificate is checked: pinned to `fingerprint` over HTTPS, else as httpx does."""
+    from ._core.pinned_tls import build_pinned_ssl_context
+
+    return build_pinned_ssl_context(fingerprint) if fingerprint else True
 
 
 def _not_ready(url: str, wait_s: float, status: int | None, token: str | None) -> Row:
@@ -279,18 +288,19 @@ def _unsaid(text: str, url: Optional[str]) -> str:
 
 
 def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = None, observation: Any = None,
-        pings: int = 10, wait_s: float = 60.0) -> "tuple[List[Row], int]":
+        pings: int = 10, wait_s: float = 60.0, fingerprint: Optional[str] = None) -> "tuple[List[Row], int]":
     """Check the server at `target` - its address, or a deployment's name on GS's platform (the module's docstring):
     its rows, and the exit status they give. The server is reached as a robot reaches it - connect(), then
     wait_until_ready(), each act an observe() and the act() after it on the robot's stream - so what is measured is
-    what the robot's own loop meets."""
+    what the robot's own loop meets. `fingerprint`: an https:// server's certificate, which every request here
+    accepts alone, as connect(fingerprint=) does."""
     import httpx
 
     from . import _SCHEMELESS, connect
     from ._core.server_token import token_of
     from ._core.worker_stream import FORMAT as STREAM_FORMAT
     from ._core.worker_transport import FORMATS_HEADER
-    from .errors import AuthError, InvalidRequest, PermissionDenied, SequencesError, Unavailable
+    from .errors import AuthError, CertPinError, InvalidRequest, PermissionDenied, SequencesError, Unavailable
 
     name = None if "://" in target else target
     if name is not None and _SCHEMELESS.fullmatch(name.strip()):
@@ -299,6 +309,9 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     if name is not None and token:
         return [Row("no", "server", "--token is a server of your own's: a deployment on GS's platform is reached by "
                                     "its name with the platform's key, --api-key")], 2
+    if name is not None and fingerprint:
+        return [Row("no", "server", "--fingerprint is an https:// server of your own's: a deployment on GS's platform "
+                                    "is reached by its name, its connection pinned by the platform")], 2
     if name is None and api_key:
         return [Row("no", "server", f"--api-key is the platform's, and {target} is a server of your own: it is reached "
                                     "with its --token")], 2
@@ -307,7 +320,10 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     rows: List[Row] = []
     if name is None:
-        policy = connect(target, token=token)
+        try:
+            policy = connect(target, token=token, fingerprint=fingerprint)
+        except (InvalidRequest, CertPinError) as e:
+            return [Row("no", "server", str(e))], 2
     else:
         try:
             policy = connect(name, api_key=api_key)
@@ -327,9 +343,10 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                 return [Row("no", "server", str(e))], 2
             if isinstance(e, Unavailable):
 
-                return [_not_ready(url, wait_s, _ping_status(url, headers), token)], 2
+                return [_not_ready(url, wait_s, _ping_status(url, headers, _verify(fingerprint)), token)], 2
             raise
-        verify: Any = True
+
+        verify: Any = _verify(fingerprint)
         if name is not None:
 
 
@@ -381,7 +398,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         source = "--observation"
         if observation is None and name is None:
             try:
-                with httpx.Client(base_url=url, headers=headers, timeout=10.0) as client:
+                with httpx.Client(base_url=url, headers=headers, timeout=10.0, verify=verify) as client:
                     response = client.get("/example")
                 if response.status_code == 200:
                     observation, source = msgpack_io.unpack(response.content), "GET /example"
@@ -455,11 +472,13 @@ DESCRIPTION = ("What is on, and what is not, between this machine and a policy s
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """The check's arguments on `parser`: the same on `seq check` as on `python -m sequence_ai.check`."""
+    """The check's arguments on `parser`: the same on `sequence check` as on `python -m sequence_ai.check`."""
     parser.add_argument("target", metavar="URL|NAME",
                         help="the server, e.g. http://<gpu>:8000, or a deployment's name on GS's platform")
     parser.add_argument("--token", help="the server's token (none given: $SEQ_SERVE_TOKEN): sent to the address given, "
                                         "and nowhere else")
+    parser.add_argument("--fingerprint", help="an https:// server's certificate fingerprint, the SHA-256 it printed "
+                                              "as it started (sequence serve --tls): the only certificate accepted")
     parser.add_argument("--api-key", help="the platform's key, for a deployment by its name (else $SEQUENCES_API_KEY)")
     parser.add_argument("--observation", help="an observation to send: msgpack, .npz or .json")
     parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the server to be ready")
@@ -467,10 +486,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
 
 
 def report(args: argparse.Namespace) -> int:
-    """The check of `args` (add_arguments'), its lines printed: the exit status - what `seq check` and `python -m
+    """The check of `args` (add_arguments'), its lines printed: the exit status - what `sequence check` and `python -m
     sequence_ai.check` both end with."""
     observation = _observation_from(args.observation) if args.observation else None
-    rows, status = run(args.target, token=args.token, api_key=args.api_key, observation=observation, wait_s=args.wait)
+    rows, status = run(args.target, token=args.token, api_key=args.api_key, observation=observation, wait_s=args.wait,
+                       fingerprint=args.fingerprint)
     width = max(len(row.name) for row in rows)
     print(f"sequence-ai check: {args.target}\n")
     for row in rows:
@@ -479,8 +499,8 @@ def report(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    """`python -m sequence_ai.check URL|NAME [--token TOKEN | --api-key KEY] [--observation FILE]`, which `seq check`
-    is too: the module's docstring."""
+    """`python -m sequence_ai.check URL|NAME [--token TOKEN [--fingerprint SHA256] | --api-key KEY] [--observation
+    FILE]`, which `sequence check` is too: the module's docstring."""
     parser = add_arguments(argparse.ArgumentParser(prog="python -m sequence_ai.check", description=DESCRIPTION))
     raise SystemExit(report(parser.parse_args(argv)))
 

@@ -6,10 +6,10 @@ and the network layer in `sequence_ai/network/`, independent components of one f
 always a change to one of those files. [`llms.txt`](llms.txt) maps the files; each module's docstring is its reference.
 
 The rest of the package, `seq/` and the modules of `sequence_ai/` outside those two directories, holds what a policy is
-written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the
-connection. It is developed in General Sequences' own repository and published here, as it ships, at each release: its
-files carry no comments and its tests are not here. Do not edit it in a pull request; propose the change in an issue.
-The client of General Sequences' hosted service is `sequence-cloud`, which is not in this repository.
+written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code
+under the connection. It is developed in General Sequences' own repository and published here, as it ships, at each
+release: its files carry no comments and its tests are not here. Do not edit it in a pull request; propose the change in
+an issue. The client of General Sequences' hosted service is `sequence-cloud`, which is not in this repository.
 
 ## Set up and test
 

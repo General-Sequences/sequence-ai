@@ -162,6 +162,11 @@ shows how to get the same numbers for your own link.
 - **A token of your own.** `sequence serve` makes one each time it starts and prints it: a server started again asks for
   another. Start it with one that stays, `SEQ_SERVE_TOKEN=... sequence serve`, and set the same `SEQ_SERVE_TOKEN` on the
   robot, or connect with `sequence_ai.connect(url, token="...")`; open the port only to your robot's address as well.
+- **Encryption across the internet.** Over `http://` the token, the observations and the actions cross the network as
+  they are, and `connect()` warns once where the address is a public one. Start the server with `sequence serve --tls`
+  and connect to its `https://` address with the fingerprint it prints,
+  `sequence_ai.connect(url, token="...", fingerprint="...")`: the robot accepts that certificate alone. It is kept in
+  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
   the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
   unless `connect(timeout_s=...)` says longer.

@@ -38,7 +38,9 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 3.9). The speed-ups use your model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
-General Sequences' platform, under a proprietary license: only the platform needs it.
+General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
+3.10 or later on macOS, Linux x86_64 and aarch64, Windows AMD64): only the platform needs it
+([what is open source, and what is hosted](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)).
 
 ## Quick start
 
@@ -115,6 +117,7 @@ the next chunk at step 5 (`action_chunk_replan_at`). [Quickstart](https://github
 - **An official template**: `sequence init pi05-libero my_pi05_user`, then `sequence serve` in that folder
   ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)).
 - **Both halves on one machine**: in a clone of this repository, `export SEQ_SERVE_TOKEN=my-token_user`, then `sequence serve examples/quickstart_policy & python examples/quickstart_robot.py`.
+- **Across the internet**: `sequence serve --tls` serves HTTPS and prints its certificate's fingerprint; connect with `sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")`, and everything between the robot and the GPU is encrypted.
 - **A server you already run**: [its parts](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md), one file each.
 - **What is on by default**: [each part, and how to turn it off](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md).
 - **GPUs run for you**: deploy the same folder to [General Sequences](https://generalsequences.com/docs/deploy/).
@@ -219,7 +222,7 @@ Combined, and for clients you may already use:
 |---|---|---|---|
 | [`connect`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/__init__.py) | client | `sequence_ai.connect(url)`: the same policy a deployed one's name gives, on the robot's stream to your own server: each observation as it is made, a `sequence_ai.Video` item as video, each act after them. | nothing |
 | [`lines`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/_core/lines_stream.py) | client | `connect(url, lines=["eth0", "wwan0"])`: the robot's stream over each of its uplinks, each line bound to its own network interface, every observation and act on every line and the first answer used. | Linux 5.7 or macOS |
-| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `sequence check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `seq` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
+| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `sequence check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `sequence` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
 | [`bench/`](https://github.com/General-Sequences/sequence-ai/tree/main/bench/) | both | Measures your own link: what a pause, a ping and a camera stream cost on it. | nothing |
 
 [What does each component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md) gives the lines to add, the reason and the measurement for each
@@ -276,12 +279,12 @@ sequence_ai/
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
-  eval/          evaluation in simulation: tasks, every task an eval can run and the suites that gather them
-                 (python -m sequence_ai.eval.tasks ls | show), read without a simulator; engines, the simulators
-                 that run them (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
-  chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
+  arms/          an arm's model file read on any machine: a GS arm URDF (gs_urdf), any URDF (arm_urdf), its reach
+                 (arm_reach)
+  chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
+  base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
 seq/             sequence init, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
 examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component
@@ -385,7 +388,7 @@ pip install sequence-ai
 ```
 
 The package brings httpx, which `connect()` uses for its connection, uvicorn, which runs the server, numpy and
-zstandard for arrays, Pillow and (on Python 3.10 or later) PyAV for pictures, and what the `seq` command needs (pydantic and `sequence-base`).
+zstandard for arrays, Pillow and (on Python 3.10 or later) PyAV for pictures, and what the `sequence` command needs (pydantic).
 
 ## 2. Write a policy
 
@@ -1086,6 +1089,25 @@ Without `wait_until_ready()`, the first act meets the same thing as it opens the
 sequence_ai.errors.Unavailable: worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: a robot reaches its worker on one WebSocket (wss): check that this machine's network lets it through)
 ```
 
+### `UserWarning: connect(): http://... is a public address, and nothing sent over http:// is encrypted`
+
+The server's address is one the internet routes to, and over `http://` the token, the observations and the actions
+cross it as they are: any network on the way can read them, or change an action. Start the server with
+`sequence serve --tls` (`serve(policy, tls=True)` in Python) and connect to its `https://` address with the
+fingerprint it prints: the robot then accepts that server's certificate alone, and everything between them is
+encrypted. An address of this machine or of a private network is not warned of.
+
+```python
+policy_user = sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")   # the two it printed
+```
+
+### `CertPinError: the server at https://... presented another certificate than fingerprint= pins`
+
+What answered at the address serves another certificate than the one whose fingerprint the robot gave, so nothing was
+sent to it. Either the server's certificate was made again - it is kept in `~/.config/sequence-ai/tls`, and made anew
+only once that file is gone - or something between the robot and the server answers in its place. The server prints
+its fingerprint each time it starts: compare it with the one the robot passes.
+
 ## Sending and reading
 
 ### `AuthError: the server at ... refused this robot's ping (401)`
@@ -1223,7 +1245,7 @@ python quickstart_robot.py http://127.0.0.1:8001
 `sequence serve` prints, and exits with 5:
 
 ```text
-error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier seq serve still running?); stop it, or give seq serve another --port
+error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier sequence serve still running?); stop it, or give sequence serve another --port
 ```
 
 A uvicorn server of your own prints:
@@ -2005,6 +2027,10 @@ params_user = load.load("model_user.load", device="cuda", to="jax")   # {name: J
 `load.nest(params_user)` gives an orbax checkpoint's tree back, `{"a": {"b": ...}}`, from the names `"a/b"`.
 `pack_from(..., dtype="bfloat16")` keeps a model's floats in the dtype it runs in, so a float32 checkpoint of a model
 that runs in bfloat16 is half the bytes to read.
+
+A `.pth`, `.pt`, `.bin` or `.ckpt` checkpoint is read with torch 2.6 or later: an older torch can run code a crafted
+file holds even with `weights_only=True` ([CVE-2025-32434](https://nvd.nist.gov/vuln/detail/CVE-2025-32434)), so
+`pack_from` refuses one there. Safetensors and orbax checkpoints are read with any version.
 
 ## What it saves
 
@@ -2831,6 +2857,11 @@ shows how to get the same numbers for your own link.
 - **A token of your own.** `sequence serve` makes one each time it starts and prints it: a server started again asks for
   another. Start it with one that stays, `SEQ_SERVE_TOKEN=... sequence serve`, and set the same `SEQ_SERVE_TOKEN` on the
   robot, or connect with `sequence_ai.connect(url, token="...")`; open the port only to your robot's address as well.
+- **Encryption across the internet.** Over `http://` the token, the observations and the actions cross the network as
+  they are, and `connect()` warns once where the address is a public one. Start the server with `sequence serve --tls`
+  and connect to its `https://` address with the fingerprint it prints,
+  `sequence_ai.connect(url, token="...", fingerprint="...")`: the robot accepts that certificate alone. It is kept in
+  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
   the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
   unless `connect(timeout_s=...)` says longer.
@@ -3481,7 +3512,7 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 ```
 
-Its last line names each package it installed, `sequence-ai` and `sequence-base` among them.
+Its last line names each package it installed, `sequence-ai` among them.
 
 The inference components import only the standard library. `optimize` operates on a torch model, or a JAX one, and
 uses the torch or JAX your model already has.
@@ -3954,7 +3985,8 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | One write | Each response leaves the server in one write | always on |
 | Server time | Each act's answer says how long the server took (`perf`: `handler_ms` from the act's last byte to its answer, `inference_ms` the policy call's), so the robot does not count it as the link's | always on |
 | Recording | The last minute of the robots' steps kept in memory, for a recorder to read as they come (`GET /record`, `python -m sequence_ai.network.record`) | always on |
-| Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python asks for `$SEQ_SERVE_TOKEN` or none) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
+| Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python does the same, but asks for none where it listens on this machine alone, `host="127.0.0.1"`) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
+| TLS | Off: plain HTTP | `sequence serve --tls` (`serve(tls=True)`): HTTPS on a certificate made once for you and kept in `~/.config/sequence-ai/tls`; it prints the certificate's SHA-256 fingerprint, which the robot passes to `connect()` |
 | Idle connections | Kept open 5 minutes | always on |
 | Size | A request's body, or a message of a robot's stream, up to 64 MB | `limit=` |
 
@@ -3972,10 +4004,11 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on, and one when the machine restarts its window after a pause | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
+| Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)) |
 
-`sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `lines=`, `pictures=` and
-`timeout_s=`.
+`sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
+`pictures=` and `timeout_s=`.
 
 ## Check what is on
 
@@ -4057,7 +4090,8 @@ Everything a robot and its GPU run, and what a policy is written with:
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
 - **Datasets:** `sequence data export`, which makes a LeRobot dataset of a robot's recordings.
-- **Language models:** `sequence_ai.chat()`, with your own key or at a server of your own.
+- **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
+  your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its
   server, and `bench/`, which measures what a pause, a ping and a camera stream cost on your link.
 
@@ -4073,9 +4107,41 @@ What decides where a policy runs, and what it costs:
 - **Hosted deployments.** The same policy folder built and served for you, scaled.
 - **Your account.** Keys, limits and billing.
 
-The service's client is not in this package: `sequence-cloud` is its own package, and lets `connect()` take a
-deployment's name. [generalsequences.com/docs](https://generalsequences.com/docs/) covers the
-service.
+The service's client, `sequence-cloud`, is not in this package: it has the section below.
+[generalsequences.com/docs](https://generalsequences.com/docs/) covers the service.
+
+## sequence-cloud, the service's client
+
+`sequence-cloud` is General Sequences' client for its hosted service. It is not open source: it is published on PyPI
+under a proprietary license, the LICENSE it carries, and is not in this repository.
+
+`pip install sequence-ai` installs it with sequence-ai on every machine one of its wheels is built for: CPython 3.10
+or later on macOS, Linux x86_64 and aarch64, and Windows AMD64. Elsewhere sequence-ai is installed alone, and
+`sequence doctor` says which this machine is.
+
+It adds what is called by a name on the platform:
+
+- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the id of one of
+  the platform's arms.
+- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
+- `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
+- The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
+  `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.
+
+What is called at an address of your own is sequence-ai's, on any machine: `connect("http://...")`,
+`chat(server=...)` and `sequence serve`.
+
+**One version for both.** The two are released together under one version, and each requires the other's: sequence-ai
+X.Y requires `sequence-cloud~=X.Y.0`, and sequence-cloud X.Y requires `sequence-ai~=X.Y.0`, so pip installs and
+upgrades them together.
+
+**Only the open part.** Either of these leaves sequence-ai without sequence-cloud. Its own parts all work, and a name
+of the platform's says it is sequence-cloud's:
+
+- In a fork of this repository, delete the `sequence-cloud` line from `dependencies` in `pyproject.toml` before you
+  install it.
+- After `pip install sequence-ai`, run `pip uninstall sequence-cloud`. A later `pip install -U sequence-ai` installs it
+  again.
 
 ## On the robot, only what `connect()` is given changes
 

@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "description": "Per-task aggregate of ONE user-named metric — structured detail, not a bare dict.",
+  "properties": {
+    "n": {
+      "title": "N",
+      "type": "integer"
+    },
+    "task": {
+      "title": "Task",
+      "type": "string"
+    },
+    "value": {
+      "title": "Value",
+      "type": "number"
+    }
+  },
+  "required": [
+    "task",
+    "value",
+    "n"
+  ],
+  "title": "TaskAgg",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

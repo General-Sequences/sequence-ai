@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "VolumeFile": {
+      "additionalProperties": false,
+      "description": "One file of an upload: its path inside the volume, its size, and the base64 md5 of its bytes (the form\nthe storage layer reports back, so the commit compares like with like).",
+      "properties": {
+        "md5": {
+          "title": "Md5",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "size",
+        "md5"
+      ],
+      "title": "VolumeFile",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "POST /v1/volumes/{name}/uploads — the files of one new version.",
+  "properties": {
+    "files": {
+      "items": {
+        "$ref": "#/$defs/VolumeFile"
+      },
+      "maxItems": 10000,
+      "minItems": 1,
+      "title": "Files",
+      "type": "array"
+    },
+    "kind": {
+      "default": "checkpoint",
+      "enum": [
+        "checkpoint",
+        "dataset"
+      ],
+      "title": "Kind",
+      "type": "string"
+    }
+  },
+  "required": [
+    "files"
+  ],
+  "title": "VolumeUploadRequest",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

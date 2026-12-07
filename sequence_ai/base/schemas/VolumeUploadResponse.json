@@ -1,0 +1,69 @@
+{
+  "$defs": {
+    "UploadTarget": {
+      "additionalProperties": false,
+      "description": "Where one file goes: POST `url` with `headers` to open a resumable session, then send the bytes to the\nsession address that answer returns. Valid only for this file's object and only until the upload expires.",
+      "properties": {
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "url"
+      ],
+      "title": "UploadTarget",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "201 — one target per file; the version becomes ready only at commit.",
+  "properties": {
+    "expires_at": {
+      "title": "Expires At",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/UploadTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    },
+    "upload_id": {
+      "title": "Upload Id",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "upload_id",
+    "name",
+    "version",
+    "targets",
+    "expires_at"
+  ],
+  "title": "VolumeUploadResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

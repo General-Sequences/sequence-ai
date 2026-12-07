@@ -147,18 +147,16 @@ def read_again_wait(response: httpx.Response) -> Optional[float]:
     return wait if wait is not None else rate_limited_wait(response)
 
 
-def _no_key(login: bool, robot_of: Optional[str]) -> str:
+def _no_key(robot_of: Optional[str]) -> str:
     """What a call with no key is told: a robot's (connect(), `robot_of` the policy it connects to), that it connects
-    with the account's API key - a robot never uses your seq login sign-in; any other, where a key is
-    set or made. (A robot's own key went with robots: the platform says "connect to a policy with your account's API
-    key".)
+    with the account's API key; any other, where a key is set or made. (A robot's own key went with robots: the
+    platform says "connect to a policy with your account's API key".)
 """
     if robot_of:
         return ("no API key. A robot connects with your account's API key: set SEQUENCES_API_KEY to it or pass "
-                "api_key=... (a seq login sign-in is yours, never a robot's). Create a key at "
+                "api_key=.... Create a key at "
                 "https://app.generalsequences.com/")
-    return ("no API key. Set SEQUENCES_API_KEY or pass api_key=..." + (", or sign in with seq login" if login else "")
-            + ". Create a key at https://app.generalsequences.com/")
+    return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/"
 
 
 def send_through(make: Optional[Callable[..., httpx.BaseTransport]]) -> None:
@@ -210,8 +208,6 @@ class Transport:
         timeout_s: float | None = DEFAULT_TIMEOUT_S,
         *,
         require_key: bool = True,
-        login: bool = False,
-        person: bool = False,
         robot_of: str | None = None,
         ipv4: bool = False,
         local_address: str | None = None,
@@ -222,12 +218,7 @@ class Transport:
 
 
 
-        from sequence_ai._core.signin import PERSON_REFUSAL, auth_of, login_for
-
-        key = None if person else (api_key or os.environ.get("SEQUENCES_API_KEY"))
-        signed_in = login_for(self._base) if person or (login and not key) else None
-        if person and signed_in is None:
-            raise AuthError(PERSON_REFUSAL, details={"reason": "person_only"})
+        key = api_key or os.environ.get("SEQUENCES_API_KEY")
 
 
 
@@ -236,8 +227,8 @@ class Transport:
 
 
 
-        if not key and signed_in is None and require_key:
-            raise AuthError(_no_key(login, robot_of))
+        if not key and require_key:
+            raise AuthError(_no_key(robot_of))
 
 
 
@@ -270,8 +261,6 @@ class Transport:
 
             **({"transport": _through(ipv4, local_address, interface)}
                if ipv4 or local_address or interface or _THROUGH is not None else {}),
-
-            **({"auth": auth_of(signed_in)} if signed_in is not None else {}),
         )
 
     def post(self, path: str, payload: dict[str, Any],

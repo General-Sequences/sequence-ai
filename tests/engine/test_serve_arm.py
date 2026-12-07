@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-`seq serve` takes the arm a robot's acts say (connect(arm=), the contract's ActArm) as the platform's workers take
+`sequence serve` takes the arm a robot's acts say (connect(arm=), the contract's ActArm) as the platform's workers take
 it: an act's arm checked as the contract has one - one that is not an arm refused, 400 with details.reason "arm" - and
 set as its episode's episode.arm before the act, with the arm's model files where this machine keeps an arm's
 ($SEQ_ARMS_ROOT/arms/<id>, else /opt/seq/arms/<id>), at the path its card names and nowhere else; the
@@ -16,10 +16,9 @@ import json
 
 import pytest
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
-from sequence_base import SeqFlags  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
 from sequence_ai.network import msgpack_io  # noqa: E402
 from tests.engine.test_episodes import _copy  # noqa: E402

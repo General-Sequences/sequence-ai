@@ -28,6 +28,24 @@ def segment(value: object, what: str = "name") -> str:
                          "letter or digit")
 
 
+
+_CATALOGUE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?:/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}){1,7}")
+
+
+def name_or_id(value: object) -> str:
+    """A policy's name, or a catalogue id as models() gives one, as one value of a query string: quoted whole, so an id's
+    '/' stays inside the value and never reaches the path; anything else is InvalidRequest before any request is made.
+    The platform takes a robot agent by its id as by its name, and connect()'s
+    own help says its id works too; the ready poll alone refused it here.
+
+
+"""
+    if isinstance(value, str) and (_SEGMENT.fullmatch(value) or _CATALOGUE_ID.fullmatch(value)):
+        return quote(value, safe="")
+    raise InvalidRequest(f"{value!r} is not a name: a name is letters, digits, '.', '_' or '-', starting with a letter "
+                         "or digit, or an id models() gives, such as accounts/sequences/models/hexashell")
+
+
 def label(value: object, what: str = "robot") -> str:
     """A name the user writes freely (a robot's, 'arm 7'), quoted into one segment: refused only for what would leave
     or re-route the segment - '/', '\\', '%', '?', '#', a control character, or '.' / '..' alone."""
@@ -37,7 +55,7 @@ def label(value: object, what: str = "robot") -> str:
 
 
 def file_path(value: object) -> str:
-    """A file of a listing (`seq policy data export`): segments as above, joined by '/'."""
+    """A file of a listing (`sequence policy data export`): segments as above, joined by '/'."""
     if isinstance(value, str) and all(_SEGMENT.fullmatch(p) for p in value.split("/")):
         return value
     raise InvalidRequest(f"{value!r} is not a file of this listing")

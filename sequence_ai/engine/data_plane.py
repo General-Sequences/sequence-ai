@@ -11,17 +11,17 @@ and Tactile back. A robot's client is the same either way; only the address it c
     status, body, kind = await plane.observe(raw, content_type)          # a post: {"through": n}, or a refusal
     observation = await plane.act(call)                                   # the newest, once the ones before are in
 
-In one sentence: a post's frames - msgpack or JSON, sequence_base.contract.observe.ObserveRequest - have what the robot
-compressed turned back and are kept by episode, in order (StreamStore.put), answered {"through": how far the episode is
-whole} → each whole frame goes on, in order, to the copy here (StreamStore.forward → _Copy.observe), which turns its
-marked items back on a thread of its own and keeps it as the episode's newest → an act, which names its episode and how
-many observations came before it, waits until each of them reached the copy, STREAM_WAIT_S at most (StreamStore.before)
-→ the policy is called on the newest → one that never comes refuses the act 409 conflict, details.reason
-frames_missing and details.from the first missing, which the robot sends again from there; one that did not read is
-named by every act of the episode until it ends, as none after it is taken. One there was no room for (413) is asked
-after before it goes again (GET /observe/room, DataPlane.room): what its post would meet, for a few bytes.
+In one sentence: a post's frames - msgpack or JSON, sequence_ai.base.contract.observe.ObserveRequest - have what the
+robot compressed turned back and are kept by episode, in order (StreamStore.put), answered {"through": how far the
+episode is whole} → each whole frame goes on, in order, to the copy here (StreamStore.forward → _Copy.observe), which
+turns its marked items back on a thread of its own and keeps it as the episode's newest → an act, which names its
+episode and how many observations came before it, waits until each of them reached the copy, STREAM_WAIT_S at most
+(StreamStore.before) → the policy is called on the newest → one that never comes refuses the act 409 conflict,
+details.reason frames_missing and details.from the first missing, which the robot sends again from there; one that did
+not read is named by every act of the episode until it ends, as none after it is taken. One there was no room for (413)
+is asked after before it goes again (GET /observe/room, DataPlane.room): what its post would meet, for a few bytes.
 
-Every refusal is the platform's ErrorBody (sequence_base.contract.errors): {detail, code, retryable, retry_after_s,
+Every refusal is the platform's ErrorBody (sequence_ai.base.contract.errors): {detail, code, retryable, retry_after_s,
 request_id, hint, details}, with its code's status, as a robot's client reads any worker's. What an act that raised is
 refused with, in one place (Refused.of): an observation that is not what the policy reads is its robot's to put right,
 400 with its reason; anything else the policy raised is 500 with its type and message.
@@ -41,11 +41,11 @@ import re
 import urllib.parse
 from typing import Any, Callable, Optional
 
-from sequence_base.codec import blocks as _blocks
-from sequence_base.codec import compressed as _compressed
-from sequence_base.constants.limits import MAX_STREAM_BYTES
-from sequence_base.contract.errors import ERRORS, ErrorBody, ErrorCode
-from sequence_base.contract.observe import FRAMES_MISSING, FRAMES_OVER_LIMIT, ObserveRequest
+from sequence_ai.base.codec import blocks as _blocks
+from sequence_ai.base.codec import compressed as _compressed
+from sequence_ai.base.constants.limits import MAX_STREAM_BYTES
+from sequence_ai.base.contract.errors import ERRORS, ErrorBody, ErrorCode
+from sequence_ai.base.contract.observe import FRAMES_MISSING, FRAMES_OVER_LIMIT, ObserveRequest
 
 from ..network import msgpack_io
 from . import obs_format, record

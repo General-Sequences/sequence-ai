@@ -2,10 +2,10 @@
 Console-script entry for `seq`, kept OUTSIDE the `seq` package on purpose.
 
 WHY a separate top-level module: `seq.cli:main` cannot be the entry point if `seq` is to answer a Python too old for it,
-because importing `seq.cli` first imports the `seq` package, whose modules import `sequence_base` at load. On Python
-3.9 — a robot's interpreter — `pip install sequence-ai` installs the httpx-only client and not `sequence_base` (that
-dependency is marked for 3.10+), so the import would surface as a raw `ModuleNotFoundError` traceback before any of our
-code runs. This launcher imports nothing heavy: it says what `seq` needs and what works on this interpreter instead.
+because importing `seq.cli` first imports the `seq` package, whose modules import the contract (`sequence_ai.base`,
+built on pydantic) at load. On Python 3.9 — a robot's interpreter — `pip install sequence-ai` installs the httpx-only
+client and not pydantic (that dependency is marked for 3.10+), so the import would surface as a raw
+`ModuleNotFoundError` traceback before any of our code runs. This launcher imports nothing heavy: it says what `seq` needs and what works on this interpreter instead.
 
 
 The console script is installed by every `pip install sequence-ai`, so `seq` exists on PATH on the robot too — which
@@ -19,7 +19,9 @@ import sys
 
 
 
-_SEQ_DEPS = {"sequence_base", "pydantic", "pydantic_core"}
+
+
+_SEQ_DEPS = {"pydantic", "pydantic_core"}
 
 
 def main(argv: list[str] | None = None) -> int:

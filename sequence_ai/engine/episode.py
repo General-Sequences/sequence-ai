@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-seq.Episode: an episode as its policy's functions are handed it - the contract's Episode (sequence_base.episode: its
+seq.Episode: an episode as its policy's functions are handed it - the contract's Episode (sequence_ai.base.episode: its
 id, steps, phase, state and local) and `arm`, the arm its observations are of, a seq.ArmCard.
 
     def act_user(self, obs, episode):
@@ -17,16 +17,16 @@ for its arm it readies in its first act, in episode.local.
 WHY here and not in sequence-base: what an arm is to a policy, a seq.ArmCard, is the SDK's - its JSON and its model
 files on the machine that serves the episode - and the copy that makes the Episode is the SDK's engine, so the
 contract's Episode stays as it is and this one adds the arm.
-WHY the platform's, read and never set: it is which arm the episode's observations come from - the robot's own, or
-the one the benchmark built - which is the policy's own arm where the policy names one: an act whose arm is another is
-refused, nothing converting one arm into another. None where the platform knows none, as for a robot that names no
+WHY the platform's, read and never set: it is which arm the episode's observations come from - the robot's own -
+which is the policy's own arm where the policy names one: an act whose arm is another is refused, nothing converting
+one arm into another. None where the platform knows none, as for a robot that names no
 arm.
 """
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Optional
 
-from sequence_base import episode as _contract
+from sequence_ai.base import episode as _contract
 
 if TYPE_CHECKING:
     from seq.arm import ArmCard
@@ -37,7 +37,7 @@ answered, at = _contract.answered, _contract.at
 
 
 class Episode(_contract.Episode):
-    """One episode, as its policy's functions see it: what sequence_base's Episode holds - `id`, `steps`, `phase`,
+    """One episode, as its policy's functions see it: what sequence_ai.base's Episode holds - `id`, `steps`, `phase`,
     `state` and `local` - and `arm`, the arm its observations are of (a seq.ArmCard), None where the platform knows
     none. `arm` is the platform's, as `id`, `steps` and `phase` are: read, never set."""
 

@@ -29,7 +29,7 @@ pinned_tls.py's (the worker's certificate checked by the fingerprint the gateway
 acts are direct_observe.py's, its episodes direct_episode.py's: DirectConnection mixes both in.
 
 Stdlib `ssl` + `hashlib` only for the pin (no `cryptography`, no `certifi`); httpx-only, Python 3.9-clean (no runtime `X | Y`, no `match`); and none
-of the three imports `sequence_base`.
+of the three imports `sequence_ai.base`.
 """
 
 from __future__ import annotations
@@ -664,7 +664,7 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         reconnect does.
 
         `early`: asked as connect(arm=) is called, before the robot's first frame (sequence-cloud's _place_soon), at
-        POST /v1/act/connect/early - which the platform takes for one of its own robot models alone and refuses for an
+        POST /v1/act/connect/early - which the platform takes for one of its own robot agents alone and refuses for an
         account's own deployment (not_early), starting and holding nothing, and which a platform from before it does
         not know (404), starting nothing either: the robot's first act places it then. No connect trace is begun for
         it, so a refusal is no failed connect.
@@ -805,7 +805,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             self._not_saved_said = False
         elif not self._not_saved_said:
             self._not_saved_said = True
-            print(f"[sequences] {self._model}: {said} (seq account set --storage-limit <GB>, or your Account page)",
+            print(f"[sequences] {self._model}: {said} (raise the limit on your Account page)",
                   file=sys.stderr, flush=True)
 
     def _say_where(self, where: Any) -> None:
@@ -912,7 +912,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
         WHY: wait_until_ready() polls /v1/act/ready before its connects - the one that places the robot, the one that
         opens its connection once it is ready - and a trace begun in _connect left the robot's wait for a starting
-        worker out of `seq policy status`'s "how fast to the first answer" - it read the connect and first act alone
+        worker out of `sequence policy status`'s "how fast to the first answer" - it read the connect and first act alone
         . Begun here, the wait is counted (cold_start /
         queue) while a poll says a worker starts for the robot or it waits in line; _connect (place, connect_ahead, or
         the first act) reuses this same trace (self._trace, not done), so total_ms spans the first ask to the first act.

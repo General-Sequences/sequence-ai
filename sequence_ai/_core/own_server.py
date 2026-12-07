@@ -1,5 +1,5 @@
 """
-A policy server of the robot's owner (serve(), seq serve) as the platform's client reaches it: connect("http://...")
+A policy server of the robot's owner (serve(), sequence serve) as the platform's client reaches it: connect("http://...")
 gives the same Policy that connect("name") gives, whose DirectConnection asks this object - not the platform's gateway -
 where its worker is. The answer is always the server at the address: its token as the worker's secret, its certificate's
 fingerprint where it serves HTTPS, a lease that does not run out, nothing of seats, standbys or moves. Everything
@@ -8,8 +8,9 @@ sending again what the server names missing - is the platform's data plane as it
 
 In one sentence: Policy → DirectConnection → OwnGateway.post("/v1/act/connect") answers {worker_url: the address,
 direct_secret: the token, cert_fingerprint: the pin, lease} at once, with no request → _WorkerTransport opens its stream
-to the address (plain TCP for http://) → every act, post and episode's end goes there; a ready poll (wait_until_ready)
-asks the server's GET /ping, which says 503 while it warms up.
+to the address (plain TCP for http://; for https://, TLS that accepts the certificate connect(fingerprint=) pins and no
+other, pinned_tls.py) → every act, post and episode's end goes there; a ready poll (wait_until_ready) asks the server's
+GET /ping, which says 503 while it warms up.
 
 WHY the platform's own client, not a second one: a robot's code, what it can do and the numbers it measures are the same
 whether its GPU is its own or the platform's - only what connect() is given changes.
@@ -104,7 +105,7 @@ class OwnGateway:
         if not serve_said:
             raise InvalidRequest(f"the server at {self.base_url} is not one serve() runs: its /ping answered "
                                  f"{r.status_code} without saying what it is (X-Seq-Server) - connect() takes the address "
-                                 "of a server serve() or seq serve runs")
+                                 "of a server serve() or sequence serve runs")
         if r.status_code >= 500 and r.status_code != 503:
 
             raise Unavailable(f"the server at {self.base_url} will not serve: {r.text.strip()[:500]}",

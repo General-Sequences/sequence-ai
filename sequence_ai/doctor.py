@@ -4,7 +4,7 @@
 What this machine has for sequence-ai, and what it lacks: run it where a policy or a robot's program runs, and paste its
 lines into a question about a machine where something does not work.
 
-    seq doctor
+    sequence doctor
     python -m sequence_ai.doctor          # where `seq` does not run (a robot's Python 3.9)
 
 Each line is one thing a policy or a robot here may need, marked `ok`, `no` (the line says how to get it) or `--` (not
@@ -23,7 +23,7 @@ something this machine needs, or nothing to read it with):
     zstd             what large arrays are compressed with: Python 3.14's own, else zstandard; zlib without either
     GS's platform    whether this machine reaches GS's API (its /v1/health): said in no time
 
-It changes nothing here, and times nothing: `seq check` says what is on between this machine and a server, and `seq
+It changes nothing here, and times nothing: `sequence check` says what is on between this machine and a server, and `sequence
 serve --time` how fast a policy runs here. Exit status: 0 when no line is `no`, 1 when one is.
 """
 from __future__ import annotations
@@ -62,11 +62,13 @@ def _version(dist: str) -> Optional[str]:
 
 def _cloud_made_here() -> bool:
     """Whether one of sequence-cloud's compiled wheels installs here - CPython 3.10 or later on macOS, Linux x86_64 and
-    aarch64, Windows AMD64 - as pyproject.toml's marker on it says (tests/test_dependency_markers.py)."""
-    machine = platform.machine().lower()
-    return (sys.version_info >= (3, 10) and platform.python_implementation() == "CPython"
-            and (sys.platform == "darwin" or (sys.platform.startswith("linux") and machine in ("x86_64", "aarch64"))
-                 or (sys.platform == "win32" and machine == "amd64")))
+    aarch64, Windows AMD64 today - read off sequence-ai's own requirement on it as a name of the platform's reads it
+    (_core/plugins.py), where this kept a copy of the list that could say otherwise (tests/test_doctor.py).
+    
+"""
+    from ._core.plugins import lacks
+
+    return not lacks()
 
 
 def _packages() -> List[Row]:
@@ -83,13 +85,15 @@ def _packages() -> List[Row]:
     else:
         rows.append(Row("no", "sequence-cloud", f"{cloud}, of another release than sequence-ai {sdk}: pip install -U "
                                                 "sequence-ai"))
-    base = _version("sequence-base")
-    if base is not None:
-        rows.append(Row("ok", "sequence-base", base))
+
+
+    pydantic = _version("pydantic")
+    if pydantic is not None:
+        rows.append(Row("ok", "pydantic", pydantic))
     elif sys.version_info < (3, 10):
-        rows.append(Row("--", "sequence-base", "Python 3.10 or later: a robot's connection does without it"))
+        rows.append(Row("--", "pydantic", "Python 3.10 or later: a robot's connection does without it"))
     else:
-        rows.append(Row("no", "sequence-base", "not installed: pip install -U sequence-ai"))
+        rows.append(Row("no", "pydantic", "not installed: pip install -U sequence-ai"))
     return rows
 
 
@@ -212,7 +216,7 @@ def run() -> "tuple[List[Row], int]":
 
 
 def report(args: Optional[argparse.Namespace] = None) -> int:
-    """This machine's lines, printed: the exit status - what `seq doctor` and `python -m sequence_ai.doctor` both end
+    """This machine's lines, printed: the exit status - what `sequence doctor` and `python -m sequence_ai.doctor` both end
     with."""
     rows, status = run()
     width = max(len(row.name) for row in rows)
@@ -223,7 +227,7 @@ def report(args: Optional[argparse.Namespace] = None) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    """`python -m sequence_ai.doctor`, which `seq doctor` is too: the module's docstring."""
+    """`python -m sequence_ai.doctor`, which `sequence doctor` is too: the module's docstring."""
     argparse.ArgumentParser(prog="python -m sequence_ai.doctor", description=DESCRIPTION).parse_args(argv)
     raise SystemExit(report())
 

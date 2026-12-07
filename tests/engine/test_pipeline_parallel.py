@@ -192,7 +192,7 @@ def test_a_server_of_two_processes_keeps_the_split_and_answers_near_one_process(
     speed passes): its warm-up finds the diffusion transformer's blocks, splits them on both ranks and keeps them -
     /ping says so - and every act is answered near one process's answer, within 0.2; one process alone says it
     is one, and tries nothing. [fails before serve() took pipeline_parallel]"""
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     np = pytest.importorskip("numpy")
     rng = np.random.default_rng(3)
     states = [rng.standard_normal(7).astype(np.float32) for _ in range(4)]

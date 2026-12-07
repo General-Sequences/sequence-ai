@@ -1,13 +1,13 @@
 """
 sequence_ai: SequenceLink, open source. Serve a robot policy from a GPU, and connect a robot to it.
 
-A policy is a class with @seq.policy, @seq.sample and @seq.infer, which `seq serve` serves from a GPU. On the robot,
+A policy is a class with @seq.policy, @seq.sample and @seq.infer, which `sequence serve` serves from a GPU. On the robot,
 connect() opens one connection to it and hands back a Policy: your robot hands it what it observes (observe), asks for
 the next action chunk when your own code says so (act), and plays the chunk its own way, at its own rate.
 
     import sequence_ai
 
-    with sequence_ai.connect("http://your-gpu:8000", token="...") as policy_user:   # where `seq serve` runs
+    with sequence_ai.connect("http://your-gpu:8000", token="...") as policy_user:   # where `sequence serve` runs
         policy_user.wait_until_ready()                                 # once, before the robot moves
         policy_user.observe(observation_user)                          # as the robot makes it; never blocks
         actions_user = policy_user.act()["actions"]                    # the next chunk; its first dimension is time
@@ -51,10 +51,11 @@ checking and an e-stop belong between this library and your motors. connect(on_s
 the moment the arm runs out of answer, so that you can hold it; it is no emergency stop, which stays physical.
 
 ── On GS's platform ──────────────────────────────────────────────────
-A deployment by its name - connect("my_policy_user") - models - text to speech and speech to text among them, speech()
-and transcribe() - your account, GPUs, billing and usage are
-sequence-cloud's, GS's client for its platform, which `pip install sequence-ai` installs with it on Python 3.10 or
-later, your key in SEQUENCES_API_KEY.
+A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and text to speech and speech
+to text among them, speech() and transcribe() - your account, GPUs, billing and usage are sequence-cloud's, GS's client
+for its platform, which `pip install sequence-ai` installs with it on every machine one of its wheels installs on
+(`sequence doctor` says whether this is one), your key in SEQUENCES_API_KEY. A server of your own -
+connect("http://..."), chat(server=...) - is this package's, on any machine.
 """
 
 from __future__ import annotations
@@ -70,7 +71,7 @@ from typing import Any, Iterator
 
 from ._core.direct import DirectConnection
 from ._core.encode import DEFAULT_JPEG_QUALITY, encode, image_size, resize_image
-from ._core.plugins import INSTALL, first, needs_cloud
+from ._core.plugins import first, install, needs_cloud
 from ._core.stale import Stale
 from .act import Interrupted, Policy, Ready
 from .chat import ChatResult, ChatStream, Conversation, cached, chat, image
@@ -173,6 +174,7 @@ def connect(
     timeout_s: float | None = None,
     startup_timeout_s: float | None = None,
     token: str | None = None,
+    fingerprint: str | None = None,
     on_warming: Callable[[float, float], None] | None = None,
     on_queue: Callable[[Any, Any, float, Any], None] | None = None,
     on_stale: Callable[[Stale], None] | None = None,
@@ -182,7 +184,7 @@ def connect(
     arm: Any = None,
 ) -> Policy | Any:
     """
-    Open the robot's connection to a policy server of your own - `seq serve` - by its address:
+    Open the robot's connection to a policy server of your own - `sequence serve` - by its address:
     connect("http://your-gpu:8000"). What comes back is a Policy: observe() hands it what the robot observes as it makes
     it, a sequence_ai.Video item as video, and act() asks what to do when your code says so - on one stream straight to
     that server, nothing in between: no key, no account, nothing billed.
@@ -192,11 +194,15 @@ def connect(
 
 
     model       the server's address, http:// or https:// (an address written without it is refused: as a name, it would
-                go to GS's platform) - a policy server's (seq serve), asked the policy it serves as connect() is
+                go to GS's platform) - a policy server's (sequence serve), asked the policy it serves as connect() is
                 called (its GET /ping, 3 s at most)
     token       the server's token, sent with each request to it: the one `sequence serve` prints as it starts, or its
                 --token. None: $SEQ_SERVE_TOKEN, the one a server reads too; "": none. Sent to an address alone, never
                 with a name of the platform's
+    fingerprint the SHA-256 fingerprint of the certificate an https:// server of your own serves, as it prints it
+                (`sequence serve --tls`, serve(tls=True)): the connection accepts that certificate alone, and everything
+                on it is encrypted. Needed for an https:// address; refused for an http:// one, which is not
+                encrypted (a public address over http:// is warned of), and for a name of the platform's
     timeout_s   how long one request waits for its answer, in seconds
     startup_timeout_s, on_warming, on_stale, on_resume
                 how long an act waits for a server that is starting, and what it is told as it waits or as the answer the
@@ -218,7 +224,8 @@ def connect(
     base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its id
     *more, api_key, on_queue
                 a deployment on GS's platform by its name, connect("my_policy_user"), and its options: sequence-cloud's,
-                which comes with sequence-ai on Python 3.10 or later (sequence_cloud.api.by_name says them all)
+                which `pip install sequence-ai` installs with it on every machine one of its wheels installs on
+                (`sequence doctor` says whether this is one; sequence_cloud.api.by_name says them all)
 
     Use it as a context manager: a Policy that is never closed leaks a socket.
 
@@ -247,14 +254,18 @@ def connect(
         if unused:
             raise InvalidRequest(f"{unused[0]}= is the platform's, and {model} is a server of your own: it is reached "
                                  "with its token= (sequence serve --token), and it has no line to wait in")
-        return _own_server(model, more, timeout_s, token_of(token), lines=lines,
+        return _own_server(model, more, timeout_s, token_of(token), fingerprint=fingerprint, lines=lines,
                            pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                            on_stale=on_stale, on_resume=on_resume, arm=_own_arm(arm, base_url))
+    if fingerprint is not None:
+
+        raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
+                             f"address; {model!r} is a name of the platform's, whose connection the platform pins")
     api = first("sequence_ai.api")
     if api is None:
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
-                             hint=INSTALL)
+                             hint=install())
     return api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
                        startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
                        on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines, pictures=pictures,
@@ -271,17 +282,20 @@ def _own_arm(arm: Any, base_url: str | None) -> dict | None:
     api = first("sequence_ai.api")
     if api is None:
         raise MissingPackage(f"arm={arm!r} names one of the platform's arms, which sequence-cloud reads - or give the "
-                             "arm itself, a seq.ArmCard", hint=INSTALL)
+                             "arm itself, a seq.ArmCard", hint=install())
     return api.act_arm(arm, base_url=base_url)
 
 
 def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | None = None, *,
+                fingerprint: str | None = None,
                 lines: list[str] | dict[str, str] | None = None, pictures: str = "keyframes",
                 startup_timeout_s: float | None = None, on_warming: Callable[[float, float], None] | None = None,
                 on_stale: Callable[[Stale], None] | None = None,
                 on_resume: Callable[[Stale], None] | None = None, arm: dict | None = None) -> Policy:
     """connect()'s way to a policy server of your own: the platform's own Policy on its address - the same robot's
     stream, its control plane answered here (_core/own_server.OwnGateway) - and nothing of the platform asked or told:
+    `fingerprint`: an https:// server's certificate, the one its ping, stream and acts accept (_pinned) - pinned as the
+    platform's workers are, by the SHA-256 of its DER bytes, never by a CA.
     `token`, given, is sent to it (serve(token=...)), never an api_key - a script whose address is changed to another's
     server would hand that server the account's key. (A GPU's follow token, which let a robot into a rented GPU's allow
     list, went with GPU follow.)"""
@@ -297,27 +311,102 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
         bare = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
         warn(f"connect(): {url} has a path, which a server's address does not take: connecting to {bare}")
         url = bare
-    pinged = _pinged(url, token, timeout_s)
+
+
+    fingerprint = _pinned(url, fingerprint)
+    pinged = _pinged(url, token, timeout_s, fingerprint)
+    if fingerprint is None:
+        _warn_public([url, *(lines.values() if isinstance(lines, dict) else ())])
     from ._core.own_server import OwnGateway
 
     name = _named(pinged) or _name_of(url)
-    gateway = OwnGateway(url, token=token, pinged=pinged)
+    gateway = OwnGateway(url, token=token, fingerprint=fingerprint, pinged=pinged)
     return Policy(DirectConnection(gateway, model=name, timeout_s=timeout_s, lines=lines, pictures=pictures, arm=arm),
                   model=name, startup_timeout_s=startup_timeout_s, on_warming=on_warming, on_stale=on_stale,
                   on_resume=on_resume)
 
 
-def _pinged(url: str, token: str | None, timeout_s: float | None) -> Any:
+def _pinged(url: str, token: str | None, timeout_s: float | None, fingerprint: str | None = None) -> Any:
     """The answer of the server at `url` to its GET /ping within _ASK_S - the policy it names (_named), what its
     OwnGateway reads of it - or None where nothing answered: taken for a policy server that is starting, as connect()
-    always took an address."""
+    always took an address. Over HTTPS the token goes only on a connection to the certificate `fingerprint` pins:
+    another certificate raises CertPinError, at once."""
     import httpx
 
+    from ._core.pinned_tls import build_pinned_ssl_context
+
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    verify: Any = build_pinned_ssl_context(fingerprint) if fingerprint else True
     try:
-        return httpx.get(f"{url}/ping", headers=headers, timeout=min(_ASK_S, timeout_s or _ASK_S))
+        return httpx.get(f"{url}/ping", headers=headers, timeout=min(_ASK_S, timeout_s or _ASK_S), verify=verify)
     except httpx.HTTPError:
         return None
+    except CertPinError as refused:
+
+
+        raise CertPinError(f"the server at {url} presented another certificate than fingerprint= pins, and nothing "
+                           "was sent to it: a machine between the robot and it may be answering in its place, or the "
+                           "server's certificate was made again - it prints its fingerprint as it starts",
+                           retryable=False) from refused
+
+
+def _pinned(url: str, fingerprint: str | None) -> str | None:
+    """connect()'s fingerprint= for a server of your own at `url`: needed for https://, which is reached on that
+    certificate alone, and given as 64 hex digits (pinned_tls.normalize_fingerprint: colons or spaces as openssl prints
+    them, any case); refused for http://, which nothing encrypts. InvalidRequest for either refusal, CertPinError for
+    one that is no SHA-256."""
+    from urllib.parse import urlsplit
+
+    from ._core.pinned_tls import normalize_fingerprint
+
+    if urlsplit(url).scheme.lower() == "https":
+        if fingerprint is None:
+            raise InvalidRequest(f"{url} is reached over HTTPS on its own certificate: give its SHA-256 fingerprint, "
+                                 f"the one the server printed as it started - connect({url!r}, fingerprint=...)")
+        return normalize_fingerprint(fingerprint)
+    if fingerprint is not None:
+        raise InvalidRequest(f"fingerprint= pins the certificate of an https:// server, and {url} is http://, which "
+                             "nothing encrypts: connect to its https:// address (serve(tls=True), sequence serve "
+                             "--tls)")
+    return None
+
+
+def _warn_public(urls: list[str]) -> None:
+    """One warning naming each of `urls` that is http:// to a public address (_public): what is sent there - the
+    token, the observations, the actions - crosses the internet as it is, for any network on the way to read or
+    change."""
+    plain = [url for url in urls if _public(url)]
+    if not plain:
+        return
+    from ._core.warn import warn
+
+    warn(f"connect(): {', '.join(plain)} {'is a public address' if len(plain) == 1 else 'are public addresses'}, and "
+         "nothing sent over http:// is encrypted - the token, the observations and the actions cross the internet as "
+         "they are. Start the server with tls=True (sequence serve --tls) and connect to its https:// address with "
+         "the fingerprint it prints: connect(url, token=..., fingerprint=...)")
+
+
+def _public(url: str) -> bool:
+    """Whether `url` is http:// to an address reached across the internet: one globally routable (ipaddress's
+    is_global) - its host's IP, or any address its name resolves to. Not this machine's loopback, a private network
+    (10/8, 172.16/12, 192.168/16, fc00::/7), link-local, shared (100.64/10, a carrier's or a VPN's) or a range kept for
+    documentation; a name that does not resolve says nothing either way."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "http" or not parts.hostname:
+        return False
+    try:
+        return ipaddress.ip_address(parts.hostname).is_global
+    except ValueError:
+        pass
+    try:
+        found = socket.getaddrinfo(parts.hostname, parts.port or 80, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return False
+    return any(ipaddress.ip_address(info[4][0]).is_global for info in found)
 
 
 
@@ -359,7 +448,7 @@ def _lines_of(lines: Any, *, address: bool) -> list[str] | dict[str, str]:
 
 
 def _named(pinged: Any) -> str | None:
-    """The policy a server of one's own names on its /ping (serve()'s "policy": seq serve's class and act function), as a
+    """The policy a server of one's own names on its /ping (serve()'s "policy": sequence serve's class and act function), as a
     name is written - the name its Policy goes by; None where its /ping did not answer 200, or named none."""
     try:
         said = pinged.json() if pinged is not None and pinged.status_code == 200 else None
@@ -387,7 +476,7 @@ def read_record(path: str) -> Iterator[dict[str, Any]]:
     (sequence_ai.network.record.save) - in order: one msgpack map after another, which any msgpack reader reads too (its first map the file's header, "kind"
     "recording"). Read a chunk at a time, so a file of hours is never held whole.
 
-    An eval episode's record (an .rec.zst, as `seq eval report --records` saved it before evals went) is read the same
+    An eval episode's record (an .rec.zst, as `sequence eval report --records` saved it before evals went) is read the same
     way: its entries in order, each
     with a "kind" - "episode" first (the eval, the task, the seed, the policy's hz), then "observe" (the step, its time
     and the observation as the policy got it) and "act" (the policy's answer and how long it took), "plan" where the
@@ -406,8 +495,10 @@ def read_record(path: str) -> Iterator[dict[str, Any]]:
 def __getattr__(name: str) -> Any:
     """`sequence_ai.network`, `sequence_ai.engine` and `sequence_ai.voice` are imported when first used, so a robot that
     only connects loads none of them; and the platform's names (models, account, gpu, ...) are sequence-cloud's, there
-    once it is installed.
-    `serve` is none of them: `seq serve` serves a @seq.policy class, and runs sequence_ai.engine.serve to do it.
+    once it is installed - as chat() with a model of the platform's is sequence-cloud's to answer (chat/infer.py hands
+    it over), chat(server=...) staying this package's own.
+
+    `serve` is none of them: `sequence serve` serves a @seq.policy class, and runs sequence_ai.engine.serve to do it.
     """
 
     if name in ("network", "engine", "voice"):

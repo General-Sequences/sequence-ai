@@ -1,0 +1,45 @@
+{
+  "$defs": {
+    "DeploymentState": {
+      "description": "GET status — a restricted enum, not a free string (same discipline as EvalStatus).",
+      "enum": [
+        "building",
+        "ready",
+        "failed"
+      ],
+      "title": "DeploymentState",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "GET /v1/deployments/{id}. `error` carries the build-failure reason when status is FAILED —\nthe failure channel the spec and the old goal both lacked (goal 8).",
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Build-failure reason; set only when FAILED",
+      "title": "Error"
+    },
+    "model": {
+      "title": "Model",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/DeploymentState"
+    }
+  },
+  "required": [
+    "status",
+    "model"
+  ],
+  "title": "DeploymentStatusResponse",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

@@ -64,7 +64,9 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 3.9). The speed-ups use your model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
-General Sequences' platform, under a proprietary license: only the platform needs it.
+General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
+3.10 or later on macOS, Linux x86_64 and aarch64, Windows AMD64): only the platform needs it
+([what is open source, and what is hosted](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)).
 
 ## Quick start
 
@@ -141,6 +143,7 @@ the next chunk at step 5 (`action_chunk_replan_at`). [Quickstart](https://github
 - **An official template**: `sequence init pi05-libero my_pi05_user`, then `sequence serve` in that folder
   ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)).
 - **Both halves on one machine**: in a clone of this repository, `export SEQ_SERVE_TOKEN=my-token_user`, then `sequence serve examples/quickstart_policy & python examples/quickstart_robot.py`.
+- **Across the internet**: `sequence serve --tls` serves HTTPS and prints its certificate's fingerprint; connect with `sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")`, and everything between the robot and the GPU is encrypted.
 - **A server you already run**: [its parts](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md), one file each.
 - **What is on by default**: [each part, and how to turn it off](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md).
 - **GPUs run for you**: deploy the same folder to [General Sequences](https://generalsequences.com/docs/deploy/).
@@ -245,7 +248,7 @@ Combined, and for clients you may already use:
 |---|---|---|---|
 | [`connect`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/__init__.py) | client | `sequence_ai.connect(url)`: the same policy a deployed one's name gives, on the robot's stream to your own server: each observation as it is made, a `sequence_ai.Video` item as video, each act after them. | nothing |
 | [`lines`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/_core/lines_stream.py) | client | `connect(url, lines=["eth0", "wwan0"])`: the robot's stream over each of its uplinks, each line bound to its own network interface, every observation and act on every line and the first answer used. | Linux 5.7 or macOS |
-| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `sequence check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `seq` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
+| [`check`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/check.py) | client | `sequence check <url>`, or a deployment's name on GS's platform (`python -m sequence_ai.check` where `sequence` does not run): which defaults are on between a robot and its server, and what the server is. | httpx |
 | [`bench/`](https://github.com/General-Sequences/sequence-ai/tree/main/bench/) | both | Measures your own link: what a pause, a ping and a camera stream cost on it. | nothing |
 
 [What does each component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md) gives the lines to add, the reason and the measurement for each
@@ -302,12 +305,12 @@ sequence_ai/
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
-  eval/          evaluation in simulation: tasks, every task an eval can run and the suites that gather them
-                 (python -m sequence_ai.eval.tasks ls | show), read without a simulator; engines, the simulators
-                 that run them (LIBERO on MuJoCo); embodiments, the arms they run with (robosuite's six single arms)
-  chat/          chat() and Conversation: on General Sequences, or at a server of your own (server=)
+  arms/          an arm's model file read on any machine: a GS arm URDF (gs_urdf), any URDF (arm_urdf), its reach
+                 (arm_reach)
+  chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
+  base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
 seq/             sequence init, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
 examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component

@@ -1,0 +1,91 @@
+{
+  "$defs": {
+    "Project": {
+      "additionalProperties": false,
+      "description": "A project's own dependency files, which the image installs from (`seq.Image.from_project`, or a policy that\ndeclares no image and whose project has them): each read from the deploy's code bundle. The platform turns them into\nthe install when the image builds - for Linux and the worker's card, whatever machine the author wrote them on: the\nlock's exact versions, else the declared ones held to the versions the author's machine has (`pins`), the local\npackages the code imports with their own, less `exclude`, then `extra`.",
+      "properties": {
+        "declared": {
+          "description": "Its declared dependency files, relative to root: pyproject.toml, requirements*.txt, setup.cfg, setup.py",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Declared",
+          "type": "array"
+        },
+        "exclude": {
+          "description": "Packages left out, by name",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 256,
+          "title": "Exclude",
+          "type": "array"
+        },
+        "extra": {
+          "description": "Requirements added after the project's own: 'name==version', or 'name @ https://…' for a wheel",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Extra",
+          "type": "array"
+        },
+        "lock": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its lock file, relative to root: uv.lock, poetry.lock, pdm.lock, Pipfile.lock or a requirements file whose every line pins a version",
+          "title": "Lock"
+        },
+        "packages": {
+          "description": "Folders inside the code bundle, each a package of its own (a pyproject.toml or setup.py) the code imports, installed with its dependencies",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 64,
+          "title": "Packages",
+          "type": "array"
+        },
+        "pins": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The version of each package the author's machine has, which an install from declared ranges keeps",
+          "maxProperties": 4096,
+          "title": "Pins",
+          "type": "object"
+        },
+        "root": {
+          "default": "",
+          "description": "The project's folder inside the code bundle ('' its root)",
+          "maxLength": 512,
+          "title": "Root",
+          "type": "string"
+        }
+      },
+      "title": "Project",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "$ref": "#/$defs/Project"
+    }
+  },
+  "required": [
+    "project"
+  ],
+  "title": "ImageStepProject",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

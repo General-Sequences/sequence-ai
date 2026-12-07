@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 A policy's one hook for both ends of an episode, @seq.on_episode, as the server runs it (sequence_ai/engine/adapter.py,
-the class a deployment's worker and `seq serve` share): handed the episode's seq.Episode as it begins on a copy - before
-its first frame or act there, episode.phase "start" - and as it ends, "end", the same Episode between; one that raises
-as the episode begins fails that episode alone, said by its frame and every act of it until it ends, and one that raises
-at its end is said on the server's log; an episode that never began on a copy has no end there; episode.local is the
-episode's and the server's alone; and a policy that marks @seq.reset is refused where it is loaded.
+the class a deployment's worker and `sequence serve` share): handed the episode's seq.Episode as it begins on a copy -
+before its first frame or act there, episode.phase "start" - and as it ends, "end", the same Episode between; one that
+raises as the episode begins fails that episode alone, said by its frame and every act of it until it ends, and one that
+raises at its end is said on the server's log; an episode that never began on a copy has no end there; episode.local is
+the episode's and the server's alone; and a policy that marks @seq.reset is refused where it is loaded.
 
     python -m pytest -q tests/engine/test_adapter_episodes.py
 """
@@ -17,12 +17,11 @@ import types
 
 import pytest
 
-pytest.importorskip("sequence_base")
+pytest.importorskip("sequence_ai.base")
 
-from sequence_base import SeqFlags  # noqa: E402
-from sequence_base.by_name import RESET_GONE  # noqa: E402
-from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
+from sequence_ai.base.by_name import RESET_GONE  # noqa: E402
+from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 from sequence_ai.engine import adapter, record  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.engine.failed import SAID  # noqa: E402

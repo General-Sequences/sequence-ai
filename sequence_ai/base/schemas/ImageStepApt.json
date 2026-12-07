@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "apt_install": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Apt Install",
+      "type": "array"
+    }
+  },
+  "required": [
+    "apt_install"
+  ],
+  "title": "ImageStepApt",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}

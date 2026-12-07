@@ -5,7 +5,7 @@ WHY one wrapper with a flag bitmask instead of a class per decorator: stacking t
 one method must MERGE into a single object carrying both flag bits, not create two competing wrappers: one
 `_PartialFunction`, one `IntFlag`, a `.stack()` that ORs flags and merges params.
 
-The flags themselves live in `sequence_base`, imported here — the SDK never redefines them, so the
+The flags themselves live in `sequence_ai.base`, imported here — the SDK never redefines them, so the
 bits it writes are byte-identical to the bits the harness reads back.
 
 
@@ -18,8 +18,8 @@ import inspect
 from typing import Any, Callable, Iterator, NoReturn
 
 from seq.errors import PolicyDefinitionError
-from sequence_base.by_name import wake_on_refused
-from sequence_base.contract import SeqFlags
+from sequence_ai.base.by_name import wake_on_refused
+from sequence_ai.base.contract import SeqFlags
 
 
 class _PartialFunction:
@@ -59,9 +59,11 @@ class _PartialFunction:
         here rather than silently doing the wrong thing.
 
         """
+
+
         raise PolicyDefinitionError(
             f"{getattr(self.raw_fn, '__name__', self.raw_fn)!r} is a @seq.* lifecycle stub; it only works "
-            "as a method of a class decorated with @seq.policy or @seq.benchmark"
+            "as a method of a class decorated with @seq.policy"
         )
 
 
@@ -70,7 +72,7 @@ _KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar("seq_refusals_kept"
 
 @contextlib.contextmanager
 def refusals_kept() -> Iterator[None]:
-    """While seq imports a user's file (seq.loading: `seq deploy` and its dry run), a
+    """While seq imports a user's file (seq.loading: `sequence deploy` and its dry run), a
     class whose declaration @seq.policy refuses keeps its refusal (Refused) instead of raising it
     into the import - the file's other classes are defined, and the refusal is raised where that class is used."""
     token = _KEPT.set(True)
@@ -91,14 +93,14 @@ def keeping() -> bool:
 
 
 class Refused:
-    """What @seq.policy or @seq.benchmark kept of a class whose declaration it refused (keeping): the refusal, raised
-    again wherever the class is used - its registration read, its deploy, its dry run - and the hooks it had found
-    (`found`, flag -> method name), which a class built on it still inherits. Anything else read of it, as of a
-    registration (`.spec`, `.bindings`), is the refusal itself.
+    """What @seq.policy kept of a class whose declaration it refused (keeping): the refusal, raised again wherever the
+    class is used - its registration read, its deploy, its dry run - and the hooks it had found (`found`, flag ->
+    method name), which a class built on it still inherits. Anything else read of it, as of a registration (`.spec`,
+    `.bindings`), is the refusal itself.
 
     WHY not raise in the decorator there: an error at the decorator stops the import of the whole file, so no other
-    class in it could be deployed or dry-run either - RoboDojo, beside a RoboDojoEE missing a hook - nor served on the
-    platform, which imports the file. Kept on the class, the error is the class's own.
+    class in it could be deployed or dry-run either - a class beside another of the file missing a hook - nor served on
+    the platform, which imports the file. Kept on the class, the error is the class's own.
  
 """
 
@@ -222,11 +224,7 @@ shutdown = _lifecycle(SeqFlags.SHUTDOWN)
 
 
 
-
-
-
 reset = _lifecycle(SeqFlags.RESET)
-step = _lifecycle(SeqFlags.STEP)
 
 
 def _validate_every_s(every_s: Any) -> float:

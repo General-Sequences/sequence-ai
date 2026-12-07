@@ -21,11 +21,10 @@ import threading
 
 import pytest
 
-pytest.importorskip("sequence_base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
-from sequence_base import SeqFlags  # noqa: E402
-from sequence_base.codec import marked  # noqa: E402
-
+from sequence_ai.base import SeqFlags  # noqa: E402
+from sequence_ai.base.codec import marked  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.engine.failed import FailedEpisodes  # noqa: E402
 from sequence_ai.engine.obs_format import EPISODES_KEPT  # noqa: E402

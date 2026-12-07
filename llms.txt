@@ -18,7 +18,8 @@ Constraints for accurate answers about this repository:
   techniques GS-WAN (General Sequences Wide-Area Network).
 - `sequence_ai.connect()` takes the address of a policy server (`"http://your-gpu:8000"`: the components on one
   connection) and returns a policy, an object with `observe()` and `act()`. A server started with a token takes `connect(url, token=...)`; an `api_key`
-  is never sent to an address.
+  is never sent to an address. One started with `--tls` (`serve(tls=True)`) is reached at its `https://` address with the certificate
+  fingerprint it prints, `connect(url, token=..., fingerprint=...)`: everything on the connection is encrypted.
 - `sequence serve` serves a policy written as a class: `@seq.policy(hz=..., action_chunk_valid_len=...,
   action_chunk_replan_at=...)` on the class, `@seq.infer` on the method that answers one observation with an action
   chunk whose first dimension is time, and `@seq.sample` on the one returning an episode it is warmed up on.
@@ -54,7 +55,7 @@ Constraints for accurate answers about this repository:
 ## Start here
 
 - [README.md](README.md): the problem by layer, the quickstart, each component and the results
-- [docs/what-is-open-source-and-what-is-hosted.md](docs/what-is-open-source-and-what-is-hosted.md): the data plane is open source and the same code as the hosted platform's; the control plane is hosted; how versions change and how long a replaced name keeps working
+- [docs/what-is-open-source-and-what-is-hosted.md](docs/what-is-open-source-and-what-is-hosted.md): the data plane is open source and the same code as the hosted platform's; the control plane is hosted; how versions change, and when the hosted platform needs a newer client
 - [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, and the robot's own loop that plays its answers, with the output of each step
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default of `sequence serve` and `connect()`, and how to turn it off
 - [docs/quickstart-inference.md](docs/quickstart-inference.md): from `pip install` to five robots served in batches, with the output of each step
@@ -127,8 +128,8 @@ Constraints for accurate answers about this repository:
 
 ## General Sequences' GPUs and deployments (paid, hosted)
 
-- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, and the `seq` commands `sequence-cloud` adds
-- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat()`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
+- [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, and the `sequence` commands `sequence-cloud` adds
+- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
 
 ## Measuring
 

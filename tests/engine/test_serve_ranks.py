@@ -108,7 +108,7 @@ def test_a_rank_that_raised_where_rank_0_did_not_halts_the_group_and_a_call_ever
 def test_acts_that_fail_on_every_rank_are_their_own_and_ones_that_fail_on_one_rank_alone_halt_the_group():
     """Through serve()'s own call: an act of a batch that fails alone (Failed) fails on each rank, and rank 0's answers
     are the batch's. Where rank 1 fails one rank 0 answers, its model went another way: the group halts."""
-    pytest.importorskip("sequence_base")                 # serve() takes each robot's stream, which needs sequence-base
+    pytest.importorskip("sequence_ai.base")                 # serve() takes each robot's stream: it needs the contract
     from sequence_ai.engine.batcher import Failed
     from sequence_ai.engine.serve import App
 
@@ -279,7 +279,7 @@ def test_a_policy_split_across_two_ranks_answers_bit_for_bit_as_one_process_does
     other over gloo - every act answered as the same policy alone answers it, byte for byte."""
     pytest.importorskip("torch")
     np = pytest.importorskip("numpy")
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     states = _states()
     answers = {}
     for world in (1, 2):
@@ -297,7 +297,7 @@ def test_every_rank_runs_every_call_of_a_policy_of_numpy_alone(tmp_path):
     """No torch in the policy, none in the engine's dispatch: rank 1 runs each call rank 0 runs - the warm-up's, each
     act's - and the answers are what one process gives."""
     np = pytest.importorskip("numpy")
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     calls = tmp_path / "calls"
     states = _states()
     servers = _Servers(tmp_path, "plain", 2, SEQ_TEST_CALLS=str(calls))
@@ -313,7 +313,7 @@ def test_every_rank_runs_every_call_of_a_policy_of_numpy_alone(tmp_path):
 
 def test_an_act_after_a_rank_died_is_refused_saying_which_rank(tmp_path):
     np = pytest.importorskip("numpy")
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     import sequence_ai
     from sequence_ai.errors import Unavailable
 
@@ -334,11 +334,11 @@ def test_an_act_after_a_rank_died_is_refused_saying_which_rank(tmp_path):
 
 
 def test_a_policy_class_under_seq_serve_runs_its_observe_function_acts_and_episodes_on_every_rank(tmp_path):
-    """`seq serve` of a @seq.policy class as two ranks: each episode's frames reach every rank's observe function, and
-    each act and each episode's end every rank, so every rank's copy holds what rank 0's does - and the robot's answers
-    are what one process gives."""
+    """`sequence serve` of a @seq.policy class as two ranks: each episode's frames reach every rank's observe function,
+    and each act and each episode's end every rank, so every rank's copy holds what rank 0's does - and the robot's
+    answers are what one process gives."""
     np = pytest.importorskip("numpy")
-    pytest.importorskip("sequence_base")
+    pytest.importorskip("sequence_ai.base")
     states = _states()
     answers, calls = {}, {}
     for world in (1, 2):

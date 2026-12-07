@@ -311,7 +311,7 @@ def test_the_robot_arm_presets_observation_is_copied_down_to_its_lists():
 
 def _arm():
     """The robot-arm preset's observation, as a server reads one for an act."""
-    return pytest.importorskip("sequence_base").Observation.model_validate({
+    return pytest.importorskip("sequence_ai.base").Observation.model_validate({
         "images": [{"view": "front", "data": "aGk="}], "instruction": "pick",
         "proprioception": {"joint_positions": [0.5, 1.5]}, "state": {"eef_user": [1.0, 2.0]}})
 
@@ -621,19 +621,41 @@ def test_threads_that_copy_one_value_at_once_are_handed_one_copy_and_never_the_s
                                   lambda kept: read([kept, {"a": kept}, kept])], ids=["a dict", "a list"])
 def test_readers_and_writers_at_once_never_come_by_what_the_server_keeps(make, monkeypatch):
     """Reading, writing, adding, taking away and copying, hundreds of times over on real threads that switch as often as
-    they can: no array handed out is in the server's memory, and what one thread wrote last stays. That threads did
-    copy at once is counted."""
-    was, real, now, most, lock = sys.getswitchinterval(), owned.read, [0], [0], threading.Lock()
+    they can: no array handed out is in the server's memory, and what one thread wrote last stays. Every round copies
+    at once: a copy waits for another to begin beside it, as long as a thread of the round is left to begin one.
+
+    Why a copy waits: a value is copied once (_take keeps the first copy) and a copy takes some tens of microseconds,
+    so whether a second thread reached one before it ended was the scheduler's to decide - on a CI runner of four
+    cores, Python 3.10 and 3.11 had no round of the 120 where one did, and the count of rounds that copied at once
+    failed (assert 0 > 0) while every other assertion held. With the threads started 10 ms apart, no round copied at
+    once without the wait, and every round does with it."""
+    was, real, now, most = sys.getswitchinterval(), owned.read, [0], [0]
+    turn, left = threading.Condition(), [0]      # left: the round's threads that have not ended, and may still copy
 
     def read_(value):
-        with lock:
+        with turn:
             now[0] += 1
             most[0] = max(most[0], now[0])
+            turn.notify_all()
+            # until a second copy is going on beside this one, or no other thread of the round is left to begin one
+            turn.wait_for(lambda: now[0] > 1 or left[0] <= 1, timeout=10)
         try:
             return real(value)
         finally:
-            with lock:
+            with turn:
                 now[0] -= 1
+                turn.notify_all()
+
+    def ended(call):
+        """`call` on a thread of the round, which once it ends is one thread fewer that may begin a copy."""
+        def run():
+            try:
+                return call()
+            finally:
+                with turn:
+                    left[0] -= 1
+                    turn.notify_all()
+        return run
 
     monkeypatch.setattr(owned, "read", read_)
     sys.setswitchinterval(1e-6)
@@ -670,7 +692,8 @@ def test_readers_and_writers_at_once_never_come_by_what_the_server_keeps(make, m
                         lazy.reverse()
                         lazy[-1] = mine
 
-            errors = [e for e in _at_once(*[reads] * (THREADS - 1), writes) if e is not None]
+            left[0] = THREADS
+            errors = [e for e in _at_once(*[ended(reads)] * (THREADS - 1), ended(writes)) if e is not None]
             assert not errors, errors
             together += most[0] > 1
 
@@ -686,7 +709,7 @@ def test_readers_and_writers_at_once_never_come_by_what_the_server_keeps(make, m
             for a in arrays(handed):
                 a += 1
             assert not kept.any()
-        assert together > 0                                    # two threads were copying at once, in some round
+        assert together == 120                                 # two threads were copying at once, in every round
     finally:
         sys.setswitchinterval(was)
 
@@ -1047,13 +1070,12 @@ def test_a_record_read_back_is_read_as_one_kept_here():
 
 # ── each call that hands a policy an observation ─────────────────────────────────────────────────────────────────────
 
-base = pytest.importorskip("sequence_base")
+base = pytest.importorskip("sequence_ai.base")
 
 
 def _adapter(cls, bindings=None, *, concurrent=None, episodes="shared", plan_every_s=None):
     """A policy class as the server holds it: `concurrent`, its batch sizes and whether they are stacked."""
-    from sequence_base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec
-
+    from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec
     from sequence_ai.engine.adapter import RegisteredAdapter
 
     flags = base.SeqFlags
@@ -1324,7 +1346,7 @@ def test_every_block_the_server_keeps_is_what_its_id_says_after_each_act(what):
     """An array or bytes of 16 KiB or more that stays the same is sent once, and each later observation names the one
     the server keeps: each act is handed it as it was sent, and each kept block's id, worked out again from what it
     holds, is still its own - one piece and several, and whoever wrote into what it was handed."""
-    blocks = pytest.importorskip("sequence_base.codec.blocks")
+    blocks = pytest.importorskip("sequence_ai.base.codec.blocks")
     from sequence_ai.engine.episodes import PolicyCopy
     from sequence_ai.engine.serve import App
 

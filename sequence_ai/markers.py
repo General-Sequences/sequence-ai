@@ -13,7 +13,7 @@ as it is.
 
 A wrapped item must be the same kind every step, under the same key: each key has an encoder of its own for the
 episode. Wrapping is plain Python; sending one needs Python 3.10 or later (3.11 or later on Windows on ARM), where
-sequence-ai installs the encoders (sequence_base.codec.marked, PyAV, zstandard). Markers go in observe(), never in act().
+sequence-ai installs the encoders (sequence_ai.base.codec.marked, PyAV, zstandard). Markers go in observe(), never in act().
 
 
 """
@@ -25,7 +25,7 @@ __all__ = ["Depth", "Tactile", "Video"]
 
 
 class _Marked:
-    """An item of the observe data and what it is (`kind`, one of sequence_base.codec.marked.KINDS)."""
+    """An item of the observe data and what it is (`kind`, one of sequence_ai.base.codec.marked.KINDS)."""
 
     kind = ""
     __slots__ = ("value",)

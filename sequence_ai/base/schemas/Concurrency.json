@@ -1,0 +1,57 @@
+{
+  "additionalProperties": false,
+  "description": "How one worker serves robots, every field optional. `gpus_per_replica` cards make one copy (None: every card of\n    the worker makes its own copy).\n\n    `sizes` (contract 0.5.31) - from `@seq.concurrent(sizes=[1, 2, 4, 8])` on the policy's infer method - are the batch\n    sizes its infer is called with, ascending, the largest the most acts one forward takes (None: one robot a copy,\n    each act alone): the sizes its code is built for, which only its author knows - each timed on its sample episode by\n    its version's build check, whose timing its workers on that card seat by (one on another card times them beside its\n    first robots, a robot a copy until then)\n, and a\n    batch of some other number of acts split into them - 1 always among them, a lone robot's act being a batch of one.\n    A copy seats as many robots\n    as the largest size whose batch answers their control loops in time, and its worker holds an early act a little so\n    robots fall into one batch.\n The SDK takes `gpus_per_replica` and `replica_start` in\n    `@seq.policy(...)`.\n    ",
+  "properties": {
+    "gpus_per_replica": {
+      "anyOf": [
+        {
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Gpus Per Replica"
+    },
+    "replica_start": {
+      "anyOf": [
+        {
+          "enum": [
+            "together",
+            "one_by_one"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Replica Start"
+    },
+    "sizes": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "integer"
+          },
+          "maxItems": 256,
+          "minItems": 1,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The batch sizes infer is called with, ascending; the largest the most",
+      "title": "Sizes"
+    }
+  },
+  "title": "Concurrency",
+  "type": "object",
+  "x-contract-version": "0.5.66"
+}
