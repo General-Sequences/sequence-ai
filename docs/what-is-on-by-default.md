@@ -40,7 +40,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Part | What it does by default | To change it |
 |---|---|---|
 | The stream | Every observation and act on one WebSocket to the server, kept open: each observation sent as it is made, each act naming how many came before it | always on |
-| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost | always on |
+| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can ([how](#why-each-part-is-on)) | always on |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as a video keyframe of its own, lossy, decoded alone | `pictures="exact"`: every byte as it is |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
@@ -88,6 +88,12 @@ A `no` line says what is off and why. It sends the server's token, `--token` or 
   before it, so a policy asked once a frame, whatever the gaps between frames, reads each as it was sent. Only H×W×3
   uint8 arrays are sent this way: a depth map or a mask goes as it is. A policy that needs its pictures' exact values
   is reached with `pictures="exact"`.
+- **Video on a slow connection.** Where the robot's cameras make more than its connection carries, its `Video` and
+  `Tactile` images are compressed harder within a second or two, all cameras alike, and at full quality again once the
+  connection carries it; `policy.stats()["gauges"]["video_crf"]` says how hard (23 is full quality, 33 the most). A
+  policy with no `@seq.observe` reads each act's newest observation, so while the connection is behind only the newest
+  one goes and an act does not wait for those before it. One with `@seq.observe` is sent every observation. `Depth` stays
+  lossless.
 - **Pings.** Linux restarts an idle connection's window, and the next upload then takes extra round trips:
   [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md)
   A ping on the stream is a WebSocket control frame: the server's WebSocket answers it on its own, and an act never

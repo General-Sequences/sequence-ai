@@ -351,9 +351,14 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     dest = Path(target or name)
 
     template_fetch.refuse_occupied(dest)
-    got = template_fetch.fetch(name, base_url)
+    try:
+        got = template_fetch.fetch(name, base_url)
+    except NotFound:
+        if _init_own_arm(name, dest, base_url):
+            return 0
+        raise
     if got is None:
-        return None
+        return 0 if _init_own_arm(name, dest, base_url) else None
     archive, version = got
 
 
@@ -391,6 +396,25 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
             print(f"on the General Sequences platform: `sequence deploy {dest}{f' --name {pick}' if pick else ''} "
                   f"{' '.join(flags)}`")
     return 0
+
+
+def _init_own_arm(name: str, dest: Path, base_url: str | None) -> bool:
+    """`sequence init so101 my_so101_user`: the platform's arm `name` as the folder an arm of one's own starts from
+    (seq.template_arm.write_own), and how a robot connects with it; False where the platform has no arm by that name."""
+    from seq import template_arm
+
+    written = template_arm.write_own(name, dest, base_url)
+    if written is None:
+        return False
+    official, mine = written
+    here = dest.as_posix() if dest.is_absolute() else f"./{dest.as_posix()}"
+    print(f"wrote {dest}/ from the arm {official}" + (f"; its arm.py names it {mine}" if mine else ""))
+    readme = " and its README.md says what to change" if (dest / "README.md").exists() else ""
+    print(f"next: `sequence arm check {dest}` checks it{readme}")
+    print(f'a robot connects with the folder, connect(..., arm="{here}")'
+          + (f', or push it (sequence arm push {dest}) and connect with arm="{mine}"' if mine else
+             f" - name it your own in its arm.py before a push: the name {official} is the platform's"))
+    return True
 
 
 def _init_arm(template: str, dest: Path, base_url: str | None) -> None:

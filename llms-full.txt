@@ -337,6 +337,7 @@ tools/           writes llms-full.txt
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 - Voice
   - [How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
+  - [How do I find an object in a picture or a video?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-find-an-object-in-a-picture-or-a-video.md)
 - A GPU near your robot
   - [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)
 - [FAQ: errors you may see, and what to do next](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md)
@@ -886,7 +887,7 @@ in, from the newest. What it does by default:
 | | What it does | To change it |
 |---|---|---|
 | the stream | one WebSocket, kept open, with `window`'s socket options; a ping after each 100 ms of idle time, for 60 s after the last request | - |
-| video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost | - |
+| video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can | - |
 | pictures | a picture you did not mark (H×W×3 uint8, each side 32 pixels or more) goes as a video keyframe of its own | `pictures="exact"` |
 | large arrays | compressed where that saves upload time | - |
 | lost and refused | an observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | - |
@@ -1316,6 +1317,22 @@ is issued on Linux only, when the robot's default route is a Wi-Fi interface wit
 ```text
 Wi-Fi power saving is on for wlan0, so its adapter can delay this robot's packets while it sleeps; `sudo iw dev wlan0 set power_save off` disables it until the next reboot, and `wifi.powersave = 2` under [connection] in a file in /etc/NetworkManager/conf.d/ keeps it disabled
 ```
+
+### `UserWarning: this robot's observations take about ... a second at full quality and its connection carries ...`
+
+The robot's cameras make more than its connection sends, so `sequence_ai.Video` items and `Tactile` images go compressed
+harder, every camera alike. Nothing needs doing: they are at full quality again once the connection carries it. It is said
+once a connection, after the quality has been lower for eight seconds; `policy.stats()["gauges"]["video_crf"]` says the
+one in use at any time, from 23, full quality, to 33 (28 for a picture under 100,000 pixels, such as 224×224). A robot that
+observes once for each act may read `this robot's largest observation is about ...` instead: one alone takes too long.
+
+```text
+UserWarning: this robot's observations take about 457 KB a second at full quality and its connection carries about 102 KB, so its video is sent compressed harder, at crf 33 (full quality: 23), until the connection carries more; where that is still too much, the newest observation goes and those before it are left out
+```
+
+Smaller pictures, fewer cameras or fewer frames a second take less. Where even the lowest quality is too much, a policy
+with no `@seq.observe` is sent the newest observation and the ones before it are left out; one with `@seq.observe` is
+still sent every one, and `act()` waits for them.
 
 ### `window.keep(sock)` returns `False`, `tcp_link.read(sock)` and `wifi_power.check()` return `None`
 
@@ -1854,6 +1871,130 @@ call of the language model one `chat()`, each sentence spoken one `speech()`.
 - **A sentence cannot be spoken:** the error is reported, and the next sentence is tried.
 
 An error is reported to `on_error`; without one it is logged under `sequence_ai.voice`.
+
+---
+
+Source: https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-find-an-object-in-a-picture-or-a-video.md
+
+# How do I find an object in a picture or a video?
+
+Call `cv.run()` with a vision model, your picture and the object's name. The model's answer comes back as it is; here
+it is the object's mask, from SAM 3.1.
+
+```bash
+pip install sequence-ai
+export SEQUENCES_API_KEY=...            # your key
+```
+
+```python
+from sequence_ai import cv
+
+found_user = cv.run("meta/sam-3-1/image-rle",
+                    arguments={"image_url": cv.encode_file("table_user.jpg"), "prompt": "red cup"})
+print(found_user["rle"])
+```
+
+`rle` is the mask as text: pairs of a start pixel and a length, counted row by row. With `"include_boxes": True` in
+`arguments` the answer has the object's `boxes` too, each `[cx, cy, w, h]` as a share of the picture's width and height.
+
+The models run on General Sequences, and each call is billed. `cv` is part of `sequence-cloud`, which
+`pip install sequence-ai` installs with it:
+[What is open source, and what does General Sequences host?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md#sequence-cloud-the-services-client)
+
+## In a video
+
+`cv.subscribe()` queues the request and waits for its result, for a video or anything else that takes long:
+
+```python
+from sequence_ai import cv
+
+found_user = cv.subscribe("meta/sam-3/video-rle",
+                          arguments={"video_url": cv.upload_file("pick_user.mp4"), "prompt": "red cup"})
+print(found_user["rle"])                # a mask for each frame
+```
+
+`on_queue_update=` is called with each status on the way: `cv.Queued`, `cv.InProgress`, `cv.Completed`. With
+`client_timeout=60`, the platform is asked to cancel a request that is not done in 60 seconds, and
+`cv.ClientTimeoutError` is raised.
+
+[`examples/find_an_object.py`](https://github.com/General-Sequences/sequence-ai/blob/main/examples/find_an_object.py) is both calls in one file.
+
+## Which models are there, and what does each take?
+
+`sequence models --endpoint cv`, or `sequence_ai.models(endpoint="cv")`, lists them by the name a call takes, with
+their prices: masks and boxes of what you name, text in a picture, depth, and objects and people in 3D.
+
+`arguments` are the model's own. Each model's are at
+`https://api.generalsequences.com/v1/cv/openapi.json?endpoint_id=meta/sam-3-1/image-rle`, with its name after
+`endpoint_id=`.
+
+A language model can say where an object is as well: `perceptron-mk1-5`, through `chat()`, marks it inline in its text,
+as a `"point"`, a `"box"` or a `"polygon"`, in coordinates from 0 to 1000.
+
+```python
+import sequence_ai
+
+question_user = [{"type": "text", "text": "Where is the red cup?"}, sequence_ai.image("table_user.jpg")]
+reply_user = sequence_ai.chat("perceptron-mk1-5", [{"role": "user", "content": question_user}], annotation_format="box")
+print(reply_user.content)
+```
+
+## How do I give it a picture or a video?
+
+| You have | Pass |
+| --- | --- |
+| A small file | `cv.encode_file("table_user.jpg")`, which puts it in the request. A request is at most 16 MiB, a file of about 12 MB. |
+| A larger one, or one for several calls | `cv.upload_file("pick_user.mp4")`, once, and its URL in each call. At most 100 MB, kept 7 days. |
+| A Pillow image | `cv.encode_image(image_user)` or `cv.upload_image(image_user)` |
+| A public URL | The URL |
+
+`cv.upload_file("pick_user.mp4", lifecycle=cv.StorageSettings(expires_in="1h"))` keeps the file for an hour instead.
+
+A file in an answer, such as a mask's PNG or a 3D model, is a URL as well, kept 7 days: download what you keep. Anyone
+with a file's URL can read it, uploaded or in an answer.
+
+## Queue it now, read it later
+
+`cv.submit()` returns as soon as the request is queued, and its `request_id` finds it again from any program:
+
+```python
+from sequence_ai import cv
+
+video_user = cv.upload_file("pick_user.mp4")
+handle_user = cv.submit("meta/sam-3/video-rle", arguments={"video_url": video_user, "prompt": "red cup"})
+request_id_user = handle_user.request_id
+
+print(cv.status("meta/sam-3/video-rle", request_id_user))            # Queued, InProgress or Completed
+found_user = cv.result("meta/sam-3/video-rle", request_id_user)      # waits for it
+```
+
+`cv.cancel()` takes the same two.
+
+## With asyncio
+
+Each call has a twin to await, its name ending in `_async`: `await cv.run_async(...)`, `await cv.subscribe_async(...)`,
+`await cv.upload_file_async(...)`.
+
+## When a call fails
+
+A failed call is not charged. An answer that is an error raises `cv.ClientHTTPError`, with the `status_code` and the
+platform's `message`. It is also the error every other call raises for that answer, so one `except` is enough:
+
+```python
+from sequence_ai import InvalidRequest, OutOfCredit, Unavailable, cv
+
+try:
+    found_user = cv.run("meta/sam-3-1/image-rle", arguments={"prompt": "red cup"})
+except InvalidRequest as error_user:
+    print(error_user)                       # which argument is wrong, and why
+except OutOfCredit:
+    ...                                     # the account's limit: stop
+except Unavailable:
+    ...                                     # no answer, or the model is busy: try again later
+```
+
+A busy platform is asked again for you, up to 10 times. A run whose answer is lost on the way is not sent again: it may
+have run, and each run is charged.
 
 ---
 
@@ -4054,7 +4195,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Part | What it does by default | To change it |
 |---|---|---|
 | The stream | Every observation and act on one WebSocket to the server, kept open: each observation sent as it is made, each act naming how many came before it | always on |
-| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost | always on |
+| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can ([how](#why-each-part-is-on)) | always on |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as a video keyframe of its own, lossy, decoded alone | `pictures="exact"`: every byte as it is |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
@@ -4102,6 +4243,12 @@ A `no` line says what is off and why. It sends the server's token, `--token` or 
   before it, so a policy asked once a frame, whatever the gaps between frames, reads each as it was sent. Only H×W×3
   uint8 arrays are sent this way: a depth map or a mask goes as it is. A policy that needs its pictures' exact values
   is reached with `pictures="exact"`.
+- **Video on a slow connection.** Where the robot's cameras make more than its connection carries, its `Video` and
+  `Tactile` images are compressed harder within a second or two, all cameras alike, and at full quality again once the
+  connection carries it; `policy.stats()["gauges"]["video_crf"]` says how hard (23 is full quality, 33 the most). A
+  policy with no `@seq.observe` reads each act's newest observation, so while the connection is behind only the newest
+  one goes and an act does not wait for those before it. One with `@seq.observe` is sent every observation. `Depth` stays
+  lossless.
 - **Pings.** Linux restarts an idle connection's window, and the next upload then takes extra round trips:
   [Why does my robot's upload get slow after a pause?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/why-does-my-robots-upload-get-slow-after-a-pause.md)
   A ping on the stream is a WebSocket control frame: the server's WebSocket answers it on its own, and an act never
@@ -4184,7 +4331,8 @@ It adds what is called by a name on the platform:
 
 - `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the name of an arm,
   one of the platform's or one you pushed.
-- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
+- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()`, `decide()` and `cv`,
+  the vision models (`from sequence_ai import cv`).
 - `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
 - The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
   `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.

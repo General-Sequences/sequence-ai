@@ -61,6 +61,11 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
   `chat(server="openrouter")` with your own OpenRouter key, or a server of your own with the OpenAI chat
   completions API
 
+## Computer vision: `sequence_ai.cv`
+
+- [How do I find an object in a picture or a video?](how-do-i-find-an-object-in-a-picture-or-a-video.md): `cv.run()` and
+  `cv.subscribe()` with the vision models General Sequences serves, and how a picture or a video is given to them
+
 ## Voice: `sequence_ai.voice`
 
 - [How do I build a voice agent?](how-do-i-build-a-voice-agent.md): `voice.Session` hears a person, calls a language

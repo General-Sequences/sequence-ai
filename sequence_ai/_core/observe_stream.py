@@ -52,7 +52,7 @@ from __future__ import annotations
 import struct
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from ..errors import AuthError, SequencesError, StreamRefused
 from . import blocks as _blocks
@@ -84,7 +84,10 @@ FRAMES_MISSING = "frames_missing"
 _LACKS_BLOCK = "names a block"
 PATH = "/observe"
 
-MAX_BATCH = 64
+
+
+
+MAX_BATCH, VIDEO_POST_BYTES = 64, 64 * 1024
 
 
 
@@ -323,12 +326,13 @@ class ObserveStream:
             thread.start()
 
     def put(self, episode: str, seq: int, packed_frame: bytes, blocks: Optional[tuple] = None,
-            size: Optional[int] = None) -> None:
+            size: Optional[int] = None, left_out: Sequence[int] = ()) -> None:
         """One observation of `episode`, its number `seq` and its frame packed (frame()), to be posted as soon as a post
         is free to take it - once: handed again as it is while it waits, is on its way or was answered (a stream after
         a switch posts what the one before kept), it is not posted again. `blocks`: what its frame's references name
         (blocks.Cut's used, contents, paths), its contents kept with it until it is forgotten. `size`: its frame's bytes
-        as its worker counts them, its items not compressed - unset, its own."""
+        as its worker counts them, its items not compressed - unset, its own. `left_out`: the numbers before it that
+        never go, for this one (direct_observe._keep_back), said with it."""
         if self._on_put is not None:
 
             self._on_put(len(packed_frame) + (sum(len(c) for c in blocks[1].values()) if blocks else 0))
@@ -336,8 +340,20 @@ class ObserveStream:
             if self._kept.get(episode, {}).get(seq) == packed_frame and (
                     seq in self._got.get(episode, ()) or any(s == seq for s, _ in self._pending.get(episode, ()))):
                 return
+            self._leave_out(episode, left_out)
             self._queue(episode, seq, packed_frame, blocks, size)
             self._cv.notify_all()
+
+    def leave_out(self, episode: str, numbers: Sequence[int]) -> None:
+        """Numbers of `episode` that never go, said to its worker: no act waits for them."""
+        with self._cv:
+            self._leave_out(episode, numbers)
+            self._cv.notify_all()
+
+    def _leave_out(self, episode: str, numbers: Sequence[int]) -> None:
+        for s in numbers:
+            self._queue(episode, s, None)
+        self.dropped += len(numbers)
 
     def _queue(self, episode: str, seq: int, packed_frame: Optional[bytes], blocks: Optional[tuple] = None,
                size: Optional[int] = None) -> None:
@@ -491,6 +507,19 @@ class ObserveStream:
                 self._kept.setdefault(new, {}).update(kept)
                 self._pending[new] = sorted({**dict(self._pending.get(new, [])), **kept, **dict(pending)}.items())
                 self._cv.notify_all()
+
+    def waiting(self) -> "tuple[int, Optional[float]]":
+        """The bytes of the observations handed over that no post has taken yet, and when the oldest of them was handed
+        over - None for none (video_line)."""
+        size, since = 0, None
+        with self._cv:
+            for episode, items in self._pending.items():
+                flying = self._flying.get(episode, ())
+                waits = [(s, f) for s, f in items if f is not None and s not in flying]
+                if waits:
+                    at = self._handed.get(episode, {}).get(waits[0][0], time.monotonic())
+                    size, since = size + sum(len(f) for _, f in waits), at if since is None else min(since, at)
+        return size, since
 
     def oldest(self, episode: str) -> Optional[int]:
         """The first number kept of `episode`: None when none is."""
@@ -740,12 +769,15 @@ class ObserveStream:
     def _fitting(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> list[tuple[int, Optional[bytes]]]:
         """The start of `batch` that may go now (under self._cv), with what is on its way of the episode
         (_most_on_way) - none where that has no room for its first - and an observation larger than that with nothing
-        on its way, as one post."""
+        on its way, as one post; of one whose frames hold video, VIDEO_POST_BYTES of it, or one observation."""
         on_way = self._flying_bytes.get(episode, {})
-        weights, total, flying = self._weigh(episode, batch), sum(on_way.values()), bool(on_way)
+        weights, total, flying, size = self._weigh(episode, batch), sum(on_way.values()), bool(on_way), 0
+        video = len(batch) > 1 and self._video is not None and self._video(episode)
         for n, (s, _) in enumerate(batch):
-            total += weights[s]
+            total, size = total + weights[s], size + weights[s]
             if (n or flying) and total > self._most_on_way(episode, total, len(on_way) + n + 1):
+                return batch[:n]
+            if video and size > VIDEO_POST_BYTES and size > weights[s]:
                 return batch[:n]
         return batch
 

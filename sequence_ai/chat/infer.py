@@ -62,6 +62,7 @@ def chat(
     top_logprobs: int | None = None,
     parallel_tool_calls: bool | None = None,
     verbosity: str | None = None,
+    annotation_format: str | None = None,
     options: list[str] | dict[str, str] | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -101,9 +102,11 @@ def chat(
     - The other model parameters — `include_reasoning`, `reasoning_effort`,
       `max_completion_tokens`, `seed`, `stop`, `top_p`, `top_k`, `min_p`, `top_a`, `frequency_penalty`,
       `presence_penalty`, `repetition_penalty`, `logit_bias`, `logprobs` (returned on
-      `.logprobs`), `top_logprobs`, `parallel_tool_calls`, `verbosity` — are sent as given, under
-      their usual names and meanings; which ones a model takes is its `supported_parameters` in
-      `models()`. Left as None they are not sent.
+      `.logprobs`), `top_logprobs`, `parallel_tool_calls`, `verbosity`, `annotation_format` — are sent
+      as given, under their usual names and meanings; which ones a model takes is its
+      `supported_parameters` in `models()`. Left as None they are not sent. `annotation_format` is
+      "point", "box" or "polygon" in an image, "clip" in a video: what perceptron-mk1-5 marks, inline
+      in its text.
 
     Every result carries `cost_usd`, what the call was charged. Chat answers with no cold start. A
     refused call is not billed: a request the provider rejects (a value
@@ -145,7 +148,8 @@ def chat(
                             top_k=top_k, min_p=min_p, top_a=top_a, frequency_penalty=frequency_penalty,
                             presence_penalty=presence_penalty, repetition_penalty=repetition_penalty,
                             logit_bias=logit_bias, logprobs=logprobs, top_logprobs=top_logprobs,
-                            parallel_tool_calls=parallel_tool_calls, verbosity=verbosity)
+                            parallel_tool_calls=parallel_tool_calls, verbosity=verbosity,
+                            annotation_format=annotation_format)
 
 
 
@@ -163,7 +167,8 @@ def chat(
                     min_p=min_p, top_a=top_a, frequency_penalty=frequency_penalty, presence_penalty=presence_penalty,
                     repetition_penalty=repetition_penalty, logit_bias=logit_bias, logprobs=logprobs,
                     top_logprobs=top_logprobs, parallel_tool_calls=parallel_tool_calls, verbosity=verbosity,
-                    options=options, api_key=api_key, base_url=base_url, timeout_s=timeout_s)
+                    annotation_format=annotation_format, options=options, api_key=api_key, base_url=base_url,
+                    timeout_s=timeout_s)
 
 
 def _at_server(server: str, model: Any, messages: list[dict[str, Any]], *, api_key: str | None,

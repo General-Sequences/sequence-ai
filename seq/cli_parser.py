@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="print what the command read as JSON, for scripts")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>", help="one of the commands above", action=_DescFromHelp)
 
-    p = sub.add_parser("init", description="Start from a policy template, from the platform.")
+    p = sub.add_parser("init", description="Start from a policy template, or an arm, from the platform.")
     p.add_argument("template", nargs="?",
                    help="a template `sequence init --list` names (pi05-droid)")
     p.add_argument("dest", nargs="?", default=None,

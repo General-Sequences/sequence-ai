@@ -977,6 +977,8 @@ class Policy(_Waits):
         Connected by lines (connect(lines=)), "lines" too: each line's interface,
         whether it is open, the acts sent on it, how many it answered first, its failed requests, and how much later
         than the first its other answers came (lines_stream.LinesStream.stats).
+        Once it sent a sequence_ai.Video, how hard they are compressed now, gauges.video_crf: 23 at full quality, more
+        while the connection cannot carry that (video_line).
         On the platform, what this connection's model calls have cost the account so far, "cost_usd" (GET
         /v1/act/model-calls, read again at most every 2 s), of it the episode under way's, "episode_cost_usd", and the
         last ended one's, "last_episode_cost_usd" (each end_episode() marks the number then) - none of them where the
@@ -990,6 +992,9 @@ class Policy(_Waits):
             out["episode_cost_usd"] = round(max(0.0, usd - (marks[-1] if marks else 0.0)), 6)
             if marks:
                 out["last_episode_cost_usd"] = round(marks[-1] - (marks[-2] if len(marks) > 1 else 0.0), 6)
+        crf = _marked.video_crf(self._t)
+        if crf is not None:
+            out["gauges"]["video_crf"] = crf
         names = getattr(self._t, "_lines", None)
         if names:
             stream = getattr(getattr(self._t, "_worker", None), "_stream", None)
@@ -1107,7 +1112,8 @@ class Policy(_Waits):
         its connection's window, which each next act tells the worker (X-Seq-Outside-Ms): the worker holds an act for
         other robots only within what is left of the robot's buffer after it. Not an act that waited for a starting
         worker, came first after a connect (the connect is in its time) or opened its connection: none of that comes
-        again on the next act."""
+        again on the next act. What it waited for the robot's line, its video is fitted by too
+        (marked_observe.acted)."""
         note = getattr(self._t, "note_outside", None)
         handler = metrics.perf.get("handler_ms") if isinstance(metrics.perf, dict) else None
         if (note is None or metrics.total_ms is None or metrics.warmup_ms is not None or metrics.first_after_connect
@@ -1115,6 +1121,7 @@ class Policy(_Waits):
                 or not isinstance(handler, (int, float)) or isinstance(handler, bool)):
             return
         note(metrics.total_ms - float(handler))
+        _marked.acted(self._t, metrics.total_ms, metrics.perf)
 
     def _predict_raw(self, options: dict[str, Any]) -> dict:
         """act() (a call, L0): one /act carrying {seed, episode_id, params} - no data: every input goes through

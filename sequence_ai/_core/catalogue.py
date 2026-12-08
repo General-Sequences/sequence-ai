@@ -12,6 +12,7 @@ shared layer, because it is not specific to chat or decide.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -21,8 +22,8 @@ class Model:
     """One entry of `models()`: everything on the platform a user can start from, told apart by `kind`.
 
     kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "chat",
-                      "decide" or "speech" (text to speech), the rest of the row (pricing, supported_parameters, a
-                      speech model's voices and formats, ...) is in `raw`.
+                      "decide", "speech" (text to speech) or "cv" (computer vision), the rest of the row (pricing,
+                      supported_parameters, a speech model's voices and formats, ...) is in `raw`.
     kind="template" — a starting point for `sequence init <name>` (GET /v1/templates): `template_kind` is "policy",
                       `version` its one version, `usage` the command; it has no endpoint.
 
@@ -42,8 +43,10 @@ class Model:
 
     @property
     def short_id(self) -> str:
-        """`gpt-6-luna` rather than `accounts/sequences/models/gpt-6-luna` (a template's id is its name already)."""
-        return self.id.rsplit("/", 1)[-1]
+        """`gpt-6-luna` rather than `accounts/sequences/models/gpt-6-luna`, and a vision model's whole name, what
+        cv.run() takes: `meta/sam-3-1/image-rle` (a template's id is its name already)."""
+        named = re.match(r"accounts/[^/]+/models/(.+)", self.id)
+        return named.group(1) if named else self.id.rsplit("/", 1)[-1]
 
     @property
     def pricing(self) -> list[dict[str, Any]]:

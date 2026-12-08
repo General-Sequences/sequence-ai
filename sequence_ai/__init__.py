@@ -49,11 +49,11 @@ checking and an e-stop belong between this library and your motors. connect(on_s
 the moment the arm runs out of answer, so that you can hold it; it is no emergency stop, which stays physical.
 
 ── On GS's platform ──────────────────────────────────────────────────
-A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and text to speech and speech
-to text among them, speech() and transcribe() - your account, GPUs, billing and usage are sequence-cloud's, GS's client
-for its platform, which `pip install sequence-ai` installs with it on every machine one of its wheels installs on
-(`sequence doctor` says whether this is one), your key in SEQUENCES_API_KEY. A server of your own -
-connect("http://..."), chat(server=...) - is this package's, on any machine.
+A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and text to speech, speech to
+text and computer vision among them, speech(), transcribe() and cv (`from sequence_ai import cv`) - your account, GPUs,
+billing and usage are sequence-cloud's, GS's client for its platform, which `pip install sequence-ai` installs with it
+on every machine one of its wheels installs on (`sequence doctor` says whether this is one), your key in
+SEQUENCES_API_KEY. A server of your own - connect("http://..."), chat(server=...) - is this package's, on any machine.
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ __all__ = [
 
 _CLOUD_NAMES = frozenset((
         "record", "models", "account", "gpu", "gpus", "billing", "usage", "fleet", "decide", "DecideResult", "Model",
-        "speech", "SpeechResult", "transcribe", "TranscriptionResult",
+        "speech", "SpeechResult", "transcribe", "TranscriptionResult", "cv",
         "GpuBadRequest", "GpuOverLimit", "GpuNoCard", "DEFAULT_BASE_URL", "Transport",
 ))
 

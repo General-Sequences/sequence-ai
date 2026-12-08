@@ -53,7 +53,8 @@ It adds what is called by a name on the platform:
 
 - `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the name of an arm,
   one of the platform's or one you pushed.
-- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
+- `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()`, `decide()` and `cv`,
+  the vision models (`from sequence_ai import cv`).
 - `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
 - The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
   `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.

@@ -61,8 +61,8 @@ class _Line:
 class LinesStream:
     """
     The robot's stream over two or more lines (the module's docstring), as one WorkerStream to the transport that keeps
-    it (worker_link.StreamLink): `said`, `alive`, `why_closed`, `submit`, `handle`, `room`, `ping`, `send_message`,
-    `close`, and each line's numbers in `stats()`.
+    it (worker_link.StreamLink): `said`, `alive`, `why_closed`, `submit`, `handle`, `room`, `unwritten_since`,
+    `ping`, `send_message`, `close`, and each line's numbers in `stats()`.
 
     names       the lines, by their network interface, in order: the first one's opening answer is `said`
     open_line   open_line(name, timeout_s, on_quiet) -> the WorkerStream of the line `name`, its connection bound to
@@ -307,6 +307,12 @@ class LinesStream:
             if left <= 0:
                 return False
             lines[0].stream.room(min(left, 0.005))
+
+    def unwritten_since(self) -> Optional[float]:
+        """WorkerStream.unwritten_since of the line the least behind: an observation is taken as the first line brings
+        it."""
+        each = [line.stream.unwritten_since() for line in self._open_lines()]
+        return None if not each or None in each else max(each)
 
     def ping(self) -> None:
         for line in self._open_lines():

@@ -12,7 +12,8 @@ of each episode (Streams) and puts each map's array back (decode) before the pol
 The three kinds:
 - video - an RGB camera frame, HxWx3 uint8: H.264 for low latency - no B-frames, no lookahead, every frame out of the
   encoder as it goes in - with a keyframe every second (KEYFRAME_S) and whenever the robot asks for one (force_keyframe:
-  after a reconnect, or after frames it dropped). Lossy (crf VIDEO_CRF).
+  after a reconnect, or after frames it dropped). Lossy (crf VIDEO_CRF), and compressed harder at each level past 0
+  (LEVELS), which a robot whose connection cannot carry its video asks for (level()).
 - depth - a depth map of any integer or float dtype, in the robot's own unit: lossless. Each frame on its own, every
   value predicted from its left neighbour (an integer's difference, a float's bits XORed) and the bytes zstd-compressed.
   640x480 sensor depth comes to about 2.3-2.5 times smaller in about a millisecond each way, as small as anything else
@@ -50,7 +51,7 @@ from fractions import Fraction
 from typing import Any, Callable
 
 __all__ = ["KINDS", "MARK", "VERSION", "Decoder", "Encoder", "MarkedError", "NeedsKeyframe", "Streams", "decode",
-           "decode_one", "encoder", "is_marked"]
+           "decode_one", "encoder", "is_marked", "is_picture", "levels", "picture"]
 
 MARK = "__seq__"
 VERSION = 1
@@ -59,6 +60,23 @@ KINDS = ("video", "depth", "tactile")
 KEYFRAME_S = 1.0
 VIDEO_CRF = 23
 TACTILE_CRF = 12
+
+
+
+
+
+
+
+
+
+
+
+_LEVELS = ((0, 1.0), (5, 1.0), (10, 1.0), (10, 4.0))
+SMALL_PIXELS, _SMALL_CRF = 100_000, 5
+
+
+LEVELS = ((0, 1.0, 1.0), (1, 0.55, 1.0), (2, 0.30, 1.0), (3, 0.30, 4.0))
+SMALL_LEVELS = ((0, 1.0, 1.0), (1, 0.55, 1.0), (3, 0.55, 4.0))
 _PRESET = "ultrafast"
 _ZSTD_LEVEL = 1
 
@@ -94,6 +112,23 @@ class Encoder:
     def force_keyframe(self) -> None:
         """Nothing to do for a kind with no state between frames."""
 
+    def level(self, n: int) -> None:
+        """Its H.264 compressed at level `n` (_LEVELS) from now on: at a higher crf from its next frame, a keyframe; at a
+        lower one from its next keyframe. Nothing to do for a kind that is sent as it is."""
+
+    @property
+    def crf(self) -> "int | None":
+        """The crf its last frame was compressed at: None for one sent as it is."""
+        return None
+
+
+def levels(kind: str, value: Any) -> tuple:
+    """The levels a "video" or "tactile" stream of pictures like `value` has (LEVELS, SMALL_LEVELS)."""
+    import numpy as np
+
+    h, w = np.asarray(value).shape[:2]
+    return SMALL_LEVELS if kind == "video" and h * w < SMALL_PIXELS else LEVELS
+
 
 def encoder(kind: str, *, clock: Callable[[], float] = time.monotonic) -> Encoder:
     """A new stream's encoder for `kind` ("video", "depth" or "tactile")."""
@@ -106,11 +141,34 @@ def encoder(kind: str, *, clock: Callable[[], float] = time.monotonic) -> Encode
     raise MarkedError(f"no marker {kind!r}: the kinds are {', '.join(KINDS)}")
 
 
-class _H264:
-    """libx264 for one stream: low latency, every frame out at once, a forced keyframe an IDR the decoder starts from."""
+def is_picture(value: Any) -> bool:
+    """Whether `value` is what H.264 carries: an RGB image, HxWx3 uint8."""
+    import numpy as np
 
-    def __init__(self, crf: int, clock: Callable[[], float]) -> None:
-        self._crf, self._clock = crf, clock
+    a = np.asarray(value)
+    return a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3 and min(a.shape[:2]) >= 2
+
+
+def picture(value: Any, kind: str) -> Any:
+    """`value` as the array a `kind` stream's H.264 encodes; MarkedError for one it cannot."""
+    import numpy as np
+
+    a = np.asarray(value)
+    if not is_picture(a):
+        raise MarkedError(f"a {kind} frame is an RGB image, HxWx3 uint8; got {a.dtype} {tuple(a.shape)} - send other "
+                          "arrays unmarked, or as Depth or Tactile")
+    return a
+
+
+class _H264:
+    """libx264 for one stream: low latency, every frame out at once, a forced keyframe an IDR the decoder starts from. Its
+    crf changes at a keyframe, with a context opened anew: PyAV sets none on an open one, and opening one takes about a
+    millisecond."""
+
+    def __init__(self, kind: str, clock: Callable[[], float]) -> None:
+        self._kind, self._clock = kind, clock
+        self._level = 0
+        self.crf: "int | None" = None
         self._ctx = None
         self._size: tuple[int, int] | None = None
         self._n = 0
@@ -120,21 +178,27 @@ class _H264:
     def force_keyframe(self) -> None:
         self._force = True
 
-    def encode(self, frame: Any, kind: str) -> dict:
+    def level(self, n: int) -> None:
+        self._level = n
+
+    def encode(self, frame: Any) -> dict:
         import av
         import numpy as np
 
-        a = np.asarray(frame)
-        if a.dtype != np.uint8 or a.ndim != 3 or a.shape[2] != 3 or a.shape[0] < 2 or a.shape[1] < 2:
-            raise MarkedError(f"a {kind} frame is an RGB image, HxWx3 uint8; got {a.dtype} {tuple(a.shape)} - send other "
-                              "arrays unmarked, or as Depth or Tactile")
+        a = picture(frame, self._kind)
         h, w = int(a.shape[0]), int(a.shape[1])
-        if (h, w) != self._size:
-            self._open(av, h, w)
+        now = self._clock()
+        more, every = _LEVELS[self._level]
+        if self._kind == "tactile":
+            crf = TACTILE_CRF + more
+        else:
+            crf = VIDEO_CRF + (more if h * w >= SMALL_PIXELS else min(more, _SMALL_CRF))
+        key = (self._force or self._key_at is None or now - self._key_at >= every * KEYFRAME_S
+               or (h, w) != self._size or crf > (self.crf or 0))
+        if (h, w) != self._size or (key and crf != self.crf):
+            self._open(av, h, w, crf)
         if h % 2 or w % 2:
             a = np.pad(a, ((0, h % 2), (0, w % 2), (0, 0)), mode="edge")
-        now = self._clock()
-        key = self._force or self._key_at is None or now - self._key_at >= KEYFRAME_S
         vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24").reformat(format="yuv420p")
         vf.pts = self._n
         if key:
@@ -147,31 +211,41 @@ class _H264:
         if kf:
             self._key_at, self._force = now, False
         n, self._n = self._n, self._n + 1
-        return _wire(kind, codec="h264", w=w, h=h, n=n, kf=kf, data=data)
+        return _wire(self._kind, codec="h264", w=w, h=h, n=n, kf=kf, data=data)
 
-    def _open(self, av, h: int, w: int) -> None:
+    def _open(self, av, h: int, w: int, crf: int) -> None:
         ctx = av.CodecContext.create("libx264", "w")
         ctx.width, ctx.height, ctx.pix_fmt = w + w % 2, h + h % 2, "yuv420p"
         ctx.time_base = Fraction(1, 30)
 
-        ctx.options = {"preset": _PRESET, "tune": "zerolatency", "crf": str(self._crf), "forced-idr": "1",
-                       "x264-params": "keyint=1000000:min-keyint=1:scenecut=0:bframes=0"}
+
+
+
+        ctx.options = {"preset": _PRESET, "tune": "zerolatency", "crf": str(crf), "forced-idr": "1",
+                       "x264-params": "keyint=1000000:min-keyint=1:scenecut=0:bframes=0:stitchable=1"}
         ctx.thread_count = 1
         ctx.open()
-        self._ctx, self._size, self._force = ctx, (h, w), True
+        self._ctx, self._size, self.crf = ctx, (h, w), crf
 
 
 class _VideoEncoder(Encoder):
     kind = "video"
 
     def __init__(self, clock: Callable[[], float]) -> None:
-        self._h264 = _H264(VIDEO_CRF, clock)
+        self._h264 = _H264("video", clock)
 
     def encode(self, value: Any) -> dict:
-        return self._h264.encode(value, "video")
+        return self._h264.encode(value)
 
     def force_keyframe(self) -> None:
         self._h264.force_keyframe()
+
+    def level(self, n: int) -> None:
+        self._h264.level(n)
+
+    @property
+    def crf(self) -> "int | None":
+        return self._h264.crf
 
 
 class _DepthEncoder(Encoder):
@@ -191,18 +265,22 @@ class _TactileEncoder(Encoder):
     kind = "tactile"
 
     def __init__(self, clock: Callable[[], float]) -> None:
-        self._h264 = _H264(TACTILE_CRF, clock)
+        self._h264 = _H264("tactile", clock)
 
     def encode(self, value: Any) -> dict:
-        import numpy as np
-
-        a = np.asarray(value) if not isinstance(value, (bytes, str, dict)) else None
-        if a is not None and a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3 and min(a.shape[:2]) >= 2:
-            return self._h264.encode(a, "tactile")
+        if not isinstance(value, (bytes, str, dict)) and is_picture(value):
+            return self._h264.encode(value)
         return _wire("tactile", codec="raw", value=value)
 
     def force_keyframe(self) -> None:
         self._h264.force_keyframe()
+
+    def level(self, n: int) -> None:
+        self._h264.level(n)
+
+    @property
+    def crf(self) -> "int | None":
+        return self._h264.crf
 
 
 

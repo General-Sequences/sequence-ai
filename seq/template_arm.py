@@ -49,15 +49,14 @@ def arm_name(folder: str) -> Optional[str]:
     return name if _NAME.fullmatch(name) else None
 
 
-def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, str]]:
-    """(name, package, sha256) of the arm the platform keeps for `template`, read with no key - the platform's own arms
-    are - and the key where there is one; None where it keeps none (404). The platform's other refusals are raised."""
+def _read_named(name: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, str]]:
+    """(name, package, sha256) of the platform's arm `name`, read with no key - the platform's own arms are - and the key
+    where there is one; None where it keeps none (404). The platform's other refusals are raised."""
     from sequence_ai._core.names import segment
     from sequence_ai._core.transport import Transport
     from sequence_ai.arms.robot import _download, _key
     from sequence_ai.errors import AuthError, NotFound
 
-    name = arm_of(template)
     transport = Transport(base_url=base_url, require_key=False)
     try:
         try:
@@ -77,9 +76,15 @@ def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, 
     return name, data, said["sha256"]
 
 
+def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, str]]:
+    """The arm the platform keeps for `template`'s policy (_read_named of its name)."""
+    return _read_named(arm_of(template), base_url)
+
+
 
 
 read = _read
+read_named = _read_named
 
 
 def write(template: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
@@ -106,13 +111,35 @@ def write(template: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[
               f"its name all the same (arm=\"{official}\"); with SEQUENCES_API_KEY set, `sequence init {template}` into "
               "another folder writes it", file=sys.stderr)
         return None
-    mine = arm_name(Path(dest).resolve().name)
-    entry = folder / "arm.py"
-    text = entry.read_text(encoding="utf-8")
+    return name, _named_after(Path(dest), folder / "arm.py", name)
 
+
+def write_own(name: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
+    """`sequence init so101 my_so101_user`: the platform's arm `name`, every file of its package, as the folder dest - where
+    an arm of one's own starts - its @seq.arm named after dest: (the official name, the name it takes here, None where
+    dest's name is no arm's). None where the platform has no arm by that name; the platform's refusals are raised.
+    """
+    from sequence_ai.arms.package import unpack
+
+    got = read_named(name, base_url) if _NAME.fullmatch(name) else None
+    if got is None:
+        return None
+    _, data, sha = got
+    dest = Path(dest)
+    if dest.exists():
+        dest.rmdir()
+    unpack(data, sha, dest)
+    return name, _named_after(dest, dest / "arm.py", name)
+
+
+def _named_after(dest: Path, entry: Path, name: str) -> Optional[str]:
+    """`entry`'s @seq.arm(name=...) named after the folder dest, where that is an arm's name: the name it takes, None where
+    the official `name` is kept. That line alone: the docstring and README keep the official name a robot that changed
+    nothing uses."""
+    mine = arm_name(dest.resolve().name)
+    text = entry.read_text(encoding="utf-8")
     named = re.compile(r'(@seq\.arm\(\s*name\s*=\s*)(["\'])' + re.escape(name) + r"\2")
-    if mine is not None and named.search(text):
-        entry.write_text(named.sub(lambda m: f"{m.group(1)}{m.group(2)}{mine}{m.group(2)}", text, count=1),
-                         encoding="utf-8")
-        return name, mine
-    return name, None
+    if mine is None or mine == name or not named.search(text):
+        return None
+    entry.write_text(named.sub(lambda m: f"{m.group(1)}{m.group(2)}{mine}{m.group(2)}", text, count=1), encoding="utf-8")
+    return mine

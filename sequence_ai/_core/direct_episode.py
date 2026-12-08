@@ -94,6 +94,7 @@ class _Episodes:
             self._held.pop(episode_id, None)
             self._last_seen.pop(episode_id, None)
             self._tables.pop(episode_id, None)
+            self._drop_kept_back(episode_id)
             if self._stream is not None and wid:
                 self._stream.end(wid)
             self._unread.pop(episode_id, None)

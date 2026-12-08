@@ -332,16 +332,27 @@ class StreamLink:
             return False
         return True
 
-    def ask_taken(self) -> None:
+    def ask_taken(self, said: Optional[Callable[[bool], None]] = None) -> None:
         """Ask the worker, on the robot's stream, which observation posts it took: a ping behind them, whose answer
         names the last served (worker_stream THROUGH_HEADER) - for a stream that waits on them with no act coming
-        (observe_stream.flush). Nothing with no stream open."""
+        (observe_stream.flush), or to learn when they came (video_line): `said(whether it answered)` called once it did,
+        from the stream's thread, or once it cannot - at once with no stream open, nothing asked."""
         stream = self._stream
         if stream is not None and stream.alive:
             try:
-                stream.submit("GET", "/ping", [], b"")
+                stream.submit("GET", "/ping", [], b"",
+                              on_done=(lambda pending: said(pending.error is None)) if said is not None else None)
+                return
             except _stream.StreamClosed:
                 pass
+        if said is not None:
+            said(False)
+
+    def unwritten_since(self) -> Optional[float]:
+        """When the oldest of what the robot's stream has to write was queued (WorkerStream.unwritten_since): None for
+        nothing, or with no stream open."""
+        stream = self._stream
+        return stream.unwritten_since() if stream is not None and stream.alive else None
 
     @property
     def says_room(self) -> bool:

@@ -8,7 +8,9 @@ more: one that reads more than the newest keeps them in an @seq.observe method.
 """
 from __future__ import annotations
 
+import threading
 import time
+import weakref
 from typing import Any, Optional
 
 from ..errors import Conflict, InvalidRequest, Unavailable
@@ -18,6 +20,7 @@ from . import compress as _compress
 from . import hosted_frame as _hosted_frame
 from . import marked_observe as _marked
 from . import observe_stream as _observe
+from .warn import warn
 from .worker_transport import _WorkerTransport
 
 
@@ -34,6 +37,9 @@ _SETTLE_S = 1.0
 _ROOM_ACT_S = 5.0
 
 
+_LOOK_S, _NO_ANSWER_S = 0.02, 0.25
+
+
 PROMPT_KEYS = ("instruction", "task", "prompt", "language_instruction")
 
 
@@ -46,6 +52,16 @@ def _reserved(inputs: Any) -> Optional[str]:
             return (f'"{key}" is the platform\'s: keys that start with "seq." cannot be observed, so name it something '
                     "else")
     return None
+
+
+class _KeptBack:
+    """An observation that waits for the robot's line (_keep_back): its number, it as it was made (marked_observe.Shown),
+    the numbers before it left out for it, and whether its episode went on without it meanwhile (`dropped`)."""
+
+    __slots__ = ("number", "shown", "left_out", "dropped")
+
+    def __init__(self, number: int, shown: Any, left_out: list) -> None:
+        self.number, self.shown, self.left_out, self.dropped = number, shown, left_out, False
 
 
 class _ObservationStream:
@@ -101,8 +117,127 @@ class _ObservationStream:
             return False
 
     def _hand_over(self, inputs: Any, episode_id: str, reachable: bool) -> int:
-        """observe()'s own: the observation packed, numbered and handed to the stream to its worker - or, none
-        `reachable`, kept for the episode's next act."""
+        """observe()'s own: the observation sent (_send) - but for one with video, made while the robot's line is behind,
+        for a policy that reads each act's newest observation alone: kept back (_keep_back)."""
+        line = _marked.line_of(self, inputs) if reachable else None
+        if line is None:
+            return self._send(inputs, episode_id, reachable)
+        with self._lock:
+            worker = self._worker
+        newest = bool(getattr(worker, "latest_only", False))
+        line.opened(getattr(worker, "_stream", None), getattr(getattr(worker, "outside", None), "ping_ms", None))
+        waits, since = self._unwritten(worker)
+        line.seen(waits, not newest)
+        behind = line.behind(since)
+        said = _marked.line_words(self, not newest)
+        if said is not None:
+            warn(said)
+        if not newest:
+            return self._send(inputs, episode_id, True)
+
+        sending = self._sending_of(episode_id)
+        if behind or not sending.acquire(blocking=False):
+            return self._keep_back(inputs, episode_id, worker, line)
+        try:
+            return self._send(inputs, episode_id, True)
+        finally:
+            sending.release()
+
+    def _sending_of(self, episode_id: str) -> threading.Lock:
+        with self._lock:
+            return self._sending.setdefault(episode_id, threading.Lock())
+
+    @staticmethod
+    def _fits(size: int) -> None:
+        """ValueError for an observation of `size` bytes, more than a server takes of one."""
+        if size > _observe.LARGEST_BYTES:
+            raise ValueError(f"it is {_act_size.size_words(size)}, and a server takes at most "
+                             f"{_act_size.size_words(_observe.LARGEST_BYTES)} of one")
+
+    def _unwritten(self, worker: Any) -> "tuple[int, Optional[float]]":
+        """The bytes of the observations not queued on the robot's stream yet, and when the oldest of all it has to write
+        was handed over - None where nothing waits."""
+        since = worker.unwritten_since() if hasattr(worker, "unwritten_since") else None
+        with self._lock:
+            stream = self._stream if self._stream_to is worker else None
+        waits, at = stream.waiting() if stream is not None else (0, None)
+        return waits, min((t for t in (since, at) if t is not None), default=None)
+
+    def _keep_back(self, inputs: Any, episode_id: str, worker: Any, line: Any) -> int:
+        """An observation the robot's line has no room for yet: its number, at once. It goes once the line is clear
+        (_send_when_clear), or an act of its episode needs it (_kept_first) - and never where a newer one is made first,
+        which its policy reads in its place: its number then goes as left out. None of its video is encoded before
+        that, so what follows it needs no keyframe (video_line)."""
+        try:
+            shown = _marked.kept_back(self, inputs)
+            self._fits(shown.size)
+        except ValueError as exc:
+            raise InvalidRequest(f"observe(): this observation cannot be sent - {exc}") from None
+        with self._lock:
+            self._unsent.pop(episode_id, None)
+            n = self._numbers.get(episode_id, 0)
+            self._numbers[episode_id] = n + 1
+            self._kept_back[episode_id] = _KeptBack(n, shown, self._left_out_for(episode_id, line))
+            self._last_seen[episode_id] = shown
+            starts, self._keeps_back = not self._keeps_back, True
+        said = line.asks_now()
+        if said is not None:
+            worker.ask_taken(said)
+        if starts:
+            threading.Thread(target=_send_when_clear, args=(weakref.ref(self),), daemon=True,
+                             name="seq-video").start()
+        return n
+
+    def _left_out_for(self, episode_id: str, line: Any) -> list:
+        """The numbers of `episode_id` left out for the observation made now: the one kept back, and those left out for
+        it (under self._lock)."""
+        before = self._kept_back.pop(episode_id, None)
+        if before is None:
+            return []
+        line.left_out()
+        return [*before.left_out, before.number]
+
+    def _drop_kept_back(self, episode_id: str) -> None:
+        """The episode ended, or goes on anew from the observation it last saw (_replayed): nothing of it kept back is
+        sent, nor what is on its way to be (under self._lock)."""
+        for kept in (self._kept_back.pop(episode_id, None), self._going.get(episode_id)):
+            if kept is not None:
+                kept.dropped = True
+        sending = self._sending.get(episode_id)
+        if sending is not None and not sending.locked():
+            del self._sending[episode_id]
+
+    def _send_kept(self, episode_id: str) -> None:
+        """The observation of `episode_id` kept back, sent now - where there is one, and a worker to send it to. What
+        its encoder or msgpack then refuses, its episode's acts say, as of one not sent (_refuse)."""
+        with self._sending_of(episode_id):
+            with self._lock:
+                kept = self._kept_back.pop(episode_id, None) if self._worker is not None else None
+                if kept is None:
+                    return
+                self._going[episode_id] = kept
+            try:
+                self._send(kept.shown.inputs(), episode_id, True, kept)
+            except Exception as exc:
+                self._refuse(episode_id, f"it cannot be sent: {exc}", kept.number, here=True)
+                with self._lock:
+                    if self._stream is not None and not kept.dropped:
+                        self._stream.leave_out(_marked._worker_side(self, episode_id), [*kept.left_out, kept.number])
+            finally:
+                with self._lock:
+                    self._going.pop(episode_id, None)
+
+    def _kept_first(self, worker_episode: Optional[str]) -> None:
+        """An act of `worker_episode` (its id as sent) goes: the observation of it kept back goes first, whatever else
+        is on its way."""
+        with self._lock:
+            waiting = [e for e in self._kept_back if _marked._worker_side(self, e) == worker_episode]
+        for episode_id in waiting:
+            self._send_kept(episode_id)
+
+    def _send(self, inputs: Any, episode_id: str, reachable: bool, kept: Optional[_KeptBack] = None) -> int:
+        """The observation packed, numbered - one kept back has its number - and handed to the stream to its worker: or,
+        none `reachable`, kept for the episode's next act."""
 
 
 
@@ -111,25 +246,37 @@ class _ObservationStream:
         try:
 
             packed, marks = _marked.packed(self, inputs, episode_id, cut)
-            size = len(packed) + (sum(len(c) for c in cut.last[1].values()) if cut is not None and cut.last else 0)
-            if size > _observe.LARGEST_BYTES:
-                raise ValueError(f"it is {_act_size.size_words(size)}, and a server takes at most "
-                                 f"{_act_size.size_words(_observe.LARGEST_BYTES)} of one")
+            self._fits(len(packed) + (sum(len(c) for c in cut.last[1].values()) if cut is not None and cut.last else 0))
         except Exception as exc:
 
             _marked.unsent(self, episode_id)
             if isinstance(exc, ValueError):
                 raise InvalidRequest(f"observe(): this observation cannot be sent - {exc}") from None
             raise
+        line = marks.line if marks is not None else None
         with self._lock:
-            self._unsent.pop(episode_id, None)
-            n = self._numbers.get(episode_id, 0)
-            self._numbers[episode_id] = n + 1
+            if kept is None:
+                self._unsent.pop(episode_id, None)
+                n = self._numbers.get(episode_id, 0)
+                self._numbers[episode_id] = n + 1
+                left_out = self._left_out_for(episode_id, line) if line is not None else []
+            elif kept.dropped or self._worker is None:
+
+
+                _marked.unsent(self, episode_id)
+                if not kept.dropped:
+                    newer = self._kept_back.setdefault(episode_id, kept)
+                    if newer is not kept:
+                        newer.left_out[:0] = [*kept.left_out, kept.number]
+                return kept.number
+            else:
+                n, left_out = kept.number, kept.left_out
             if marks is not None:
                 packed = marks.settle(self, episode_id, n, packed)
+            if kept is None:
 
-            self._last_seen[episode_id] = _marked.Shown(packed, cut.last[1] if cut is not None and cut.last else {},
-                                                        marks.pictures if marks is not None else {})
+                self._last_seen[episode_id] = _marked.Shown(packed, cut.last[1] if cut is not None and cut.last else {},
+                                                            marks.pictures if marks is not None else {})
             worker = self._worker if reachable else None
             wid = self._worker_episode if episode_id == self._caller_episode and self._worker_episode else episode_id
             stream = self._stream_for(worker) if worker is not None else None
@@ -143,12 +290,15 @@ class _ObservationStream:
                 held_frame = _observe.frame(n, packed)
                 if cut is not None and cut.last is not None:
                     held_frame = _blocks.inline(held_frame, cut.last[1])
-                self._held.setdefault(episode_id, []).append((n, held_frame))
+                self._held.setdefault(episode_id, []).extend([*((s, None) for s in left_out), (n, held_frame)])
         size = len(packed)
         if goes_whole:
             size += sum(len(c) for c in cut.last[1].values())
             packed, cut.last = _blocks.whole(packed, cut.last[1], squeeze), None
         cut_out = cut.last[1] if cut is not None and cut.last is not None else {}
+        if line is not None:
+            line.made(marks.video, key=not marks.pictures,
+                      rest=max(0, len(packed) + sum(len(c) for c in cut_out.values()) - marks.video))
         if worker is not None:
             worker.keep_warm()
 
@@ -156,9 +306,9 @@ class _ObservationStream:
 
             worker.say_restart(len(packed) + sum(len(c) for c in cut_out.values()))
         if stream is not None:
-            for s, f in held:
-                stream.put(wid, s, f)
-            stream.put(wid, n, _observe.frame(n, packed), blocks=cut.last if cut is not None else None, size=size)
+            _put(stream, wid, held)
+            stream.put(wid, n, _observe.frame(n, packed), blocks=cut.last if cut is not None else None, size=size,
+                       left_out=left_out)
         return n
 
     def _open_episodes(self) -> list:
@@ -193,7 +343,8 @@ class _ObservationStream:
 
 
 
-                submit=getattr(worker, "submit_observe", None), room=getattr(worker, "room", None),
+                submit=_marked.counted(self, worker) if hasattr(worker, "submit_observe") else None,
+                room=getattr(worker, "room", None),
                 ask=getattr(worker, "ask_taken", None), ask_room=getattr(worker, "ask_room", None),
                 whole=lambda packed, contents: _blocks.whole(packed, contents, squeeze),
                 makes_room=lambda: getattr(worker, "says_room", False),
@@ -201,7 +352,7 @@ class _ObservationStream:
                 latest=(lambda: worker.latest_only) if hasattr(worker, "latest_only") else None,
                 video=_marked.video_of(self)), worker
             if hasattr(worker, "frames_first"):
-                worker.frames_first = self._stream.picked
+                worker.frames_first = _frames_first(weakref.ref(self), self._stream.picked)
         return self._stream
 
     def _own_act(self, episode_id: str) -> tuple:
@@ -250,7 +401,8 @@ class _ObservationStream:
         """An episode whose observations are numbered by the call begins again (called under self._lock): those held -
         sent to no worker yet - numbered from 0. Its worker holds no block of it yet."""
         self._tables.pop(episode_id, None)
-        held = self._held.get(episode_id, [])
+        self._drop_kept_back(episode_id)
+        held = [(n, f) for n, f in self._held.get(episode_id, []) if f is not None]
         if held:
             self._held[episode_id] = [(i, _observe.frame(i, f[len(_observe.frame(n, b"")):]))
                                       for i, (n, f) in enumerate(held)]
@@ -267,8 +419,7 @@ class _ObservationStream:
         n, held = own
         with self._lock:
             stream = self._stream_for(worker)
-        for s, f in held:
-            stream.put(payload["episode_id"], s, f)
+        _put(stream, payload["episode_id"], held)
         held.clear()
         payload["seq"] = n
         self._raise_refused(asked)
@@ -391,3 +542,52 @@ class _ObservationStream:
                               hint="observe() again, then act()")
         raise InvalidRequest(said, status=400, code="invalid_request", details=details,
                              hint="observe() one without what was refused, or end_episode()")
+
+
+def _put(stream: Any, episode: str, held: list) -> None:
+    """The observations held while no worker was there handed to the stream to one - (number, frame) -, and of those left
+    out meanwhile - (number, None) - that they are."""
+    for s, f in held:
+        if f is None:
+            stream.leave_out(episode, [s])
+        else:
+            stream.put(episode, s, f)
+
+
+def _frames_first(ref: "weakref.ref", picked: Any) -> Any:
+    """What an act waits for before it goes (worker_transport.frames_first): the observation of its episode kept back
+    sent, then each of them queued on the robot's stream (ObserveStream.picked). The connection held weakly: its worker
+    holds this."""
+    def first(episode: Optional[str], timeout_s: float) -> bool:
+        conn = ref()
+        if conn is not None:
+            conn._kept_first(episode)
+        del conn
+        return picked(episode, timeout_s)
+    return first
+
+
+def _send_when_clear(ref: "weakref.ref") -> None:
+    """The thread of a connection that keeps observations back (_keep_back): each sent once the line is clear of those
+    before it, until none is kept. The connection held weakly between, as a robot that drops it without close() must
+    have its seat given back (seat._give_back)."""
+    while True:
+        conn = ref()
+        if conn is None:
+            return
+        with conn._lock:
+            episodes = [] if conn._closed else list(conn._kept_back)
+            if not episodes:
+                conn._keeps_back = False
+                return
+            worker = conn._worker
+        line, (_, since) = _marked.of(conn).line, conn._unwritten(worker)
+        if since is None and worker is not None and line.clear(0.0):
+            for episode_id in episodes:
+                conn._send_kept(episode_id)
+            continue
+        del conn
+        if line.clear(0.0):
+            time.sleep(_LOOK_S)
+        else:
+            line.clear(_NO_ANSWER_S)

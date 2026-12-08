@@ -3,6 +3,22 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.5 — 2026-12-08
+
+`sequence_ai.cv` calls the platform's vision models, and `sequence init so101 my_so101_user` writes an official arm's
+folder to make your own from.
+
+### Added
+
+- `sequence_ai.cv`: `run`, `subscribe`, `submit` and `upload_file` for SAM 3.1, SAM 3, SAM 3D, MoGe-3, Florence-2 and
+  Video Depth Anything.
+
+### Changed
+
+- `sequence volume put` reads each file once and sends only what your storage does not hold, and a deploy from `vol://`
+  copies nothing through a machine.
+- On a connection too slow for it, `sequence_ai.Video` is compressed harder until it fits, every camera alike.
+
 ## 0.71.4 — 2026-12-07
 
 `sequence init` writes a template's arm beside its policy, `connect(arm="./folder")` runs an arm from its folder, arms,

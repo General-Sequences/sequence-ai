@@ -310,6 +310,13 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         self._tables: dict[str, Any] = {}
 
 
+
+        self._kept_back: dict[str, Any] = {}
+        self._going: dict[str, Any] = {}
+        self._keeps_back = False
+        self._sending: dict[str, threading.Lock] = {}
+
+
         self._unread: dict[str, tuple[int, int, str]] = {}
         self._unsent: dict[str, tuple[int, str, bool]] = {}
         self._stream: Optional[_observe.ObserveStream] = None

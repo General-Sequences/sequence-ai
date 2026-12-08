@@ -11,6 +11,8 @@ as it is.
                     "joints": joints})                          #   any other array as it is; unwrapped: as it is
                                                                 #   (a picture: a video keyframe of its own)
 
+Where the robot's connection cannot carry its video, it is compressed harder until it can, every camera alike; a policy
+that reads each act's newest observation alone is then sent the newest, those before it left out.
 A wrapped item must be the same kind every step, under the same key: each key has an encoder of its own for the
 episode. Wrapping is plain Python; sending one needs Python 3.10 or later (3.11 or later on Windows on ARM), where
 sequence-ai installs the encoders (sequence_ai.base.codec.marked, PyAV, zstandard). Markers go in observe(), never in act().
@@ -42,7 +44,8 @@ class _Marked:
 
 
 class Video(_Marked):
-    """An RGB camera frame, HxWx3 uint8: sent as low-latency video (H.264), lossy, a keyframe every second."""
+    """An RGB camera frame, HxWx3 uint8: sent as low-latency video (H.264), lossy, a keyframe every second - and
+    compressed harder while the robot's connection cannot carry it."""
 
     kind = "video"
     __slots__ = ()
@@ -56,7 +59,8 @@ class Depth(_Marked):
 
 
 class Tactile(_Marked):
-    """A tactile reading: an image's (HxWx3 uint8) as high-quality video, any other array as it is."""
+    """A tactile reading: an image's (HxWx3 uint8) as high-quality video, compressed harder as a Video's is, any other
+    array as it is."""
 
     kind = "tactile"
     __slots__ = ()

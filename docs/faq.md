@@ -295,6 +295,22 @@ is issued on Linux only, when the robot's default route is a Wi-Fi interface wit
 Wi-Fi power saving is on for wlan0, so its adapter can delay this robot's packets while it sleeps; `sudo iw dev wlan0 set power_save off` disables it until the next reboot, and `wifi.powersave = 2` under [connection] in a file in /etc/NetworkManager/conf.d/ keeps it disabled
 ```
 
+### `UserWarning: this robot's observations take about ... a second at full quality and its connection carries ...`
+
+The robot's cameras make more than its connection sends, so `sequence_ai.Video` items and `Tactile` images go compressed
+harder, every camera alike. Nothing needs doing: they are at full quality again once the connection carries it. It is said
+once a connection, after the quality has been lower for eight seconds; `policy.stats()["gauges"]["video_crf"]` says the
+one in use at any time, from 23, full quality, to 33 (28 for a picture under 100,000 pixels, such as 224×224). A robot that
+observes once for each act may read `this robot's largest observation is about ...` instead: one alone takes too long.
+
+```text
+UserWarning: this robot's observations take about 457 KB a second at full quality and its connection carries about 102 KB, so its video is sent compressed harder, at crf 33 (full quality: 23), until the connection carries more; where that is still too much, the newest observation goes and those before it are left out
+```
+
+Smaller pictures, fewer cameras or fewer frames a second take less. Where even the lowest quality is too much, a policy
+with no `@seq.observe` is sent the newest observation and the ones before it are left out; one with `@seq.observe` is
+still sent every one, and `act()` waits for them.
+
 ### `window.keep(sock)` returns `False`, `tcp_link.read(sock)` and `wifi_power.check()` return `None`
 
 Expected off Linux: those three read or set things only the Linux kernel has. Nothing fails, and the rest works. On

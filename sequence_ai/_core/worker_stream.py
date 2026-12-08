@@ -73,6 +73,10 @@ _NOTSENT_LOWAT = getattr(socket, "TCP_NOTSENT_LOWAT", {"darwin": 0x201, "linux":
 _LOWAT_BYTES = 16 * 1024
 
 
+
+_ONE_A_TURN = sys.platform == "darwin"
+
+
 ROOM_BYTES = 64 * 1024
 
 _WRITE_BYTES = 64 * 1024
@@ -318,7 +322,7 @@ class _Pending:
     thread."""
 
     __slots__ = ("number", "trace", "control", "silent", "on_done", "sent", "done", "begun", "taken", "dropped",
-                 "answer", "error", "began_at", "sent_at")
+                 "answer", "error", "queued_at", "began_at", "sent_at")
 
     def __init__(self, number: int, trace: Any, control: bool, silent: bool,
                  on_done: Optional[Callable[["_Pending"], None]]) -> None:
@@ -329,6 +333,7 @@ class _Pending:
         self.dropped = False
         self.answer: Optional[tuple[int, list, bytes]] = None
         self.error: Optional[BaseException] = None
+        self.queued_at = time.monotonic()
         self.began_at: Optional[float] = None
         self.sent_at: Optional[float] = None
 
@@ -467,6 +472,13 @@ class WorkerStream:
                     return False
                 self._room.wait(left)
             return True
+
+    def unwritten_since(self) -> Optional[float]:
+        """When the oldest request not yet written whole was queued, the acts' aside: None where each is (video_line)."""
+        with self._lock:
+            placed = [p for _, p, _, _ in tuple(self._marks) if p is not None and not p.control]
+            return placed[0].queued_at if placed else next(
+                (entry[0].queued_at for entry in self._bulk if not entry[0].dropped), None)
 
     def ping(self) -> None:
         """A ping, ahead of what waits (keep-warm, worker_transport._keep_warm); answered by the worker's WebSocket
@@ -798,6 +810,10 @@ class WorkerStream:
                     done.sent_at = self.last_sent
                     done._event("complete")
                     done.sent.set()
+            if _ONE_A_TURN and not self._buf:
+                with self._lock:
+                    self._room.notify_all()
+                return
 
     def _end(self, why: str, *, wait: bool = False) -> None:
         """The stream ended (`why`): every request not answered is told - one not begun as Unwritten, so it may go on the
