@@ -28,7 +28,7 @@ still leaves the next one inside the limit. Measured between machines of one clo
 (2.04); 25 to 190 ms apart measured the same.
 
 When it helps: uploads after a pause went from 3.0 round trips to 1.1 (100 KB and 500 KB) and 1.25 (1 MB), between
-machines of one cloud provider at RTTs of 11.7 and 69.2 ms.
+machines of one cloud provider at an RTT of 11.7 ms and at a longer one.
 
 What it cannot do: a server that answers one HTTP/1.1 request with one response cannot send anything unsolicited. There
 the ping must come from the robot: window.Warm, which sequence_ai.network.connect() puts on its connection.

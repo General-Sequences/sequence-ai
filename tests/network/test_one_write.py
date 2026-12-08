@@ -3,7 +3,7 @@
 """
 Each HTTP response leaves a uvicorn server in one write (sequence_ai/network/one_write.py). Written in pieces, as
 uvicorn writes one, a tunnel in front of the server held every piece after the first for one round trip: headers then
-body took a GET p50 of 189.7 ms against a TCP connect of 89.5 ms; the same response in one write, 106.7 ms.
+body took a GET about two TCP connects at the median; the same response in one write, about one.
 
     python -m pytest -q tests/network/test_one_write.py
 """

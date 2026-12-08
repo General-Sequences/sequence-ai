@@ -20,7 +20,8 @@ The `voice` extra brings three packages: `pysilero-vad`, the voice activity mode
 canceller, on Python 3.10 or later; and `sounddevice`, the microphone and loudspeaker of this computer. A session
 whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`. On Python 3.9 a
 session speaks only in `format="pcm"`: any other format is decoded with PyAV, which sequence-ai installs on Python
-3.10 or later, and a session asked for one is refused when it is made.
+3.10 or later, and a session asked for one is refused when it is made. `pcm` is played at the session's `sample_rate`,
+24,000 samples a second: with one of Fish Audio's models, whose `pcm` is 44,100 a second, give `sample_rate=44100`.
 
 ## An agent in one file
 
@@ -122,9 +123,9 @@ things said one after the other may be written as one speaker's, and then nothin
 ## Give it a tool
 
 A tool is a Python function. The model reads its name, the first paragraph of its docstring, each argument's type
-and the line the docstring's `Args:` gives it; what the function returns is what the model reads next. A tool runs on
-a thread of the session's and may take as long as it needs: the session goes on listening meanwhile. After at most
-three rounds of tools (`max_tool_steps`) the model is asked for its answer alone.
+and the line the docstring's `Args:` gives it; what the function returns, or the error it raises, is what the model
+reads next. A tool runs on a thread of the session's and may take as long as it needs: the session goes on listening
+meanwhile. After at most three rounds of tools (`max_tool_steps`) the model is asked for its answer alone.
 
 ## Show it a picture
 
@@ -227,6 +228,39 @@ Pass them as `on_speech_started=speech_started_user, on_heard=heard_user`. `on_h
 said, when its text is known: the words, or `""` when it was none or no model could say. Each hook is called on a
 thread of the session's and should return at once. A spoken "stop" is no emergency stop: keep a physical one on
 anything that moves.
+
+The tool that drives the robot obeys both. Here it runs a policy on a GPU of your own, `sequence serve`'s, and
+`robot_user` is your robot:
+
+```python
+import time
+
+import sequence_ai
+
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
+
+
+def do_task_user(task_user: str) -> str:
+    """Have the robot arm work on one task for 15 seconds.
+
+    Args:
+        task_user: The task, such as "put the cup in the left bin".
+    """
+    stop_user.clear()
+    end_user = time.monotonic() + 15            # a policy does not say when it is done
+    while time.monotonic() < end_user and not stop_user.is_set():
+        if hold_user.is_set():                  # someone began to speak: no new action
+            time.sleep(0.02)
+            continue
+        policy_user.observe({**robot_user.frame(), "prompt": task_user})
+        robot_user.play(policy_user.act())
+    policy_user.end_episode()
+    return "The arm stopped: the person spoke." if stop_user.is_set() else "The 15 seconds are over."
+```
+
+Pass it as `tools=[do_task_user]`. With `before_llm` (above) the model sees the camera's picture after each run, and
+calls the tool again until the task is done: give `max_tool_steps` room for that. With one of General Sequences' robot
+agents, which end a task by themselves: [Talk to a robot](https://generalsequences.com/docs/speech/#speech-robot).
 
 ## Audio of your own
 

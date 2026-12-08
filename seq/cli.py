@@ -268,11 +268,10 @@ def _command(args: argparse.Namespace) -> str:
 def _served(given: str, base_url: str | None) -> str:
     """
     What `sequence serve <given>` serves: the folder or .py file of that name here, as before - or, where there is none and
-    the name is a template's (pi05-droid, pi05-droid@v12), that template's code as `sequence init` writes it, kept on this
+    the name is a template's (pi05-droid), that template's code as `sequence init` writes it, kept on this
     machine (template_fetch.keep), whose weights `sequence serve` then downloads with your key as it does for any folder.
 
-    In one sentence: a path here, or a name in no template's form → as given → a version named that is kept here → its
-    folder, the platform asked nothing → else the template's one version, or the one named, fetched → kept here
+    In one sentence: a path here, or a name in no template's form → as given → else the template fetched → kept here
     already: its folder → else kept, and its folder.
 
     WHY a folder here wins: `sequence serve pi05-droid` in the folder `sequence init pi05-droid` made serves what was written and
@@ -290,17 +289,14 @@ def _served(given: str, base_url: str | None) -> str:
 
     if Path(given).exists() or not template_fetch.names_a_template(given):
         return given
-    name, ref = template_fetch.split_ref(given)
-
-    kept = template_fetch.held(name, ref) if ref else None
-    if kept is None:
-        got = template_fetch.fetch(name, ref, base_url)
-        if got is None:
-            raise NotFound(f"{given}: no such folder, and no template by that name",
-                           hint="sequence init --list shows the templates")
-        archive, version = got
-        kept = template_fetch.held(name, version) or template_fetch.keep(archive, name, version)
-    print(f"{name} {kept.name}: the template's code, in {kept}")
+    name = template_fetch.template_name(given)
+    got = template_fetch.fetch(name, base_url)
+    if got is None:
+        raise NotFound(f"{given}: no such folder, and no template by that name",
+                       hint="sequence init --list shows the templates")
+    archive, version = got
+    kept = template_fetch.held(name, version) or template_fetch.keep(archive, name, version)
+    print(f"{name}: the template's code, in {kept}")
     return str(kept)
 
 
@@ -310,29 +306,24 @@ def _served(given: str, base_url: str | None) -> str:
 
 
 
-
 def _print_templates(base_url: str | None) -> None:
-    """Every template `sequence init` can write, by kind, with the version each channel points at."""
+    """Every template `sequence init` can write, by kind."""
     from seq import template_fetch
 
     rows = template_fetch.list_remote(base_url)
 
 
-    rows = [r for r in rows if r.get("kind") != "benchmark"]
-
-
     rows = [r for r in rows if r.get("kind") == "policy"]
     print("\n".join(template_fetch.lines_by_kind(rows)))
-    print("\nsequence init <template>[@vN] [directory]")
+    print("\nsequence init <template> [directory]")
 
 
 
 def _cmd_weights(args: argparse.Namespace) -> int:
-    """`sequence weights get <template>[@vN] [--dir DIR]`: one version of a template's weights here; prints the folder."""
+    """`sequence weights get <template> [--dir DIR]`: a template's weights here; prints the folder."""
     from seq import template_fetch, weights_get
 
-    name, ref = template_fetch.split_ref(args.template)
-    folder = weights_get.fetch(name, ref, dest=args.dir, base_url=args.base_url)
+    folder = weights_get.fetch(template_fetch.template_name(args.template), dest=args.dir, base_url=args.base_url)
     print(folder)
     return 0
 
@@ -340,37 +331,30 @@ def _cmd_weights(args: argparse.Namespace) -> int:
 
 def _cmd_init(template: str | None, dest: str | None, list_only: bool, base_url: str | None, *,
               no_source: bool = False) -> int:
-    """`sequence init <template> [directory]`: a template's one version from the platform, or the version named (@vN),
-    unpacked into the directory, with the large upstream sources its image installs unless `--no-source`. `--list`
+    """`sequence init <template> [directory]`: a template from the platform, unpacked into the directory, with the large upstream sources its image installs unless `--no-source`. `--list`
     shows them all."""
     if list_only or not template:
         _print_templates(base_url)
         return 0 if list_only else 2
     if _init_official(template, dest, base_url, no_source=no_source) is None:
-        raise NotFound(f"no template named {template.partition('@')[0]!r}", hint="sequence init --list shows the templates")
+        raise NotFound(f"no template named {template!r}", hint="sequence init --list shows the templates")
     return 0
 
 
 
 def _init_official(spec: str, target: str | None, base_url: str | None, *, no_source: bool = False) -> int | None:
-    """Fetch the template's one version, or the one named, from the platform and unpack it; None when the platform has
-    no template by that name. With sequence-cloud installed, a policy's version this sequence-ai cannot deploy is said
+    """Fetch the template from the platform and unpack it; None when the platform has no template by that name. With sequence-cloud installed, a policy's version this sequence-ai cannot deploy is said
     (_say_undeployable)."""
     from seq import template_fetch
 
-    name, ref = template_fetch.split_ref(spec)
+    name = template_fetch.template_name(spec)
     dest = Path(target or name)
 
     template_fetch.refuse_occupied(dest)
-    got = template_fetch.fetch(name, ref, base_url)
+    got = template_fetch.fetch(name, base_url)
     if got is None:
         return None
     archive, version = got
-
-
-
-    if template_fetch.entry_in(archive) == template_fetch.ENTRIES["benchmark"]:
-        raise template_fetch.benchmark_refused(name)
 
 
 
@@ -380,12 +364,13 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
 
 
 
-
     cloud = _plugin() is not None
     if cloud and entry == "policy.py":
-        _say_undeployable(name, archive, version)
-    print(f"wrote {dest}/ ({name} {version})")
+        _say_undeployable(name, archive)
+    print(f"wrote {dest}/ from the template {name}")
     _init_sources(dest, name, version, base_url, no_source=no_source)
+    if entry == "policy.py":
+        _init_arm(name, dest, base_url)
     readme = f"{dest}/README.md" if (dest / "README.md").exists() else None
     if entry == "policy.py":
 
@@ -408,7 +393,30 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     return 0
 
 
-def _say_undeployable(name: str, archive: bytes, version: str) -> None:
+def _init_arm(template: str, dest: Path, base_url: str | None) -> None:
+    """The template's arm beside its policy (seq.template_arm.write), and the two ways a robot connects, said apart: the
+    official arm by its name as it is, nothing to push - or, changed, the folder itself or pushed under the folder's
+    name. Nothing said for a template the platform keeps no arm for. `sequence arm init --for` is never said here: it is
+    for a policy of one's own.
+ """
+    from seq import template_arm
+    from seq.project_files import ARM_DIR
+
+    written = template_arm.write(template, dest, base_url)
+    if written is None:
+        return
+    official, mine = written
+    here = (dest / ARM_DIR).as_posix()
+    here = here if dest.is_absolute() else f"./{here}"
+    print(f"wrote {dest}/arm/ ({official}, the arm {template} is made for"
+          + (f"; its arm.py names it {mine}" if mine else "") + ")")
+    print(f'a robot connects with it as it is, nothing to push: connect(..., arm="{official}")')
+    print(f'changed it? connect with the folder, arm="{here}"'
+          + (f", or push it (sequence arm push {dest}/arm) and connect with arm=\"{mine}\"" if mine else
+             f" - name it your own in its arm.py before a push: the name {official} is the platform's"))
+
+
+def _say_undeployable(name: str, archive: bytes) -> None:
     """
     A warning when this sequence-ai cannot deploy the version `sequence init` writes: the version read as `sequence deploy` reads
     it (template_fetch.check_archive), its refusal said under the warning; nothing when it deploys.
@@ -424,8 +432,7 @@ def _say_undeployable(name: str, archive: bytes, version: str) -> None:
     why = template_fetch.check_archive(archive, name)
     if why is None:
         return
-    print(f"warning: {name} {version} does not deploy with this sequence-ai ({_version()}). {version} is refused "
-          "with:", file=sys.stderr)
+    print(f"warning: {name} does not deploy with this sequence-ai ({_version()}). It is refused with:", file=sys.stderr)
     print(f"  {why}", file=sys.stderr)
 
 

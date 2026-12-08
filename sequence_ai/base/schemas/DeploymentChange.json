@@ -694,42 +694,8 @@
     },
     "InferParam": {
       "additionalProperties": false,
-      "description": "One inference parameter the policy declares - a keyword argument with a default of its `@seq.infer` method, or\nof its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. An eval\nmay set it, and its deployment's settings (`params.<name>`); the worker passes only declared names, cast to this\ntype, and refuses any other.\n\n`min` / `max` (a number's bounds, inclusive) and `choices` (the values it may take) — declared as\n`Annotated[int, seq.Range(1, 10)]` / `seq.OneOf(...)` — refuse any other value before inference, saying which are\nallowed; None (left off the wire) holds it to its type alone.\nA \"list\" parameter (`list[float]`) is a list of at most MAX_LIST_ITEMS numbers - a camera's crop, as\n`crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.\n\n\nAn \"arm\" parameter, with `families`, `needs`, `arms` and `builds`, was a benchmark's arm, which an eval set to its\npolicy's arm: the evals went with sequence-ai 0.69.0, and the contract keeps the type and its fields so that what was\nregistered before still parses; no eval runs to read them. It takes no bounds or choices.",
+      "description": "One inference parameter the policy declares - a keyword argument with a default of its `@seq.infer` method, or\nof its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. Its\ndeployment's settings may set it (`params.<name>`); the worker passes only declared names, cast to this type, and\nrefuses any other.\n\n`min` / `max` (a number's bounds, inclusive) and `choices` (the values it may take) — declared as\n`Annotated[int, seq.Range(1, 10)]` / `seq.OneOf(...)` — refuse any other value before inference, saying which are\nallowed; None (left off the wire) holds it to its type alone.\nA \"list\" parameter (`list[float]`) is a list of at most MAX_LIST_ITEMS numbers - a camera's crop, as\n`crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.",
       "properties": {
-        "arms": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "maxItems": 256,
-              "minItems": 1,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Arms"
-        },
-        "builds": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "maxItems": 256,
-              "minItems": 1,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Builds"
-        },
         "choices": {
           "anyOf": [
             {
@@ -787,28 +753,6 @@
           "default": null,
           "title": "Default"
         },
-        "families": {
-          "anyOf": [
-            {
-              "items": {
-                "enum": [
-                  "mujoco",
-                  "urdf",
-                  "usd"
-                ],
-                "type": "string"
-              },
-              "maxItems": 3,
-              "minItems": 1,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Families"
-        },
         "max": {
           "anyOf": [
             {
@@ -839,36 +783,13 @@
           "default": null,
           "title": "Min"
         },
-        "needs": {
-          "anyOf": [
-            {
-              "items": {
-                "enum": [
-                  "wrist_camera",
-                  "gripper",
-                  "two_fingers"
-                ],
-                "type": "string"
-              },
-              "maxItems": 8,
-              "minItems": 1,
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Needs"
-        },
         "type": {
           "enum": [
             "int",
             "float",
             "bool",
             "str",
-            "list",
-            "arm"
+            "list"
           ],
           "title": "Type",
           "type": "string"
@@ -1145,5 +1066,5 @@
   ],
   "title": "DeploymentChange",
   "type": "object",
-  "x-contract-version": "0.5.67"
+  "x-contract-version": "0.5.68"
 }

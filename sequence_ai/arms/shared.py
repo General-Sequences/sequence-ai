@@ -2,18 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 An arm's modules shared with the robot's own code: what the robot imports of the arm it connected to is the module that
-arm runs, wherever the file's bytes are that version's - so `from arm import ArmProbeError` and `except ArmProbeError:`
-catch what the arm raises, imported before the connect or after it.
+arm runs, wherever the file's bytes are the running copy's - so `from arm import ArmProbeError` and
+`except ArmProbeError:` catch what the arm raises, imported before the connect or after it.
 
-In one sentence: robot.load(...) has a version's folder → adopted(): a module the robot imported before its connect
-from a copy of that version - its arm.py of the same bytes, in a folder that holds every file of the version, each of
-the same bytes - is the arm, imported once → else the version's own arm.py, imported from its folder (check.arm_class) →
-share(): from then on an import whose file is the version's arm.py, or a file of a copy of it, byte for byte, is handed
-the module the arm runs → a local copy that differs is said once and imported as it is: its classes are not the
-version's, which the RobotArm's module holds.
+In one sentence: robot.load(...) has the folder of the copy of an arm this machine runs → adopted(): a module the robot
+imported before its connect from a copy of it - its arm.py of the same bytes, in a folder whose files the arm runs and
+reads are the same bytes - is the arm, imported once → else the copy's own arm.py, imported from its folder
+(check.arm_class) → share(): from then on an import whose file is the copy's arm.py, or a file of a copy of it, byte for
+byte, is handed the module the arm runs → a local copy that differs is said once and imported as it is: its classes are
+not the running arm's, which the RobotArm's module holds.
 
-WHY by bytes: the robot runs the version it connected to, checked by its sha256. A module of the same bytes is the same
-code, so either copy may be the one both use; one that differs is never run in the version's place.
+WHY by bytes: the robot runs the copy it keeps, checked by its sha256. A module of the same bytes is the same code, so
+either copy may be the one both use; one that differs is never run in its place.
 """
 from __future__ import annotations
 
@@ -61,13 +61,13 @@ def _declares(path: Path, name: str) -> bool:
 
 
 class _Version:
-    """One version a robot runs: its name and number, its folder, the sha256 of each .py file at the top of it, its
-    arm module and the modules of its own files it imported (`own`, by file), and `home`, the folder its modules were
-    imported from - its own, or the robot's copy it adopted."""
+    """One arm a robot runs: its name and its package's sha256, its folder, the sha256 of each .py file at the top of
+    it, its arm module and the modules of its own files it imported (`own`, by file), and `home`, the folder its modules
+    were imported from - its own, or the robot's copy it adopted."""
 
-    def __init__(self, name: str, version: int, folder: Path, module: ModuleType, home: Path,
+    def __init__(self, name: str, sha: str, folder: Path, module: ModuleType, home: Path,
                  own: Dict[str, ModuleType]) -> None:
-        self.name, self.version = name, version
+        self.name, self.sha = name, sha
         self.folder, self.home = _real(str(folder)), _real(str(home))
         self.module, self.own = module, dict(own)
         self.py = {p.name: _sha(p) for p in self.folder.glob("*.py")}
@@ -105,8 +105,8 @@ class _Alias(importlib.abc.Loader):
 
 
 class _Finder(importlib.abc.MetaPathFinder):
-    """On sys.meta_path once a robot runs an arm: an import whose file is a .py file of a version the robot runs - or of
-    a copy of it, whose arm.py is the version's bytes - and the same bytes as the version's, is handed the module the
+    """On sys.meta_path once a robot runs an arm: an import whose file is a .py file of an arm the robot runs - or of a
+    copy of it, whose arm.py is its bytes - and the same bytes as its own, is handed the module the
     arm runs (_Alias); any other import is the next finder's. A local copy that differs is said once (say)."""
 
     def __init__(self) -> None:
@@ -115,23 +115,23 @@ class _Finder(importlib.abc.MetaPathFinder):
         self.lock = threading.RLock()
         self.local = threading.local()
 
-    def say(self, path: Path, name: str, version: int) -> None:
-        """Said once a file, a version: the local copy at `path` differs from the version the robot runs, whose classes
-        are what it raises."""
-        key = (str(path), name, str(version))
+    def say(self, path: Path, name: str, sha: str) -> None:
+        """Said once a file, an arm: the local copy at `path` differs from the arm the robot runs, whose classes are
+        what it raises."""
+        key = (str(path), name, sha)
         with self.lock:
             if key in self.said:
                 return
             self.said.add(key)
-        warnings.warn(f"{path} differs from {name}@v{version}, which this robot runs: what the arm raises is of that "
-                      f"version's classes, so `except` with one of this file's does not catch it - push {path.parent} "
-                      "(sequence arm push) and connect to the version it makes, or catch the running version's own: "
+        warnings.warn(f"{path} differs from the arm {name} this robot runs (sha256 {sha[:12]}): what the arm raises is "
+                      "of its classes, so `except` with one of this file's does not catch it - push "
+                      f"{path.parent} (sequence arm push), whose robots then run it, or catch the running arm's own: "
                       "policy.arm.module.<its class>", UserWarning, stacklevel=3)
 
     def find_spec(self, fullname, path=None, target=None):  # noqa: ANN001 - importlib's signature
         rel = fullname.rpartition(".")[2] + ".py"
         with self.lock:
-            # the newest connect first: a version connected to again runs the module that connect made
+            # the newest connect first: an arm connected to again runs the module that connect made
             versions = [v for v in reversed(self.versions) if rel in v.py]
         if not versions or getattr(self.local, "asking", False):
             return None
@@ -153,10 +153,10 @@ class _Finder(importlib.abc.MetaPathFinder):
                 anchor = _sha(home / ENTRY)
                 if anchor != v.entry:
                     if rel == ENTRY and anchor is not None and _declares(home / ENTRY, v.name):
-                        self.say(home / ENTRY, v.name, v.version)
+                        self.say(home / ENTRY, v.name, v.sha)
                     continue
                 if _sha(origin) != v.py.get(rel):
-                    self.say(origin, v.name, v.version)
+                    self.say(origin, v.name, v.sha)
                     continue
                 module = v.module_of(rel)
             if module is not None:
@@ -168,8 +168,8 @@ _FINDER = _Finder()
 
 
 class quiet:
-    """While a version's own arm.py runs (check._imported), its imports are its own: the finder hands them nothing -
-    another version of the same bytes is not the one it is importing for."""
+    """While an arm's own arm.py runs (check._imported), its imports are its own: the finder hands them nothing -
+    another copy of the same bytes is not the one it is importing for."""
 
     def __enter__(self) -> None:
         self.was = getattr(_FINDER.local, "asking", False)
@@ -179,11 +179,11 @@ class quiet:
         _FINDER.local.asking = self.was
 
 
-def adopted(name: str, version: int, folder: Path) -> Optional[ModuleType]:
-    """The module the robot imported before its connect of a copy of `name`@v`version`, whose files are in `folder`:
-    one whose file is an arm.py of the same bytes, in a folder that holds every file of the version with the same
-    bytes - None where there is none. A copy whose arm.py names the same arm and differs, or whose other files do, is
-    said (its classes are not the version's) and never run."""
+def adopted(name: str, sha: str, folder: Path) -> Optional[ModuleType]:
+    """The module the robot imported before its connect of a copy of the arm `name` whose package `sha` is in `folder`:
+    one whose file is an arm.py of the same bytes, in a folder whose files the arm runs and reads are the same bytes -
+    None where there is none. A copy whose arm.py names the same arm and differs, or whose other files do, is said (its
+    classes are not the running arm's) and never run."""
     from .package import files_of
 
     folder = _real(str(folder))
@@ -200,7 +200,7 @@ def adopted(name: str, version: int, folder: Path) -> Optional[ModuleType]:
             continue
         if _sha(path) != entry:
             if _declares(path, name):
-                _FINDER.say(path, name, version)
+                _FINDER.say(path, name, sha)
             continue
         if files is None:
             files = {rel: _sha(folder / rel) for rel in files_of(folder)}
@@ -212,18 +212,18 @@ def adopted(name: str, version: int, folder: Path) -> Optional[ModuleType]:
         differ = [rel for rel, sha in files.items()
                   if (not rel.endswith(".py") or rel in imported) and _sha(home / rel) != sha]
         if differ:
-            _FINDER.say(path.parent / differ[0], name, version)
+            _FINDER.say(path.parent / differ[0], name, sha)
             continue
         same.append(mod)
     return same[0] if same else None
 
 
-def share(name: str, version: int, folder: Path, module: ModuleType, home: Path,
+def share(name: str, sha: str, folder: Path, module: ModuleType, home: Path,
           own: Optional[Dict[str, ModuleType]] = None) -> None:
-    """From now on an import of `name`@v`version`'s files - `module` its arm, `own` the modules of its other files it
-    imported, `home` where they were imported from - or of a copy of them, byte for byte, is handed those modules
-    (_Finder)."""
-    v = _Version(name, version, folder, module, home, own or {})
+    """From now on an import of the files of the arm `name` whose package is `sha` - `module` its arm, `own` the
+    modules of its other files it imported, `home` where they were imported from - or of a copy of them, byte for
+    byte, is handed those modules (_Finder)."""
+    v = _Version(name, sha, folder, module, home, own or {})
     with _FINDER.lock:
         _FINDER.versions = [w for w in _FINDER.versions if (w.folder, w.home) != (v.folder, v.home)] + [v]
         if _FINDER not in sys.meta_path:

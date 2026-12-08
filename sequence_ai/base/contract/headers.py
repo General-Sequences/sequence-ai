@@ -9,7 +9,6 @@ SESSION = "X-Seq-Session"
 OUTSIDE_MS = "X-Seq-Outside-Ms"
 CHUNK_LEFT_MS = "X-Seq-Chunk-Left-Ms"
 SWITCHED = "X-Seq-Switched"
-ROUND = "X-Seq-Round"
 
 
 ACT_FORMATS = "X-Seq-Act-Formats"

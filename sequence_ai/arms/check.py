@@ -148,26 +148,68 @@ def check_urdf(path: PathLike, folder: Optional[PathLike] = None) -> List[str]:
 
 
 def arm_class(folder: PathLike) -> type:
-    """The one @seq.arm class `folder`'s arm.py names, imported from that file - its folder first on sys.path, so the
-    files beside it import as running it would import them. SeqAuthoringError where arm.py is not there, does not
-    import, or names no @seq.arm class or more than one; what arm.py raises as it imports, said with its file.
+    """The one @seq.arm class `folder`'s arm.py names, imported from that file - the files beside it imported by their
+    names as running it imports them, each under the arm's own name (_Beside), sys.path left as it is. SeqAuthoringError
+    where arm.py is not there, does not import, or names no @seq.arm class or more than one; what arm.py raises as it
+    imports, said with its file.
     WHY a module name of the folder's own: two arms' arm.py are two modules, never the one `arm` the first import left
     in sys.modules."""
     return _imported(folder)[0]
 
 
-def _from(module: Any, root: Path) -> bool:
-    """Whether `module` was imported from a file of the folder `root`."""
-    file = getattr(module, "__file__", None)
-    return isinstance(file, str) and _within(file, root)
+class _Beside:
+    """The `__import__` of an arm's own modules - arm.py and each file of its folder it imports: a module of its folder
+    by its name, `from errors import X` at the top of arm.py or inside one of its methods, loaded from the folder under
+    a name of the arm's own (<arm module>.<name>), once; any other import, Python's own. Never sys.path, nor a name of
+    the process's: the robot's own `config` stays the robot's, two arms' `errors.py` stay two, and what an arm imports
+    of its folder is what it was pushed with."""
+
+    def __init__(self, root: Path, prefix: str) -> None:
+        self.root, self.prefix = root, prefix
+        self.own: Dict[str, Any] = {}           # each module of the folder, by its file under it
+        self.builtins = dict(vars(builtins))
+        self.builtins["__import__"] = self
+
+    def __call__(self, name: str, globals: Any = None, locals: Any = None, fromlist: Any = (), level: int = 0) -> Any:
+        if level == 0 and name:
+            head, _, rest = name.partition(".")
+            if not rest and (self.root / f"{head}.py").is_file():
+                return self._load(head, f"{head}.py", None)
+            if (self.root / head / "__init__.py").is_file():
+                top = self._load(head, f"{head}/__init__.py", [str(self.root / head)])
+                if not rest:
+                    return top
+                # a module of a package of its folder: the package's own path, under the arm's name
+                sub = importlib.import_module(f"{self.prefix}.{name}")
+                return sub if fromlist else top
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
+    def _load(self, head: str, rel: str, search: Optional[List[str]]) -> Any:
+        if rel in self.own:
+            return self.own[rel]
+        full = f"{self.prefix}.{head}"
+        spec = importlib.util.spec_from_file_location(full, self.root / rel, submodule_search_locations=search)
+        if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a loader
+            raise ImportError(f"{self.root / rel} cannot be imported")
+        module = importlib.util.module_from_spec(spec)
+        module.__dict__["__builtins__"] = self.builtins     # its own imports of the folder go the same way
+        self.own[rel] = module
+        sys.modules[full] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            self.own.pop(rel, None)
+            sys.modules.pop(full, None)
+            raise
+        return module
 
 
 def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
-    """(arm_class's class, the modules of the folder's other .py files arm.py imported as it ran, by file name). A
-    module of one of those names imported from anywhere else - the robot's own, another arm's - is put aside while
-    arm.py runs and put back after, so arm.py imports the files beside it, never other code of the same name.
-    WHY: an arm runs the files of the version it was pushed as; a module of the same name already in sys.modules
-    would have been handed to its `from errors import ...` in their place."""
+    """(arm_class's class, the modules of the folder's other .py files arm.py imported as it ran, by file name - each
+    under a name of the arm's own, _Beside). sys.path is left as it is.
+    WHY its own __import__ and not its folder on sys.path: on sys.path a robot's own `config` was the arm's config.py
+    once the arm loaded, and an arm's `from errors import ...` was handed the robot's `errors` where the robot had
+    one."""
     from seq.arm import ARM_ATTR
 
     root = Path(folder).resolve()
@@ -179,23 +221,14 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a loader
         raise SeqAuthoringError(f"{entry} cannot be imported")
     module = importlib.util.module_from_spec(spec)
-    # its folder first: arm.py's own `import calibration` finds the file beside it, as a policy's folder is put first
-    if str(root) not in sys.path:
-        sys.path.insert(0, str(root))
+    beside = _Beside(root, name)
+    module.__dict__["__builtins__"] = beside.builtins
     sys.modules[name] = module
-    beside = sorted(p.stem for p in root.glob("*.py") if p.name != ENTRY)
-    aside = {n: sys.modules.pop(n) for n in beside if n in sys.modules and not _from(sys.modules[n], root)}
-    own: Dict[str, Any] = {}
     from .shared import quiet
 
     try:
-        try:
-            with quiet():
-                spec.loader.exec_module(module)
-        finally:
-            own = {f"{n}.py": sys.modules[n] for n in beside if n in sys.modules and _from(sys.modules[n], root)}
-            # each name put aside is the robot's again; arm.py keeps the modules of its own files it imported
-            sys.modules.update(aside)
+        with quiet():
+            spec.loader.exec_module(module)
     except SeqAuthoringError as exc:
         sys.modules.pop(name, None)
         raise SeqAuthoringError(f"{entry}: {exc}") from exc
@@ -208,7 +241,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     if len(found) != 1:
         names = ", ".join(sorted(c.__name__ for c in found)) or "none"
         raise SeqAuthoringError(f"{entry} names {len(found)} @seq.arm classes ({names}): an arm's {ENTRY} names one")
-    return found[0], own
+    return found[0], beside.own
 
 
 def _annotations(node: ast.AST) -> Set[int]:
@@ -420,8 +453,9 @@ def check(folder: PathLike, name: Optional[str] = None) -> ArmDeclaration:
     return _checked(folder, name)[0]
 
 
-def _checked(folder: PathLike, name: Optional[str] = None) -> Tuple[ArmDeclaration, List[str], str]:
-    """check()'s work, and its notes and what running it came to (checked)."""
+def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> Tuple[ArmDeclaration, List[str], str]:
+    """check()'s work, and its notes and what running it came to (checked); `to`, what the folder is checked to be - an
+    arm to push, or to run (robot._local: a folder of the robot's connected to as it is)."""
     from seq.arm import ARM_ATTR
     from sequence_ai.arms.package import files_of
 
@@ -455,5 +489,5 @@ def _checked(folder: PathLike, name: Optional[str] = None) -> Tuple[ArmDeclarati
         else:
             problems += check_urdf(urdf, folder=root)
     if problems:
-        raise SeqAuthoringError(f"{root} is not an arm to push yet:\n" + "\n".join(f"- {p}" for p in problems))
+        raise SeqAuthoringError(f"{root} is not an arm to {to} yet:\n" + "\n".join(f"- {p}" for p in problems))
     return replace(decl, folder=root.resolve()), notes, ran

@@ -60,7 +60,8 @@ What each part does by default, and how to change it:
     recording            the last minute of the robots' steps in memory, for a recorder to read as     record=False
                          they come (GET /record: engine.recorder, network.record)
     token                $SEQ_SERVE_TOKEN where it is set, else one made as it starts and printed      token="...",
-                         whole; none where it listens on this machine's loopback alone                 token=""
+                         whole; none where serve() listens on this machine's loopback alone,           token=""
+                         where `sequence serve` makes one all the same
     TLS                  off: plain HTTP. With tls=True, HTTPS on a certificate made once for this     tls=True
                          user and kept (engine.tls), whose SHA-256 fingerprint it prints: a robot
                          pins it, connect("https://...", fingerprint=...), and accepts no other
@@ -120,7 +121,6 @@ from __future__ import annotations
 import asyncio
 import collections
 import concurrent.futures
-import contextvars
 import errno
 import hmac
 import inspect
@@ -192,12 +192,6 @@ _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/
             "/act/episode_end": "POST", "/example": "GET"}
 _OUTSIDE, _LEFT = (name.lower().encode() for name in (OUTSIDE_HEADER, LEFT_HEADER))
 SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a longer one names no robot
-# An eval's act names its round, where the server serves evals (serve(eval=True)): X-Seq-Round:
-# <id>/<how many of its acts come>, its act batched with its round and seated by no robot's time (engine/batcher.py).
-_ROUND_HEADER = b"x-seq-round"
-ROUND_MOST = 4096          # the most acts a round is read as naming
-# the round of the act this task serves, from _act to the batch it joins (_answered)
-_ROUND: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar("seq_round", default=None)
 NOT_SEATED = 503           # the status of an act whose robot has no seat, with why in its body
 NOT_SEATED_REASON = "not_seated"   # and the reason the platform's refusal (ErrorBody) names
 # A count of seats runs on a thread of its own, and the interpreter passes from it to the event loop every
@@ -508,15 +502,6 @@ class _Kept:
             self._bytes -= len(self._answers.popitem(last=False)[1][1][1])
 
 
-def _round(scope) -> Optional[tuple]:
-    """(id, how many of its acts come) an eval's act names (X-Seq-Round: <id>/<n>); None for one that names none, or
-    none it can read - a round of more than ROUND_MOST acts, an id of more than 64 characters."""
-    rid, slash, n = _header(scope, _ROUND_HEADER).decode("latin-1").strip().rpartition("/")
-    if not slash or not rid or len(rid) > 64 or not n.isdigit() or not 1 <= int(n) <= ROUND_MOST:
-        return None
-    return rid, int(n)
-
-
 def _act_asked(scope) -> Optional[str]:
     """The request id a /ping asks after (/ping?act=<id>, worker_transport.act_running): None where it asks after none,
     or names one longer than SESSION_MAX."""
@@ -570,7 +555,7 @@ class App:
                  examples: Optional[list] = None, cuda_graphs: Optional[bool] = None,
                  whole_graph: Optional[bool] = None, torch_compile: bool = False, fused_kernels: bool = False,
                  tensorrt: bool = False, precision: Optional[str] = None, tolerance: Any = None,
-                 cfg_parallel: bool = False, pipeline_parallel: bool = False, eval: bool = False) -> None:
+                 cfg_parallel: bool = False, pipeline_parallel: bool = False) -> None:
         if not callable(policy):
             hint = ": an object with an infer method is served as policy.infer" if hasattr(policy, "infer") else ""
             raise TypeError(f"serve() takes the policy as a function, an observation in and its output out; it was "
@@ -579,9 +564,6 @@ class App:
             raise TypeError("the policy is an async function: serve() calls it on a thread of its own, so pass a plain "
                             "function")
         self._policy = policy
-        # an eval's server: an act that names its round (X-Seq-Round) is batched with its round, and seated by none of
-        # its robots' times - never a server robots share
-        self._eval = bool(eval)
         self._sizes = None if batch is None else sorted({int(n) for n in batch})
         if self._sizes is not None and self._sizes[0] < 1:
             raise ValueError(f"batch sizes {self._sizes}: each is a number of observations, 1 or more")
@@ -1047,14 +1029,7 @@ class App:
         if body is None:
             await self._too_large(send)
             return
-        round = _round(scope) if self._eval else None
-        held = _ROUND.set(round)
-        try:
-            # an eval's act that names its round goes by its round alone: no robot of it is seated or held
-            await self._act_call(scope, send, body, time.perf_counter(), None if round is not None else
-                                 self._said(scope))
-        finally:
-            _ROUND.reset(held)
+        await self._act_call(scope, send, body, time.perf_counter(), self._said(scope))
 
     def _said(self, scope) -> Optional[tuple]:
         """What an act says of its robot, where robots are scheduled: (its name, its round trip in ms, what is left of
@@ -1217,7 +1192,7 @@ class App:
                         binary: bool, began: Optional[float], name: Optional[str]) -> tuple:
         """_policy_on's answer, the policy run on `observation` in its batch (the robot it is held for: `name`)."""
         try:
-            output, model_s, dispatched, size = await self._batcher(observation, key=name, round=_ROUND.get())
+            output, model_s, dispatched, size = await self._batcher(observation, key=name)
             self._plane.check(episode, robot=robot)    # an observation of it failed meanwhile: not answered
         except _ranks.GroupHalted as e:          # a rank left, or failed a call: no rank can answer alone
             refused = _Refused("UNAVAILABLE", f"this server's ranks serve no more: {e}", details={"reason": "crashed"})
@@ -1388,7 +1363,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
           examples: Optional[list] = None, cuda_graphs: Optional[bool] = None, whole_graph: Optional[bool] = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: Optional[str] = None, tolerance: Any = None, cfg_parallel: bool = False,
-          pipeline_parallel: bool = False, eval: bool = False) -> None:
+          pipeline_parallel: bool = False) -> None:
     """
     Serve `policy` to robots elsewhere until the process is stopped (Ctrl-C), the module's docstring having what each
     part does by default:
@@ -1408,7 +1383,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                listed number of the observations waiting; examples/serve_openpi_batched.py has one
     token      a robot must send Authorization: Bearer <token> (connect(url, token=...)); None: $SEQ_SERVE_TOKEN if
                it is set, else one made as it starts and printed whole - none where `host` is this machine's
-               loopback alone (127.0.0.1, ::1), which only this machine reaches; "": no token
+               loopback alone (127.0.0.1, ::1), which only this machine reaches, where `sequence serve` makes one
+               all the same (its --token "" asks for none); "": no token
     tls        True: robots reach it over HTTPS (https://), on a certificate made for this user the first time and
                kept (engine.tls), whose SHA-256 fingerprint it prints as it starts: a robot passes it as
                connect(url, fingerprint=...) and accepts no other certificate. (certfile, keyfile): a certificate of
@@ -1437,11 +1413,6 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                the stages in parts - a diffusion transformer's tokens in patches, or rows of its batch - tried during
                rank 0's warm-up and kept where its outputs stay within `tolerance` and acts are faster
                (engine.pipeline_parallel)
-    eval       True for a server an eval runs on (`sequence serve --eval` and `sequence eval run --local` went with
-               evals): an act that names its round (X-Seq-Round: <id>/<n>, as the eval's runner sends its worlds'
-               acts) is batched with its round - the batch going once the round is in, at most 250 ms after it began
-               gathering - and seated by no robot's time. Never a server real robots share: its eval's acts take their
-               time from them
     copy       the copy of the policy each episode's frames go to (engine.episodes.PolicyCopy: a @seq.policy class's
                episodes, observe function, on_episode and plans, as a deployment's worker runs them); `policy` is then
                its call - `sequence serve` gives both
@@ -1462,10 +1433,11 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     action_chunk_valid_len, action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer,
     or given with no example, and for a tls= that does not hold a certificate and its key.
     """
-    # A robot's token unless told not to, as `seq serve` makes one: none given, none in $SEQ_SERVE_TOKEN and a port
-    # beyond this machine's loopback - one made here, by the rank that serves the robots, and printed whole below to be
-    # pasted. Without one, whoever reaches the port runs the policy, reads the robots' steps on GET /record and posts
-    # observations into their episodes. A server on loopback alone is reached from this machine only: none, as before.
+    # A robot's token unless told not to: none given, none in $SEQ_SERVE_TOKEN and a port beyond this machine's
+    # loopback - one made here, by the rank that serves the robots, and printed whole below to be pasted. Without one,
+    # whoever reaches the port runs the policy, reads the robots' steps on GET /record and posts observations into
+    # their episodes. A server on loopback alone is reached from this machine only: none, as before - `sequence serve`
+    # makes one there all the same, and hands it in as token= (seq/serve_local.py).
     group = _ranks.from_env()
     leads = group is None or group.leads
     made = secrets.token_urlsafe(16) if token is None and token_of(None) is None and leads and \
@@ -1480,7 +1452,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
               max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
               whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
               precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-              pipeline_parallel=pipeline_parallel, eval=eval)
+              pipeline_parallel=pipeline_parallel)
     if app._group is not None and not app._group.leads:
         _follow(app, log_level)                       # a rank other than 0: no port of robots', rank 0's calls alone
         return

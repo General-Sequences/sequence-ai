@@ -11,9 +11,8 @@ the console rounds, so the two never differ in a last digit: from $1 the figure 
 toLocaleString: $3.465 is $3.47, where Python's own format says $3.46), under $1 the number itself rounded half up (its
 toFixed: $0.03125 is $0.0313).
 
-WHY one module: each command wrote its own - `sequence eval` four places, `sequence usage` two, `sequence gpus` a price an hour and
-another a second, `sequence policy estimate` cents an hour - so one eval's cost read three ways across the CLI and the
-console.
+WHY one module: each command wrote its own - `sequence usage` two places, `sequence gpus` a price an hour and another a
+second - so one cost read three ways across the CLI and the console.
 It is the library's, not the CLI's, because a chat's repr says its cost too; what a call returns keeps its numbers
 (cost_usd), only what is printed is said here.
 

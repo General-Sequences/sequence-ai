@@ -59,7 +59,7 @@
         }
       ],
       "default": null,
-      "description": "An eval arm's inference parameters; none from a robot",
+      "description": "Inference parameters; none from a robot",
       "title": "Params"
     },
     "skipped": {
@@ -76,5 +76,5 @@
   ],
   "title": "ObserveRequest",
   "type": "object",
-  "x-contract-version": "0.5.67"
+  "x-contract-version": "0.5.68"
 }

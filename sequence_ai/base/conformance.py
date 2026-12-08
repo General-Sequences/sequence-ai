@@ -8,7 +8,7 @@ each saying what it sent, what came back and what the contract says.
     for result in conformance.run(server):
         print(result.outcome, result.name, result.said)
 
-It asks over plain HTTP with the server's own secret, as an eval or the platform's own acts reach a worker. A robot's
+It asks over plain HTTP with the server's own secret, as the platform's own acts reach a worker. A robot's
 stream (GET /stream), and so its heartbeat, is not asked here yet. `inputs`: one observation, as the server's policy
 reads it; without it the checks that need an act are skipped. `verify`: httpx's - a certificate file to trust, True
 for the system's, False for any. Needs httpx, which `pip install sequence-ai` brings. tools/conformance.py in this

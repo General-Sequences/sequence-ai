@@ -65,7 +65,7 @@ _RESERVED_ENV_PREFIX = "SEQ_"
 
 
 
-_PLATFORM_ENV = ("SEQ_MANIFEST", "SEQ_EVAL_JOB", "SEQ_BENCH_REF")
+_PLATFORM_ENV = ("SEQ_MANIFEST", "SEQ_BENCH_REF")
 
 
 def _caller_file(up: int) -> str | None:

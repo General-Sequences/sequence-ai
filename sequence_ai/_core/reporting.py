@@ -181,8 +181,8 @@ def connect_record(connect: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One connect as the gateway's /v1/latency intake files it under `connects` (beside `records` and `runs`): how it
     ended, each stage's time and, for one that stopped, the stage and what it was told (connect_trace.ConnectTrace).
     No secret, no key, no worker's address: the gateway reads the owner and the robot's key from the request.
-    `connect_id` is the idempotency key. With `arm`, the arm the robot ran (connect(arm=)): {name, version, sha256}, for
-    finding out later which arm ran - an intake of before it leaves it unread.
+    `connect_id` is the idempotency key. With `arm`, the arm the robot ran (connect(arm=)): {name, sha256}, for finding
+    out later which arm ran - an intake of before it leaves it unread; an arm has no version from 0.71.4 on.
     """
     return {"connect_id": connect.get("connect_id"), "model_id": model, "deployment_id": model,
             "outcome": connect.get("outcome"), "reconnect": connect.get("reconnect"),

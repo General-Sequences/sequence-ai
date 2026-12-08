@@ -2,7 +2,7 @@
 The robot-arm preset — cameras + joints + an instruction in, a chunk of joint or end-effector actions out.
 
 Optional, not the platform's wire. Under custom-io the worker hands a policy's `inputs` to its `infer()` untouched and
-returns whatever it answers; this module is the shape OUR templates and benchmarks agree on, kept so they keep
+returns whatever it answers; this module is the shape OUR templates agree on, kept so they keep
 working. A policy uses it by annotating `infer(self, obs: Observation, ...) -> ActionChunk` (the worker then parses
 `inputs` into an Observation and serializes the chunk).
 

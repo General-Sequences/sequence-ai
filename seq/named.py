@@ -111,7 +111,7 @@ def check(cls: type, bindings: dict[SeqFlags, str]) -> None:
     """Each marked method held to what the worker hands it: @seq.on_episode the episode alone, as the episode begins
     and as it ends (ends); observe each observation, infer nothing in a class that observes (its observations went to
     observe), sample nothing. An infer of a class that does not observe is held by the registry's own check, to an observation
-    (registry._check_infer_signature). The words are sequence-base's, the worker's own when it loads a class.
+    (registry._check_infer_signature). The words are sequence_ai.base's, the worker's own when it loads a class.
     """
     name = bindings.get(SeqFlags.ON_EPISODE)
     params = _params(cls, name) if name else None
@@ -229,11 +229,6 @@ def _check_weights(cls: type, value: Any, weights: Any) -> None:
     weights do not have - its parts named - a part of weights that come whole, or the whole of weights in parts.
     """
     for form in _forms(value):
-        if form.group("worlds") or form.group("field") is not None:
-
-
-            raise PolicyDefinitionError(f"{cls.__name__}: init= names {form.group(0)}, which the worker never fills "
-                                        'for a policy - a policy\'s init= names "{weights}", its weights\' directory')
         part = form.group("part")
         named = "{weights}" if part is None else f"{{weights.{part}}}"
         if weights is None:
@@ -252,8 +247,8 @@ def _check_weights(cls: type, value: Any, weights: Any) -> None:
 
 
 def _forms(value: Any):
-    """Each form a string in `value` holds, at any depth, by sequence_ai.base construct's own pattern (FORMS): a policy's
-    "{weights}" / "{weights.<part>}", and the two the worker fills for no policy, "{num_worlds}" / "{policy.<field>}"."""
+    """Each "{weights}" / "{weights.<part>}" a string in `value` holds, at any depth, by sequence_ai.base construct's own
+    pattern (FORMS)."""
     if isinstance(value, str):
         yield from FORMS.finditer(value)
     elif isinstance(value, dict):

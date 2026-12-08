@@ -42,7 +42,7 @@ Python 3.9 or later: the tests run on 3.9, 3.10, 3.11 and 3.12. We use `uv`; `py
 ## Run the tests
 
 ```bash
-.venv/bin/python -m pytest -q                                  # all of them, under a minute
+.venv/bin/python -m pytest -q                                  # all of them, about 7 minutes
 .venv/bin/python -m pytest tests/network/test_window.py -q     # one component's
 .venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools    # the lint
 ```

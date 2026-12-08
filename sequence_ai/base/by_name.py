@@ -16,7 +16,7 @@ declared (seq/named.py, registry.infer_params), the worker when it calls the met
 rule on both sides.
 
 What the platform hands a method itself is `episode` - an act function, an observe function and the method an
-episode's end calls alike - and an eval's `seed`; `ends(parameters, what)` refuses an end method that needs anything but
+episode's end calls alike - and an act's `seed`; `ends(parameters, what)` refuses an end method that needs anything but
 the episode, in words that say what to write instead, when the SDK declares a class; RESET_GONE is what both say
 of a policy that marks @seq.reset, which @seq.on_episode replaced.
 

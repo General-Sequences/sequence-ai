@@ -62,9 +62,10 @@ them. Install the same on your machine before `sequence serve`. For pi05-libero,
 
 ```bash
 uv venv --python 3.11 && . .venv/bin/activate
-uv pip install sequence-ai
+uv pip install sequence-ai "uv>=0.12.22"
 sequence init pi05-libero my_pi05_user && cd my_pi05_user
-uv pip install --no-deps --require-hashes -r requirements-policy.lock       # the packages its image installs
+echo opencv-python-headless > left_out_user.txt               # as its image does: opencv-python is its cv2
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
 uv pip install --no-deps -e third_party/openpi/packages/openpi-client -e third_party/openpi
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
 python -c "import openpi.policies.policy_config, openpi_client, lerobot, cv2"  # the check its frozen.toml names

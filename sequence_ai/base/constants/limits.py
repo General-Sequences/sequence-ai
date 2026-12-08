@@ -1,27 +1,5 @@
-"""Numeric limits the contract shares with the gateway, defined once here so one bound is enforced everywhere
-rather than drifting between `EvalRequest`, the benchmark register body and the gateway's own routes.
+"""Numeric limits the SDK, the gateway and the worker share, defined once here so one bound is enforced everywhere.
 """
-
-
-
-MAX_ENVS = 65536
-
-
-
-
-MAX_CPU_CORES = 64
-
-
-
-DEFAULT_CPU_CORES = 16
-
-
-
-MAX_USD = 100_000
-
-
-
-TASK_DESCRIPTION_MAX = 300
 
 
 

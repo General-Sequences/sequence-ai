@@ -4,9 +4,9 @@ arrays as their raw data, where JSON cannot carry bytes at all, and an answer re
 arrays, or - where numpy is not installed, which sequence-ai does not require - as the lists their tolist() gives, what a
 JSON answer holds.
 
-WHY restated here rather than imported from sequence-base (msgpack_io): the client never imports sequence-base on the
+WHY restated here rather than imported from sequence_ai.base (msgpack_io): the client never imports sequence_ai.base on the
 act path - it stays httpx-only and installs on a Python 3.9 robot; tests/test_direct_msgpack.py holds this to
-sequence-base's, byte for byte.
+sequence_ai.base's, byte for byte.
 WHY no array that holds objects: msgpack-numpy writes one with pickle, and reading that back runs code the sender chose;
 a dtype that holds objects, a structured one and every msgpack extension type are refused, so nothing read here runs
 anything.

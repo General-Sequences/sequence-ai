@@ -4,7 +4,7 @@ SequenceLink's data plane is open source: the code on the path between a robot a
 on the GPU, the robot's connection to it, and the components of both, is in this repository under Apache-2.0. It is
 the same code wherever the GPU comes from: your own, one rented from General Sequences, or a hosted deployment. The
 control plane is General Sequences' hosted service and is not open source: finding a GPU near your robot, starting and
-stopping machines, accounts and billing, and building, serving and scoring a hosted policy.
+stopping machines, accounts and billing, and building and serving a hosted policy.
 
 ## Open source
 
@@ -14,10 +14,12 @@ Everything a robot and its GPU run, and what a policy is written with:
   components the server uses, which a server of your own can use as well: `cuda_graphs`, `batcher` and `slack`, with
   `replicas` beside them (`sequence_ai/engine/`).
 - **On the robot, and between the two:** `sequence_ai.connect()` and the network components on each end
-  (`sequence_ai/network/`).
+  (`sequence_ai/network/`), and the robot's arm, run in its own process: from a folder of the robot's,
+  `connect(..., arm="./my_policy_user/arm")`, with no account (`sequence_ai/arms/`).
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
-- **Datasets:** `sequence data export`, which makes a LeRobot dataset of a robot's recordings.
+- **Datasets:** `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
+  `sequence data export`, which makes a LeRobot dataset of what it saved.
 - **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
   your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its
@@ -49,8 +51,8 @@ or later on macOS, Linux x86_64 and aarch64, and Windows AMD64. Elsewhere sequen
 
 It adds what is called by a name on the platform:
 
-- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the id of one of
-  the platform's arms.
+- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the name of an arm,
+  one of the platform's or one you pushed.
 - `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
 - `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
 - The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
@@ -60,7 +62,7 @@ What is called at an address of your own is sequence-ai's, on any machine: `conn
 `chat(server=...)` and `sequence serve`.
 
 **One version for both.** The two are released together under one version, and each requires the other's: sequence-ai
-X.Y requires `sequence-cloud~=X.Y.0`, and sequence-cloud X.Y requires `sequence-ai~=X.Y.0`, so pip installs and
+X.Y.Z requires `sequence-cloud~=X.Y.Z`, and sequence-cloud X.Y.Z requires `sequence-ai~=X.Y.Z`, so pip installs and
 upgrades them together.
 
 **Only the open part.** Either of these leaves sequence-ai without sequence-cloud. Its own parts all work, and a name

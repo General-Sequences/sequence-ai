@@ -242,6 +242,18 @@ result_user = sequence_ai.chat("qwen/qwen3-next-80b-a3b-instruct", [{"role": "us
 
 [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 
+## Voice
+
+`sequence_ai.voice.Session` is for a robot you talk to: it hears a person, calls a language model with your tools, one of
+them your robot's loop, and speaks the answer. Two hooks tell that loop the moment someone starts to speak, and what they
+said. The speech models are General Sequences', with your key.
+
+```bash
+pip install "sequence-ai[voice]"
+```
+
+[How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
+
 ## Results
 
 Across thirteen model and network configurations, the time a request spends outside the model is 4 to 32% of its
@@ -282,6 +294,7 @@ sequence_ai/
   arms/          an arm, one robot: its package and sha256, its checks, its load on the robot (connect(arm=)),
                  robot_description, and any URDF read into memory (arm_urdf)
   chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
+  voice/         a voice agent: speech in, a language model with your tools, speech out
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
   base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
@@ -297,27 +310,33 @@ tools/           writes llms-full.txt
 
 - [What is open source, and what does General Sequences host?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)
 - [Quickstart: a policy and a robot](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md)
+- [What is on by default, and how do I turn each part off?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md)
 - [Parts for a server you already run](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md)
 - [Quickstart: batching and replicas](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart-inference.md)
 - Inference layer
   - [How do I make a policy faster without changing its outputs, and what does each switch change?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md)
   - [How do I make a PyTorch robot policy faster without changing its outputs?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md)
+  - [How do I load a policy's weights faster?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-load-a-policys-weights-faster.md)
   - [How many robots can one GPU serve?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-many-robots-can-one-gpu-serve.md)
   - [Should I run two replicas of a policy on one GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md)
   - [How do I use the inference components with openpi, LeRobot or GR00T?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md)
   - [`slack`: scheduling by the slack an action chunk leaves](https://github.com/General-Sequences/sequence-ai/blob/main/docs/slack.md)
 - Network layer
   - [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
+  - [How do I serve my own model?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-my-own-model.md)
   - [How do I run a template on my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)
   - [How do I run π0 (openpi) on a remote GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md)
   - [Why does my robot's upload get slow after a pause?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/why-does-my-robots-upload-get-slow-after-a-pause.md)
   - [How do I measure the link between my robot and my GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
   - [How do I keep a WebSocket policy server's connection warm?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-keep-a-websocket-policy-servers-connection-warm.md)
+  - [How do I send each act over two uplinks?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)
   - [What do the network components save, measured with the tools in this repository?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md)
   - [How do the components compare with openpi's remote inference and LeRobot's?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/comparison.md)
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
+- Voice
+  - [How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
 - A GPU near your robot
   - [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)
 - [FAQ: errors you may see, and what to do next](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md)
@@ -338,7 +357,7 @@ does in one sentence, why, and what was measured.
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 .venv/bin/python -m pytest -q
-.venv/bin/ruff check sequence_ai/engine sequence_ai/network tests examples bench tools
+.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools
 ```
 
 The tests are the components', and run on every Python the package takes, on a machine with no GPU. Each release is published here
@@ -367,8 +386,8 @@ If you use SequenceLink in research, please cite it:
 
 ## License
 
-The framework, `sequence-ai`, is [Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE); `sequence-cloud`, the platform's client it is installed with, is proprietary. Copyright 2026 General Sequences Company. Parts of five components and one example are adapted from three other
-projects: [THIRD_PARTY_NOTICES.md](https://github.com/General-Sequences/sequence-ai/blob/main/THIRD_PARTY_NOTICES.md).
+The framework, `sequence-ai`, is [Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE); `sequence-cloud`, the platform's client it is installed with, is proprietary. Copyright 2026 General Sequences Company. Some files are adapted in part from other projects:
+[THIRD_PARTY_NOTICES.md](https://github.com/General-Sequences/sequence-ai/blob/main/THIRD_PARTY_NOTICES.md) names each.
 
 ---
 
@@ -437,18 +456,18 @@ serving quickstart-policy-user on port 8000, each robot held and seated by its t
 INFO:     serving QuickstartPolicy_user.infer_user on http://0.0.0.0:8000 and http://[::]:8000 (GET /stream, POST /observe, POST /act, GET /ping, GET /example, GET /record); one observation per call
 INFO:     holds and seats each robot by its own time: 15 Hz, 8 valid steps, the next asked for at step 5
 INFO:     a robot needs the token: connect(url, token=...)
-INFO:     Started server process [68489]
+INFO:     Started server process [32800]
 INFO:     Waiting for application startup.
-INFO:     optimize: nothing turned on - the policy holds no torch module
 INFO:     Application startup complete.
-INFO:     warm-up: one observation took 0.3 ms, then 0.3 ms at the median of 3
+INFO:     optimize: nothing turned on - the policy holds no torch module
+INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 3
 INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
 INFO:     ready
 ```
 
 It listens on every address of this machine, and ran the policy on the sample's first observation before it said
 `ready`. It asks every robot for the token it made and printed, so nobody else who can reach the port runs the policy:
-the robot sends it, `connect(url, token="...")`, or reads it from `SEQ_SERVE_TOKEN`, as below. A server started again
+the robot sends it, `connect(url, token="...")`, or `connect()` reads it from `SEQ_SERVE_TOKEN`, as below. A server started again
 makes another; one of your own stays the same, `SEQ_SERVE_TOKEN=... sequence serve` or `--token`, which
 [Put your own model and robot in](#put-your-own-model-and-robot-in) has for a robot that depends on it.
 
@@ -527,6 +546,7 @@ with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as back
 ```
 
 ```bash
+export SEQ_SERVE_TOKEN=...          # the token the server printed
 python quickstart_robot.py
 ```
 
@@ -564,6 +584,8 @@ saving on, it also prints one warning first: power saving can hold a robot's pac
 
 ## 5. Check what is on
 
+In the robot's terminal, which has the token:
+
 ```bash
 python -m sequence_ai.check http://127.0.0.1:8000
 ```
@@ -573,14 +595,15 @@ It prints:
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.66.0, pid 68489, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.71.2, pid 32800, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  round trip          10 pings answered on a kept connection, and a TCP connect
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
-  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en0), and a wired connection takes the question away
+  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en1), and a wired connection takes the question away
   ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
-  ok  server time         the server says it took 0.3 ms of a 1.7 ms act; the rest was outside it, on the network and in this machine
+  ok  server time         the server says it took 0.4 ms of a 2.6 ms act; the rest was outside it, on the network and in this machine
+  ok  first act           5.9 ms, the next ones 2.6 ms (observation from GET /example)
 ```
 
 Each `ok` is a part that is on; `--` is one this machine does without, or one this run could not tell; `no` would say
@@ -999,9 +1022,8 @@ Source: https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md
 
 # FAQ: errors you may see, and what to do next
 
-Each entry starts with what to do. The error text under it is the code's output when the error was reproduced
-(macOS on Apple silicon, Python 3.12, sequence-ai 0.62.0, httpx 0.28, uvicorn 0.54), unless the entry states
-otherwise.
+Each entry starts with what to do. The error text under it is the code's own, as of sequence-ai 0.71.2 (macOS on Apple
+silicon, Python 3.12).
 
 Network layer (`sequence_ai.network`):
 
@@ -1137,7 +1159,7 @@ KeyError: "the policy raised KeyError: 'camera' (its traceback: the log of the s
 The observation is not what the policy reads, and the message says how: change what the robot sends. The next act after
 an observation the policy reads is answered. A policy refuses an observation the same way by raising
 `sequence_ai.engine.convert.ConversionError`, as one that drives another robot does. An act before any observation is
-refused too: `observe()` before `act()`. These are reproduced on sequence-ai 0.67.1 and Python 3.11:
+refused too: `observe()` before `act()`.
 
 ```text
 sequence_ai.errors.InvalidRequest: MyPolicy_user.get_action takes its inputs by name (camera, state), and these lack 'camera'
@@ -1258,7 +1280,7 @@ ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 800
 
 `sequence serve` ran the policy on its sample's first observation before saying it is ready, and the policy raised: the
 server stops, and the traceback it raises is the policy's own. Give `@seq.sample` the keys and shapes your robot sends,
-or fix the policy. With a policy that reads a key its sample does not have (sequence-ai 0.64.1):
+or fix the policy. With a policy that reads a key its sample does not have:
 
 ```text
 ERROR:    the policy failed on the example (KeyError: 'camera'): stopping
@@ -1462,10 +1484,10 @@ is no time in which to wait for a batch. See "Rules and requirements" in [`docs/
 
 ### `503 ... this server cannot answer this robot within the 350 ms left of each answer`
 
-The server was started with `hz` and seats only the robots it answers in time, each by its own round trip. The message
-names what this robot's acts spend outside the server and what a batch takes there. Serve the robot from a GPU nearer
-it, or act again once another robot has stopped: a robot gives its place up as it closes its connection (the end of
-its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
+The policy declares `action_chunk_valid_len` or `action_chunk_replan_at`, so its server seats only the robots it
+answers in time, each by its own round trip. The message says how long an answer may take and what a batch takes
+there. Serve the robot from a GPU nearer it, or act again once another robot has stopped: a robot gives its place up as
+it closes its connection (the end of its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
 `timeout_s`, raises `Unavailable` with this message. `GET /ping` shows the robots seated, the seats, and each batch
 size's time.
 
@@ -1521,7 +1543,8 @@ The `voice` extra brings three packages: `pysilero-vad`, the voice activity mode
 canceller, on Python 3.10 or later; and `sounddevice`, the microphone and loudspeaker of this computer. A session
 whose audio comes from somewhere else needs only the first: `pip install sequence-ai pysilero-vad`. On Python 3.9 a
 session speaks only in `format="pcm"`: any other format is decoded with PyAV, which sequence-ai installs on Python
-3.10 or later, and a session asked for one is refused when it is made.
+3.10 or later, and a session asked for one is refused when it is made. `pcm` is played at the session's `sample_rate`,
+24,000 samples a second: with one of Fish Audio's models, whose `pcm` is 44,100 a second, give `sample_rate=44100`.
 
 ## An agent in one file
 
@@ -1623,9 +1646,9 @@ things said one after the other may be written as one speaker's, and then nothin
 ## Give it a tool
 
 A tool is a Python function. The model reads its name, the first paragraph of its docstring, each argument's type
-and the line the docstring's `Args:` gives it; what the function returns is what the model reads next. A tool runs on
-a thread of the session's and may take as long as it needs: the session goes on listening meanwhile. After at most
-three rounds of tools (`max_tool_steps`) the model is asked for its answer alone.
+and the line the docstring's `Args:` gives it; what the function returns, or the error it raises, is what the model
+reads next. A tool runs on a thread of the session's and may take as long as it needs: the session goes on listening
+meanwhile. After at most three rounds of tools (`max_tool_steps`) the model is asked for its answer alone.
 
 ## Show it a picture
 
@@ -1728,6 +1751,39 @@ Pass them as `on_speech_started=speech_started_user, on_heard=heard_user`. `on_h
 said, when its text is known: the words, or `""` when it was none or no model could say. Each hook is called on a
 thread of the session's and should return at once. A spoken "stop" is no emergency stop: keep a physical one on
 anything that moves.
+
+The tool that drives the robot obeys both. Here it runs a policy on a GPU of your own, `sequence serve`'s, and
+`robot_user` is your robot:
+
+```python
+import time
+
+import sequence_ai
+
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
+
+
+def do_task_user(task_user: str) -> str:
+    """Have the robot arm work on one task for 15 seconds.
+
+    Args:
+        task_user: The task, such as "put the cup in the left bin".
+    """
+    stop_user.clear()
+    end_user = time.monotonic() + 15            # a policy does not say when it is done
+    while time.monotonic() < end_user and not stop_user.is_set():
+        if hold_user.is_set():                  # someone began to speak: no new action
+            time.sleep(0.02)
+            continue
+        policy_user.observe({**robot_user.frame(), "prompt": task_user})
+        robot_user.play(policy_user.act())
+    policy_user.end_episode()
+    return "The arm stopped: the person spoke." if stop_user.is_set() else "The 15 seconds are over."
+```
+
+Pass it as `tools=[do_task_user]`. With `before_llm` (above) the model sees the camera's picture after each run, and
+calls the tool again until the task is done: give `max_tool_steps` room for that. With one of General Sequences' robot
+agents, which end a task by themselves: [Talk to a robot](https://generalsequences.com/docs/speech/#speech-robot).
 
 ## Audio of your own
 
@@ -2498,9 +2554,10 @@ them. Install the same on your machine before `sequence serve`. For pi05-libero,
 
 ```bash
 uv venv --python 3.11 && . .venv/bin/activate
-uv pip install sequence-ai
+uv pip install sequence-ai "uv>=0.12.22"
 sequence init pi05-libero my_pi05_user && cd my_pi05_user
-uv pip install --no-deps --require-hashes -r requirements-policy.lock       # the packages its image installs
+echo opencv-python-headless > left_out_user.txt               # as its image does: opencv-python is its cv2
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
 uv pip install --no-deps -e third_party/openpi/packages/openpi-client -e third_party/openpi
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
 python -c "import openpi.policies.policy_config, openpi_client, lerobot, cv2"  # the check its frozen.toml names
@@ -2660,9 +2717,9 @@ does not have is refused with the names it has, before anything is opened.
   the observations before it, and they are there by whichever line was quicker.
 - **The first answer is used.** The others are read when they come, and `stats()["lines"]` says how much later. An act
   fails only when every line has failed.
-- **The policy runs once on a hosted worker.** The copies of an act carry one request id, `X-Seq-Request-Id`, and a
-  hosted worker runs the act once and gives each copy that answer; `sequence serve` runs it for each copy. An observation that
-  comes by both lines is kept once.
+- **The policy runs once.** The copies of an act carry one request id, `X-Seq-Request-Id`, and the server, `sequence
+  serve` or a hosted worker, runs the act once and gives each of them that answer. An observation that comes by both
+  lines is kept once.
 - **A line that stops answering collects no queue.** A line still carrying the act before is not given the next one.
 - **A line that drops opens again by itself.** The other lines carry everything meanwhile; the robot's stream ends only
   when every line has.
@@ -3974,13 +4031,13 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 |---|---|---|
 | The policy's thread | The policy runs on one thread of its own, one call at a time. Acts that arrive meanwhile wait their turn, in order; pings and uploads are not held behind it | always on |
 | Batching | Off: one observation per call | `@seq.concurrent(sizes=[1, 2, 4, 8])` on `@seq.infer`: it takes the observations waiting, stacked, and returns a row for each |
-| Seats | With `hz` on `@seq.policy`: a robot is let in at its first act only where every robot let in is still answered in time; another robot's act is refused `503`, saying why | `@seq.policy` without `hz`: off |
+| Seats | With `action_chunk_valid_len` or `action_chunk_replan_at` on `@seq.policy`, and a `@seq.sample` to time it on: a robot is let in at its first act only where every robot let in is still answered in time; another robot's act is refused `503`, saying why | leave both out: off |
 | Addresses | Every address of the machine: `0.0.0.0`, and `::` where it has IPv6 | `sequence serve --host 127.0.0.1`: this machine only |
 | The robot's stream | Each robot's observations and acts on one WebSocket (`GET /stream`), each message answered as a request; `X-Seq-Act-Formats` names it on every response | always on |
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
-| Warm-up | With `@seq.sample`, the policy runs on its first observation twice at each batch size, four times when it declares `hz`, before `/ping` says ready; `GET /example` hands it out | leave out `@seq.sample` |
+| Warm-up | With `@seq.sample`, the policy runs on its first observation twice at each batch size, four times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@seq.sample` |
 | Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks neither again ([what it keeps](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
@@ -4010,7 +4067,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=` and `timeout_s=`.
+`pictures=`, `timeout_s=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
 
 ## Check what is on
 
@@ -4023,18 +4080,19 @@ Against the [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/m
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.66.0, pid 68489, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.71.2, pid 32800, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  round trip          10 pings answered on a kept connection, and a TCP connect
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
-  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en0), and a wired connection takes the question away
+  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en1), and a wired connection takes the question away
   ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
-  ok  server time         the server says it took 0.3 ms of a 1.7 ms act; the rest was outside it, on the network and in this machine
+  ok  server time         the server says it took 0.4 ms of a 2.6 ms act; the rest was outside it, on the network and in this machine
+  ok  first act           5.9 ms, the next ones 2.6 ms (observation from GET /example)
 ```
 
-A `no` line says what is off and why. It takes `--token` for a server started with one, and `--observation FILE` for a
-server that hands out no example. It exits 0 when no line says `no`.
+A `no` line says what is off and why. It sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes
+`--observation FILE` for a server that hands out no example. It exits 0 when no line says `no`.
 
 ## Why each part is on
 
@@ -4077,7 +4135,7 @@ SequenceLink's data plane is open source: the code on the path between a robot a
 on the GPU, the robot's connection to it, and the components of both, is in this repository under Apache-2.0. It is
 the same code wherever the GPU comes from: your own, one rented from General Sequences, or a hosted deployment. The
 control plane is General Sequences' hosted service and is not open source: finding a GPU near your robot, starting and
-stopping machines, accounts and billing, and building, serving and scoring a hosted policy.
+stopping machines, accounts and billing, and building and serving a hosted policy.
 
 ## Open source
 
@@ -4087,10 +4145,12 @@ Everything a robot and its GPU run, and what a policy is written with:
   components the server uses, which a server of your own can use as well: `cuda_graphs`, `batcher` and `slack`, with
   `replicas` beside them (`sequence_ai/engine/`).
 - **On the robot, and between the two:** `sequence_ai.connect()` and the network components on each end
-  (`sequence_ai/network/`).
+  (`sequence_ai/network/`), and the robot's arm, run in its own process: from a folder of the robot's,
+  `connect(..., arm="./my_policy_user/arm")`, with no account (`sequence_ai/arms/`).
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
-- **Datasets:** `sequence data export`, which makes a LeRobot dataset of a robot's recordings.
+- **Datasets:** `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
+  `sequence data export`, which makes a LeRobot dataset of what it saved.
 - **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
   your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its
@@ -4122,8 +4182,8 @@ or later on macOS, Linux x86_64 and aarch64, and Windows AMD64. Elsewhere sequen
 
 It adds what is called by a name on the platform:
 
-- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the id of one of
-  the platform's arms.
+- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the name of an arm,
+  one of the platform's or one you pushed.
 - `sequence_ai.models()`, `chat()` with a model the platform serves, `speech()`, `transcribe()` and `decide()`.
 - `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
 - The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
@@ -4133,7 +4193,7 @@ What is called at an address of your own is sequence-ai's, on any machine: `conn
 `chat(server=...)` and `sequence serve`.
 
 **One version for both.** The two are released together under one version, and each requires the other's: sequence-ai
-X.Y requires `sequence-cloud~=X.Y.0`, and sequence-cloud X.Y requires `sequence-ai~=X.Y.0`, so pip installs and
+X.Y.Z requires `sequence-cloud~=X.Y.Z`, and sequence-cloud X.Y.Z requires `sequence-ai~=X.Y.Z`, so pip installs and
 upgrades them together.
 
 **Only the open part.** Either of these leaves sequence-ai without sequence-cloud. Its own parts all work, and a name

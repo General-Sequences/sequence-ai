@@ -184,7 +184,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "GET /ping's answer, always 200 and asked with no token: the worker's status, its policy, why it failed to load if\n   it did - in a sentence, as {\"reason\", \"details\"} when it failed, and what its load raised ({\"type\", \"message\",\n   \"traceback\"}) -, and how long its oldest act runs; once healthy, when it became so; for a policy that batches, the\n   robots it seats and those over them; with ?act=, that act; for a model across several machines, its group; for a\n   debug machine, where its run is; and the arms its policy takes (`arm`: its @seq.policy(arm=...) as written, one\n   arm, a list of them, or none), so a local eval picks its arm as the platform does - the first, unless it names\n   one of them.\nAnd where the worker is in a change of its deployment put in place\n   (`change`, a WorkerChange: the state it runs, applying, ready or failed), which the gateway answers a robot that\n   connects meanwhile by; a worker from before such changes says none.",
+  "description": "GET /ping's answer, always 200 and asked with no token: the worker's status, its policy, why it failed to load if\nit did - in a sentence, as {\"reason\", \"details\"} when it failed, and what its load raised ({\"type\", \"message\",\n\"traceback\"}) -, and how long its oldest act runs; once healthy, when it became so; for a policy that batches, the\nrobots it seats and those over them; with ?act=, that act; for a model across several machines, its group; for a\ndebug machine, where its run is; from a worker built before an arm ran on its robot, the arms its policy takes\n(`arm`), which nothing reads now; and where the worker is in a change of its deployment put in place\n(`change`, a WorkerChange: the state it runs, applying, ready or failed), which the gateway answers a robot that\nconnects meanwhile by; a worker from before such changes says none.",
   "properties": {
     "act": {
       "anyOf": [
@@ -388,5 +388,5 @@
   ],
   "title": "PingAnswer",
   "type": "object",
-  "x-contract-version": "0.5.67"
+  "x-contract-version": "0.5.68"
 }

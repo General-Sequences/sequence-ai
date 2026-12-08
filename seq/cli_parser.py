@@ -13,7 +13,6 @@ import argparse
 import textwrap
 from typing import Any
 
-from seq import _gone
 from sequence_ai._core.plugins import loaded, needs_cloud
 from sequence_ai.engine.compiled import tensorrt_install as _tensorrt_install
 
@@ -56,13 +55,11 @@ _REMOVED = {
     "recording": "Recording was removed from the platform.",
     "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
               "(PUT /v1/gpus/{id}/allow).",
-    "adapters": _gone.ADAPTERS,
 }
 
 
 
-_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
-         "adapter": "adapters"}
+_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow"}
 
 
 def _meant(prog: str, value: str, choices: list[str]) -> list[str]:
@@ -203,16 +200,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", action="store_true", help="print what the command read as JSON, for scripts")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>", help="one of the commands above", action=_DescFromHelp)
 
-
-
-
-
-
-
-    p = sub.add_parser("init", description="Start from a template: a policy, from the platform.")
+    p = sub.add_parser("init", description="Start from a policy template, from the platform.")
     p.add_argument("template", nargs="?",
-                   help="a template, its version the one `sequence init --list` shows (pi05-droid), or an exact "
-                        "version (pi05-droid@v12)")
+                   help="a template `sequence init --list` names (pi05-droid)")
     p.add_argument("dest", nargs="?", default=None,
                    help="the directory to create (default: the template's name): a policy deploys under it")
     p.add_argument("--list", action="store_true", dest="list_only", help="list the templates, by kind")
@@ -232,7 +222,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p.add_argument("folder", nargs="?", default=".",
                    help="the folder `sequence init` made, one .py file holding the policy, or an official template's "
-                        "name (pi05-droid, pi05-droid@v12), whose code is kept in ~/.cache/sequence-ai/templates as "
+                        "name (pi05-droid), whose code is kept in ~/.cache/sequence-ai/templates as "
                         "`sequence init` writes it; a folder here of that name is served instead (default: this "
                         "folder)")
     p.add_argument("--name", default=None, help="the policy to serve, when the folder holds several")
@@ -290,12 +280,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     wsub = _group(ap, sub, "weights", "An official template's weights on this machine, each file checked by its sha256: "
                                       "what `sequence serve` reads.")
-    p = wsub.add_parser("get", help="download one version of a template's weights, with your key",
-                        description="Download one version of an official template's weights - the latest, or the "
-                                    "version @vN names - with your key, into ~/.cache/sequence-ai/weights/<template>/"
-                                    "<version> or --dir, each file checked by its sha256. Files already there are kept, "
-                                    "so a run again downloads what is missing alone. Prints the folder.")
-    p.add_argument("template", help="the template, and a version if you name one (pi05-libero, pi05-libero@v1)")
+    p = wsub.add_parser("get", help="download a template's weights, with your key",
+                        description="Download an official template's weights with your key, into "
+                                    "~/.cache/sequence-ai/weights/<template>/<version> or --dir, each file checked by "
+                                    "its sha256. Files already there are kept, so a run again downloads what is missing "
+                                    "alone. Prints the folder.")
+    p.add_argument("template", help="a template `sequence init --list` names (pi05-libero)")
     p.add_argument("--dir", default=None, help="the folder to download into")
 
     dsub = _group(ap, sub, "data", "A robot's recordings on this machine as a dataset.")

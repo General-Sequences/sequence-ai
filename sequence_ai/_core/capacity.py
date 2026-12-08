@@ -4,8 +4,7 @@ Why a request found no GPU, in one sentence each, and the short phrase a queued 
 In one sentence: a refused or queued connect carries `details.reason` and its numbers -> `explain()` turns them into
 the sentence a person reads (which limit binds, how many GPUs serving, build checks, shells and the GPUs you added hold,
 how many more this needs, what to do) -> `errors.from_response` puts that sentence on the exception, and `seq` prints
-the same words. An eval was refused or queued so too, and held GPUs, until evals went
-.
+the same words.
 
 WHY one sentence per reason rather than the status code: the three ways to be short of a GPU look alike from outside
 (a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; GPUs not
@@ -52,14 +51,11 @@ _PARTS = (("build", "build checks"), ("shell", "shells"), ("gpu", "GPUs"))
 def held(in_use: Optional[Mapping[str, Any]]) -> str:
     """What holds the account's GPU cards, each part the platform reports said, 0 among them: 'serving 6, build
     checks 1, shells 0, GPUs 2'. GET /v1/account and every gpu_limit_reached answer report them, and they add up to the
-    cards held; a count it could not read says 'unknown'; a part the in_use does not carry is left out. The evals' part,
-    which the platform still reports, is never said: evals are no longer run
-.
+    cards held; a count it could not read says 'unknown'; a part the in_use does not carry is left out.
 
 
 
  
-
 """
     u = in_use if isinstance(in_use, Mapping) else {}
     words = f"serving {count(u.get('serving'))}"
@@ -116,7 +112,6 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
             return (f"This needs {count(requested)} GPU cards at once and your account's limit is {count(limit)}; "
                     "lay it out on fewer cards.")
         need = f"this needs {count(requested)}" + (f", {count(short)} more than are free" if short else "")
-
 
 
 

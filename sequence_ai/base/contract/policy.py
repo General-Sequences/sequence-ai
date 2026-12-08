@@ -40,9 +40,8 @@ ArmRefs = Annotated[list[ArmRef], Field(min_length=1, max_length=ARMS_MAX)]
 
 
 ARM_FIELDS_GONE = {"robot": 'robot is gone - an arm is what a policy is made for: @seq.policy(arm="franka-panda"), '
-                            'arm an arm card\'s id',
-                   "control": "control is gone - a policy answers in its arm's own actions, as the benchmark that "
-                              "builds its arm, or its robot, takes them: @seq.policy(arm=...) alone"}
+                            'arm an arm\'s name',
+                   "control": "control is gone - a policy answers in its arm's own actions: @seq.policy(arm=...) alone"}
 
 __all__ = [
     "Episodes",
@@ -297,7 +296,7 @@ class VolumeMount(BaseModel):
 
 
 class VolumeRef(BaseModel):
-    """A volume a benchmark mounts (BenchmarkSpec.assets): at least a `uri`; a `mount` may pin the container path."""
+    """A volume by its `uri`; a `mount` may pin the container path."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -557,15 +556,12 @@ _MAKE = r"^(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:)?[A-Za-z_][A-
 
 
 class PolicyConstructor(BaseModel):
-    """How the worker builds a policy's, a planner's or a benchmark's class (`init=`): its own constructor, or the factory
+    """How the worker builds a policy's class (`init=`): its own constructor, or the factory
     it names (`make`: a classmethod of it, e.g. LeRobot's `from_pretrained`, or a module's function,
     "package.module:function", whose return is the instance its methods are called on), called with `args` and `kwargs`
-    - a policy's at the replica's cold start, the weights on disk, where one deployed before sequence-ai 0.51.1 ran its
-    `@seq.load`; a benchmark's after the machine's snapshot (BenchmarkSpec.constructor). The values are the user's own,
-    as JSON carries them, but for the forms the worker fills in first (sequence_ai.base.construct.expand): a config file's
+    at the replica's cold start, the weights on disk. The values are the user's own, as JSON carries them, but for the forms the worker fills in first (sequence_ai.base.construct.expand): a config file's
     contents, `{"$config": <its path from the class's file>, "$set": {<keys laid over it>}}`, YAML or JSON, and in any
-    string a policy's `"{weights}"` (the weights directory) or `"{weights.<part>}"` (a named part's), a benchmark's
-    `"{num_worlds}"` (how many worlds this eval builds) or `"{policy.<field>}"` (what the evaluated policy declares).
+    string `"{weights}"` (the weights directory) or `"{weights.<part>}"` (a named part's).
 
 """
 
@@ -590,7 +586,7 @@ class PolicyRegistration(BaseModel):
     A class that names its own methods (`constructor` set) is built by its constructor or factory, so it binds no LOAD,
     and its bindings name its own methods: INFER (what answers an act), and as declared OBSERVE (each observation an
     act carries, before INFER is called with none) and ON_EPISODE (as an episode begins and as it ends, its
-    episode.phase "start" or "end"); a policy binds no RESET, a benchmark's alone (by_name.RESET_GONE).
+    episode.phase "start" or "end"); a policy binds no RESET (by_name.RESET_GONE).
 
     Any policy may bind SAMPLE (contract 0.5.24, `@seq.policy(sample="<method>")`): the method returning one episode's
     calls in order, as a robot makes them - ("observe", x) for its observe(x) and ("act",) for its act(), which carries

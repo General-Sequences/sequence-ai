@@ -7,7 +7,7 @@ Secret-leak rule, mechanically checkable (goal 15). Two kinds of secret:
   (b) user Secret-Manager values. May appear in the WRITE direction only:
       SecretCreateRequest.env, BootstrapResponse.env (injected into the worker subprocess).
 These four fields are the entire allow-list for carrying a plaintext secret value. Everything returned
-to a client or written to a report/log (SecretRef, SecretInfo, eval report, /act response) exposes only names / env_keys — never a value-bearing field.
+to a client or written to a report/log (SecretRef, SecretInfo, /act response) exposes only names / env_keys — never a value-bearing field.
 """
 from __future__ import annotations
 

@@ -11,9 +11,10 @@ into the robot's commands: @seq.arm(name=..., hardware=...) on a class with two 
         def action(self, native, state):     # what its policy answered, and the robot's raw state -> its commands
             ...
 
-In one sentence: `sequence arm push <folder>` uploads the folder as one version, my-panda-user@v1, its sha256 its own →
-a robot connects with seq.connect("<policy>", arm="my-panda-user"), or "my-panda-user@v1" to pin that version → the
-robot downloads that version, checks its sha256 and runs it in its own process: each observe(raw) sends
+In one sentence: `sequence arm push <folder>` uploads the folder as what my-panda-user holds from then on, its
+sha256 its own → a robot connects with seq.connect("<policy>", arm="my-panda-user") → a machine that keeps no copy
+downloads the newest, checks its sha256 and keeps it, and one that keeps one runs that copy (`sequence arm pull
+my-panda-user` moves it to the newest) → it runs in the robot's own process: each observe(raw) sends
 observation(raw), and each act() returns action(<the policy's answer>, <the raw it last observed>).
 
 What a policy says of an arm (@seq.policy(arm=...)) is words for people, checked against nothing: an arm that does not
@@ -107,7 +108,7 @@ def _shaped(cls: type, name: str) -> None:
 
     if inspect.isfunction(init) and not _takes(init, 0):
         raise SeqAuthoringError(f"@seq.arm(name={name!r}): {cls.__name__} is made with no arguments - its calibration "
-                                "is written in the arm, and another calibration is another arm or another version")
+                                "is written in the arm, and another calibration is another arm, or this one pushed again")
 
 
 def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:

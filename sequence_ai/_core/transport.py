@@ -1,41 +1,11 @@
 """
 The HTTP layer. One connection, held open.
 
-── The entire reason this file exists ────────────────────────────────
-One connection, held open. Every /v1/act reuses a single kept-alive TCP+TLS connection instead
-of paying a fresh handshake per call — that saving is the whole latency story below, and the
-reason the SDK, not a hand-rolled HTTP call, is the way in.
-
-Measured against the production gateway on 2026-09-06, six samples each:
-
-    new connection each time   median 305.9 ms   (min 246.7, max 766.7)
-    one reused connection      median 121.0 ms   (min 116.8, max 133.4)
-
-    handshake cost = 184.9 ms per call, 60% of the total
+One connection, held open: every call reuses a single kept-alive TCP+TLS connection instead of paying a fresh handshake
+per call. Any client that opens a new connection per call pays the handshake's round trips each time; the SDK holds one
+connection so that every caller is on the fast path by default rather than by remembering to be.
 
 
-
-
-
-That 184.9 ms is easy to lose: any client that opens a new connection per call pays it back in
-full and makes the platform look three times slower than it is. The SDK holds one connection so
-every caller is on the fast path by default rather than by remembering to be.
-
-Why it matters concretely: a chunk covers between 0.50 s and 2.13 s of motion depending on the
-model, and a refill has to finish inside that window or the arm stops between chunks. On
-pi05-droid, whose chunk covers 1.00 s, a warm end-to-end /v1/act measured 793 ms — so 184.9 ms
-of handshake is not a rounding error against it; it is a fifth of the entire budget.
-
-
-
-
-An earlier version of this note said "128 ms of inference" and concluded that reuse took the
-window from 87% to 50%. That number is the model's **GPU time on an H100**
-— it
-excludes the gateway hop, the dispatch to a worker, image upload and decode, and the return trip. Using
-it as the cost of a refill understated the real figure by roughly six times, and the 87%/50%
-arithmetic built on it did not hold. The correction is left visible because the mistake is an
-easy one to repeat: the catalogue publishes a latency per model, and it is not end-to-end.
 """
 
 from __future__ import annotations

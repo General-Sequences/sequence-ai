@@ -316,7 +316,7 @@ class PlanClock:
 
     def run(self, awaitable: Awaitable[Any]) -> Any:
         """`awaitable` run to its end where this clock's async plans run - on its loop, from another thread - and what
-        it returned or raised: a plan run once outside every clock (a deploy's check, an eval's step), so what the plan
+        it returned or raised: a plan run once outside every clock (a deploy's check), so what the plan
         keeps of a loop (an async client) is of the loop its plans after it run on."""
         if self._aloop is None:
             return asyncio.run(_awaited(awaitable))

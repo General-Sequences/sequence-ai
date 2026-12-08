@@ -15,15 +15,14 @@ heartbeat, a message that takes no number and has no answer.
 WHY one connection: an act and the observations before it went on different connections, and the act often reached the
 worker before them; on one stream, written in order, an act always comes after the observations made before it.
 
-The routes, each a request on the robot's stream (or over plain HTTP for the version's own secret and an eval's token):
+The routes, each a request on the robot's stream (or over plain HTTP for the version's own secret):
 
     GET  /stream             the robot's connection (WebSocket); refused: closed with STREAM_REFUSED, its upgrade 403
     POST /observe            contract.observe ObserveRequest → ObserveResponse {"through"}
     POST /act                contract.wire ActRequest → ActResponse: an act is {"call": "act", "episode_id", "seq"},
                              no data - the platform's own acts as a robot's
     POST /act/episode_end    EpisodeEndRequest → EpisodeEndAnswer
-    POST /act/episode_label  410 gone, its sentence saying so: labelling went with recording (it took an
-                             EpisodeLabelRequest and answered an EpisodeLabelAnswer)
+    POST /act/episode_label  410 gone, its sentence saying so: labelling went with recording
     GET  /ping               PingAnswer, unauthenticated, always 200: its `status` says how the worker is
     GET  /health             the machine's own health, unauthenticated
 
@@ -57,7 +56,6 @@ The headers a robot sends:
                            connection's first act, or for a policy that declares no hz or chunk length
     X-Seq-Switched         "1" on an episode's posts and acts once the robot carried it to this worker, until an act of
                            it is answered: the worker reads the episode's checkpoint back, where it says RESUME_FORMAT
-    X-Seq-Round            an eval's round, ROUND_PATTERN: read in eval mode alone
     Content-Type, Accept   application/x-seq-msgpack (msgpack_io), else JSON; an act whose Accept names msgpack is
                            answered in msgpack, its arrays as arrays and its bytes as bytes
 A worker reads a number of ms only as ASCII digits within its range (OUTSIDE_MAX_MS, CHUNK_LEFT_MAX_MS), any other value
@@ -131,12 +129,12 @@ from sequence_ai.base.contract.policy import ArmRef, ArmRefs, check_arm
 __all__ = [
     "ACT_KEYS", "ACT_PATH", "ANSWERED_MOST", "ANSWERS_EXTRA_S", "ANSWERS_KEEP_S", "ANSWERS_MOST", "ANSWERS_MOST_BYTES",
     "BETWEEN_EPISODES_S", "CALL_ACT", "CARRIED", "CHUNK_LEFT_MAX_MS", "EPISODE_END_PATH",
-    "EPISODE_LABEL_PATH", "EpisodeEndAnswer", "EpisodeEndRequest", "EpisodeLabelAnswer", "EpisodeLabelRequest",
+    "EPISODE_LABEL_PATH", "EpisodeEndAnswer", "EpisodeEndRequest",
     "FORMATS", "HEALTH_PATH", "HEARTBEAT_EVERY_S", "HEARTBEAT_MOST_BYTES", "HEARTBEAT_STATES", "Heartbeat",
-    "HeartbeatStale", "KEPT_CODES", "LABEL_NOTES_MAX", "LATEST_FORMAT", "LEAVING_MAX", "OBSERVE_PATH", "ON_A_TASK",
+    "HeartbeatStale", "KEPT_CODES", "LATEST_FORMAT", "LEAVING_MAX", "OBSERVE_PATH", "ON_A_TASK",
     "OUTSIDE_FIRST", "OUTSIDE_MAX_MS", "OUTSIDE_WINDOW", "OverRobot", "PIECE_BYTES", "PING_PATH", "PING_STATUSES",
     "Perf", "PingAct", "PingAnswer", "REASONS", "REQUEST_ID_PATTERN", "RESERVED_PREFIX", "RESUME_FORMAT",
-    "ROUND_PATTERN", "Reason", "SESSION_PATTERN", "SILENT", "STALE_REASONS", "STREAM_FORMAT", "STREAM_PATH",
+    "Reason", "SESSION_PATTERN", "SILENT", "STALE_REASONS", "STREAM_FORMAT", "STREAM_PATH",
     "STREAM_PING_EVERY_S", "STREAM_PING_TIMEOUT_S", "STREAM_QUEUED", "STREAM_REFUSED", "UNAUTHENTICATED_PATHS",
     "UNREAD_PIECE", "answers_keep_s", "kept",
 ]
@@ -171,7 +169,6 @@ FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT)
 
 SESSION_PATTERN = r"[A-Za-z0-9_-]{1,128}"
 REQUEST_ID_PATTERN = r"[A-Za-z0-9._-]{1,64}"
-ROUND_PATTERN = r"([A-Za-z0-9_-]{1,64})/([1-9][0-9]{0,3})"
 OUTSIDE_MAX_MS = 5000
 OUTSIDE_WINDOW = 20
 OUTSIDE_FIRST = 3
@@ -179,7 +176,6 @@ CHUNK_LEFT_MAX_MS = 600_000
 CALL_ACT = "act"
 ACT_KEYS = ("call", "inputs", "seed", "episode_id", "params", "seq", "arm")
 RESERVED_PREFIX = "seq."
-LABEL_NOTES_MAX = 1000
 LEAVING_MAX = 32
 
 
@@ -264,10 +260,8 @@ class PingAnswer(BaseModel):
     it did - in a sentence, as {"reason", "details"} when it failed, and what its load raised ({"type", "message",
     "traceback"}) -, and how long its oldest act runs; once healthy, when it became so; for a policy that batches, the
     robots it seats and those over them; with ?act=, that act; for a model across several machines, its group; for a
-    debug machine, where its run is; and the arms its policy takes (`arm`: its @seq.policy(arm=...) as written, one
-    arm, a list of them, or none), so a local eval picks its arm as the platform does - the first, unless it names
-    one of them.
- And where the worker is in a change of its deployment put in place
+    debug machine, where its run is; from a worker built before an arm ran on its robot, the arms its policy takes
+    (`arm`), which nothing reads now; and where the worker is in a change of its deployment put in place
     (`change`, a WorkerChange: the state it runs, applying, ready or failed), which the gateway answers a robot that
     connects meanwhile by; a worker from before such changes says none.
 
@@ -310,23 +304,6 @@ class EpisodeEndAnswer(BaseModel):
 
     ok: Literal[True] = True
     episode_id: str
-
-
-class EpisodeLabelRequest(BaseModel):
-    """POST /act/episode_label: how a robot said its episode went, for its owner's recorders while a record is on."""
-    model_config = ConfigDict(extra="forbid")
-
-    episode_id: str = Field(min_length=1)
-    success: bool
-    notes: str = Field(default="", max_length=LABEL_NOTES_MAX)
-
-
-class EpisodeLabelAnswer(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    ok: Literal[True] = True
-    episode_id: str
-    recorded: bool
 
 
 
@@ -375,15 +352,14 @@ REASONS: dict[str, Reason] = {
                      "raise"),
     "seq": Reason(400, "invalid_request", "the number of observations an act names (its `seq`) is not a whole number "
                   "from 0, or comes with no episode_id", "raise"),
-    "params": Reason(400, "invalid_request", "parameters outside an eval, or not as the policy declares them; an "
-                     "observation post that carries parameters", "raise"),
+    "params": Reason(400, "invalid_request", "an act or an observation post carries parameters, or not as the policy "
+                     "declares them", "raise"),
     "rejected": Reason(400, "invalid_request", "the worker refused the act's inputs before its policy", "raise"),
     "observation": Reason(400, "invalid_request", "the policy refused an observation of the act's episode", "raise"),
     "no_observation": Reason(400, "invalid_request", "an act of an episode with no observation yet", "raise"),
     "http_gone": Reason(400, "invalid_request", "a robot's token over plain HTTP: its requests go on its stream",
                         "raise"),
     "episode_id": Reason(400, "invalid_request", "an episode's end names no episode_id", "raise"),
-    "label": Reason(400, "invalid_request", "an episode's label is not {episode_id, success, notes}", "raise"),
     "observe": Reason(400, "invalid_request", "an observation post does not read", "raise"),
     "frames_missing": Reason(409, "conflict", "observations before the act did not reach its policy in STREAM_WAIT_S, "
                              "or one names a block the worker does not hold; details.from, the first missing",

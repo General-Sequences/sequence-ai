@@ -1,5 +1,5 @@
 """
-An observation's large arrays, bytes and text sent once an episode, at the robot (sequence-base codec.blocks is the
+An observation's large arrays, bytes and text sent once an episode, at the robot (sequence_ai.base codec.blocks is the
 worker's half, byte for byte the same format; the SDK keeps its own, as it does msgpack_io: nothing of the platform's
 packages on a robot's act path).
 
@@ -44,13 +44,13 @@ TABLE_BYTES = 48 * 1024 * 1024
 
 
 def block_id(data: bytes) -> bytes:
-    """A block's name: the first ID_BYTES of its content's sha256 (sequence-base codec.blocks.block_id)."""
+    """A block's name: the first ID_BYTES of its content's sha256 (sequence_ai.base codec.blocks.block_id)."""
     return hashlib.sha256(data).digest()[:ID_BYTES]
 
 
 def cut(value: Any) -> "Optional[list[bytes]]":
     """The blocks a value is sent as - its content, or an array stacked along its first axis a slice each - or None for
-    one that is no block (sequence-base codec.blocks.cut, the same rule)."""
+    one that is no block (sequence_ai.base codec.blocks.cut, the same rule)."""
     if isinstance(value, (bytes, bytearray, memoryview)):
         data = bytes(value)
         return [data] if len(data) >= MIN_BLOCK_BYTES else None
@@ -210,7 +210,7 @@ class Cut:
 
 
 class Retention:
-    """The blocks an episode's worker holds, as the robot and the worker both count them (sequence-base
+    """The blocks an episode's worker holds, as the robot and the worker both count them (sequence_ai.base
     codec.blocks.Retention, the same rule): those the last `keep` observations that used any block used, in their
     order; an observation of no block moves nothing."""
 

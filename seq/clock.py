@@ -7,9 +7,8 @@ another day, to the second or the millisecond where a line needs it; a stream of
 the zone whenever the day changes, and each line just its time of day.
 
 WHY one module: each command had its own way - `sequence audit` printed the gateway's UTC cut to 19 characters and said
-nothing of the zone, the `ls` lists cut it to 16, `sequence policy logs` printed epoch milliseconds, the eval and capacity
-lines converted to UTC and said so, `sequence robot` converted to local time and did not say which - while `sequence usage` and the
-console show your own zone.
+nothing of the zone, the `ls` lists cut it to 16, `sequence policy logs` printed epoch milliseconds, the capacity
+lines converted to UTC and said so - while `sequence usage` and the console show your own zone.
 
 Usage and bills are the exception: `sequence usage` and a policy's monthly budget go by the billing period, the UTC month,
 and say UTC (usage_hist.py, ops_cli.py), as the console's Usage pages and invoices do; and every day of the bill - the

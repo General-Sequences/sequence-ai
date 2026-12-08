@@ -1,8 +1,8 @@
 """
 What an arm raises, caught by the robot's own code as it imports the arm: `from arm import ArmProbeError` (or the arm's
 module by its package, or a file beside it) and `except ArmProbeError:` catch what the arm's observation() and action()
-raise - whether the robot imports it before its connect or after - while the robot runs the version it connected to.
-A local copy that differs from that version is said, never run, and its classes are not the version's.
+raise - whether the robot imports it before its connect or after - while the robot runs the copy of it this machine
+keeps. A local copy that differs from it is said, never run, and its classes are not the running arm's.
 
     python -m pytest -q tests/arms/test_raised.py
 """
@@ -75,7 +75,7 @@ def test_imported_before_its_connect_what_the_arm_raises_is_caught(tmp_path, pla
     from arm import ArmProbeError
     from errors import SiblingError_user
 
-    arm = robot.load("probe-user@v1", base_url=platform.url)
+    arm = robot.load("probe-user", base_url=platform.url)
     with pytest.raises(ArmProbeError):
         arm.observation({"boom_user": True})
     with pytest.raises(SiblingError_user):
@@ -85,7 +85,7 @@ def test_imported_before_its_connect_what_the_arm_raises_is_caught(tmp_path, pla
 def test_imported_after_its_connect_what_the_arm_raises_is_caught(tmp_path, platform):
     project = _project(tmp_path / "project")
     platform.push("probe-user", project)
-    arm = robot.load("probe-user@v1", base_url=platform.url)
+    arm = robot.load("probe-user", base_url=platform.url)
     sys.path.insert(0, str(project))
     from arm import ArmProbeError
     from errors import SiblingError_user
@@ -100,7 +100,7 @@ def test_imported_by_its_package_after_its_connect_what_the_arm_raises_is_caught
     project = _project(tmp_path / "repo" / "my_robot_user")
     (project / "__init__.py").write_text("")
     platform.push("probe-user", project)
-    arm = robot.load("probe-user@v1", base_url=platform.url)
+    arm = robot.load("probe-user", base_url=platform.url)
     sys.path.insert(0, str(tmp_path / "repo"))
     from my_robot_user.arm import ArmProbeError
     from my_robot_user.errors import SiblingError_user
@@ -120,7 +120,7 @@ def test_imported_by_its_package_before_its_connect_what_the_arm_raises_is_caugh
     sys.path.insert(0, str(tmp_path / "repo"))
     from my_robot_user.arm import ArmProbeError
 
-    arm = robot.load("probe-user@v1", base_url=platform.url)
+    arm = robot.load("probe-user", base_url=platform.url)
     with pytest.raises(ArmProbeError):
         arm.action({"boom_user": True}, {})
 
@@ -132,8 +132,8 @@ def test_a_local_copy_that_differs_is_said_never_run_and_the_running_versions_cl
     sys.path.insert(0, str(project))
     import arm as local
 
-    with pytest.warns(UserWarning, match=r"differs from probe-user@v1, which this robot runs"):
-        arm = robot.load("probe-user@v1", base_url=platform.url)
+    with pytest.warns(UserWarning, match=r"differs from the arm probe-user this robot runs"):
+        arm = robot.load("probe-user", base_url=platform.url)
     assert not hasattr(arm.module, "EDITED_USER")              # the version runs, never the local file
     with pytest.raises(arm.module.ArmProbeError) as raised:
         arm.observation({"boom_user": True})
@@ -152,10 +152,10 @@ def test_a_file_pushed_with_the_arm_that_it_never_imports_may_change_and_its_cla
     sys.path.insert(0, str(project))
     from arm import ArmProbeError
 
-    arm = robot.load("probe-user@v1", base_url=platform.url)
+    arm = robot.load("probe-user", base_url=platform.url)
     with pytest.raises(ArmProbeError):
         arm.observation({"boom_user": True})
     (project / "robot.urdf").write_text("<robot name='changed'/>")
-    with pytest.warns(UserWarning, match=r"robot.urdf differs from probe-user@v1, which this robot runs"):
-        again = robot.load("probe-user@v1", base_url=platform.url)
+    with pytest.warns(UserWarning, match=r"robot.urdf differs from the arm probe-user this robot runs"):
+        again = robot.load("probe-user", base_url=platform.url)
     assert again.module is not sys.modules["arm"]

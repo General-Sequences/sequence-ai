@@ -1,16 +1,15 @@
 """
-`sequence init` for the official templates: fetch one version's code from the platform and unpack it into a directory.
+`sequence init` for the official templates: fetch one's code from the platform and unpack it into a directory.
 
-In one sentence: `sequence init pi05-droid[@v<N>] my_pi05_user` asks the platform for that template's code - its one
-version, or the version named (GET /v1/templates/{name}/code[?ref=v<N>], no key needed) → unpacks the archive into
-./my_pi05_user → writes the user's own
+In one sentence: `sequence init pi05-droid my_pi05_user` asks the platform for that template's code (GET
+/v1/templates/{name}/code, no key needed) → unpacks the archive into ./my_pi05_user → writes the user's own
 deployment name into its policy.py → `sequence deploy my_pi05_user` deploys it. The template repo is the source:
 a new version there reaches users without an SDK release.
 
 The platform is the only source: the SDK carries no copies of any template, so one that cannot be fetched is an error
 that says why, never an older copy written instead.
 
-A template has one version, the one `sequence init --list` shows; `@v<N>` names an exact one. With sequence-cloud
+A template has one version, the newest, so it is named by its name alone (template_name). With sequence-cloud
 installed, `sequence init` says when this sequence-ai cannot deploy the version it wrote (deploy_check).
 
 
@@ -38,9 +37,8 @@ from sequence_ai._core.names import segment
 from sequence_ai._core.transport import _version
 from sequence_ai.errors import Conflict, InternalError, InvalidRequest
 
-_REF = re.compile(r"^(?P<name>[a-z0-9][a-z0-9-]*)(?:@(?P<ref>[a-z0-9]+))?$")
 
-_NUMBERED = re.compile(r"v([1-9][0-9]*)")
+_NAMED = re.compile(r"([a-z0-9][a-z0-9-]*)(@[a-z0-9]+)?")
 
 
 
@@ -51,29 +49,22 @@ _FOLDER_VERSION = re.compile(r"v[0-9]+")
 _CHECK_TIMEOUT_S = 300.0
 
 
-
-
-
-
-
 KINDS = ("policy",)
-ENTRIES = {"policy": "policy.py", "benchmark": "benchmark.py"}
-
-
+ENTRIES = {"policy": "policy.py"}
 
 
 def lines_by_kind(rows: list[dict]) -> list[str]:
     """The templates of GET /v1/templates (its `data`), one heading per kind — policy, then any kind the platform
-    names that this SDK does not know — each template on a line of its own with its one version. What
-    `sequence init --list` prints."""
+    names that this SDK does not know — each template's name on a line of its own: it has one version, the newest, which is
+    not said. What `sequence init --list` prints.
+"""
     kind_of = lambda r: r.get("kind") or "other"
     kinds = list(KINDS) + sorted({kind_of(r) for r in rows} - set(KINDS))
     out: list[str] = []
     for kind in kinds:
         mine = sorted((r for r in rows if kind_of(r) == kind), key=lambda r: r["name"])
         out.append(f"{kind} templates:")
-
-        out += [f"  {r['name']:16} {r.get('version') or '—'}".rstrip() for r in mine] or ["  (none)"]
+        out += [f"  {r['name']}" for r in mine] or ["  (none)"]
     return out
 
 
@@ -122,22 +113,8 @@ def weights_from_gs(dest: Path, entry: str) -> bool:
 
 
 def entry_of(dest: Path) -> str | None:
-    """The entry file an unpacked template has: policy.py or benchmark.py (None: neither)."""
+    """The entry file an unpacked template has: policy.py (None: it has none)."""
     return next((f for f in ENTRIES.values() if (dest / f).exists()), None)
-
-
-def entry_in(archive: bytes) -> str | None:
-    """The entry file a template's archive holds at its top, as entry_of reads an unpacked one - read before anything
-    is written."""
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
-        top = {m.name.removeprefix("./") for m in tf.getmembers() if m.isfile()}
-    return next((f for f in ENTRIES.values() if f in top), None)
-
-
-def benchmark_refused(name: str) -> InvalidRequest:
-    """`sequence init` of a benchmark's template a platform of before sends the code of: refused before anything is
-    written - none to start from, as today's platform refuses its name."""
-    return InvalidRequest(f"{name} is a benchmark: there is none to start from a template")
 
 
 def entry_name(dest: Path, entry: str) -> str | None:
@@ -152,23 +129,17 @@ def entry_name(dest: Path, entry: str) -> str | None:
 
 
 def names_a_template(spec: str) -> bool:
-    """Whether `spec` has a template name's form - a name, an `@` and a word after it or not - whatever that word is:
-    split_ref says what is wrong with one whose word is no version."""
-    return bool(_REF.match(spec or ""))
+    """Whether `spec` reads as a template's name, one with an `@` and a word after it too: template_name refuses that."""
+    return bool(_NAMED.fullmatch(spec or ""))
 
 
-def split_ref(spec: str) -> tuple[str, str | None]:
-    """`pi05-droid@v12` → ("pi05-droid", "v12"); no `@` → ("pi05-droid", None): the template's one version. A template
-    has no channels, so a word after `@` that is no version - `@stable`, `@beta` - is refused with the two ways there
-    are.
-    """
-    m = _REF.match(spec or "")
-    if not m:
-        raise InvalidRequest(f"{spec!r} is not a template name (e.g. pi05-droid, or pi05-droid@v12 for one version)")
-    if m["ref"] is not None and not _NUMBERED.fullmatch(m["ref"]):
-        raise InvalidRequest(f"{spec!r}: a template has one version, so there is no @{m['ref']}: write {m['name']} for "
-                             f"it, or {m['name']}@v<N> for an exact version")
-    return m["name"], m["ref"]
+def template_name(spec: str) -> str:
+    """`spec`, where it is a template's name; InvalidRequest otherwise, as for NAME@vN: a template has one version, the
+    newest, and no channel."""
+    named = _NAMED.fullmatch(spec or "")
+    if named and not named[2]:
+        return spec
+    raise InvalidRequest(f"{spec!r} is not a template's name", hint="sequence init --list names them, e.g. pi05-droid")
 
 
 def _base(base_url: str | None) -> str:
@@ -180,14 +151,14 @@ def _base(base_url: str | None) -> str:
 
 def _headers() -> dict[str, str]:
     """Which sequence-ai asks, as the SDK's own transport says it: the platform answers a `sequence init` of a template
-    version this SDK is too old to read with the version it needs ("toy-benchmark v4 needs sequence-ai 0.34.17 or later:
+    version this SDK is too old to read with the version it needs ("toy-policy v4 needs sequence-ai 0.34.17 or later:
     pip install -U sequence-ai"), where an SDK that said nothing was handed files it then failed to import without
     saying why."""
     return {"User-Agent": f"sequence-ai-python/{_version()}"}
 
 
 def list_remote(base_url: str | None = None) -> list[dict]:
-    """The official templates and the version each channel points at."""
+    """The official templates, as GET /v1/templates lists them."""
     from seq._http import RetryReads
 
     base = _base(base_url)
@@ -200,26 +171,23 @@ def list_remote(base_url: str | None = None) -> list[dict]:
     return r.json()["data"]
 
 
-def fetch(name: str, ref: str | None = None, base_url: str | None = None) -> tuple[bytes, str] | None:
-    """(archive bytes, version) of template `name`'s one version, or of the version `ref` names (v<N>); None when the
-    platform has no such template. A template it has without that version is NotFound, as the platform says it."""
+def fetch(name: str, base_url: str | None = None) -> tuple[bytes, str] | None:
+    """(archive bytes, version) of template `name` as the platform publishes it now; None when the platform has no such
+    template."""
     from seq._http import RetryReads
 
     base = _base(base_url)
     try:
         with httpx.Client(headers=_headers(), timeout=60, transport=RetryReads()) as client:
-
-            r = client.get(f"{base}/v1/templates/{segment(name)}/code", params={"ref": ref} if ref else None)
+            r = client.get(f"{base}/v1/templates/{segment(name)}/code")
     except httpx.TransportError as exc:
         raise unreachable(base, exc) from None
     if r.status_code == 404:
         detail = (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}).get("detail", "")
         if "no template" in str(detail):
             return None
-
-
     raise_for(r)
-    version = r.headers.get("X-Template-Version") or ref
+    version = r.headers.get("X-Template-Version")
     if not version:
         raise InternalError(f"the platform sent {name}'s code without saying which version it is")
     if not _FOLDER_VERSION.fullmatch(version):

@@ -15,7 +15,7 @@ openpi-client msgpack_numpy.py "{b\"__ndarray__\": True, b\"data\": obj.tobytes(
 WHY no array that holds objects: msgpack-numpy writes one with pickle, and reading that back runs code the sender chose;
 a dtype that holds objects, a structured one and every msgpack extension type are refused, so nothing read here runs
 anything.
-WHY sequence-ai restates this module rather than importing it: a robot's client never imports sequence-base, which
+WHY sequence-ai restates this module rather than importing it: a robot's client never imports sequence_ai.base, which
 installs on Python 3.10 and later, while the client installs on 3.9. Its tests hold its copy to this one byte for byte.
 
     body = msgpack_io.pack(observation)     # MsgpackError: something msgpack cannot carry

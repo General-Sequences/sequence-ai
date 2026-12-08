@@ -10,7 +10,7 @@ says the same.
 A release is cut by General Sequences. Each one is:
 
 1. One commit on `main` that holds the whole tree of that version: the components with the pull requests merged since
-   the last release, and the hosted platform's client as that version ships it.
+   the last release, and the rest of the package as that version ships it.
 2. The tag `vX.Y.Z` on that commit, the version `pyproject.toml` and `CITATION.cff` state.
 3. The package on PyPI, `sequence-ai X.Y.Z`: its `seq/` and `sequence_ai/` are, file for file, the ones of that
    commit. A version that is on PyPI is never replaced.

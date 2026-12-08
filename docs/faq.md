@@ -1,8 +1,7 @@
 # FAQ: errors you may see, and what to do next
 
-Each entry starts with what to do. The error text under it is the code's output when the error was reproduced
-(macOS on Apple silicon, Python 3.12, sequence-ai 0.62.0, httpx 0.28, uvicorn 0.54), unless the entry states
-otherwise.
+Each entry starts with what to do. The error text under it is the code's own, as of sequence-ai 0.71.2 (macOS on Apple
+silicon, Python 3.12).
 
 Network layer (`sequence_ai.network`):
 
@@ -138,7 +137,7 @@ KeyError: "the policy raised KeyError: 'camera' (its traceback: the log of the s
 The observation is not what the policy reads, and the message says how: change what the robot sends. The next act after
 an observation the policy reads is answered. A policy refuses an observation the same way by raising
 `sequence_ai.engine.convert.ConversionError`, as one that drives another robot does. An act before any observation is
-refused too: `observe()` before `act()`. These are reproduced on sequence-ai 0.67.1 and Python 3.11:
+refused too: `observe()` before `act()`.
 
 ```text
 sequence_ai.errors.InvalidRequest: MyPolicy_user.get_action takes its inputs by name (camera, state), and these lack 'camera'
@@ -259,7 +258,7 @@ ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 800
 
 `sequence serve` ran the policy on its sample's first observation before saying it is ready, and the policy raised: the
 server stops, and the traceback it raises is the policy's own. Give `@seq.sample` the keys and shapes your robot sends,
-or fix the policy. With a policy that reads a key its sample does not have (sequence-ai 0.64.1):
+or fix the policy. With a policy that reads a key its sample does not have:
 
 ```text
 ERROR:    the policy failed on the example (KeyError: 'camera'): stopping
@@ -463,10 +462,10 @@ is no time in which to wait for a batch. See "Rules and requirements" in [`docs/
 
 ### `503 ... this server cannot answer this robot within the 350 ms left of each answer`
 
-The server was started with `hz` and seats only the robots it answers in time, each by its own round trip. The message
-names what this robot's acts spend outside the server and what a batch takes there. Serve the robot from a GPU nearer
-it, or act again once another robot has stopped: a robot gives its place up as it closes its connection (the end of
-its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
+The policy declares `action_chunk_valid_len` or `action_chunk_replan_at`, so its server seats only the robots it
+answers in time, each by its own round trip. The message says how long an answer may take and what a batch takes
+there. Serve the robot from a GPU nearer it, or act again once another robot has stopped: a robot gives its place up as
+it closes its connection (the end of its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
 `timeout_s`, raises `Unavailable` with this message. `GET /ping` shows the robots seated, the seats, and each batch
 size's time.
 

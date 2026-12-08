@@ -61,18 +61,18 @@ serving quickstart-policy-user on port 8000, each robot held and seated by its t
 INFO:     serving QuickstartPolicy_user.infer_user on http://0.0.0.0:8000 and http://[::]:8000 (GET /stream, POST /observe, POST /act, GET /ping, GET /example, GET /record); one observation per call
 INFO:     holds and seats each robot by its own time: 15 Hz, 8 valid steps, the next asked for at step 5
 INFO:     a robot needs the token: connect(url, token=...)
-INFO:     Started server process [68489]
+INFO:     Started server process [32800]
 INFO:     Waiting for application startup.
-INFO:     optimize: nothing turned on - the policy holds no torch module
 INFO:     Application startup complete.
-INFO:     warm-up: one observation took 0.3 ms, then 0.3 ms at the median of 3
+INFO:     optimize: nothing turned on - the policy holds no torch module
+INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 3
 INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
 INFO:     ready
 ```
 
 It listens on every address of this machine, and ran the policy on the sample's first observation before it said
 `ready`. It asks every robot for the token it made and printed, so nobody else who can reach the port runs the policy:
-the robot sends it, `connect(url, token="...")`, or reads it from `SEQ_SERVE_TOKEN`, as below. A server started again
+the robot sends it, `connect(url, token="...")`, or `connect()` reads it from `SEQ_SERVE_TOKEN`, as below. A server started again
 makes another; one of your own stays the same, `SEQ_SERVE_TOKEN=... sequence serve` or `--token`, which
 [Put your own model and robot in](#put-your-own-model-and-robot-in) has for a robot that depends on it.
 
@@ -151,6 +151,7 @@ with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as back
 ```
 
 ```bash
+export SEQ_SERVE_TOKEN=...          # the token the server printed
 python quickstart_robot.py
 ```
 
@@ -188,6 +189,8 @@ saving on, it also prints one warning first: power saving can hold a robot's pac
 
 ## 5. Check what is on
 
+In the robot's terminal, which has the token:
+
 ```bash
 python -m sequence_ai.check http://127.0.0.1:8000
 ```
@@ -197,14 +200,15 @@ It prints:
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.66.0, pid 68489, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.71.2, pid 32800, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  round trip          10 pings answered on a kept connection, and a TCP connect
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
-  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en0), and a wired connection takes the question away
+  --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en1), and a wired connection takes the question away
   ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
-  ok  server time         the server says it took 0.3 ms of a 1.7 ms act; the rest was outside it, on the network and in this machine
+  ok  server time         the server says it took 0.4 ms of a 2.6 ms act; the rest was outside it, on the network and in this machine
+  ok  first act           5.9 ms, the next ones 2.6 ms (observation from GET /example)
 ```
 
 Each `ok` is a part that is on; `--` is one this machine does without, or one this run could not tell; `no` would say

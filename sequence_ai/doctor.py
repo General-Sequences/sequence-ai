@@ -13,7 +13,7 @@ something this machine needs, or nothing to read it with):
     sequence-ai      its version, and this Python's
     sequence-cloud   GS's client for its platform, which comes with sequence-ai where one of its wheels installs: its
                      version, of sequence-ai's own release
-    sequence-base    the observation format and the policy contract, on Python 3.10 or later
+    pydantic         what the policy contract and the observation format stand on, on Python 3.10 or later
     GPU              the cards nvidia-smi lists, and whether torch reaches them: a CPU build of torch on a machine with
                      cards runs a policy on the CPU
     torch            its version, and the CUDA it was built for

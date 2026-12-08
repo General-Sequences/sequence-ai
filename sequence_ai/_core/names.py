@@ -1,11 +1,10 @@
 """A name or id the user gives, checked before it goes into a request's path.
 
-Every name a command or call takes - a policy's (or its id), a benchmark's, a secret's, a robot's, a
-template's, a key's id, an eval's id, an episode's id - becomes one segment of a URL path, and a value that is not a
-name rewrites the request instead: httpx folds a `..` segment (a volume named `../deployments/x` sent
+Every name or id a command or call takes - a policy's, a template's, an arm's, a secret's, a volume's - becomes one
+segment of a URL path, and a value that is not a name rewrites the request instead: httpx folds a `..` segment (a volume named `../deployments/x` sent
 DELETE /v1/deployments/x), a `?` or `#` ends the path (`x?force=true` would delete `x` past its refusal), and the gateway
 decodes `%2F` back into `/` before it routes, so a quoted `x/files` still reaches another route. The platform's names and
-ids are letters, digits, '.', '_' and '-' (':' in a recording's `eval:<id>`),
+ids are letters, digits, '.', '_' and '-' (':' in a kept recording's, `capture:<name>`),
 starting with a letter or digit; anything else is refused here as the request's mistake (exit 2) and nothing is
 sent. The gateway refuses the same on its side.
 """

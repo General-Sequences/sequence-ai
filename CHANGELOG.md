@@ -3,6 +3,26 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.4 — 2026-12-07
+
+`sequence init` writes a template's arm beside its policy, `connect(arm="./folder")` runs an arm from its folder, arms,
+templates and policies have no versions, and `sequence arm rm` deletes an arm.
+
+### Changed
+
+- An arm is named by its name alone, and `connect(arm="name")` runs the copy this machine keeps or last pushed, with no
+  key or network, until `sequence arm pull <name>`.
+
+### Fixed
+
+- A request cancelled while it waits for its batch no longer takes a place in it, nor keeps other robots waiting for
+  it.
+
+### Removed
+
+- `sequence policy versions`, `sequence policy data export`, `sequence policy debug --episode`, `serve(eval=True)` and a
+  template's `NAME@vN` are gone: a policy is its latest code.
+
 ## 0.71.3 — 2026-12-07
 
 An arm's own exceptions are caught by the robot's code, `sequence arm check` refuses an arm whose methods use undefined

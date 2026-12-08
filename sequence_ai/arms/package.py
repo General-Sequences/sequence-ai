@@ -1,15 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-An arm package: one version of an arm is its folder - arm.py, its URDF and meshes, the files they read - as one .tar.gz
-whose bytes are the same whenever the files are, and the sha256 of those bytes.
+An arm package: an arm is its folder - arm.py, its URDF and meshes, the files they read - as one .tar.gz whose bytes
+are the same whenever the files are, and the sha256 of those bytes.
 
 In one sentence: `sequence arm push <folder>` → pack(folder) makes arm.tar.gz and its sha256 → the platform keeps those
-bytes as name@vN under that sha256 → a robot's connect(arm="name@vN") downloads them → unpack(data, sha256, into) checks
-the sha256 before a byte is written, so what runs on the robot is what was pushed.
+bytes as what the arm's name holds, under that sha256 → a robot's connect(arm="name") downloads them → unpack(data,
+sha256, into) checks the sha256 before a byte is written, so what runs on the robot is what was pushed.
 
 WHY one implementation: the CLI that pushes, the publisher of the platform's own arms and the robot that runs an arm all
-compute the same sha256 here, so two copies of the rules can never disagree about what an arm's version is.
+compute the same sha256 here, so two copies of the rules can never disagree about what an arm's content is.
 WHY the sha256 of the .tar.gz bytes and not of the files: it is the one artifact uploaded, kept and downloaded, so the
 robot checks exactly the bytes it was handed. A zlib other than CPython's may compress the same files to other bytes -
 a new version of the same files, which is the price of one hash.

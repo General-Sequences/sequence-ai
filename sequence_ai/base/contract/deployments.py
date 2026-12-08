@@ -24,7 +24,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from sequence_ai.base.contract.accounts import SecretRef
 from sequence_ai.base.contract.planner import PlannerSpec
 from sequence_ai.base.contract.policy import (
-    ARM_REF,
     ArmRef,
     ArmRefs,
     Concurrency,
@@ -96,54 +95,27 @@ ParamValue = int | float | bool | str | list[float]
 
 class InferParam(BaseModel):
     """One inference parameter the policy declares - a keyword argument with a default of its `@seq.infer` method, or
-    of its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. An eval
-    may set it, and its deployment's settings (`params.<name>`); the worker passes only declared names, cast to this
-    type, and refuses any other.
+    of its `@seq.observe` method: `def infer(self, obs, *, num_steps: int = 10)` - with its type and default. Its
+    deployment's settings may set it (`params.<name>`); the worker passes only declared names, cast to this type, and
+    refuses any other.
 
     `min` / `max` (a number's bounds, inclusive) and `choices` (the values it may take) — declared as
     `Annotated[int, seq.Range(1, 10)]` / `seq.OneOf(...)` — refuse any other value before inference, saying which are
     allowed; None (left off the wire) holds it to its type alone.
     A "list" parameter (`list[float]`) is a list of at most MAX_LIST_ITEMS numbers - a camera's crop, as
     `crop: list[float] = [0.42, 0.18, 0.82]` - its bounds holding each of them; it takes no choices.
-
-
-    An "arm" parameter, with `families`, `needs`, `arms` and `builds`, was a benchmark's arm, which an eval set to its
-    policy's arm: the evals went with sequence-ai 0.69.0, and the contract keeps the type and its fields so that what was
-    registered before still parses; no eval runs to read them. It takes no bounds or choices.
-    
-
 """
 
     model_config = ConfigDict(extra="forbid")
 
-    type: Literal["int", "float", "bool", "str", "list", "arm"]
+    type: Literal["int", "float", "bool", "str", "list"]
     default: ParamValue | None = None
     min: int | float | None = None
     max: int | float | None = None
     choices: list[int | float | bool | str] | None = Field(default=None, min_length=1, max_length=64)
-    families: list[Literal["mujoco", "urdf", "usd"]] | None = Field(default=None, min_length=1, max_length=3)
-    needs: list[Literal["wrist_camera", "gripper", "two_fingers"]] | None = Field(default=None, min_length=1, max_length=8)
-    arms: list[str] | None = Field(default=None, min_length=1, max_length=256)
-    builds: list[str] | None = Field(default=None, min_length=1, max_length=256)
 
     @model_validator(mode="after")
     def _bounds_fit(self) -> "InferParam":
-        if self.type == "arm":
-            for arm in self.arms or ():
-                if not re.fullmatch(ARM_REF, arm):
-                    raise ValueError(f"an arm parameter's arms are arms' ids, as franka-panda; not {arm!r}")
-            for arm in self.builds or ():
-                if not re.fullmatch(ARM_REF, arm):
-                    raise ValueError(f"an arm parameter's builds are arms' ids, as franka-panda; not {arm!r}")
-            if self.min is not None or self.max is not None or self.choices is not None:
-                raise ValueError("an arm parameter takes an arm's id, as an eval's arm names it: no min, max or choices")
-            if self.default is not None and not (isinstance(self.default, str) and re.fullmatch(ARM_REF, self.default)):
-                raise ValueError(f"an arm parameter's default is an arm's id, as franka-panda or franka-panda:2; "
-                                 f"not {self.default!r}")
-            return self
-        if (self.families, self.needs, self.arms, self.builds) != (None, None, None, None):
-            raise ValueError(f"families, needs, arms and builds say what an arm parameter takes; this {self.type} "
-                             "parameter takes none of them")
         numeric = self.type in ("int", "float", "list")
         if (self.min is not None or self.max is not None) and not numeric:
             raise ValueError(f"min / max bound a number; a {self.type} parameter takes choices instead")
@@ -217,7 +189,6 @@ class DeploymentPolicy(BaseModel):
 
 
     max_wait_for_batch: float | None = Field(default=None, gt=0, le=60)
-
 
 
 

@@ -95,7 +95,7 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
     todo = [f for f in files if not verified.holds(f)]
     if todo:
         size = sum(int(f["size"]) for f in todo)
-        say(f"{name} {listed['version']}: {len(todo)} of {len(files)} files to download, {size / 1e9:.2f} GB, "
+        say(f"{name}: {len(todo)} of {len(files)} files to download, {size / 1e9:.2f} GB, "
             f"into {folder}")
     for attempt in range(2):
         urls = {f["path"]: f.get("url") for f in (listed.get("files") or [])}
@@ -110,14 +110,14 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
         if not expired:
             break
         if attempt:
-            raise _unavailable(f"{len(expired)} files of {name} {listed['version']} could not be read before their "
+            raise _unavailable(f"{len(expired)} files of {name} could not be read before their "
                                "links ran out: run the command again, and the files already here are kept")
         listed = listing(name, str(listed["version"]), api_key=api_key, base_url=base_url)
         todo = expired
     complete.write_text(json.dumps({"template": name, "version": listed["version"], "files": _ids(files),
                                     "license": listed.get("license"), "source": listed.get("source")}, indent=1))
     if listed.get("license"):
-        say(f"{name} {listed['version']}: weights under {listed['license']} - the template's LICENSE and NOTICE say "
+        say(f"{name}: weights under {listed['license']} - the template's LICENSE and NOTICE say "
             "its terms")
     return folder
 

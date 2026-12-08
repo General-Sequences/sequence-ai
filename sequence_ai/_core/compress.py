@@ -1,6 +1,6 @@
 """
 An observation's large arrays and bytes compressed before they go up - losslessly, and only where that saves more upload
-time than it costs - which its worker turns back as each post comes (sequence-base codec.compressed), so its policy is handed the bytes the robot built.
+time than it costs - which its worker turns back as each post comes (sequence_ai.base codec.compressed), so its policy is handed the bytes the robot built.
 
 
 

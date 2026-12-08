@@ -1,7 +1,6 @@
 """
 Loading what a command names — a file, file.py:Class, pkg.module:Class, or -m pkg.module[:Class] — and what the class
-it finds is: a @seq.policy or a @seq.benchmark. `sequence deploy` (its --dry-run too) loads through here; `sequence eval`, which
-did too, went with evals.
+it finds is: a @seq.policy. `sequence deploy` (its --dry-run too) loads through here.
 
 
 """
@@ -18,12 +17,8 @@ from seq._partial import refusals_kept
 from seq.errors import SeqAuthoringError
 
 
-
-_BENCH_ATTR = "__seq_benchmark__"
-
-
 def load_deployable(ref: str) -> tuple[str, type]:
-    """The decorated class `ref` names, and what it is: "policy" or "benchmark".
+    """The decorated class `ref` names, and what it is: "policy".
 
     `ref` is `path/to/file.py`, `file.py:Class`, `pkg.module` or `pkg.module:Class` (`-m` passes the module forms).
     Without a class name the module must define exactly one decorated class. A file is imported under its own module
@@ -33,7 +28,7 @@ def load_deployable(ref: str) -> tuple[str, type]:
 
     def kind_of(obj: Any) -> str | None:
         own = getattr(obj, "__dict__", {}) if isinstance(obj, type) else {}
-        return "policy" if _REG_ATTR in own else "benchmark" if _BENCH_ATTR in own else None
+        return "policy" if _REG_ATTR in own else None
 
     target, _, cls_name = ref.partition(":")
     module = import_target(target)
@@ -51,7 +46,7 @@ def load_deployable(ref: str) -> tuple[str, type]:
                                 f"'{target}:ClassName'")
     if len(found) > 1:
         names = ", ".join(sorted(c.__name__ for c in found.values()))
-        raise SeqAuthoringError(f"{target} defines {len(found)} policies and benchmarks ({names}); name one with "
+        raise SeqAuthoringError(f"{target} defines {len(found)} policies ({names}); name one with "
                                 f"'{target}:ClassName'")
     cls = next(iter(found.values()))
     return kind_of(cls), cls

@@ -428,7 +428,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           base_url: str | None = None, cuda_graphs: bool | None = None, whole_graph: bool | None = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: str | None = None, tolerance: Any = None, cfg_parallel: bool = False,
-          pipeline_parallel: bool = False, eval: bool = False) -> int:
+          pipeline_parallel: bool = False) -> int:
     """`sequence serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
     says it is ready, the speed-ups that keep its answers the same are tried on its sample episode's observations and
     kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried. What
@@ -485,8 +485,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           + (f", in batches of {served.batch}" if served.batch else "")
           + (f", planning each episode every {served.copy.plan_every_s:g} s"
              if served.copy is not None and served.copy.plan_every_s else "")
-          + (", for an eval: each round of acts batched together, no robot held or seated by its time" if eval
-             else f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
+          + (f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
           + (f": a robot connects with sequence_ai.connect(\"{scheme}://<this machine>:{port}\"{asks}{pinned})"
              if leads else ""),
           flush=True)
@@ -495,7 +494,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
                      tls=certificate or False, examples=served.examples, cuda_graphs=cuda_graphs,
                      whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels,
                      tensorrt=tensorrt, precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-                     pipeline_parallel=pipeline_parallel, copy=served.copy, eval=eval, **plays)
+                     pipeline_parallel=pipeline_parallel, copy=served.copy, **plays)
     except OSError as failed:
         if failed.errno != errno.EADDRINUSE:
             raise

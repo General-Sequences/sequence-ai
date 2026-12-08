@@ -268,6 +268,18 @@ result_user = sequence_ai.chat("qwen/qwen3-next-80b-a3b-instruct", [{"role": "us
 
 [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 
+## Voice
+
+`sequence_ai.voice.Session` is for a robot you talk to: it hears a person, calls a language model with your tools, one of
+them your robot's loop, and speaks the answer. Two hooks tell that loop the moment someone starts to speak, and what they
+said. The speech models are General Sequences', with your key.
+
+```bash
+pip install "sequence-ai[voice]"
+```
+
+[How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
+
 ## Results
 
 Across thirteen model and network configurations, the time a request spends outside the model is 4 to 32% of its
@@ -308,6 +320,7 @@ sequence_ai/
   arms/          an arm, one robot: its package and sha256, its checks, its load on the robot (connect(arm=)),
                  robot_description, and any URDF read into memory (arm_urdf)
   chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
+  voice/         a voice agent: speech in, a language model with your tools, speech out
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
   base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
@@ -323,27 +336,33 @@ tools/           writes llms-full.txt
 
 - [What is open source, and what does General Sequences host?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)
 - [Quickstart: a policy and a robot](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md)
+- [What is on by default, and how do I turn each part off?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md)
 - [Parts for a server you already run](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md)
 - [Quickstart: batching and replicas](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart-inference.md)
 - Inference layer
   - [How do I make a policy faster without changing its outputs, and what does each switch change?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md)
   - [How do I make a PyTorch robot policy faster without changing its outputs?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md)
+  - [How do I load a policy's weights faster?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-load-a-policys-weights-faster.md)
   - [How many robots can one GPU serve?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-many-robots-can-one-gpu-serve.md)
   - [Should I run two replicas of a policy on one GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md)
   - [How do I use the inference components with openpi, LeRobot or GR00T?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md)
   - [`slack`: scheduling by the slack an action chunk leaves](https://github.com/General-Sequences/sequence-ai/blob/main/docs/slack.md)
 - Network layer
   - [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
+  - [How do I serve my own model?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-my-own-model.md)
   - [How do I run a template on my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)
   - [How do I run π0 (openpi) on a remote GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md)
   - [Why does my robot's upload get slow after a pause?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/why-does-my-robots-upload-get-slow-after-a-pause.md)
   - [How do I measure the link between my robot and my GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
   - [How do I keep a WebSocket policy server's connection warm?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-keep-a-websocket-policy-servers-connection-warm.md)
+  - [How do I send each act over two uplinks?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)
   - [What do the network components save, measured with the tools in this repository?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md)
   - [How do the components compare with openpi's remote inference and LeRobot's?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/comparison.md)
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
+- Voice
+  - [How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
 - A GPU near your robot
   - [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)
 - [FAQ: errors you may see, and what to do next](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md)
@@ -364,7 +383,7 @@ does in one sentence, why, and what was measured.
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 .venv/bin/python -m pytest -q
-.venv/bin/ruff check sequence_ai/engine sequence_ai/network tests examples bench tools
+.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools
 ```
 
 The tests are the components', and run on every Python the package takes, on a machine with no GPU. Each release is published here
@@ -393,5 +412,5 @@ If you use SequenceLink in research, please cite it:
 
 ## License
 
-The framework, `sequence-ai`, is [Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE); `sequence-cloud`, the platform's client it is installed with, is proprietary. Copyright 2026 General Sequences Company. Parts of five components and one example are adapted from three other
-projects: [THIRD_PARTY_NOTICES.md](https://github.com/General-Sequences/sequence-ai/blob/main/THIRD_PARTY_NOTICES.md).
+The framework, `sequence-ai`, is [Apache-2.0](https://github.com/General-Sequences/sequence-ai/blob/main/LICENSE); `sequence-cloud`, the platform's client it is installed with, is proprietary. Copyright 2026 General Sequences Company. Some files are adapted in part from other projects:
+[THIRD_PARTY_NOTICES.md](https://github.com/General-Sequences/sequence-ai/blob/main/THIRD_PARTY_NOTICES.md) names each.

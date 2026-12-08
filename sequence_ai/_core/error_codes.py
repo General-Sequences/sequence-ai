@@ -1,5 +1,5 @@
 """
-The platform's error codes: a copy of sequence-base's one table (sequence_ai/base/contract/errors.py, `ERRORS` and
+The platform's error codes: a copy of sequence_ai.base's one table (sequence_ai/base/contract/errors.py, `ERRORS` and
 `code_for_status`), kept here so this client never imports sequence_ai.base. tests/test_error_codes.py compares the
 two whenever sequence_ai.base is installed, and prints the literal to paste here when they differ.
 

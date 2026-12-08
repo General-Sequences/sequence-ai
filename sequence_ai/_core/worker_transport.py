@@ -198,10 +198,6 @@ def _wait_set(event: threading.Event, timeout_s: float, stop: Optional[threading
 
 
 
-
-ROUND_HEADER = "X-Seq-Round"
-
-
 class _WorkerGone(Exception):
     """Internal: a worker-side transport failure, already stripped of anything sensitive. `waited_s`: how long an act
     waited for its answer when that wait is what failed (a read timeout) - the act reached its worker and may still be
@@ -509,7 +505,7 @@ class _WorkerTransport(StreamLink):
 
     def _post_act(self, payload: dict, timeout_s: Optional[float], *,
                   rid: Optional[str] = None, metrics: Any = None, answer_s: Optional[float] = None,
-                  again: bool = False, round: Optional[str] = None) -> dict:
+                  again: bool = False) -> dict:
         """One act to this worker. `timeout_s` bounds the whole request (the caller's own bound for it); `answer_s`, when
         given instead, only how long its answer is waited for once it is sent - every other phase keeps the connection's
         bound - so a long inference is waited out without a worker that cannot be reached being waited for as long.
@@ -520,8 +516,6 @@ class _WorkerTransport(StreamLink):
         first = not self._used
         self._used = True
         headers = {_RID_HEADER: rid} if rid else {}
-        if round:
-            headers[ROUND_HEADER] = round
         if self.switched is not None and payload.get("episode_id") == self.switched:
             headers[_observe.SWITCHED_HEADER] = "1"
 

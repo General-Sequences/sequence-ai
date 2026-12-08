@@ -10,18 +10,19 @@ long a robot's request may wait for a batch, and which requests are dispatched f
     play = slack.playback(hz=20, valid_len=15, replan_at=8)          # 15 valid steps, the next requested at the 8th
     seating = slack.Seating(table, play["buffer_s"] * 1000, sizes=[1, 2, 4],
                             cycle_ms=(play["play_s"] - play["buffer_s"]) * 1000)
-    seats, over = seating.seat([("near", 30.0), ("far", 200.0)])     # (robot, its RTT in ms)
+    seats, over = seating.seat([("near-1", 30.0), ("near-2", 30.0), ("near-3", 30.0), ("near-4", 30.0),
+                                ("far", 60.0)])                      # (robot, its RTT in ms)
 
-    aligner = slack.Aligner(table, play, seated=lambda: ["near", "far"])
-    aligner.arrived("near", now, outside_ms=30.0)                    # each request as it arrives
-    wait_s = aligner.hold_s(["near"], now)                           # how long the open batch may wait; 0.0: run it
-    first = aligner.split(["near", "far"], now, [1, 2, 4], free=False)    # which go first, apart; None: as one batch
-    aligner.answered(["near"], now)                                  # as a batch's responses leave
+    aligner = slack.Aligner(table, play, seated=lambda: ["near-1", "near-2", "near-3", "near-4"])
+    aligner.arrived("near-1", now, outside_ms=30.0)                  # each request as it arrives
+    wait_s = aligner.hold_s(["near-1"], now)                         # how long the open batch may wait; 0.0: run it
+    first = aligner.split(["near-1", "near-2"], now, [1, 2, 4], free=False)    # which go first; None: as one batch
+    aligner.answered(["near-1"], now)                                # as a batch's responses leave
 
-With batches of 1, 2 and 4 that take 80, 110 and 130 ms, `seats, over` is `4, ["far"]`: the replica has capacity for
-four robots, and the one 200 ms away is the one to move: its request may arrive as the near robot's batch runs, and
-would then miss its deadline. A batch of four answers a robot 100 ms away within the buffer, and four such robots, run
-on a clock with these batch times, had every response in time.
+With batches of 1, 2 and 4 that take 80, 150 and 250 ms, `seats, over` is `4, ["far"]`: the replica has capacity for
+four robots, and the one 60 ms away is the one to move: its request may arrive as the near robots' batch runs, and
+would then miss its deadline. A batch of four answers a robot 30 ms away within the buffer, and the four near robots,
+run on a clock with these batch times, had every response in time.
 
 Terms. A *request* is one robot's request for its next response, which carries an action chunk. A *replica* is one
 loaded model, which runs one batch at a time (replicas.py runs each as a process). A robot's *RTT* is the time its
@@ -64,10 +65,10 @@ and 4 robots had 95% and 97% of their responses late, 8 had 99%: the four ran as
 the other pair's batch, 553 ms against the 467 ms buffer. The formula assumed that robots whose batches of one size do
 not fit in a cycle share larger batches; robots send on their own clocks, and nothing here brings their requests
 together. The capacity is computed on a clock since (on_a_clock): from those three timing tables it is 2, 2 and 1, and
-of four SmolVLA robots' responses under 1% are in time. For robots 100 ms away it is 1 for all three (the formula: 1,
-2 and 4): of two GR00T N1.6 robots' responses 8% are late over the starts, those to a request that arrives 37 to 81 ms
-after the other robot's and runs behind its batch. examples/fleet_on_a_clock.py prints what the clock runs for a
-model's batch times.
+of four SmolVLA robots' responses under 1% are in time. For robots much further away it is 1 for all three (the
+formula: 1, 2 and 4): of two such GR00T N1.6 robots' responses 8% are late over the starts, those to a request that
+arrives 37 to 81 ms after the other robot's and runs behind its batch. examples/fleet_on_a_clock.py prints what the
+clock runs for a model's batch times.
 
 Measured with this file, with the capacity computed on a clock: SmolVLA on one L4, the same policy and test server,
 simulated robots about 30 ms away. The clock gave a capacity of 1, by the load. Two robots, one more than that, had no
@@ -78,18 +79,18 @@ connected, it admitted one and refused the next two.
 Measured in the serving stack this was taken from, not with this file (the numbers the docstrings below give for what
 happened in service are from that stack too):
 - Four robots on one replica for two minutes: 20 Hz, 15 valid steps, the next requested at the 8th (a 350 ms buffer), a
-  stand-in model on a CPU. With every robot assumed to have a fixed 100 ms RTT and a batch timed by its forward pass
-  alone, 459 of 1,114 responses arrived after their robot had run out of steps: a request waited a median 58 ms for a
-  batch, took 197 ms more in the server and about 131 ms outside it, 386 ms against 350. Each robot's own RTT
-  (Aligner.arrived) and a batch's time as served (Served) were added because of that. The late share after them, at the
-  same settings, was not recorded cleanly.
+  stand-in model on a CPU. With every robot assumed to have one fixed RTT and a batch timed by its forward pass alone,
+  459 of 1,114 responses arrived after their robot had run out of steps: a request waited a median 58 ms for a batch and
+  took 197 ms more in the server, and it spent longer outside the server than the RTT assumed: in all, more than the
+  350 ms. Each robot's own RTT (Aligner.arrived) and a batch's time as served (Served) were added because of that. The
+  late share after them, at the same settings, was not recorded cleanly.
 - Four robots, 300 s and about 2,100 requests per run: a stand-in on a CPU paced like a 15 Hz policy (15 valid steps,
   the next requested at the 8th: a 467 ms buffer, 533 ms between a robot's requests; batches of 1, 2 and 4 in 234, 254
   and 299 ms). All four on one replica (two batches of two in each 533 ms, a load of 0.95) had 85.7% of their responses
   back within the 467 ms; two per replica on two replicas (two batches of one, a load of 0.88) had 94.1%, on the slower
   network of the two runs. LOAD_MAX is set from those two runs.
 - A simulation of one replica (15 Hz, a 467 ms buffer, a batch of one 234 ms, 120 s per run): a robot 60 ms away, beside
-  one 300 ms away, was answered in time 80% and 83% of the time in two runs, and 88% and 92% once the far robot's
+  one much further away, was answered in time 80% and 83% of the time in two runs, and 88% and 92% once the far robot's
   request was dispatched separately (Aligner.split). In a third run the replica was too loaded for the two and neither
   was answered in time, either way: that case is for the capacity limit to prevent.
 
@@ -753,7 +754,7 @@ class Aligner:
         batch, or when there is no such robot: a near robot's batch is held by its own robots' deadlines alone.
 
         WHY: a replica runs one batch at a time, so a request that arrived while a far robot's batch ran waited for the
-        whole batch. A near robot beside one 250 ms further away ran out of actions 31 times in 240 s, and not once
+        whole batch. A near robot beside a far one ran out of actions 31 times in 240 s, and not once
         alone.
         WHY at most one control step: a far robot that is already late is not held tens of ms more for a near request
         that is not about to arrive. Waiting the whole gap once held a far robot 107 ms for a near one."""
@@ -1008,8 +1009,8 @@ def on_a_clock(table: Table, play: Playback, outsides_ms: Sequence[float | None]
     request they answered, times the number of robots, over the cycle. For robots that all send every cycle that is the
     share of the time the replica typically runs a batch. WHY not the share of the time it ran: a robot whose response
     takes longer than a cycle sends its next request when the response is back, so a replica too slow for its robots
-    is busy all the time less their RTT, and that share fell below LOAD_MAX for robots 100 ms away and not for the same
-    robots 47 ms away. WHY typical times for the load and the slower ones for the clock: a response must be in time
+    is busy all the time less their RTT, and that share fell below LOAD_MAX for far robots and not for the same robots
+    nearer. WHY typical times for the load and the slower ones for the clock: a response must be in time
     when its batch is a slow one, and a cycle is filled by what batches take on average.
 
     The clock's resolution: each listed size's two times are rounded up to CLOCK_BITS significant bits (by 3% at most)
@@ -1220,8 +1221,8 @@ def in_time(table: Table, play: Playback, outsides_ms: Sequence[float | None], *
     server whose batches of 1 and 2 took 235 and 304 ms (15 Hz, a 467 ms buffer), 2.3% late over the starts on
     average, had one of them late in 64%, 95% and 3% of its answers in three runs of 25 s started 60 ms apart; every
     start in time seats one of them.
-    WHY a share, with `worst` False: a fleet is not refused for an arrangement it is seldom in. Two π0.5 robots 100 ms
-    away (batches of 1 and 2 in 195 and 312 ms; 15 Hz, a 467 ms buffer) are late only while their requests fall 5 to 25
+    WHY a share, with `worst` False: a fleet is not refused for an arrangement it is seldom in. Two far π0.5 robots
+    (batches of 1 and 2 in 195 and 312 ms; 15 Hz, a 467 ms buffer) are late only while their requests fall 5 to 25
     ms apart, 4% of their responses over the starts; on an L4 two such robots had no late response in 225.
 
     The starts are run until the verdict cannot change, and it is the verdict of running them all: not in time as

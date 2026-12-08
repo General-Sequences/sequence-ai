@@ -8,9 +8,7 @@ free; each call gets its own element back; a batch in which the model raised is 
 that fails by itself fails; a call the model fails alone (Failed) fails alone, the rest keeping their outputs, and those
 it failed together are the ones re-run; a plain function runs off the event loop; and, given `hold` and `first`, a batch
 waits as long as hold says for its calls' keys, asked again as each call arrives and as the model frees, and the calls
-first names go apart; and a round's calls (an eval's, X-Seq-Round) go as one batch the moment the round is in, its
-missing call waited for at most settle_ms, two rounds arriving together once both are whole, a call naming none beside
-them waiting no longer than alone.
+first names go apart.
 
     python -m pytest -q tests/engine/test_batcher.py
 """
@@ -237,22 +235,20 @@ def test_a_caller_cancelled_while_queued_is_skipped_when_the_model_frees():
     asyncio.run(go())
 
 
-def test_cancelling_an_incomplete_round_releases_the_complete_round(monkeypatch):
+def test_a_call_held_for_one_that_is_cancelled_is_held_no_longer():
     async def go():
         seen: list = []
-        loop = asyncio.get_running_loop()
-        monkeypatch.setattr(loop, "time", lambda: 100.0)
-        batcher = Batcher(_model(seen), sizes=[1, 2, 4], settle_ms=250)
-        cancelled = asyncio.create_task(batcher(1, round=("incomplete", 2)))
-        live = asyncio.create_task(batcher(2, round=("complete", 1)))
+        # the open batch waits while the robot that leaves is in it, and goes at once without it
+        batcher = Batcher(_model(seen), sizes=[1, 2, 4], hold=lambda keys: 30.0 if "leaving" in keys else 0.0)
+        leaving = asyncio.create_task(batcher(1, key="leaving"))
+        live = asyncio.create_task(batcher(2, key="staying"))
         await asyncio.sleep(0)
         assert seen == []
-        cancelled.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await cancelled
-        await asyncio.sleep(0)
+        leaving.cancel()
+        assert await asyncio.wait_for(live, 5) == 20
         assert seen == [[2]]
-        assert await live == 20
+        with pytest.raises(asyncio.CancelledError):
+            await leaving
 
     asyncio.run(go())
 
@@ -339,101 +335,3 @@ def test_first_naming_a_number_of_calls_that_is_not_a_listed_size_is_not_followe
 
     got, seen = asyncio.run(go())
     assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30]       # 2 is not a listed size: the four went as one
-
-
-def _arrive(batcher, calls) -> list:
-    """Each (item, round, seconds after the last) called in turn: their outputs, and when the last of them came."""
-    async def one(item, round, after):
-        await asyncio.sleep(after)
-        return await batcher(item, round=round)
-
-    async def go():
-        total, tasks = 0.0, []
-        for item, round, gap in calls:
-            total += gap
-            tasks.append(asyncio.ensure_future(one(item, round, total)))
-        return await asyncio.wait_for(asyncio.gather(*tasks), 5.0)
-    return go
-
-
-def test_a_rounds_calls_go_as_one_batch_the_moment_its_last_arrives():
-    seen: list = []
-    batcher = Batcher(_model(seen), sizes=[1, 2, 4, 8], wait_ms=10_000)     # alone, a call would wait 10 s
-    started = time.perf_counter()
-    got = asyncio.run(_arrive(batcher, [(i, ("r1", 4), 0.005) for i in range(4)])())
-    assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30] and time.perf_counter() - started < 1.0
-
-
-def test_a_round_whose_call_never_comes_waits_for_it_at_most_settle_ms_then_goes():
-    seen: list = []
-    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=10_000, settle_ms=60)
-    started = time.perf_counter()
-    got = asyncio.run(_arrive(batcher, [(0, ("r2", 3), 0.0), (1, ("r2", 3), 0.0)])())
-    took = time.perf_counter() - started
-    assert seen == [[0, 1]] and got == [0, 10] and 0.05 <= took < 1.0
-
-
-def test_two_rounds_arriving_together_go_once_both_are_whole():
-    seen: list = []
-    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=10_000)
-    got = asyncio.run(_arrive(batcher, [(0, ("a", 2), 0.0), (1, ("b", 2), 0.005), (2, ("a", 2), 0.005),
-                                        (3, ("b", 2), 0.03)])())
-    assert seen == [[0, 1, 2, 3]] and got == [0, 10, 20, 30]
-
-
-def test_a_call_naming_no_round_waits_no_longer_beside_a_round_than_alone():
-    seen: list = []
-    batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=20, settle_ms=10_000)
-    started = time.perf_counter()
-    got = asyncio.run(_arrive(batcher, [(0, ("r3", 3), 0.0), (1, None, 0.0)])())
-    assert seen == [[0, 1]] and got == [0, 10] and time.perf_counter() - started < 1.0
-
-
-def test_a_late_round_keeps_an_ordinary_calls_dispatch_deadline(monkeypatch):
-    async def go():
-        seen: list = []
-        loop = asyncio.get_running_loop()
-        now = 100.0
-        monkeypatch.setattr(loop, "time", lambda: now)
-        batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=100, settle_ms=250)
-        ordinary = asyncio.create_task(batcher(1))
-        await asyncio.sleep(0)
-        now += 0.075
-        evaluation = asyncio.create_task(batcher(2, round=("round", 2)))
-        await asyncio.sleep(0)
-        now = 100.101
-        for _ in range(3):
-            await asyncio.sleep(0)
-        assert seen == [[1, 2]]
-        assert await asyncio.gather(ordinary, evaluation) == [10, 20]
-
-    asyncio.run(go())
-
-
-def test_an_ordinary_call_queued_behind_a_busy_model_dispatches_when_it_frees(monkeypatch):
-    async def go():
-        seen: list = []
-        loop = asyncio.get_running_loop()
-        monkeypatch.setattr(loop, "time", lambda: 100.0)
-        started, release = asyncio.Event(), asyncio.Event()
-
-        async def run(items):
-            seen.append(items)
-            if items == [0]:
-                started.set()
-                await release.wait()
-            return items
-
-        batcher = Batcher(run, sizes=[1, 2, 4], wait_ms=100, settle_ms=250)
-        active = asyncio.create_task(batcher(0, round=("complete", 1)))
-        await started.wait()
-        evaluation = asyncio.create_task(batcher(1, round=("incomplete", 2)))
-        ordinary = asyncio.create_task(batcher(2))
-        await asyncio.sleep(0)
-        release.set()
-        for _ in range(3):
-            await asyncio.sleep(0)
-        assert seen == [[0], [1, 2]]
-        assert await asyncio.gather(active, evaluation, ordinary) == [0, 1, 2]
-
-    asyncio.run(go())

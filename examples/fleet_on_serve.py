@@ -4,10 +4,10 @@
 A fleet in front of serve(): four robots at different distances from one server that holds and seats them by their
 chunks' slack, and what share of their answers came in time, beside what slack's clock says for the same robots.
 
-    python examples/fleet_on_serve.py                  # 30 s: robots 20, 20, 100 and 200 ms away
+    python examples/fleet_on_serve.py                  # 30 s: robots 20, 20, 30 and 60 ms away
     python examples/fleet_on_serve.py --start 3        # the seated robots starting another way
 
-No GPU and no network: the policy is a stand-in that sleeps the time a batch of its size takes - 80, 110 and 130 ms
+No GPU and no network: the policy is a stand-in that sleeps the time a batch of its size takes - 80, 150 and 250 ms
 for 1, 2 and 4, the batch times engine/slack.py's docstring takes - and each robot reaches the server through a proxy on
 this machine that holds each direction for half its round trip. The policy runs at 20 Hz, 15 valid steps, the next
 asked for at step 8: a 350 ms buffer, an act every 400 ms.
@@ -20,7 +20,7 @@ late when it is back after the chunk its robot plays ran out (N / hz from when t
 in time is counted as slack.on_a_clock counts it, from its CLOCK_WARM-th cycle on, and the clock is run for the same
 robots, starts and cycles, with the batch times the server measured (its /ping's batch_ms).
 
-The robot 200 ms away connects last and is refused: its batch, run beside the near robots', leaves its answer too little
+The robot 60 ms away connects last and is refused: its batch, run beside the near robots', leaves its answer too little
 of its chunk. Its act is answered 503 with why, which its policy's act() raises (Unavailable). On the clock, the four
 together have answers late in some of its starts, where a fleet is seated only with none late in any start.
 """
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import socket
 import threading
 import time
@@ -39,9 +40,9 @@ from sequence_ai.engine import slack
 from sequence_ai.engine.serve import serve
 from sequence_ai.errors import Unavailable
 
-TIMES_MS = {1: 80.0, 2: 110.0, 4: 130.0}
+TIMES_MS = {1: 80.0, 2: 150.0, 4: 250.0}
 HZ, VALID, REPLAN = 20.0, 15, 8
-ROBOTS = [("near-a", 20.0), ("near-b", 20.0), ("mid", 100.0), ("far", 200.0)]      # (its name, its round trip in ms)
+ROBOTS = [("near-a", 20.0), ("near-b", 20.0), ("mid", 30.0), ("far", 60.0)]        # (its name, its round trip in ms)
 OBSERVATION = {"state": [0.0] * 7}
 
 
@@ -160,7 +161,9 @@ def run(seconds: float = 30.0, start: int = 7, robots: list = ROBOTS, times: dic
         thread.start()
     for thread in threads:
         thread.join()
-    server = httpx.get(f"http://127.0.0.1:{port}/ping").json()
+    token = os.environ.get("SEQ_SERVE_TOKEN")                      # serve() asks for it where it is set, /ping too
+    server = httpx.get(f"http://127.0.0.1:{port}/ping", headers={"Authorization": f"Bearer {token}"} if token else {})
+    server = server.json()
     for link in links.values():
         link.close()
     seated = [name for name, _ in robots if said[name]["refused"] is None]
@@ -197,8 +200,8 @@ if __name__ == "__main__":
     server, clock = out["server"], out["clock"]
     print(f"serve() at {HZ:g} Hz, {VALID} valid steps, the next asked for at step {REPLAN}; a batch of "
           f"{', '.join(f'{n}: {ms:g}' for n, ms in TIMES_MS.items())} ms in the stand-in, "
-          f"{', '.join(f'{n}: {ms:g}' for n, ms in server['batch_ms'].items())} ms in the server. It seats "
-          f"{server['seats']} robots 100 ms away; {server['robots']} were seated at the end.")
+          f"{', '.join(f'{n}: {ms:g}' for n, ms in server['batch_ms'].items())} ms in the server. "
+          f"{server['robots']} were seated at the end.")
     live_late = live_answers = 0
     for name, robot in out["robots"].items():
         if robot["refused"]:

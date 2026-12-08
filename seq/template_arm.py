@@ -1,0 +1,118 @@
+"""
+The arm a template's policy is made for, as `sequence init` writes it beside the policy: the platform's own arm named
+after the template, <template>-arm, every file of its package in <folder>/arm/, its @seq.arm named after the folder
+(my_pi05_user -> my-pi05-user), so that a push of it is the account's own and never takes the official arm's name.
+
+In one sentence: sequence init <template> <folder> → GET /v1/arms/<template>-arm with no key (the platform's own arms are
+read with none) → 404: the template has no arm of its own, nothing written, nothing said → else its package downloaded,
+checked by its sha256 and unpacked into <folder>/arm/ → its arm.py's @seq.arm(name=...) the folder's name, every other
+byte as the package holds it → the two ways a robot connects, said apart (cli._init_official): the official arm by its
+name as it is, or - changed - the folder itself, or pushed under the folder's name.
+
+WHY in one command: a template's user ran `sequence arm init --for <template>` after `sequence init`, as twelve READMEs said,
+for an arm the platform already had.
+
+WHY <template>-arm: policies and arms share one table of names in the template repository (channels.json), so an arm
+cannot take its template's own. WHY the folder's name in arm.py alone: its README and docstring name the official arm,
+which a robot that changed nothing connects with; the folder's name is for a push of a changed one.
+
+
+WHY the policy is written whatever comes of its arm: it deploys without one, and a robot connects with the official arm
+by its name all the same. WHY never in the deployment: seq.project_files.ARM_DIR.
+
+
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from typing import Optional, Tuple
+
+from seq.project_files import ARM_DIR
+
+
+SUFFIX = "-arm"
+
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,39}")
+
+
+def arm_of(template: str) -> str:
+    """The name of the arm the platform keeps for `template`'s policy: pi05-droid -> pi05-droid-arm."""
+    return f"{template}{SUFFIX}"
+
+
+def arm_name(folder: str) -> Optional[str]:
+    """The name a folder's arm takes: the folder's name lowercased, each run of anything but a-z and 0-9 one dash, none
+    at either end - my_pi05_user -> my-pi05-user; None where that is no arm's name (2 to 40 of them, never a dash first)."""
+    name = re.sub(r"[^a-z0-9]+", "-", folder.lower()).strip("-")[:40].rstrip("-")
+    return name if _NAME.fullmatch(name) else None
+
+
+def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, str]]:
+    """(name, package, sha256) of the arm the platform keeps for `template`, read with no key - the platform's own arms
+    are - and the key where there is one; None where it keeps none (404). The platform's other refusals are raised."""
+    from sequence_ai._core.names import segment
+    from sequence_ai._core.transport import Transport
+    from sequence_ai.arms.robot import _download, _key
+    from sequence_ai.errors import AuthError, NotFound
+
+    name = arm_of(template)
+    transport = Transport(base_url=base_url, require_key=False)
+    try:
+        try:
+            said = transport.get(f"/v1/arms/{segment(name, 'arm')}")
+        except NotFound:
+            return None
+        except AuthError as exc:
+
+
+
+            if (getattr(exc, "details", None) or {}).get("reason") == "arm_needs_key":
+                return None
+            raise
+        data = _download(transport.base_url, _key(None), said["package_url"], said.get("bytes"), None)
+    finally:
+        transport.close()
+    return name, data, said["sha256"]
+
+
+
+
+read = _read
+
+
+def write(template: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
+    """The arm the platform keeps for `template` in dest/arm/, its @seq.arm named after dest: (its official name, the
+    name it takes here - None where dest's name is no arm's, the official one kept). None where the platform keeps no
+    arm for it, or could not hand it now - said on stderr, the policy written all the same."""
+    from sequence_ai.arms.package import unpack
+    from sequence_ai.errors import SequencesError
+
+    folder = Path(dest) / ARM_DIR
+    official = arm_of(template)
+    if folder.exists():
+        print(f"note: {folder}/ is there already, the template's own: {official} is not written over it",
+              file=sys.stderr)
+        return None
+    try:
+        got = read(template, base_url)
+        if got is None:
+            return None
+        name, data, sha = got
+        unpack(data, sha, folder)
+    except (SequencesError, ValueError, OSError, KeyError) as exc:
+        print(f"note: {official}, the arm {template} is made for, was not written: {exc} - a robot connects with it by "
+              f"its name all the same (arm=\"{official}\"); with SEQUENCES_API_KEY set, `sequence init {template}` into "
+              "another folder writes it", file=sys.stderr)
+        return None
+    mine = arm_name(Path(dest).resolve().name)
+    entry = folder / "arm.py"
+    text = entry.read_text(encoding="utf-8")
+
+    named = re.compile(r'(@seq\.arm\(\s*name\s*=\s*)(["\'])' + re.escape(name) + r"\2")
+    if mine is not None and named.search(text):
+        entry.write_text(named.sub(lambda m: f"{m.group(1)}{m.group(2)}{mine}{m.group(2)}", text, count=1),
+                         encoding="utf-8")
+        return name, mine
+    return name, None

@@ -4,8 +4,7 @@ Direct-connect transport: control plane (gateway) + data plane (worker), kept ap
 ── Why this file exists ───────────────────────────────────────────────
 `connect(model)` used to point one kept-alive `httpx.Client` at the gateway and send every
 `/v1/act` through it. That put a gateway hop on the hot path of a control loop — the exact cost
-the SDK's single reused connection exists to remove
-. Direct-connect splits the two planes:
+the SDK's single reused connection exists to remove (_core/transport.py). Direct-connect splits the two planes:
 
     control plane   gateway   POST /v1/act/connect   admission/quota, ensure the worker is up,
                                                      hand back worker coords + a pinned cert
@@ -375,8 +374,6 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
         asked = payload.get("episode_id")
 
-        round_named = payload.pop("round", None)
-
 
 
 
@@ -417,8 +414,7 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
                 send = worker.post_act if stuck_s is None else self._act_unless_stuck(worker, stuck_s)
                 tried = time.monotonic()
                 answer = send(payload, timeout_s, rid=rid, metrics=metrics,
-                              answer_s=None if timeout_s is not None else act_s,
-                              **({"round": round_named} if round_named else {}))
+                              answer_s=None if timeout_s is not None else act_s)
                 if own is not None:
                     self._raise_refused_by(asked, payload)
                 if self._resumed is not None:

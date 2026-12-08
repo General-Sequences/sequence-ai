@@ -1,11 +1,12 @@
 # For coding assistants
 
-SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks. Two parts
-of it work with any policy server and are developed in this repository: the inference layer in `sequence_ai/engine/`
-and the network layer in `sequence_ai/network/`, independent components of one file each. A change here is almost
-always a change to one of those files. [`llms.txt`](llms.txt) maps the files; each module's docstring is its reference.
+SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks. Three
+parts of it are developed in this repository: the inference layer in `sequence_ai/engine/` and the network layer in
+`sequence_ai/network/`, independent components of one file each that work with any policy server, and an arm's package
+and URDF reader in `sequence_ai/arms/`. A change here is almost always a change to one of those files.
+[`llms.txt`](llms.txt) maps the files; each module's docstring is its reference.
 
-The rest of the package, `seq/` and the modules of `sequence_ai/` outside those two directories, holds what a policy is
+The rest of the package, `seq/` and the modules of `sequence_ai/` outside those three directories, holds what a policy is
 written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code
 under the connection. It is developed in General Sequences' own repository and published here, as it ships, at each
 release: its files carry no comments and its tests are not here. Do not edit it in a pull request; propose the change in
@@ -17,7 +18,7 @@ an issue. The client of General Sequences' hosted service is `sequence-cloud`, w
 uv venv --python 3.11
 uv pip install -e ".[dev]"
 .venv/bin/python -m pytest -q
-.venv/bin/ruff check sequence_ai/engine sequence_ai/network tests examples bench tools
+.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools
 ```
 
 The suite is the components' own. It runs in about a minute and needs no network and no GPU: the `cuda_graphs` and
@@ -29,16 +30,18 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
 - `sequence_ai/engine/<component>.py` and `sequence_ai/network/<component>.py`: one component, one file. Its tests are
   `tests/engine/test_<component>.py` or `tests/network/test_<component>.py`, and its runnable example is
   `examples/components/<component>.py`.
-- `sequence_ai/engine/serve.py` and `sequence_ai/engine/optimize.py` combine components; they are the only files that import other components, besides `fp8.py`, which applies its layers with
-  `fused.py`'s patches. `optimize`'s switches are `cuda_graphs.py`, `xla.py`, `compiled.py`, `fused.py` and `fp8.py`.
+- `sequence_ai/engine/serve.py` and `sequence_ai/engine/optimize.py` combine components. `optimize`'s switches are
+  `cuda_graphs.py`, `xla.py`, `compiled.py`, `fused.py`, `fp8.py`, `cfg_parallel.py` and `pipeline_parallel.py`, the last
+  three on `fused.py`'s patches. What `serve.py` keeps of a robot's episodes is in files of its own beside it
+  (`data_plane.py`, `episodes.py`, `stream.py` and the ones they import).
 - `bench/`: the tool that measures a link. Standard library only; it imports nothing from the package.
-- `examples/`: `quickstart_policy/` and `quickstart_robot.py` are the quickstart, a policy served with `sequence serve`
-  and the robot's own loop; `quickstart_batching.py` batches five robots; `pytorch_policy/` is a PyTorch model in a
-  policy class;
-  `robot.py` and `server.py` use the network components together; `serve_with_replicas.py` uses three inference
-  components together; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;
-  `fleet_on_serve.py` runs four robots in front of `serve(hz=...)`.
-- `seq/`, `seq_launch.py` and the rest of `sequence_ai/`: the hosted platform's client, as it ships.
+- `examples/`: `first_action.py` is one action from the toy policy; `quickstart_policy/` and `quickstart_robot.py` are
+  the quickstart, a policy served with `sequence serve` and the robot's own loop; `quickstart_batching.py` batches five
+  robots; `pytorch_policy/` is a PyTorch model in a policy class; `serve_openpi_batched.py` batches an openpi policy;
+  `serve_with_replicas.py` uses three inference components together; `graph_a_module.py` and `check_on_a_gpu.py` run
+  `optimize()`; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;
+  `fleet_on_serve.py` runs four robots in front of `serve(hz=...)`; `components/` has a file for each component.
+- `seq/`, `seq_launch.py` and the rest of `sequence_ai/`: published here as they ship, not edited here.
 
 ## Rules for a change
 
@@ -46,7 +49,7 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
   default only when the outputs equal eager mode's byte for byte, and one that changes them only within the user's
   `tolerance`; a change that weakens either check is not accepted. Nothing in the network layer changes
   a policy's outputs or a machine's settings.
-- A component stays one file that imports none of the others. Standard library first; an optional dependency is
+- A component that can be used alone stays one file that imports none of the others. Standard library first; an optional dependency is
   imported where it is used (torch and JAX inside the functions that use them).
 - A number in a docstring or in the README states what it was measured with: the model and the GPU, or the payload and
   the link's RTT, and how many samples. A number you did not measure is not written. Document what a component does,

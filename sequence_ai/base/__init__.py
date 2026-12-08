@@ -57,9 +57,6 @@ from sequence_ai.base.contract import (
     ActionSpace,
     ActionStep,
     Autoscaler,
-    BenchmarkRegisterRequest,
-    BenchmarkStatusResponse,
-    BenchmarkSpec,
     BootstrapResponse,
     CodeBundle,
     Concurrency,
@@ -74,12 +71,6 @@ from sequence_ai.base.contract import (
     ErrorBody,
     ErrorCode,
     ErrorSpec,
-    Estimate,
-    EvalDryRunResponse,
-    EvalReport,
-    EvalRequest,
-    EvalResponse,
-    EvalStatus,
     ImageFrame,
     ImageSpec,
     ImageStep,
@@ -88,20 +79,16 @@ from sequence_ai.base.contract import (
     ImageStepRun,
     ImageStepUvPip,
     Lease,
-    MetricAgg,
     Observation,
     PolicyConstructor,
     PolicyRegistration,
     PolicySpec,
     Proprioception,
-    ReplaySpec,
     Resources,
-    RolloutResult,
     SecretCreateRequest,
     SecretInfo,
     SecretRef,
     SeqFlags,
-    TaskAgg,
     VolumeMount,
     VolumeRef,
     WarmingError,
@@ -110,10 +97,6 @@ from sequence_ai.base.contract import (
 
 
 from sequence_ai.base.constants.version import CONTRACT_VERSION
-
-
-
-from sequence_ai.base.constants.limits import DEFAULT_CPU_CORES, MAX_CPU_CORES, MAX_ENVS, MAX_USD, TASK_DESCRIPTION_MAX
 
 
 from sequence_ai.base.obs.log import Timer, enabled, log
@@ -136,10 +119,6 @@ from sequence_ai.base import auth
 
 
 
-from sequence_ai.base.contract.adapters import AdapterPair, parse_pairs
-
-
-
 
 
 __all__ = [
@@ -159,10 +138,6 @@ __all__ = [
 
     "Lease",
 
-    "ReplaySpec", "BenchmarkSpec", "BenchmarkRegisterRequest", "BenchmarkStatusResponse",
-    "EvalRequest", "Estimate", "EvalResponse", "EvalDryRunResponse", "RolloutResult",
-    "EvalStatus", "TaskAgg", "MetricAgg", "EvalReport",
-
     "SecretRef", "SecretCreateRequest", "SecretInfo", "BootstrapResponse",
 
     "VolumeFile", "VolumeUploadRequest", "UploadTarget", "VolumeUploadResponse", "VolumeInfo", "parse_vol",
@@ -172,7 +147,6 @@ __all__ = [
     "TEMPLATE_SCHEME", "parse_template",
 
     "ErrorCode", "ErrorBody", "WarmingError", "ERRORS", "ErrorSpec", "code_for_status", "CONTRACT_VERSION",
-    "DEFAULT_CPU_CORES", "MAX_CPU_CORES", "MAX_ENVS", "MAX_USD", "TASK_DESCRIPTION_MAX",
 
     "HEADER", "new_rid", "clean", "clean_text", "unescape_text", "log", "Timer", "enabled",
 

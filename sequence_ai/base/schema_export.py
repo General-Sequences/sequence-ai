@@ -26,16 +26,9 @@ from sequence_ai.base.contract.accounts import (
     SecretInfo,
     SecretRef,
 )
-from sequence_ai.base.contract.benchmarks import (
-    BenchmarkRegisterRequest,
-    BenchmarkStatusResponse,
-    BenchmarkSpec,
-    ReplaySpec,
-)
 from sequence_ai.base.contract.connect import Lease
 from sequence_ai.base.contract.observe import ObserveRequest, ObserveResponse
-from sequence_ai.base.contract.dataplane import (EpisodeEndAnswer, EpisodeEndRequest, EpisodeLabelAnswer,
-                                             EpisodeLabelRequest, Heartbeat, Perf, PingAnswer)
+from sequence_ai.base.contract.dataplane import EpisodeEndAnswer, EpisodeEndRequest, Heartbeat, Perf, PingAnswer
 from sequence_ai.base.contract.wire import ActRequest, ActResponse
 from sequence_ai.base.contract.deployments import (
     Autoscaler,
@@ -62,19 +55,6 @@ from sequence_ai.base.contract.volumes import (
     VolumeUploadRequest,
     VolumeUploadResponse,
 )
-from sequence_ai.base.contract.eval import (
-    Estimate,
-    EvalDryRunResponse,
-    EvalReport,
-    EvalRequest,
-    EvalResponse,
-    MetricAgg,
-    RolloutResult,
-    TaskAgg,
-)
-
-
-from sequence_ai.base.contract.adapters import AdapterPair
 from sequence_ai.base.contract.flags import seqflags_json_schema
 from sequence_ai.base.contract.policy import (
     Concurrency,
@@ -123,8 +103,6 @@ WIRE_MODELS: dict[str, type[BaseModel]] = {
     "Perf": Perf,
     "EpisodeEndRequest": EpisodeEndRequest,
     "EpisodeEndAnswer": EpisodeEndAnswer,
-    "EpisodeLabelRequest": EpisodeLabelRequest,
-    "EpisodeLabelAnswer": EpisodeLabelAnswer,
     "PingAnswer": PingAnswer,
     "Heartbeat": Heartbeat,
 
@@ -170,20 +148,6 @@ WIRE_MODELS: dict[str, type[BaseModel]] = {
     "SettingsChanged": SettingsChanged,
 
     "Lease": Lease,
-
-    "ReplaySpec": ReplaySpec,
-    "BenchmarkSpec": BenchmarkSpec,
-    "BenchmarkRegisterRequest": BenchmarkRegisterRequest,
-    "BenchmarkStatusResponse": BenchmarkStatusResponse,
-
-    "EvalRequest": EvalRequest,
-    "Estimate": Estimate,
-    "EvalResponse": EvalResponse,
-    "EvalDryRunResponse": EvalDryRunResponse,
-    "RolloutResult": RolloutResult,
-    "TaskAgg": TaskAgg,
-    "MetricAgg": MetricAgg,
-    "EvalReport": EvalReport,
 
     "SecretRef": SecretRef,
     "SecretCreateRequest": SecretCreateRequest,
@@ -239,7 +203,7 @@ def _stringify_int_property_names(schema: dict) -> None:
 def _reconcile_embedded_seqflags(schema: dict) -> None:
     """`SeqFlags` is an IntFlag whose every member is its own distinct bit. pydantic's default
     `model_json_schema()` emits an embedded `$defs.SeqFlags` (present whenever a model has a
-    dict[SeqFlags, ...] field, e.g. PolicyRegistration.bindings / BenchmarkSpec.bindings) as a plain
+    dict[SeqFlags, ...] field, e.g. PolicyRegistration.bindings) as a plain
     integer enum with NO `x-flag-names` — which diverges from the canonical standalone
     `seqflags_json_schema()` (same values, plus the name→value map).
 

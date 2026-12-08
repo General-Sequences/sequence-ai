@@ -259,6 +259,7 @@ class Policy(_Waits):
 
 
 
+
         if reporter is not None and hasattr(self._t, "on_trace"):
             said = None if arm is None else arm.said
             self._t.on_trace = lambda report: reporter.record({"connect": report if said is None else
@@ -661,7 +662,7 @@ class Policy(_Waits):
         (connect(timeout_s=), 30 s by default). A connection that fails, or is still opening then, does not hold it: a
         warning says so, and the first act connects or opens its own.
 
-        With connect(pictures="keyframes"), the default, the encoders a first camera picture loads - sequence-base's
+        With connect(pictures="keyframes"), the default, the encoders a first camera picture loads - sequence_ai.base's
         codec, PyAV and its H.264 encoder - load meanwhile, on a thread of their own, and this returns once they have
         (within `timeout_s`; past it, the first picture waits for the rest): their first load after an install takes
         seconds - 20 s on a Mac - which the robot's first act would wait for otherwise (marked_observe.warm).
@@ -868,8 +869,7 @@ class Policy(_Waits):
             if self._interrupt.wait(wait):
                 raise Interrupted()
 
-    def act(self, *, episode_id: str | None = None, seed: int | None = None,
-            round: tuple[str, int] | None = None) -> Any:
+    def act(self, *, episode_id: str | None = None, seed: int | None = None) -> Any:
         """
         One act: the policy's act function called, and what it returned - as it returned it.
 
@@ -893,9 +893,6 @@ class Policy(_Waits):
         what rate is the policy's to declare (@seq.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and
         what differs
         between robots goes in their observations.
-
-        `round`: an eval's - (its id, how many acts it sends at once), said as X-Seq-Round - which a server serving an
-        eval (sequence serve --eval) batches as one; an eval's runner sends it with its worlds' acts, and a robot none.
 
         What the platform noted of an answer is said with warnings.warn, once for each kind.
 
@@ -927,8 +924,6 @@ class Policy(_Waits):
             if stale:
                 self._interrupt.clear()
             options: dict[str, Any] = {} if seed is None else {"seed": seed}
-            if round is not None:
-                options["round"] = f"{round[0]}/{int(round[1])}"
 
 
             options["episode_id"] = self._episode_for(episode_id)
@@ -1211,9 +1206,9 @@ class Policy(_Waits):
 
     @property
     def arm(self) -> "RobotArm | None":
-        """The arm this robot is (connect(arm=)), None without one: its name, version and sha256, and `.module`, the
-        module of its arm.py this robot runs - whose classes are the ones it raises. The robot's own `from arm import
-        ArmProbeError` is that module where its file is the version's, byte for byte; where it differs, catch
+        """The arm this robot is (connect(arm=)), None without one: its name and sha256, and `.module`, the module of its
+        arm.py this robot runs - whose classes are the ones it raises. The robot's own `from arm import ArmProbeError` is
+        that module where its file is the running copy's, byte for byte; where it differs, catch
         `policy.arm.module.ArmProbeError`.
 """
         return getattr(self, "_arm", None)

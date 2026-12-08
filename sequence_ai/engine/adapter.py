@@ -165,7 +165,7 @@ class RegisteredAdapter:
         self.plan_every_s = registration.plan_every_s
         # what it is until it is built: no plan. The clock that plans this copy's episodes (its server sets it once it
         # is made): an episode's end stops its planning before anything else of it ends (_stop_planning), and an async
-        # plan outside every clock runs on its loop. A plan asked for by its eval or its check, by episode (plan_start).
+        # plan outside every clock runs on its loop. A plan asked for by its check, by episode (plan_start).
         self.plan_is_async, self.plan_wake_on, self.clock = False, None, None
         self._plan, self._asked = None, {}
         # how its answers play, as it declares them flat on itself - hz, action_chunk_valid_len, action_chunk_replan_at,
@@ -213,7 +213,7 @@ class RegisteredAdapter:
             raise TypeError(said)                   # in the SDK's words (sequence_ai.base.by_name)
         self.plan_wake_on = frozenset(wake) if wake else None
         # What the platform hands each function, when it takes it, by name or **kwargs: an act function its episode and
-        # an eval's seed - an `infer(self, obs)` without a seed is valid authoring, and passing it anyway raised
+        # the act's seed - an `infer(self, obs)` without a seed is valid authoring, and passing it anyway raised
         # TypeError on every /act - an observe function its episode and the frame's step; @seq.on_episode its episode
         # always.
         self._infer_kw = _accepts(self._infer, ("seed", "episode"))
@@ -650,8 +650,7 @@ class RegisteredAdapter:
     def stopped(self, episode_id: str | None) -> str | None:
         """Why the episode's policy said it stopped - its seq.Episode's `stopped`, one of
         sequence_ai.base.episode.STOPPED - None where it said nothing, or this copy holds no such episode: what the
-        platform's server carries beside an act's outputs (ActResponse.stopped) to the eval's result of the episode.
-        Read alone, as plan_episode is."""
+        platform's server carries beside an act's outputs (ActResponse.stopped). Read alone, as plan_episode is."""
         episode = self._episodes.get(episode_id) if episode_id else None
         return getattr(episode, "stopped", None)
 
@@ -670,7 +669,7 @@ class RegisteredAdapter:
         return self._plan(robot=robot.view(episode, latest))
 
     def plan_start(self, episode_id: str, at: int | None = None) -> dict:
-        """One plan of the episode now, asked for by its eval, on the eval's clock, or by its build's check: begun on a
+        """One plan of the episode now, asked for by its build's check: begun on a
         thread of its own, since this copy answers one op at a time and its other episodes' acts go on meanwhile; its
         answer by plan_result. {"waiting": True} while the copy has not had observation `at` yet - a post is answered
         before its frames reach the copy, and a plan begun now would read the one before - {"unknown": True} for an
@@ -1000,8 +999,7 @@ class RegisteredAdapter:
         """@seq.on_episode as `episode` begins on this copy, before its first act or frame: handed its Episode, its
         phase "start" (an episode a standby takes on goes on rather than begins: restore_episode runs none). One it
         raises on did not begin: it is kept as the episode's failure (_fail, at _BEGAN) and raised, said by this act or
-        frame and every later one of the episode until it ends, its hook not run again - in an eval the episode is an
-        error."""
+        frame and every later one of the episode until it ends, its hook not run again."""
         failed = self._failed.get(episode_id)
         if failed is LET_GO or failed is not None and failed[0] is _BEGAN:
             self._raise_failed(episode_id)

@@ -313,7 +313,7 @@
     },
     "PolicyConstructor": {
       "additionalProperties": false,
-      "description": "How the worker builds a policy's, a planner's or a benchmark's class (`init=`): its own constructor, or the factory\nit names (`make`: a classmethod of it, e.g. LeRobot's `from_pretrained`, or a module's function,\n\"package.module:function\", whose return is the instance its methods are called on), called with `args` and `kwargs`\n- a policy's at the replica's cold start, the weights on disk, where one deployed before sequence-ai 0.51.1 ran its\n`@seq.load`; a benchmark's after the machine's snapshot (BenchmarkSpec.constructor). The values are the user's own,\nas JSON carries them, but for the forms the worker fills in first (sequence_ai.base.construct.expand): a config file's\ncontents, `{\"$config\": <its path from the class's file>, \"$set\": {<keys laid over it>}}`, YAML or JSON, and in any\nstring a policy's `\"{weights}\"` (the weights directory) or `\"{weights.<part>}\"` (a named part's), a benchmark's\n`\"{num_worlds}\"` (how many worlds this eval builds) or `\"{policy.<field>}\"` (what the evaluated policy declares).",
+      "description": "How the worker builds a policy's class (`init=`): its own constructor, or the factory\nit names (`make`: a classmethod of it, e.g. LeRobot's `from_pretrained`, or a module's function,\n\"package.module:function\", whose return is the instance its methods are called on), called with `args` and `kwargs`\nat the replica's cold start, the weights on disk. The values are the user's own, as JSON carries them, but for the forms the worker fills in first (sequence_ai.base.construct.expand): a config file's\ncontents, `{\"$config\": <its path from the class's file>, \"$set\": {<keys laid over it>}}`, YAML or JSON, and in any\nstring `\"{weights}\"` (the weights directory) or `\"{weights.<part>}\"` (a named part's).",
       "properties": {
         "args": {
           "description": "positional arguments, in order",
@@ -677,7 +677,7 @@
       ],
       "title": "SeqFlags",
       "type": "integer",
-      "x-contract-version": "0.5.67",
+      "x-contract-version": "0.5.68",
       "x-flag-names": {
         "CHECK": 65536,
         "INFER": 16,
@@ -721,7 +721,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "What the harness loader introspects: the spec, the SeqFlags→method-name bindings, and the\n`handler_ref` it importlib-loads the policy class from. From one of these the loader recovers which\nmethod is which lifecycle entrypoint (load / infer / on_episode / plan …).\n\nA class that names its own methods (`constructor` set) is built by its constructor or factory, so it binds no LOAD,\nand its bindings name its own methods: INFER (what answers an act), and as declared OBSERVE (each observation an\nact carries, before INFER is called with none) and ON_EPISODE (as an episode begins and as it ends, its\nepisode.phase \"start\" or \"end\"); a policy binds no RESET, a benchmark's alone (by_name.RESET_GONE).\n\nAny policy may bind SAMPLE (contract 0.5.24, `@seq.policy(sample=\"<method>\")`): the method returning one episode's\ncalls in order, as a robot makes them - (\"observe\", x) for its observe(x) and (\"act\",) for its act(), which carries\nnothing, every input going through observe - what its build check plays as the robot's own calls go, and its worker\ntimes its infer on (the acts) when no contract says what it reads.",
+  "description": "What the harness loader introspects: the spec, the SeqFlags→method-name bindings, and the\n`handler_ref` it importlib-loads the policy class from. From one of these the loader recovers which\nmethod is which lifecycle entrypoint (load / infer / on_episode / plan …).\n\nA class that names its own methods (`constructor` set) is built by its constructor or factory, so it binds no LOAD,\nand its bindings name its own methods: INFER (what answers an act), and as declared OBSERVE (each observation an\nact carries, before INFER is called with none) and ON_EPISODE (as an episode begins and as it ends, its\nepisode.phase \"start\" or \"end\"); a policy binds no RESET (by_name.RESET_GONE).\n\nAny policy may bind SAMPLE (contract 0.5.24, `@seq.policy(sample=\"<method>\")`): the method returning one episode's\ncalls in order, as a robot makes them - (\"observe\", x) for its observe(x) and (\"act\",) for its act(), which carries\nnothing, every input going through observe - what its build check plays as the robot's own calls go, and its worker\ntimes its infer on (the acts) when no contract says what it reads.",
   "properties": {
     "bindings": {
       "additionalProperties": {
@@ -790,5 +790,5 @@
   ],
   "title": "PolicyRegistration",
   "type": "object",
-  "x-contract-version": "0.5.67"
+  "x-contract-version": "0.5.68"
 }

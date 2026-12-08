@@ -3,12 +3,12 @@ The class a folder deploys: found by reading the folder's files, never by runnin
 
 In one sentence: `sequence deploy [folder]` reads each .py the folder's upload holds (seq.code_bundle's rules: what a
 .seqignore leaves out is not looked at) and parses it with `ast` - only a file that names `seq` at all - → a class whose
-decorator is @seq.policy or @seq.benchmark, however `seq` was imported (`import seq`, `import seq as s`,
+decorator is @seq.policy, however `seq` was imported (`import seq`, `import seq as s`,
 `from seq import policy as p`) - or to which its module applies one by hand (`Model = seq.policy(...)(Model)`), a class
 of its own or one it imports by name (`from awomo.policy import Awomo` → `seq.policy(...)(Awomo)`: the one file that
 declares a class left as it is) - is a candidate, named by its decorator's name= when that is a plain string and by
 the name the file holds the class by else, and imported by the path in the folder of the file that applies it
-(policy/OpenWAM/model.py → policy.OpenWAM.model) → one policy or benchmark is the one deployed, and of several,
+(policy/OpenWAM/model.py → policy.OpenWAM.model) → one policy is the one deployed, and of several,
 `--name` picks. A class decorated @seq.arm is found the same way, and never deployed or served: an arm goes up by
 itself (sequence arm push). A name a module assigns `seq.container_policy(...)` to at its top
 (`pi05_user = seq.container_policy(...)`) is a candidate of kind "container", deployed under that name lower-case with
@@ -29,18 +29,16 @@ from pathlib import Path, PurePosixPath
 
 from seq.errors import SeqAuthoringError
 
-KINDS = ("policy", "benchmark", "arm", "container")
+KINDS = ("policy", "arm", "container")
 
-_DEPLOYS_AS = {"policy": "policy", "benchmark": "benchmark", "arm": "arm"}
+_DEPLOYS_AS = {"policy": "policy", "arm": "arm"}
 
 _CONTAINER = "container_policy"
-
-_CLASSES_TO_DEPLOY = ("policy", "benchmark")
 
 
 @dataclass(frozen=True)
 class Found:
-    """One decorated class of the folder - its decorator's kind (policy, benchmark or arm), its name (name= or the class
+    """One decorated class of the folder - its decorator's kind (policy or arm), its name (name= or the class
     name) - or one container policy (kind "container", named and held by the name its module assigns it to), and where
     it is."""
     kind: str
@@ -216,7 +214,7 @@ def _one_kind_a_file(found: list[Found]) -> None:
     
 """
     for held in (f for f in found if f.kind == "container"):
-        other = next((f for f in found if f.path == held.path and f.kind in _CLASSES_TO_DEPLOY), None)
+        other = next((f for f in found if f.path == held.path and f.kind == "policy"), None)
         if other is not None:
             raise SeqAuthoringError(f"{held.path} declares a container policy ({held.name}) and a @seq.{other.kind} "
                                     f"({other.name}): a deploy deploys one or the other - put each in a file of its "
@@ -230,7 +228,7 @@ def table(found: list[Found]) -> str:
 
 
 def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb: str = "deploy") -> Found:
-    """The class the folder deploys: the one `name` names (name= or the class name), else its only policy or benchmark.
+    """The class the folder deploys: the one `name` names (name= or the class name), else its only policy.
     Raises SeqAuthoringError, listing them, when there is none or no telling which. `verb` "serve": the class
     `sequence serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload."""
     files = f"read {read} .py file{'' if read == 1 else 's'}"

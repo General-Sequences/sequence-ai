@@ -55,8 +55,7 @@ class ObserveRequest(BaseModel):
                                      description="Block contents by id, for the references in the frames")
 
 
-
-    params: dict[str, Any] | None = Field(default=None, description="An eval arm's inference parameters; none from a robot")
+    params: dict[str, Any] | None = Field(default=None, description="Inference parameters; none from a robot")
 
 
 class ObserveResponse(BaseModel):

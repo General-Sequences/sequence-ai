@@ -18,7 +18,6 @@ nothing needs neither, and this core stays 3.9 and httpx-only.
 from __future__ import annotations
 
 import collections
-import sys
 import threading
 import weakref
 from typing import Any, Callable, Optional
@@ -34,12 +33,6 @@ _EPISODES_KEPT = 8
 _NEEDS = ("the observation format's markers (sequence_ai.Video, Depth, Tactile) need Python 3.10 or later and their "
           "encoders")
 _INSTALL = "pip install -U sequence-ai, on Python 3.10 or later (3.11 or later on Windows on ARM)"
-
-
-
-_NO_ZSTD_FROM = (3, 15)
-_NO_ZSTD = ("use Python 3.10 to 3.14, which sequence-ai installs zstandard on - or, on this one, observe() the array "
-            "itself, not marked: the same values, and more to send")
 
 
 PICTURES = ("keyframes", "exact")
@@ -100,7 +93,7 @@ _ENCODES: list = []
 
 
 def _can_encode() -> bool:
-    """Whether a picture can go as video here: sequence-base's encoders and PyAV installed - looked up once, PyAV not
+    """Whether a picture can go as video here: sequence_ai.base's encoders and PyAV installed - looked up once, PyAV not
     imported (its first import takes seconds)."""
     if not _ENCODES:
         import importlib.util
@@ -119,7 +112,7 @@ _WARM_LOCK = threading.Lock()
 
 
 def warm() -> threading.Event:
-    """The encoders a first picture loads - sequence-base's codec, PyAV and the H.264 encoder it opens - loaded now, on a
+    """The encoders a first picture loads - sequence_ai.base's codec, PyAV and the H.264 encoder it opens - loaded now, on a
     thread of their own, once a process: the event set when they are, or are found missing here (which that first
     picture then says, as it would have). wait_until_ready() waits for it, so the robot's first act does not.
     WHY: PyAV's first import after its install loads its own libraries for the first time, and a first observe() of a
@@ -209,9 +202,8 @@ class Marked:
             except ImportError as exc:
 
 
-                no_zstd = exc.name == "zstandard" and sys.version_info[:2] >= _NO_ZSTD_FROM
                 raise MissingPackage(f"observe(): {where}: a {m.kind} item is encoded with {exc.name or exc}, which "
-                                     "this machine lacks", hint=_NO_ZSTD if no_zstd else _INSTALL) from None
+                                     "this machine lacks", hint=_INSTALL) from None
             if wire.get("codec") == "h264" and not isinstance(m, _Picture):
                 video.append(path)
                 if not wire.get("kf"):

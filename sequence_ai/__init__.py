@@ -32,8 +32,8 @@ What it does for you
 Three things, each of them work a loop written straight against the HTTP endpoints has to get
 right before it behaves properly on a robot:
 
-    keeps the connection open      184.9 ms of handshake otherwise paid on every call,
-                                   60% of a bare request  (see _transport.py)
+    keeps the connection open      a TCP and TLS handshake otherwise paid on every call:
+                                   round trips before the request itself
     classifies errors              `warming` with a retry_after_s is "wait 118 s"; a plain
                                    Unavailable is "stop": opposite instructions (see errors)
     one driver per Policy          two threads acting through one handle interleave its
@@ -41,8 +41,6 @@ right before it behaves properly on a robot:
 
 And `interrupt()` cuts through an act waiting on a starting worker or a slow answer, so stop
 latency is never a property of the service (see Policy.interrupt).
-
-Each was measured, and the cited modules carry the measurements.
 
 Safety
 An action returned by any model is model output, not a safe robot command. This library does
@@ -61,6 +59,7 @@ connect("http://..."), chat(server=...) - is this package's, on any machine.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import types
 from collections.abc import Callable
@@ -213,7 +212,7 @@ def connect(
     on_resume: Callable[[Stale], None] | None = None,
     lines: list[str] | dict[str, str] | None = None,
     pictures: str = "keyframes",
-    arm: str | None = None,
+    arm: str | os.PathLike[str] | None = None,
     language_model: str | None = None,
 ) -> Policy | Any:
     """
@@ -251,15 +250,20 @@ def connect(
                 of its bytes - or "exact", every byte as it is. A marked item goes as its marker says
                 (sequence_ai.Video, Depth, Tactile); sending a picture as video needs Python 3.10 or later
                 (3.11 on Windows ARM64), and without it it goes as it is, said once
-    arm         the arm this robot is, by its name on GS's platform: "my-panda-user" - its latest version as connect()
-                is called - or "my-panda-user@v3" for that version. It is downloaded, checked by its sha256 and run in
-                this process: each observe(raw) sends its observation(raw), and each act() returns its
-                action(<the policy's answer>, <the raw this episode last observed>); what either raises is raised here,
-                and `except` with a class the robot's code imports from the arm's files catches it where those files
-                are the version this robot runs (policy.arm.module holds its classes). A pinned version this machine
-                downloaded before is used with no key and nothing asked of the platform; anything else is read with
-                your key (api_key=, else SEQUENCES_API_KEY), even for a server of your own - the platform's own arms
-                with none. None: what the robot hands over goes as it is
+    arm         the arm this robot is, by its name on GS's platform: "my-panda-user". This machine runs the copy of it
+                it keeps - the one it downloaded, whatever is pushed after, with no key and nothing asked of the
+                platform - and a machine that keeps none downloads the newest, checked by its sha256: with your key
+                (api_key=, else SEQUENCES_API_KEY), even for a server of your own, or with none for the platform's own
+                arms. `sequence arm pull <name>` moves this machine to the newest, and `sequence arm push` from it to
+                what it pushed. It runs in this process: each observe(raw) sends its observation(raw), and each act()
+                returns its action(<the policy's answer>, <the raw this episode last observed>); what either raises is
+                raised here, and `except` with a class the robot's code imports from the arm's files catches it where
+                those files are the copy this robot runs (policy.arm.module holds its classes). Or its folder on this
+                machine, written as a path - "./my_policy_user/arm": a "/", or a "." or "~" first, or a Path - run as it
+                is at this connect with no push and no key: checked as `sequence arm push` checks it, a copy of it made
+                then is what runs, and the robot is told once that it runs a local folder; its connect's report says
+                {name, sha256, "local": true}. A class is never taken: its folder is. None: what the robot hands over
+                goes as it is
     language_model
                 which language model one of the platform's robot agents runs on for this robot: "claude-opus-5-5"
                 (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
@@ -298,9 +302,10 @@ def connect(
         _not_an_address(name)
     if arm is not None:
 
-        from .arms.robot import parse
 
-        parse(arm)
+        from .arms.robot import read_ref
+
+        read_ref(arm)
     if lines is not None:
         lines = _lines_of(lines, address="://" in model)
     from ._core.marked_observe import PICTURES
@@ -348,10 +353,11 @@ def connect(
                        **({"language_model": language_model} if language_model is not None else {}))
 
 
-def _loaded(arm: str | None, *, api_key: str | None, base_url: str | None, timeout_s: float | None) -> Any:
-    """connect(arm=) for a server of your own: the arm named (sequence_ai.arms.robot.load) - a pinned version kept on
-    this machine with no key and nothing asked, anything else read from the platform's arms with the account's key, or
-    with none for the platform's own - the robot's arm, whatever server its policy is on - or None for none."""
+def _loaded(arm: Any, *, api_key: str | None, base_url: str | None, timeout_s: float | None) -> Any:
+    """connect(arm=) for a server of your own: the arm named (sequence_ai.arms.robot.load) - the copy this machine
+    keeps, with no key and nothing asked, else the newest, read from the platform's arms with the account's key, or with
+    none for the platform's own; a folder of this machine as it is at this connect - the robot's arm, whatever server
+    its policy is on - or None for none."""
     if arm is None:
         return None
     from .arms.robot import load
@@ -549,22 +555,11 @@ def _name_of(url: str) -> str:
 def read_record(path: str) -> Iterator[dict[str, Any]]:
     """
     The items a recording file holds - what a policy server of your own's recorder saved
-    (sequence_ai.network.record.save) - in order: one msgpack map after another, which any msgpack reader reads too (its first map the file's header, "kind"
-    "recording"). Read a chunk at a time, so a file of hours is never held whole.
-
-    An eval episode's record (an .rec.zst, as `sequence eval report --records` saved it before evals went) is read the same
-    way: its entries in order, each
-    with a "kind" - "episode" first (the eval, the task, the seed, the policy's hz), then "observe" (the step, its time
-    and the observation as the policy got it) and "act" (the policy's answer and how long it took), "plan" where the
-    policy planned, "result" last. A camera the policy was sent as video is its H.264 item, a camera it was sent as raw
-    frames is each frame decoded to an HxWx3 uint8 RGB array, as the record kept it: H.264 loses a little, and an RGBA
-    frame's alpha is not kept. Decoding needs PyAV, which sequence-ai installs on Python 3.10 or later.
+    (sequence_ai.network.record.save) - in order: one msgpack map after another, which any msgpack reader reads too (its
+    first map the file's header, "kind" "recording"). Read a chunk at a time, so a file of hours is never held whole.
     """
-    from ._core import eval_record as _eval_record
     from ._core import recorder as _recorder
 
-    if _eval_record.is_record(path):
-        return _eval_record.read(path)
     return _recorder.read(path)
 
 

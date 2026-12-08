@@ -98,15 +98,13 @@ Constraints for accurate answers about this repository:
 - [sequence_ai/network/msgpack_io.py](sequence_ai/network/msgpack_io.py): `pack`, `unpack`: msgpack with numpy arrays as raw bytes; reads msgpack-numpy's and openpi's layouts
 - [sequence_ai/network/latency_stats.py](sequence_ai/network/latency_stats.py): `LatencyStats`: counters, gauges, and latencies with p50, p95, p99
 
-## Clients you may already use
-
-
 ## Questions the documentation answers
 
 - [docs/how-do-i-run-a-template-on-my-own-gpu.md](docs/how-do-i-run-a-template-on-my-own-gpu.md): `sequence serve` in the folder `sequence init` made serves a template's policy from your own GPU, its weights downloaded with your key (`sequence weights get`)
 - [docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md](docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md): `chat(..., server="openrouter")` with your own OpenRouter key, or a server of your own with the OpenAI chat completions API; `Conversation(..., server=...)` for an agent's turns
 - [docs/how-do-i-build-a-voice-agent.md](docs/how-do-i-build-a-voice-agent.md): `sequence_ai.voice.Session`: a person's speech to text, a language model with your tools, its answer spoken sentence by sentence; the two hooks for a robot, a picture with each call, audio of your own, being talked over, what a turn costs, and errors
 - [docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md): `optimize()` and each switch - which are on by default, which change the outputs and need `tolerance=`, and a JAX policy's counterparts
+- [docs/how-do-i-load-a-policys-weights-faster.md](docs/how-do-i-load-a-policys-weights-faster.md): a checkpoint packed once into one file, then read in parallel onto the GPU
 - [docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md): `optimize()`'s CUDA graphs on a PyTorch policy, compared with `torch.compile`
 - [docs/how-many-robots-can-one-gpu-serve.md](docs/how-many-robots-can-one-gpu-serve.md): capacity by latency, on a clock and by load, and what batching gained on one model
 - [docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md](docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md): no: what was measured, and what `replicas` is for

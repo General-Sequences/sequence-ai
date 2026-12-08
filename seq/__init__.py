@@ -152,7 +152,6 @@ _CLOUD_NAMES = frozenset({
     "policy_start",
     "policy_status",
     "policy_stop",
-    "policy_versions",
 
 
     "storage",
@@ -173,10 +172,6 @@ def __getattr__(name: str):
 
     from sequence_ai._core.plugins import first, needs_cloud
 
-    from ._gone import ADAPTER_NAMES, ADAPTERS
-
-    if name in ADAPTER_NAMES:
-        raise AttributeError(f"seq.{name} is gone: {ADAPTERS}")
 
 
 

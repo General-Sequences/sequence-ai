@@ -6,6 +6,7 @@ the one a deployment would hold; the deployment's own packing (sequence-cloud) r
 """
 from __future__ import annotations
 
+import ast
 import os
 import re
 from pathlib import Path
@@ -26,11 +27,26 @@ _ROOT_SKIP_SUFFIXES = (".egg-info",)
 
 
 
-
 SOURCE_CONTEXT_DIR = "build-context"
 
 
 IGNORE_FILE = ".seqignore"
+
+
+
+
+
+
+
+
+
+
+
+
+
+ARM_DIR = "arm"
+ARM_WHY = ("the robot's arm (arm/arm.py's @seq.arm class): it runs on the robot, so a deploy never uploads it - a "
+           "robot runs it as it is with connect(..., arm=\"<this folder>/arm\")")
 
 
 _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "version control"}
@@ -39,6 +55,23 @@ _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "ve
 
 
 _ENV_WHY = "a .env file: secrets go through `sequence secret`; a .seqignore line !.env uploads it"
+
+
+def is_arm_package(folder: Path) -> bool:
+    """Whether `folder` is an arm package: its arm.py declares a class @seq.arm(...) decorates - read with ast, never
+    run, so nothing of a robot's code runs where a policy is deployed or served. A file that does not parse is none."""
+    try:
+        tree = ast.parse((Path(folder) / "arm.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        for mark in getattr(node, "decorator_list", ()) if isinstance(node, ast.ClassDef) else ():
+            call = mark.func if isinstance(mark, ast.Call) else mark
+
+            if isinstance(call, ast.Attribute) and call.attr == "arm" and isinstance(call.value, ast.Name) \
+                    and call.value.id == "seq":
+                return True
+    return False
 
 
 def _why(name: str, is_dir: bool) -> str:
@@ -139,6 +172,8 @@ def _folder_files(root: Path, official: set[str]) -> tuple[list[tuple[Path, str]
                 why = "a virtualenv or build output at the folder's root"
             elif not here and d == SOURCE_CONTEXT_DIR:
                 why = "a version's build context, as its source download writes it - not its code"
+            elif not here and d == ARM_DIR and is_arm_package(Path(dirpath) / d):
+                why = ARM_WHY
             else:
                 why = _decided(rel, True, layers)
             if why:

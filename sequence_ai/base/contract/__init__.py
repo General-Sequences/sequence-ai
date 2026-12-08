@@ -78,26 +78,6 @@ from sequence_ai.base.contract.changes import (
 from sequence_ai.base.contract.connect import Lease
 
 
-from sequence_ai.base.contract.benchmarks import (
-    BenchmarkRegisterRequest,
-    BenchmarkStatusResponse,
-    BenchmarkSpec,
-    ReplaySpec,
-)
-from sequence_ai.base.contract.eval import (
-    Estimate,
-    EvalDryRunResponse,
-    EvalReport,
-    ModelCalls,
-    PlannerReport,
-    PlanReport,
-    EvalRequest,
-    EvalResponse,
-    EvalStatus,
-    MetricAgg,
-    RolloutResult,
-    TaskAgg,
-)
 
 
 from sequence_ai.base.contract.accounts import (
@@ -144,9 +124,6 @@ from sequence_ai.base.contract.planner import (
 
 from sequence_ai.base.contract.errors import ERRORS, ErrorBody, ErrorCode, ErrorSpec, WarmingError, code_for_status
 
-
-from sequence_ai.base.contract.adapters import AdapterPair, parse_pairs
-
 __all__ = [
 
     "ImageFrame", "Proprioception", "Observation", "ActionSpace", "ActionStep", "ActionChunk",
@@ -167,10 +144,6 @@ __all__ = [
     "WorkerChange", "RebuildState", "DeploymentChangeState",
 
     "Lease",
-
-    "ReplaySpec", "BenchmarkSpec", "BenchmarkRegisterRequest", "BenchmarkStatusResponse",
-    "EvalRequest", "Estimate", "EvalResponse", "EvalDryRunResponse", "RolloutResult",
-    "EvalStatus", "TaskAgg", "MetricAgg", "EvalReport", "PlannerReport", "PlanReport", "ModelCalls",
 
     "SecretRef", "SecretCreateRequest", "SecretInfo", "BootstrapResponse",
 

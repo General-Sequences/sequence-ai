@@ -1,6 +1,6 @@
 """
-What a policy of its own inputs declares (contract 0.5.24): whether its inputs reach it as torch tensors - and what an
-eval plays of its answers (rows_of). A policy that declares nothing is sent and handed what it is today.
+What a policy of its own inputs declares (contract 0.5.24): whether its inputs reach it as torch tensors - and which
+rows of its answers play (rows_of). A policy that declares nothing is sent and handed what it is today.
 
 `observations=seq.Observations(...)` and `seq.Stream(...)`, which said which keys of an observation a policy read at
 which steps, are gone: a policy is handed every observation as its robot sends it, and one that reads more than the
@@ -14,19 +14,17 @@ import numbers
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
 
 __all__ = ["rows_of"]
 
 
 def rows_of(answer: Any, actions: Any = None) -> list:
-    """The rows of a policy's own answer that play, in order, each one step's action as the benchmark's step or the
-    robot takes it. `actions`: what its caller says of the rows, a dict or an object - each element of the field its
+    """The rows of a policy's own answer that play, in order, each one step's action as the robot
+    takes it. `actions`: what its caller says of the rows, a dict or an object - each element of the field its
     `key` names (the answer itself for none) is a row, a dict one too, cut at its `open_loop_horizon`. Without it, the
     default: a dict, or a list of numbers, is one action; a list of dicts, a list of lists of one length, or a 2-D
     array, plays row by row; a ragged or deeper nesting is refused, saying the shapes that play - and a number, a text
-    or any other object is one action, as before. A list of dicts plays from contract 0.5.59, when the adapter that
-    turned one into actions went: a benchmark plays a policy's actions as its own step takes them.
+    or any other object is one action, as before.
     
 
 """
