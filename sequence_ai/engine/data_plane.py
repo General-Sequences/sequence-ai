@@ -24,7 +24,8 @@ is asked after before it goes again (GET /observe/room, DataPlane.room): what it
 Every refusal is the platform's ErrorBody (sequence_ai.base.contract.errors): {detail, code, retryable, retry_after_s,
 request_id, hint, details}, with its code's status, as a robot's client reads any worker's. What an act that raised is
 refused with, in one place (Refused.of): an observation that is not what the policy reads is its robot's to put right,
-400 with its reason; anything else the policy raised is 500 with its type and message.
+400 with its reason; anything else the policy raised is 500 with its type, its message and its traceback - the
+policy's own frames, none of this package's that called it - which a robot's client puts on `.remote_traceback`.
 
 Needs Python 3.10 or later, where the contract it reads, sequence_ai.base, comes with sequence-ai; a marked item needs
 its codecs too (sequence-ai installs them on Python 3.10 or later).
@@ -37,7 +38,10 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import os
 import re
+import sysconfig
+import traceback
 import urllib.parse
 from typing import Any, Callable, Optional
 
@@ -61,6 +65,17 @@ log = logging.getLogger("sequence_ai.serve")
 _JSON = "application/json"
 # The most of an exception's message, and of a refusal's words, an answer carries: the rest is in the server's log.
 _MESSAGE_MOST, _DETAIL_MOST = 4000, 1000
+# The most of a policy's traceback an answer carries, its last characters - where it raised - kept: the whole is in
+# the server's log. A recursion's is cut short by Python itself ("[Previous line repeated N more times]").
+_TRACEBACK_MOST = 16000
+# The frames that are none of the policy's: sequence-ai's own (sequence_ai, and seq beside it in one distribution),
+# which serve and call the policy, and the standard library's between them (a thread pool's, asyncio's) - less the
+# site-packages an interpreter keeps inside its standard library's folder (uv's and a system Python's), where a
+# policy's own package may be installed. A policy's traceback starts at the first frame past them (_policy_traceback).
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_OURS = tuple(os.path.join(_ROOT, package) + os.sep for package in ("sequence_ai", "seq"))
+_STDLIB = tuple({os.path.abspath(sysconfig.get_paths()[key]) + os.sep for key in ("stdlib", "platstdlib")})
+_INSTALLED = tuple(f"{os.sep}{folder}{os.sep}" for folder in ("site-packages", "dist-packages"))
 # What a question of room names (DataPlane.room): an episode by its id, as long as a post's may be, and numbers.
 _EPISODE_ID_MOST, _NUMBER = 256, re.compile(r"[0-9]{1,18}")
 # Why an episode of a policy that keeps its episodes is lost on a server whose copy of it has none of the episode, and
@@ -105,9 +120,11 @@ class Refused(Exception):
         """The refusal of an act that raised `e`, as the hosted platform's worker answers it: 400 invalid_request and
         its reason where the observations are not what the policy reads (convert.InputsRejected), the robot's to put
         right; 500 policy_error for anything else, which the policy raised, naming its type - by its name alone for a
-        built-in, with its module for any other, and none for one of this package's own - and its message. An episode
-        whose observation failed (EpisodeFailed) is refused as it says: as either of those, or, of an observation that
-        never reached the policy, 409 episode_lost, which a robot's client starts another episode on."""
+        built-in, with its module for any other, and none for one of this package's own - its message and its
+        traceback from the policy's first frame on (_policy_traceback), as the docs say a local server's error carries
+        it. An episode whose observation failed (EpisodeFailed) is refused as it says: as either of those, or, of an
+        observation that never reached the policy, 409 episode_lost, which a robot's client starts another episode
+        on."""
         if isinstance(e, EpisodeFailed):
             if e.kind == "lost":
                 return cls(ErrorCode.CONFLICT, str(e)[:_DETAIL_MOST],
@@ -122,8 +139,14 @@ class Refused(Exception):
             name = kind.__name__ if kind.__module__ in ("builtins", "__main__") \
                 else f"{kind.__module__}.{kind.__qualname__}"
             said = f"{kind.__name__}: {message}" if message else kind.__name__
-        return cls(ErrorCode.POLICY_ERROR, f"the policy raised {said}"[:_DETAIL_MOST],
-                   details={"exception": {"type": name, "message": message[:_MESSAGE_MOST]}})
+        exception = {"type": name, "message": message[:_MESSAGE_MOST]}
+        # the policy's traceback beside them, where it raised in a frame of the policy's: a robot's client puts it on
+        # the error it raises, `.remote_traceback` (sequence_ai.errors) - one of this package's own is said by its
+        # message
+        tb = _policy_traceback(e) if name is not None else None
+        if tb:
+            exception["traceback"] = tb
+        return cls(ErrorCode.POLICY_ERROR, f"the policy raised {said}"[:_DETAIL_MOST], details={"exception": exception})
 
     @property
     def status(self) -> int:
@@ -135,6 +158,36 @@ class Refused(Exception):
         body = json.dumps(said.model_dump(mode="json"))
         return (body.replace(_mark(robot), "") if robot else body).encode()
 
+
+def _policy_traceback(e: BaseException) -> Optional[str]:
+    """`e`'s traceback as the policy's own: from its first frame past sequence-ai's and the standard library's that
+    called it (_none_of_the_policys) on - every frame after that one kept, a library's or this package's that the policy
+    called among them - its last _TRACEBACK_MOST characters; None where no frame of it is the policy's.
+    WHY sent: the docs say a policy's exception from a server of the user's own carries its traceback, and serve() sent
+    its type and message alone - a robot's program read `.remote_traceback` as None. The platform's workers keep theirs
+    in the deployment's logs, which this module does not answer for. Where this comes from, and the test that holds
+    it: sequence_ai.errors._policy_exception, tests/test_policy_error_said.py."""
+    tb = e.__traceback__
+    while tb is not None and _none_of_the_policys(tb.tb_frame.f_code.co_filename):
+        tb = tb.tb_next
+    if tb is None:
+        return None
+    text = "".join(traceback.format_exception(type(e), e, tb))
+    if len(text) > _TRACEBACK_MOST:
+        # its end kept, from a line's start: where it raised, and what it raised
+        text = "Traceback (most recent call last):\n  ...\n" + text[-_TRACEBACK_MOST:].split("\n", 1)[-1]
+    return text
+
+
+def _none_of_the_policys(filename: str) -> bool:
+    """Whether a frame's file is none of the policy's: sequence-ai's own, the standard library's but what is installed
+    in its folder, or no file (<string>, <frozen importlib._bootstrap>)."""
+    if not filename or filename.startswith("<"):
+        return True
+    path = os.path.abspath(filename)
+    if path.startswith(_OURS):
+        return True
+    return path.startswith(_STDLIB) and not any(folder in path for folder in _INSTALLED)
 
 def say_failed(episode_id: str, error: BaseException) -> None:
     """An episode's observation that failed, said once in the server's log as it fails, `error` being what each act of

@@ -1,11 +1,16 @@
 """
-A deployment changed in place by `sequence deploy` while it watches its folder, and what each side is told.
+A deployment deployed again by `sequence deploy` - built anew, or with --dev changed in place while it watches its
+folder - and what each side is told.
 
 In one sentence: the CLI sends the deployment as its folder has it now (DeploymentChange: the whole DeploymentRequest it
-deploys with) → the gateway tells what differs from the state it keeps (ChangeKind), takes it only while no robot is on
-the deployment's workers, keeps it and hands it to them (WorkerOrder: POST /change on an up worker, SEQ_LIVE on one
-starting) → each worker puts it in place with no robot on it, plays its sample, and goes back to what it ran when that
-fails → DeploymentChangeState says where each of them is.
+deploys with) → the gateway tells what differs from the state it keeps (ChangeKind) → one asked `rebuild` (a deploy of
+the name again, `sequence deploy`) is built whole, anew from scratch beside what serves, its workers moving to it once
+no robot is on them; one that is not (`sequence deploy --dev`, and each save it watches) is taken
+only while no robot is on the deployment's workers, kept and handed to them (WorkerOrder: POST /change on an up worker,
+SEQ_LIVE on one starting) → each worker puts it in place with no robot on it, plays its sample, and goes back to what it
+ran when that fails → DeploymentChangeState says where each of them is.
+
+
 
 WHY the whole request and not a diff: the gateway holds what the deployment runs, so it alone can tell what differs, and
 the CLI sends the body it deploys with. WHY no list of the changes: GS keeps no versions - the gateway keeps the latest
@@ -24,7 +29,7 @@ import re
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from sequence_ai.base.contract.deployments import Concurrency, DeploymentPolicy, DeploymentRequest
 from sequence_ai.base.contract.errors import ErrorCode
@@ -40,6 +45,7 @@ class ChangeKind(str, Enum):
     PACKAGES = "packages"
     SETTINGS = "settings"
     REBUILD = "rebuild"
+
 
 
 class ChangeRefusal(str, Enum):
@@ -74,7 +80,9 @@ REFUSAL_CODES: dict[ChangeRefusal, ErrorCode] = {
 
 
 class DeploymentChange(BaseModel):
-    """`POST /v1/deployments/{name}/changes`, its owner's key: the deployment as its folder has it now."""
+    """`POST /v1/deployments/{name}/changes`, its owner's key: the deployment as its folder has it now - built anew
+    (`rebuild`, what `sequence deploy` of a name deployed already asks), or what differs put in place (`sequence deploy
+    --dev`, and each save it watches)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -86,6 +94,25 @@ class DeploymentChange(BaseModel):
     base: str | None = None
 
     dry_run: bool = False
+
+
+
+
+
+
+    rebuild: bool = False
+
+    @model_validator(mode="after")
+    def _hot_in_place_alone(self) -> "DeploymentChange":
+        """`hot` swaps changed functions' bodies into the running policy's process: a change built anew has none to
+        swap into, so the two together are refused, never `hot` passed over.
+
+
+        """
+        if self.hot and self.rebuild:
+            raise ValueError("hot swaps code into the running policy's process, and a change built anew (rebuild) has "
+                             "none to swap into: send hot with rebuild False")
+        return self
 
 
 _DIGEST = re.compile(r"(sha256:[0-9a-f]{64}|md5:[0-9a-f]{32})")

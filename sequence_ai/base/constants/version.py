@@ -4,7 +4,8 @@
 
 
 
-CONTRACT_VERSION = "0.5.69"
+CONTRACT_VERSION = "0.5.70"
+
 
 
 

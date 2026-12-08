@@ -178,12 +178,22 @@ def test_an_observation_without_the_keys_a_class_reads_by_name_is_a_400_that_nam
 ], ids=["a built-in", "its own", "with no message", "one of this package's"])
 def test_what_a_policy_raised_is_a_500_that_names_its_type_with_its_module(kind, what, said, exception, caplog):
     """A built-in by its name alone; one of this package's own by its message alone, as a robot's code cannot catch it.
-    Its traceback is in the server's log, never the answer."""
+    Its traceback is in the server's log, and in the answer from the policy's own frame on - one of this package's own
+    has none there."""
     with caplog.at_level("ERROR", logger="sequence_ai.serve"):
         status, refused = _asked(kind, [{"do_user": what, "x_user": 1}])
     assert (status, refused["code"]) == (500, "policy_error")
-    assert refused["detail"] == f"the policy raised {said}" and refused["details"] == {"exception": exception}
-    assert [r.exc_info[0].__name__ for r in caplog.records if r.exc_info]     # its traceback: in the log
+    got = dict(refused["details"]["exception"])
+    tb = got.pop("traceback", None)
+    assert refused["detail"] == f"the policy raised {said}" and set(refused["details"]) == {"exception"}
+    assert got == exception
+    if exception["type"] is None:
+        assert tb is None                                    # this package's own: said by its message alone
+    else:
+        # the policy's frames, down to the line that raised, and none of this package's that served it
+        assert tb.startswith("Traceback (most recent call last):") and "in _do" in tb, tb
+        assert tb.rstrip().splitlines()[-1].endswith(said) and "/sequence_ai/" not in tb.replace("\\", "/"), tb
+    assert [r.exc_info[0].__name__ for r in caplog.records if r.exc_info]     # its traceback: in the log too
 
 
 def test_a_long_message_is_cut_in_the_answer():
@@ -429,4 +439,10 @@ def test_in_a_batch_only_the_act_that_fails_fails_each_with_its_own_answer(bad, 
 
     held, a, refused, c = _run(go())
     assert (held, a, c) == ((200, {"x": 0}), (200, {"x": 2}), (200, {"x": 3}))
-    assert (refused[0], refused[1]["details"]) == (status, details)
+    said = dict(refused[1]["details"])
+    if "exception" in said:
+        # the act that raised carries the policy's traceback beside its type and message, its last line what it raised
+        exception = dict(said["exception"])
+        assert exception.pop("traceback").rstrip().endswith("GripperStuck: the gripper is stuck")
+        said["exception"] = exception
+    assert (refused[0], said) == (status, details)

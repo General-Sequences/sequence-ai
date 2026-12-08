@@ -156,9 +156,11 @@ def test_a_policy_that_raises_is_said_with_its_type_and_its_words_and_the_next_a
         policy_user.observe({"k": np.int64(2)})
         assert policy_user.act() == 2
         policy_user.close()
-    assert str(raised.value) == ("the policy raised ValueError: joint 3 is out of range (its traceback: the log of the "
-                                 "server that answered)")
-    assert getattr(raised.value, "remote_traceback", None) is None   # the traceback stays in the server's log
+    assert str(raised.value) == ("the policy raised ValueError: joint 3 is out of range (its traceback: this error's "
+                                 "remote_traceback, and the log of the server that answered)")
+    # the policy's traceback on the error, as the docs say it is
+    assert raised.value.remote_traceback.rstrip().splitlines()[-1] == "ValueError: joint 3 is out of range"
+    assert 'raise ValueError("joint 3 is out of range")' in raised.value.remote_traceback
 
 
 def test_an_observation_its_policy_refuses_raises_invalid_request_with_its_reason_and_the_next_act_goes_on():

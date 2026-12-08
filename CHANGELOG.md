@@ -3,6 +3,20 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.7 — 2026-12-08
+
+`sequence deploy` of a name you deployed builds it anew on the platform's newest code, its files the same too, and
+only `--dev` changes it in place; `sequence usage` says what each cost bought.
+
+### Changed
+
+- `sequence gpu list` is now `sequence gpu ls`, as `sequence volume ls` and `sequence policy ls` are.
+
+### Fixed
+
+- An exception your policy raised under `sequence serve` carries its traceback on `.remote_traceback`.
+- A command piped into `grep -q` or `head` ends quietly, with no `BrokenPipeError`.
+
 ## 0.71.6 — 2026-12-08
 
 `sequence deploy --max-robots` limits how many robots connect to a policy at once, beside `--max-gpus`, and

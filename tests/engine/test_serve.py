@@ -586,7 +586,13 @@ def test_a_policy_that_raises_is_a_500_with_its_message_and_the_server_goes_on()
     refused = json.loads(body)
     assert status == 500 and headers["content-type"] == "application/json" and refused["code"] == "policy_error"
     assert refused["detail"] == "the policy raised ValueError: no camera named wrist"
-    assert refused["details"] == {"exception": {"type": "ValueError", "message": "no camera named wrist"}}
+    exception = dict(refused["details"]["exception"])
+    tb = exception.pop("traceback")
+    assert set(refused["details"]) == {"exception"}
+    assert exception == {"type": "ValueError", "message": "no camera named wrist"}
+    # the policy's traceback beside them: its frame and its line, what it raised last
+    assert "in policy" in tb and 'raise ValueError("no camera named wrist")' in tb
+    assert tb.rstrip().splitlines()[-1] == "ValueError: no camera named wrist"
     assert after == 200 and msgpack_io.unpack(fine) == "fine"
 
 

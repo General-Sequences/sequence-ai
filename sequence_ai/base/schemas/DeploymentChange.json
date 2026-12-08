@@ -1047,7 +1047,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "`POST /v1/deployments/{name}/changes`, its owner's key: the deployment as its folder has it now.",
+  "description": "`POST /v1/deployments/{name}/changes`, its owner's key: the deployment as its folder has it now - built anew\n(`rebuild`, what `sequence deploy` of a name deployed already asks), or what differs put in place (`sequence deploy\n--dev`, and each save it watches).",
   "properties": {
     "base": {
       "anyOf": [
@@ -1071,6 +1071,11 @@
       "title": "Hot",
       "type": "boolean"
     },
+    "rebuild": {
+      "default": false,
+      "title": "Rebuild",
+      "type": "boolean"
+    },
     "request": {
       "$ref": "#/$defs/DeploymentRequest"
     }
@@ -1080,5 +1085,5 @@
   ],
   "title": "DeploymentChange",
   "type": "object",
-  "x-contract-version": "0.5.69"
+  "x-contract-version": "0.5.70"
 }

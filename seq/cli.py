@@ -14,6 +14,7 @@ monorepo dev hits. `seq` sidesteps it: the user types `sequence deploy` / `seque
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -43,16 +44,105 @@ def main(argv: list[str] | None = None) -> int:
     """`seq …`: parse, run the command, and the exit code. While it runs, the library's transport sends through
     RetryReads too, so a read it makes (`sequence models`, `sequence gpus`, `sequence account`, a policy's status) rides out a failing
     connection as the command's own clients' reads do; put back once it ends - a robot's process never runs this.
+
+
+    A command whose reader stops reading - `| grep -q` that found what it looked for, `| head` that has its lines - ends
+    there, quietly, with PIPE_CLOSED: every command alike, the platform's too, as each runs under this. Before, its next
+    print raised BrokenPipeError with a traceback, or Python said "Exception ignored ... BrokenPipeError" as it exited.
     
+
 """
     from sequence_ai._core import transport
 
     _line_by_line(sys.stdout)
+
+    out = _Watched(sys.stdout)
+    sys.stdout = out
     transport.send_through(RetryReads)
     try:
-        return _main(argv)
+        code = _main(argv)
+        try:
+            out.flush()
+        except ValueError:
+            pass
+        return code
+    except BrokenPipeError:
+        if not _reader_gone(out):
+            raise
+        return PIPE_CLOSED
+    except SystemExit:
+
+
+        if _reader_gone(out):
+            return PIPE_CLOSED
+        raise
     finally:
         transport.send_through(None)
+        if sys.stdout is out:
+            sys.stdout = out.stream
+
+
+
+
+
+
+
+PIPE_CLOSED = 141
+
+
+class _Watched:
+    """stdout while `seq` runs: everything as stdout's own, noting a write or a flush its reader has gone for
+    (BrokenPipeError) - so main() ends quietly for that pipe's break alone, never for another's. Noted where the write
+    fails, as an unbuffered stdout (PYTHONUNBUFFERED, which a Docker image often sets) keeps nothing to fail again at a
+    later flush."""
+
+    def __init__(self, stream: Any) -> None:
+        self.stream, self.gone = stream, False
+
+    def write(self, text: str) -> int:
+        try:
+            return self.stream.write(text)
+        except BrokenPipeError:
+            self.gone = True
+            raise
+
+    def writelines(self, lines: Any) -> None:
+        for line in lines:
+            self.write(line)
+
+    def flush(self) -> None:
+        try:
+            self.stream.flush()
+        except BrokenPipeError:
+            self.gone = True
+            raise
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.stream, name)
+
+
+def _reader_gone(out: _Watched) -> bool:
+    """Whether stdout's reader has gone: a write of the command's that failed so (out.gone), or what stdout still holds
+    failing so now - a write straight to its buffer. Where it has, stdout is pointed at os.devnull, so what it still
+    holds goes nowhere and Python's own flush as it exits says nothing of it."""
+    gone = out.gone
+    if not gone:
+        try:
+            out.stream.flush()
+        except BrokenPipeError:
+            gone = True
+        except (OSError, ValueError, AttributeError):
+            pass
+    if gone:
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull, out.stream.fileno())
+            finally:
+                os.close(devnull)
+        except (OSError, ValueError, AttributeError):
+            pass
+    return gone
 
 
 
