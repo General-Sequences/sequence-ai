@@ -28,7 +28,7 @@ from sequence_ai.base.contract import (
     SeqFlags,
 )
 from sequence_ai.base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE
-from sequence_ai.base.constants.serving import MACHINE_CARDS, MAX_WARM_WORKERS
+from sequence_ai.base.constants.serving import MACHINE_CARDS, MAX_ROBOTS, MAX_WARM_WORKERS
 
 from seq._partial import Refused, hook, hooks_along, keeping, refused
 from seq import named
@@ -423,15 +423,23 @@ def check_size(name: str, value: Any) -> float | None:
     return float(value)
 
 
-def check_scaling(*, max_gpus: Any = None, min_workers: Any = None, buffer_workers: Any = None) -> None:
-    """A deployment's scaling (`sequence deploy --max-gpus / --min-workers / --buffer-workers`, deployment_request's
-    max_gpus= / min_workers= / buffer_workers=), refused with what each means."""
+def check_scaling(*, max_gpus: Any = None, max_robots: Any = None, min_workers: Any = None,
+                  buffer_workers: Any = None) -> None:
+    """A deployment's scaling (`sequence deploy --max-gpus / --max-robots / --min-workers / --buffer-workers`,
+    deployment_request's max_gpus= / max_robots= / min_workers= / buffer_workers=), refused with what each means.
+    
+"""
     v = max_gpus
 
 
     if v is not None and (isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 256):
         raise PolicyDefinitionError(f"max_gpus is the most GPUs this deployment may hold at once (counted in cards), a "
                                     f"whole number from 1 up to your account's limit (`sequence account` shows it); got {v!r}")
+
+    if max_robots is not None and (isinstance(max_robots, bool) or not isinstance(max_robots, int)
+                                   or not 1 <= max_robots <= MAX_ROBOTS):
+        raise PolicyDefinitionError(f"max_robots is the most robots connected to it at once, a whole number from 1 to "
+                                    f"{MAX_ROBOTS}; got {max_robots!r}")
 
     for knob, v, what in (("min_workers", min_workers, "warm workers kept running, robot or not"),
                           ("buffer_workers", buffer_workers, "spare workers kept running while robots are connected")):
@@ -519,9 +527,9 @@ def check_gpu(gpu: Any) -> str:
 
 
 def one_worker(gpu: str) -> int | None:
-    """The most GPUs a deployment holds when its deploy names none: the cards of one worker (`--gpu L4`: 1, `--gpu
-    H100:2`: 2) - the least a GPU deployment may run on, which `sequence policy set <name> max_gpus=N` raises without a
-    redeploy; None on "cpu", which holds none. The platform refuses a GPU deployment without a cap (billing_settings
+    """The most GPUs a deployment holds when its deploy names no limit, neither max_gpus nor max_robots: the cards of one
+    worker (`--gpu L4`: 1, `--gpu H100:2`: 2) - the least a GPU deployment may run on, which `sequence policy set <name>
+    max_gpus=N` raises without a redeploy; None on "cpu", which holds none. The platform refuses a GPU deployment without a cap (billing_settings
     require_max_gpus), and the decorator no longer names one."""
     return None if str(gpu).lower() == "cpu" else _cards(gpu)
 

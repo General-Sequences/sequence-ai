@@ -20,7 +20,7 @@ class Ready(tuple):
     Each None while no worker serves, or for a worker on CPU.
 
     While this robot waits in line for a slot - its connect put it there: the deployment holds its `max_gpus` with every
-    slot taken - `ready` is False and these say where it stands:
+    slot taken, or has its `max_robots` connected - `ready` is False and these say where it stands:
 
     - `queued`: True while it waits in line;
     - `queue_position`: its place (1 = next to be served).

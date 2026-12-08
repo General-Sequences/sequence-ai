@@ -27,7 +27,8 @@ from .late import wait_steps
 
 
 
-SHORTFALL = ("gpu_limit_reached", "gpu_busy", "gpu_low_stock", "deployment_full", "in_line", "queue_timeout")
+SHORTFALL = ("gpu_limit_reached", "gpu_busy", "gpu_low_stock", "deployment_full", "robots_full", "in_line",
+             "queue_timeout")
 
 
 def count(value: Any) -> str:
@@ -147,6 +148,13 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
         return (f"This deployment already holds its {cap} GPUs and every slot is taken; "
                 + (f"{in_line}." if queued else
                    "raise its max_gpus with `sequence policy set <name> max_gpus=N`, or try again when a robot finishes."))
+    if reason == "robots_full":
+
+
+        return (f"This deployment already has its max_robots={count(d.get('max_robots'))} robots connected; "
+                + (f"{in_line}." if queued else
+                   "raise its max_robots with `sequence policy set <name> max_robots=N`, or try again when a robot "
+                   "finishes."))
     if reason == "queue_timeout":
         waited = d.get("waited_s")
         took = f"Waited {float(waited):.0f} s" if isinstance(waited, (int, float)) else "Waited"
@@ -160,6 +168,7 @@ def queue_phrase(reason: Optional[str]) -> str:
             "gpu_low_stock": "its card is not available right now",
             "gpu_limit_reached": "your account's GPU cards are all in use",
             "deployment_full": "the deployment holds its max_gpus and every slot is taken",
+            "robots_full": "the deployment has its max_robots robots connected",
             "in_line": "every seat on the deployment's workers is taken",
 
 

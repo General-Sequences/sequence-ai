@@ -66,6 +66,9 @@ _NOT_A_KWARG = {
 
     "control": 'arm= alone: each action says what it is by its key, {"joints": ...}, {"ee_delta": ...} or '
                '{"ee_pose": ...}, its gripper beside it',
+
+
+    "max_robots": "`sequence deploy --max-robots N`, or `sequence policy set <name> max_robots=N` once it is deployed",
 }
 
 

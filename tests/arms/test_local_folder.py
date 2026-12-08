@@ -125,6 +125,30 @@ def test_an_edit_after_its_connect_is_run_at_the_next_connect_never_mixed_into_t
     assert again.observation({"joints_user": [1.0]})["state_user"] == [102.0]
 
 
+def test_a_folder_is_packed_once_for_its_files_however_often_it_connects(tmp_path, robot_here, monkeypatch):
+    """Each connect reads the folder's files, and packs them where they are none packed before: an edit is, a file made
+    one to run is, and a copy whose files changed is made again. [fails before: packed twice at every connect, 2.2 s
+    each of so101's meshes]"""
+    from sequence_ai.arms import package
+
+    real, packed = package.pack, []
+    monkeypatch.setattr(package, "pack", lambda folder: packed.append(str(folder)) or real(folder))
+    folder = write_arm(tmp_path / "arm", "my-panda-user")
+    first = robot.load("./arm")
+    del packed[:]
+    again = robot.load("./arm")
+    assert packed == [] and (again.name, again.sha256, again.folder) == (first.name, first.sha256, first.folder)
+    (folder / "helpers.py").write_text((folder / "helpers.py").read_text() + "# edited\n")
+    edited = robot.load("./arm")
+    assert packed and edited.sha256 != first.sha256 == real(first.folder)[1]
+    (folder / "helpers.py").chmod(0o755)
+    assert robot.load("./arm").sha256 == real(folder)[1] != edited.sha256
+    (edited.folder / "helpers.py").write_text("raise RuntimeError('changed in the cache')\n")
+    (folder / "helpers.py").chmod(0o644)
+    mended = robot.load("./arm")
+    assert mended.sha256 == edited.sha256 and (mended.folder / "helpers.py").read_text().endswith("# edited\n")
+
+
 def test_the_robot_is_told_once_that_it_runs_a_local_folder(tmp_path, robot_here):
     write_arm(tmp_path / "arm", "my-arm-user")
     with warnings.catch_warnings(record=True) as said:

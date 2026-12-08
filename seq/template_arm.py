@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 from seq.project_files import ARM_DIR
 
@@ -81,10 +81,27 @@ def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, 
     return _read_named(arm_of(template), base_url)
 
 
+def _names(base_url: Optional[str]) -> List[str]:
+    """The platform's arms by name, which `sequence init <arm>` writes: none where the platform does not list them to a
+    request with no key (before 12-08), or could not now - the templates are listed all the same."""
+    from sequence_ai._core.transport import Transport
+    from sequence_ai.errors import SequencesError
+
+    transport = Transport(base_url=base_url, require_key=False)
+    try:
+        said = transport.get("/v1/arms")
+    except SequencesError:
+        return []
+    finally:
+        transport.close()
+    return sorted(a["name"] for a in said.get("arms") or [] if a.get("owner") == "platform")
+
+
 
 
 read = _read
 read_named = _read_named
+names = _names
 
 
 def write(template: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:

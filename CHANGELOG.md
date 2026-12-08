@@ -3,6 +3,20 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.6 — 2026-12-08
+
+`sequence deploy --max-robots` limits how many robots connect to a policy at once, beside `--max-gpus`, and
+`sequence init --list` names the platform's arms.
+
+### Added
+
+- `max_robots`, the most robots connected to a deployment at once: set it, `max_gpus` or both, and the stricter holds.
+- `sequence gpus` says the most CPU and memory a policy may ask for on each card.
+
+### Fixed
+
+- `connect(arm="./folder")` packs the folder only when its files changed: 4 seconds less of each connect with so101's.
+
 ## 0.71.5 — 2026-12-08
 
 `sequence_ai.cv` calls the platform's vision models, and `sequence init so101 my_so101_user` writes an official arm's

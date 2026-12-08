@@ -233,6 +233,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         self._trace: Optional[ConnectTrace] = None
         self._connected_once = False
         self.on_trace: Optional[Callable[[dict], None]] = None
+
+        self.arm: Optional[str] = None
         self._worker: Optional[_WorkerTransport] = None
         self._epoch: Optional[int] = None
         self._ended: Optional[dict] = None
@@ -969,6 +971,10 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
 
                    **({"language_model": self._language_model} if self._language_model is not None else {}),
+
+
+
+                   **({"arm": self.arm} if self.arm else {}),
 
 
                    **({"on_version": self._epoch} if self._epoch is not None else {})}

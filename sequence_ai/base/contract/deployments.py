@@ -21,6 +21,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from sequence_ai.base.constants.serving import MAX_ROBOTS
 from sequence_ai.base.contract.accounts import SecretRef
 from sequence_ai.base.contract.planner import PlannerSpec
 from sequence_ai.base.contract.policy import (
@@ -76,7 +77,8 @@ class Resources(BaseModel):
 
 class Autoscaler(BaseModel):
     """How the deployment scales. Defaults mirror PolicySpec so an omitted block scales to zero: machines always on,
-    spare ones beside those in use, and the most GPUs it holds - the rest the platform's (contract 0.5.31)."""
+    spare ones beside those in use, and its two limits - the most GPUs it holds and the most robots connected to it, set
+    either, both or neither, the stricter holding (contract 0.5.69) - the rest the platform's (contract 0.5.31)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,6 +86,12 @@ class Autoscaler(BaseModel):
 
 
     max_gpus: int | None = Field(default=None, ge=1, le=256)
+
+
+
+
+
+    max_robots: int | None = Field(default=None, ge=1, le=MAX_ROBOTS)
     buffer_containers: int | None = None
 
 

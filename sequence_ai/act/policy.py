@@ -260,8 +260,11 @@ class Policy(_Waits):
 
 
 
+        said = None if arm is None else arm.said
+
+        if said is not None and hasattr(self._t, "arm"):
+            self._t.arm = said["name"]
         if reporter is not None and hasattr(self._t, "on_trace"):
-            said = None if arm is None else arm.said
             self._t.on_trace = lambda report: reporter.record({"connect": report if said is None else
                                                                {**report, "arm": said}})
 
@@ -374,11 +377,12 @@ class Policy(_Waits):
 
 
     def _report_failed(self, metrics: "CallMetrics", exc: Exception) -> None:
-        """An attempt that ended without a chunk: reported as warming when the worker is loading (a 503 the caller waits
-        out), else as an error — whatever was raised, not only the platform's own errors, so a failure nobody expected
+        """An attempt that ended without a chunk: reported as warming when it is waited out (_wait_out: a worker loading, or
+        the robot's place in line, asked for again every few seconds), else as an error — whatever was raised, not only the platform's own errors, so a failure nobody expected
         still shows on the platform beside the acts that were served. Warming and errors are tagged apart so the
         extreme values land away from the served p50."""
-        metrics.outcome = OUTCOME_WARMING if isinstance(exc, Unavailable) and exc.warming else OUTCOME_ERROR
+        waits = isinstance(exc, Unavailable) and (exc.warming or exc.queued)
+        metrics.outcome = OUTCOME_WARMING if waits else OUTCOME_ERROR
         if metrics.outcome == OUTCOME_ERROR:
             metrics.error = error_of(exc)
         metrics.finalize()
@@ -558,7 +562,7 @@ class Policy(_Waits):
         is: "card", "boot", "files" or "loading".
 
         The answer is for this robot: while it waits in line - put there by its connect, its deployment holding its
-        `max_gpus` with every slot taken - `ready` is False though a worker is up. The returned `Ready` then says where
+        `max_gpus` with every slot taken, or its `max_robots` connected - `ready` is False though a worker is up. The returned `Ready` then says where
         it stands: `queued` is True and `queue_position` its place; its body's `seat_note` says when the seats it waits
         for come back. A poll takes no seat: in line, the robot's connect asks for one at the line's pace (the answer's
         `retry_after_s`: 1 s at the head of the line, 5 s behind it), and says why it waits and about how long - as
@@ -586,7 +590,8 @@ class Policy(_Waits):
         wait_until_ready() sends - a poll only looks, and starts nothing). A starting answer says how long a robot stays
         in line for its card (`start_wait_s`), which no start is held to. It names this robot's session, so the
         platform answers for this robot: a
-        deployment that holds its max_gpus with every slot taken is not ready for it though a worker is up.
+        deployment that holds its max_gpus with every slot taken, or has its max_robots connected, is not ready for it
+        though a worker is up.
         
 """
         self._assert_open()
@@ -1183,17 +1188,10 @@ class Policy(_Waits):
                 self._report(metrics)
                 break
             except Unavailable as exc:
-                metrics.outcome = OUTCOME_WARMING if exc.warming else OUTCOME_ERROR
-                if metrics.outcome == OUTCOME_ERROR:
-                    metrics.error = error_of(exc)
-                metrics.finalize()
-                self._report(metrics)
+                self._report_failed(metrics, exc)
                 self._wait_out(exc, wait_for, wait_for.began)
             except Exception as exc:
-                metrics.outcome = OUTCOME_ERROR
-                metrics.error = error_of(exc)
-                metrics.finalize()
-                self._report(metrics)
+                self._report_failed(metrics, exc)
                 raise
 
         return body

@@ -25,7 +25,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from sequence_ai.base.constants.serving import IDLE_S, MAX_WARM_WORKERS
+from sequence_ai.base.constants.serving import IDLE_S, MAX_ROBOTS, MAX_WARM_WORKERS
 
 __all__ = [
     "Reads",
@@ -97,6 +97,10 @@ SETTINGS: tuple[Setting, ...] = (
 
     _s("max_gpus", "int", "gateway", "scaling", "The most GPUs it holds at once, counted in cards.",
        minimum=1, maximum=256, unit="GPUs", code="max_gpus"),
+
+
+    _s("max_robots", "int", "gateway", "scaling", "The most robots connected to it at once.",
+       minimum=1, maximum=MAX_ROBOTS, unit="robots", code="max_robots"),
     _s("min_workers", "int", "gateway", "scaling", "Workers kept running, and billed, whether or not a robot is "
        "connected.",
        minimum=0, maximum=MAX_WARM_WORKERS, unit="workers", code="min_workers", default=0),

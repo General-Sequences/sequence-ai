@@ -307,15 +307,22 @@ def _served(given: str, base_url: str | None) -> str:
 
 
 def _print_templates(base_url: str | None) -> None:
-    """Every template `sequence init` can write, by kind."""
-    from seq import template_fetch
+    """Every template `sequence init` can write, by kind, and the arms of the platform's it can."""
+    import textwrap
+
+    from seq import template_arm, template_fetch
 
     rows = template_fetch.list_remote(base_url)
 
 
     rows = [r for r in rows if r.get("kind") == "policy"]
     print("\n".join(template_fetch.lines_by_kind(rows)))
-    print("\nsequence init <template> [directory]")
+    arms = template_arm.names(base_url)
+    if arms:
+        print("\narms, each written as a folder to make your own from:")
+        print(textwrap.fill(", ".join(arms), width=100, initial_indent="  ", subsequent_indent="  ",
+                            break_on_hyphens=False))
+    print("\nsequence init <template> [directory]" + ("\nsequence init <arm> <directory>" if arms else ""))
 
 
 

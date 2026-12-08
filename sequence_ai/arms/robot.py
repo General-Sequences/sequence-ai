@@ -35,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -612,17 +613,47 @@ def _noted(record: Path) -> Optional[str]:
     return sha if isinstance(sha, str) and _SHA256.fullmatch(sha) else None
 
 
+def _local_copy(folder: Path) -> Tuple[str, Path]:
+    """(sha256, folder) of the copy this machine keeps of the package of `folder` (package.pack): packed and unpacked
+    where no folder of the same files was before - each file's path, its bytes and whether its owner may run it, all
+    that a package holds - or where the copy's files changed since.
+    WHY known by its files: gzip of an arm's meshes takes seconds - 2.2 s of so101's 49 MB on a laptop, and twice that
+    with the copy packed again to check it - where a robot may connect for every episode; reading them takes tens of
+    ms."""
+    from .package import files_of, pack, unpack
+
+    files, runs = _files(folder), []
+    for rel in files_of(folder):
+        if os.stat(folder / rel).st_mode & stat.S_IXUSR:
+            runs.append(rel)
+    record = cache_dir() / "local" / (hashlib.sha256(json.dumps([files, runs]).encode()).hexdigest() + ".json")
+    try:
+        sha = json.loads(record.read_text())["sha256"]
+        copy = cache_dir() / sha
+        if _SHA256.fullmatch(sha) and copy.is_dir() and _files(copy) == files:
+            return sha, copy
+    except (OSError, ValueError, KeyError, TypeError):      # none noted, or a note that cannot be read: packed
+        pass
+    data, sha = pack(folder)
+    copy = cache_dir() / sha
+    if not _whole(copy, sha):
+        shutil.rmtree(copy, ignore_errors=True)
+        unpack(data, sha, copy)
+    if _files(copy) == files:                               # else one was saved as it was packed: known at no connect
+        _write(record, {"sha256": sha})
+    return sha, copy
+
+
 def _local(ref: Any, folder: Path) -> RobotArm:
     """connect(arm="./my_policy_user/arm"): the arm in `folder`, a folder of this machine, as it is at this connect -
     checked as `sequence arm push` checks it, every problem raised at once (SeqAuthoringError); the package a push would
-    make of it (package.pack) kept by its sha256, as a download is, and that copy made (_made), so an edit after this
+    make of it kept by its sha256, as a download is (_local_copy), and that copy made (_made), so an edit after this
     connect runs at the next one, never mixed into this one. Nothing asked of the platform, no key, nothing noted as the
     copy a name runs. Said once at the robot's line; its report {name, sha256, local: true} (RobotArm.said).
     WHY a copy and not the folder itself: what the report says ran is what runs - a file the arm imports as it runs is
     read from the copy, never from the folder edited since."""
     from .._core.warn import warn
     from .check import _checked
-    from .package import pack, unpack
 
     shown = os.fsdecode(os.fspath(ref)) if isinstance(ref, os.PathLike) else ref
     if not folder.is_dir():
@@ -630,11 +661,7 @@ def _local(ref: Any, folder: Path) -> RobotArm:
                              "arm.py is in, and one of the platform's is written by its name alone: "
                              "arm=\"my-panda-user\"")
     name = _checked(folder, to="run")[0].name
-    data, sha = pack(folder)
-    copy = cache_dir() / sha
-    if not _whole(copy, sha):
-        shutil.rmtree(copy, ignore_errors=True)
-        unpack(data, sha, copy)
+    sha, copy = _local_copy(folder)
     arm = _made(name, sha, copy, source=folder)
     # said without its sha256, so a folder is said once at a line however often it connects, as Python says a warning
     # (policy.arm.sha256 and the report say which content ran)

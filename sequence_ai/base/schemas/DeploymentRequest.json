@@ -28,7 +28,7 @@
     },
     "Autoscaler": {
       "additionalProperties": false,
-      "description": "How the deployment scales. Defaults mirror PolicySpec so an omitted block scales to zero: machines always on,\nspare ones beside those in use, and the most GPUs it holds - the rest the platform's (contract 0.5.31).",
+      "description": "How the deployment scales. Defaults mirror PolicySpec so an omitted block scales to zero: machines always on,\nspare ones beside those in use, and its two limits - the most GPUs it holds and the most robots connected to it, set\neither, both or neither, the stricter holding (contract 0.5.69) - the rest the platform's (contract 0.5.31).",
       "properties": {
         "buffer_containers": {
           "anyOf": [
@@ -55,6 +55,20 @@
           ],
           "default": null,
           "title": "Max Gpus"
+        },
+        "max_robots": {
+          "anyOf": [
+            {
+              "maximum": 16384,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Robots"
         },
         "min_containers": {
           "default": 0,
@@ -1030,5 +1044,5 @@
   ],
   "title": "DeploymentRequest",
   "type": "object",
-  "x-contract-version": "0.5.68"
+  "x-contract-version": "0.5.69"
 }
