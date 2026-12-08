@@ -12,8 +12,9 @@ Every error response has one body — `detail`, `code`, `retryable`, `retry_afte
 the code picks the class (the status only when a body carries no code: a proxy in between), and every
 field rides along. Switch on `.code`, show `.hint`, quote `.request_id` when
 reporting a problem. The one exception is `policy_error`: your policy's own code failed, so a Python
-built-in exception comes back as itself, its traceback on `.remote_traceback` from `sequence serve`, a server of your
-own, and in `sequence policy logs <name>` from the platform's workers, which send none.
+built-in exception comes back as itself, its traceback on `.remote_traceback` - from `sequence serve`, a server of your
+own, and from the platform's workers alike, theirs the frames of the files you deployed - and the whole of a deployed
+policy's in `sequence policy logs <name>`.
 """
 
 from __future__ import annotations
@@ -237,10 +238,11 @@ class PolicyError(SequencesError):
     """
     500 `policy_error`: your policy's own code raised, or returned something its declared contract
     does not allow. `.exception_type` names what it raised, and the message says it with its words. Its
-    traceback: from `sequence serve`, a server of your own, on `.remote_traceback` - the policy's own
-    frames - and in the terminal it runs in; from the platform's workers, in `sequence policy logs
-    <deployment>` alone, under `.request_id`, and `.remote_traceback` is None. A Python built-in exception
-    (ValueError, KeyError, …) is raised as itself instead of as this class, `.remote_traceback` on it alike.
+    traceback is on `.remote_traceback`, the policy's own frames: from `sequence serve`, a server of your
+    own, as the terminal it runs in prints them; from the platform's workers, the frames of the files you
+    deployed, named by their paths in that folder - the whole of it in `sequence policy logs <deployment>`,
+    under `.request_id`. A Python built-in exception (ValueError, KeyError, …) is raised as itself instead
+    of as this class, `.remote_traceback` on it alike.
     """
 
     default_code = "policy_error"
@@ -392,9 +394,11 @@ def _policy_exception(message: str, common: Dict[str, Any]) -> BaseException:
     """A built-in exception raised by the policy comes back as itself; anything else as PolicyError. Either says what
     the policy raised in one line and where its traceback is - "the policy raised ValueError: joint 3 is out of range
     (its traceback: the log of the server that answered, under request r-9)": in the server's log, under the request's
-    id where it gave one, which a report of it names. The platform's workers send no traceback; sequence serve sends
-    the policy's own frames (engine.data_plane._policy_traceback), which are on the error too, `.remote_traceback`, the
-    message saying "this error's remote_traceback, and" before the log.
+    id where it gave one, which a report of it names. sequence serve and the platform's workers both send the policy's
+    own frames - serve's from its first frame on (engine.data_plane._policy_traceback), the workers' those of the
+    deployed files alone, named from their folder - which
+    are on the error too, `.remote_traceback`, the message saying "this error's remote_traceback, and" before the log.
+
 
 
 

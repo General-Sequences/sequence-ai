@@ -297,8 +297,9 @@ class _ObservationStream:
             packed, cut.last = _blocks.whole(packed, cut.last[1], squeeze), None
         cut_out = cut.last[1] if cut is not None and cut.last is not None else {}
         if line is not None:
-            line.made(marks.video, key=not marks.pictures,
-                      rest=max(0, len(packed) + sum(len(c) for c in cut_out.values()) - marks.video))
+
+            line.made(marks.video, key=not marks.pictures, stills=marks.stills,
+                      rest=max(0, len(packed) + sum(len(c) for c in cut_out.values()) - marks.video - marks.stills))
         if worker is not None:
             worker.keep_warm()
 

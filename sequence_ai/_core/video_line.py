@@ -1,7 +1,8 @@
 """
-A robot's video fitted to its line: where the connection cannot carry its sequence_ai.Video items as fast as the robot
-makes them, they are compressed harder, all its cameras alike, and at full quality again once it can; and, for a policy
-that reads each act's newest observation alone, no act waits behind observations that are of no more use.
+A robot's video fitted to its line: where the connection cannot carry its sequence_ai.Video items - and its cameras not
+wrapped in one, each picture a video keyframe of its own (marked_observe._Picture) - as fast as the robot makes them,
+they are compressed harder, all its cameras alike, and at full quality again once it can; and, for a policy that reads
+each act's newest observation alone, no act waits behind observations that are of no more use.
 
 In one sentence: each post of observations is counted as it is queued on the robot's stream (went) and as its worker
 has it (came) → the line is behind once the oldest on its way has been for longer than the line's round trip and
@@ -108,6 +109,9 @@ class VideoLine:
 
 
         self._key = self._other = self._rest = self._hz = 0.0
+
+
+        self._still = 0.0
 
 
         self._alone, self._slow = None, 0
@@ -284,6 +288,7 @@ class VideoLine:
         """The video at the level `to` from here on (under self._cv)."""
         less = self._levels[to][1] / self._levels[self._at][1]
         self._at, self._key, self._other, self._slow = to, self._key * less, self._other * less, 0
+        self._still *= less
 
     @property
     def level(self) -> int:
@@ -295,23 +300,27 @@ class VideoLine:
         as often as they come there, the others, and what goes beside the video (under self._cv)."""
         _, size, every_s = self._levels[at]
         keys = min(self._hz, 1.0 / every_s)
-        video = (self._key * keys + self._other * (self._hz - keys)) * size / self._levels[self._at][1]
+
+        video = (self._key * keys + self._other * (self._hz - keys) + self._still * self._hz) * size \
+            / self._levels[self._at][1]
         return video + self._rest * self._hz
 
     def _fits(self, at: int, rate: float, share: float = SHARE) -> bool:
         """Whether a line of `rate` bytes a second carries the observations at the level `at`, in `share` of it (under
         self._cv)."""
-        key = self._key * self._levels[at][1] / self._levels[self._at][1] + self._rest
+        key = (self._key + self._still) * self._levels[at][1] / self._levels[self._at][1] + self._rest
         return self._makes(at) <= share * rate and key <= WAITS_S * rate
 
-    def made(self, size: int, key: bool, rest: int = 0) -> None:
-        """An observation with video goes, `size` bytes of it - all keyframes, `key` - and `rest` of anything else."""
+    def made(self, size: int, key: bool, rest: int = 0, stills: int = 0) -> None:
+        """An observation with video goes, `size` bytes of it - all keyframes, `key` -, `stills` of its pictures that go
+        each as a keyframe of its own, and `rest` of anything else."""
         with self._cv:
             if key:
                 self._key = float(size)
             else:
                 self._other = 0.8 * self._other + 0.2 * size if self._other else float(size)
             self._rest = 0.8 * self._rest + 0.2 * rest if self._rest else float(rest)
+            self._still = 0.8 * self._still + 0.2 * stills if self._still else float(stills)
 
     def left_out(self) -> None:
         """An observation with video was left out for want of room."""
@@ -328,7 +337,7 @@ class VideoLine:
                 return None
             self._said = True
             all_, makes, carries = self._makes(0), self._makes(self._at), self._carries
-            largest = self._key * self._levels[0][1] / self._levels[self._at][1] + self._rest
+            largest = (self._key + self._still) * self._levels[0][1] / self._levels[self._at][1] + self._rest
             last = self._at == len(self._levels) - 1
         if all_ > carries:
             said = f"observations take {_kb(all_)} a second at full quality and its connection carries {_kb(carries)}"

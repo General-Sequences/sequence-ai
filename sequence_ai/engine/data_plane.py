@@ -164,9 +164,10 @@ def _policy_traceback(e: BaseException) -> Optional[str]:
     called it (_none_of_the_policys) on - every frame after that one kept, a library's or this package's that the policy
     called among them - its last _TRACEBACK_MOST characters; None where no frame of it is the policy's.
     WHY sent: the docs say a policy's exception from a server of the user's own carries its traceback, and serve() sent
-    its type and message alone - a robot's program read `.remote_traceback` as None. The platform's workers keep theirs
-    in the deployment's logs, which this module does not answer for. Where this comes from, and the test that holds
-    it: sequence_ai.errors._policy_exception, tests/test_policy_error_said.py."""
+    its type and message alone - a robot's program read `.remote_traceback` as None. The platform's workers send theirs
+    alike, the frames of the deployed files alone.
+    Where this comes from, and the test that holds it: sequence_ai.errors._policy_exception,
+    tests/test_policy_error_said.py."""
     tb = e.__traceback__
     while tb is not None and _none_of_the_policys(tb.tb_frame.f_code.co_filename):
         tb = tb.tb_next

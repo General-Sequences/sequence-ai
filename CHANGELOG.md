@@ -3,6 +3,16 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.8 — 2026-12-08
+
+A camera you did not wrap in `Video` is sent compressed harder on a slow uplink too, and a deployed policy's exception
+carries its traceback on `.remote_traceback`, as under `sequence serve`.
+
+### Fixed
+
+- A camera not wrapped in `Video` is compressed harder on a slow uplink, crf 23 up to 33, each picture still whole.
+- An exception a deployed policy raises carries its own frames on `.remote_traceback`, as under `sequence serve`.
+
 ## 0.71.7 — 2026-12-08
 
 `sequence deploy` of a name you deployed builds it anew on the platform's newest code, its files the same too, and

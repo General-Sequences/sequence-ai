@@ -9,7 +9,8 @@ an item of each worker-side episode, its stream's frames numbered, a keyframe ev
 takes the marker's place → the frame is packed and numbered as any other → what breaks a stream at the worker forces a
 keyframe: a reconnect, a worker missing frames (frames_missing), frames it refused to keep (left out); frames encoded
 before the refusal, which the worker could no longer decode, go as left out with it. Its Video and image-like Tactile
-items are compressed as hard as the robot's line asks for (video_line), every one of the connection's alike.
+items, and its cameras not wrapped in a Video (each picture a keyframe of its own), are compressed as hard as the robot's
+line asks for (video_line), every one of the connection's alike.
 
 WHY one encoder set per worker-side episode: an episode the platform starts anew (a copy that stopped, another worker)
 is a fresh decoder at the worker, whose first frame must be a keyframe - a new episode id, new encoders, so it is.
@@ -36,6 +37,7 @@ _EPISODES_KEPT = 8
 _NEEDS = ("the observation format's markers (sequence_ai.Video, Depth, Tactile) need Python 3.10 or later and their "
           "encoders")
 _INSTALL = "pip install -U sequence-ai, on Python 3.10 or later (3.11 or later on Windows on ARM)"
+
 
 
 PICTURES = ("keyframes", "exact")
@@ -191,10 +193,14 @@ class Marked:
         self._epoch: dict = {}
         self._video: dict = {}
 
-    def encode(self, episode: str, value: Any) -> "tuple[Any, int, int, dict]":
+    def encode(self, episode: str, value: Any) -> "tuple[Any, int, int, dict, int]":
         """`value` with each marker replaced by its encoder's map; the bytes of the video items among them, 0 for none;
-        the episode's epoch it was encoded at, which current() checks; and, by its path, each marker whose map is decoded
-        from the frames before it, a copy of its picture in it (Shown)."""
+        the episode's epoch it was encoded at, which current() checks; by its path, each marker whose map is decoded
+        from the frames before it, a copy of its picture in it (Shown); and the bytes of its unmarked pictures, each a
+        keyframe of its own - fitted to the line as the video is, never a frame another is decoded from.
+        WHY its pictures fitted too: a camera not wrapped in a Video, as most robots' are, went at crf 23 on any line -
+        three of them took about 1.9 s an act at 100 KB/s.
+ """
         marked = _codec()
         with self._lock:
             encoders = self._encoders.get(episode)
@@ -207,7 +213,7 @@ class Marked:
             else:
                 self._encoders.move_to_end(episode)
             epoch = self._epoch.get(episode, 0)
-        video, pictures, crf = [], {}, {}
+        video, pictures, crf, stills = [], {}, {}, []
 
         def one(path: tuple, m: _Marked) -> Any:
             with _encoding(path, m.kind):
@@ -217,19 +223,22 @@ class Marked:
                         enc = encoders[path] = marked.encoder(m.kind)
                 if isinstance(m, _Picture):
                     enc.force_keyframe()
-                elif self.line is not None:
+                if self.line is not None:
                     enc.level(self.line.level)
                 wire = enc.encode(m.value)
-            if wire.get("codec") == "h264" and not isinstance(m, _Picture):
-                video.append(len(wire["data"]))
+            if wire.get("codec") == "h264":
                 crf[m.kind] = max(enc.crf, crf.get(m.kind, 0))
-                if not wire.get("kf"):
-                    pictures[path] = type(m)(_copy(m.value))
+                if isinstance(m, _Picture):
+                    stills.append(len(wire["data"]))
+                else:
+                    video.append(len(wire["data"]))
+                    if not wire.get("kf"):
+                        pictures[path] = type(m)(_copy(m.value))
             return wire
 
         encoded = _replaced(value, (), one)
         self.crf.update(crf)
-        return encoded, sum(video), epoch, pictures
+        return encoded, sum(video), epoch, pictures, sum(stills)
 
     def current(self, episode: str, epoch: int) -> bool:
         """Whether no keyframe was forced for `episode` since `epoch`: a frame encoded before one goes again."""
@@ -274,9 +283,9 @@ def packed(conn: Any, inputs: Any, episode_id: str, squeeze: Any = None) -> "tup
     marks = of(conn)
     with conn._lock:
         episode = _worker_side(conn, episode_id)
-    encoded, video, epoch, pictures = marks.encode(episode, inputs)
+    encoded, video, epoch, pictures, stills = marks.encode(episode, inputs)
     return (_observe.packed(encoded if squeeze is None else squeeze.apply(encoded)),
-            _Pending(marks, inputs, episode, video, epoch, pictures, squeeze))
+            _Pending(marks, inputs, episode, video, epoch, pictures, squeeze, stills))
 
 
 def _copy(picture: Any) -> Any:
@@ -332,10 +341,11 @@ class _Pending:
     """A marked observation encoded outside the connection's lock, settled under it once numbered (settle)."""
 
     def __init__(self, marks: Marked, inputs: Any, episode: str, video: int, epoch: int, pictures: dict,
-                 squeeze: Any = None) -> None:
+                 squeeze: Any = None, stills: int = 0) -> None:
         self._marks, self._inputs, self._episode, self._epoch = marks, inputs, episode, epoch
-        self.video, self.pictures, self._squeeze = video, pictures, squeeze
-        self.line = marks.line if video else None
+        self.video, self.pictures, self._squeeze, self.stills = video, pictures, squeeze, stills
+
+        self.line = marks.line if video or stills else None
 
     def settle(self, conn: Any, episode_id: str, number: int, packed_frame: bytes) -> bytes:
         """Under the connection's lock: the frame as it goes - encoded again when its episode moved on to another id or
@@ -343,7 +353,7 @@ class _Pending:
         noted."""
         episode = _worker_side(conn, episode_id)
         if episode != self._episode or not self._marks.current(episode, self._epoch):
-            encoded, self.video, _, self.pictures = self._marks.encode(episode, self._inputs)
+            encoded, self.video, _, self.pictures, self.stills = self._marks.encode(episode, self._inputs)
             packed_frame = _observe.packed(encoded if self._squeeze is None else self._squeeze.apply(encoded))
         self._marks.note(episode, number, self.video)
         return packed_frame
@@ -365,19 +375,32 @@ def _streams(value: Any) -> "Iterator[_Marked]":
             yield from _streams(v)
 
 
+def _fitted(value: Any) -> "Iterator[_Marked]":
+    """Each marker in `value` whose H.264 is fitted to the line: those decoded from the frames before them, and the
+    unmarked pictures that go each as a keyframe of its own (_Picture)."""
+    if isinstance(value, _Marked):
+        if _streamed(value) or isinstance(value, _Picture):
+            yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from _fitted(v)
+
+
 def line_of(conn: Any, inputs: Any) -> Optional[VideoLine]:
-    """The connection's VideoLine, where `inputs` hold video decoded from the observations before it - None where they
-    hold none, or this machine lacks the encoders, which its encoding says. Its levels: those of its first observation's
+    """The connection's VideoLine, where `inputs` hold video decoded from the observations before it, or unmarked
+    pictures it sends each as a keyframe of its own (connect(pictures="keyframes"), the default) - None where they hold
+    neither, or this machine lacks the encoders, which its encoding says. Its levels: those of its first observation's
     pictures, the most of any."""
+    inputs = _keyframes(conn, inputs)
     if not holds(inputs) or not _can_encode():
         return None
-    first = next(_streams(inputs), None)
+    first = next(_fitted(inputs), None)
     if first is None:
         return None
     marks = of(conn)
     if marks.line is None:
         try:
-            marks.line = VideoLine(max((_codec().levels(m.kind, m.value) for m in _streams(inputs)), key=len))
+            marks.line = VideoLine(max((_codec().levels(m.kind, m.value) for m in _fitted(inputs)), key=len))
         except ValueError:
             return None
     return marks.line

@@ -122,11 +122,13 @@ sequence_ai.errors.AuthError: the server at http://127.0.0.1:8000 refused this r
 
 ### `the policy raised ...`
 
-The policy raised on the observation the act was answered from. The error carries what it raised, its type and its
-message. From `sequence serve` it carries the policy's traceback too, on `.remote_traceback` - the policy's own frames,
-which the terminal it runs in prints as well; a deployed policy's traceback is in `sequence policy logs <name>`, under
-the request id the message names. The server goes on answering the next acts. A built-in exception, such as `KeyError`,
-comes back as itself; any other as `PolicyError`, whose `exception_type` names it with its module:
+The policy raised on the observation the act was answered from. The error carries what it raised: its type, its
+message and its traceback, on `.remote_traceback` - the policy's own frames, down to the line that raised, from
+`sequence serve` and from a deployed policy alike. `sequence serve` names them by their paths on your machine, and the
+terminal it runs in prints them as well; a deployed policy names the files you deployed by their paths in that folder
+(`policy.py`), the platform's frames and the libraries' left out, and `sequence policy logs <name>` has the whole of
+it, under the request id the message names. The server goes on answering the next acts. A built-in exception, such as
+`KeyError`, comes back as itself; any other as `PolicyError`, whose `exception_type` names it with its module:
 `policy.GripperStuck`.
 
 ```text
@@ -137,7 +139,7 @@ KeyError: "the policy raised KeyError: 'camera' (its traceback: this error's rem
 try:
     action_user = policy_user.act()
 except KeyError as error_user:
-    print(error_user.remote_traceback)      # from sequence serve: the policy's frames, down to the line that raised
+    print(error_user.remote_traceback)      # the policy's frames, down to the line that raised
 ```
 
 ### `InvalidRequest: ... takes its inputs by name (...), and these lack ...`
@@ -305,8 +307,8 @@ Wi-Fi power saving is on for wlan0, so its adapter can delay this robot's packet
 
 ### `UserWarning: this robot's observations take about ... a second at full quality and its connection carries ...`
 
-The robot's cameras make more than its connection sends, so `sequence_ai.Video` items and `Tactile` images go compressed
-harder, every camera alike. Nothing needs doing: they are at full quality again once the connection carries it. It is said
+The robot's cameras make more than its connection sends, so `sequence_ai.Video` items, `Tactile` images and the pictures
+it did not mark go compressed harder, every camera alike. Nothing needs doing: they are at full quality again once the connection carries it. It is said
 once a connection, after the quality has been lower for eight seconds; `policy.stats()["gauges"]["video_crf"]` says the
 one in use at any time, from 23, full quality, to 33 (28 for a picture under 100,000 pixels, such as 224×224). A robot that
 observes once for each act may read `this robot's largest observation is about ...` instead: one alone takes too long.
