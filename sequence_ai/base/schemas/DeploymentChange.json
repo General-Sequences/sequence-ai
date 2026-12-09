@@ -542,7 +542,7 @@
         "python": {
           "anyOf": [
             {
-              "pattern": "^(3\\.(11|12|13)|image)$",
+              "pattern": "^(3\\.(10|11|12|13)|image)$",
               "type": "string"
             },
             {
@@ -692,6 +692,7 @@
     },
     "ImageStepUvPip": {
       "additionalProperties": false,
+      "description": "Lines of a requirements file, in their order, which the platform installs into the image as it builds.",
       "properties": {
         "uv_pip_install": {
           "items": {
@@ -1099,5 +1100,5 @@
   ],
   "title": "DeploymentChange",
   "type": "object",
-  "x-contract-version": "0.5.71"
+  "x-contract-version": "0.5.72"
 }

@@ -76,6 +76,8 @@ __all__ = [
 
 
 class ImageStepUvPip(BaseModel):
+    """Lines of a requirements file, in their order, which the platform installs into the image as it builds."""
+
     model_config = ConfigDict(extra="forbid")
     uv_pip_install: list[str]
 
@@ -261,7 +263,9 @@ class ImageSpec(BaseModel):
     steps: list[ImageStep] = Field(default_factory=list)
 
 
-    python: str | None = Field(default=None, pattern=r"^(3\.(11|12|13)|image)$")
+
+
+    python: str | None = Field(default=None, pattern=r"^(3\.(10|11|12|13)|image)$")
 
 
 

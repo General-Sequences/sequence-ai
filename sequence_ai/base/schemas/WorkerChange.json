@@ -89,5 +89,5 @@
   ],
   "title": "WorkerChange",
   "type": "object",
-  "x-contract-version": "0.5.71"
+  "x-contract-version": "0.5.72"
 }

@@ -54,7 +54,9 @@ _MAX_DOCKERFILE_BYTES = 1 << 20
 
 
 
-PYTHONS = ("3.11", "3.12", "3.13")
+
+
+PYTHONS = ("3.10", "3.11", "3.12", "3.13")
 
 
 
@@ -213,8 +215,11 @@ class Image:
         requirements-<name>.txt, which `sequence deploy` refuses to pick from: requirements="requirements-05i.txt"; read
         as a requirements.txt is (a .lock as the lock), in the nearest folder that holds it.
 
+        torch: a build the files, or `extra`, name, torch==2.7.1+cu128, is installed as written on every machine; where
+        they name none the machine picks it, as uv_pip_install says. A uv.lock is installed as it is locked.
+
         A policy that declares no image= gets this image by default when its project has dependency files;
-        `sequence deploy --dry-run` prints what it read."""
+        `sequence deploy --dry-run` prints what it read, and which torch each kind of machine gets."""
         for arg, value, example in (("exclude", exclude, '["deepspeed"]'),
                                     ("extra", extra, '["causal-conv1d @ https://.../causal_conv1d-1.4.0-....whl"]')):
             if isinstance(value, str) or not isinstance(value, (list, tuple)) or \
@@ -309,8 +314,32 @@ class Image:
                      clear_entrypoint=self._clear_entrypoint)
 
     def uv_pip_install(self, *packages: str) -> "Image":
-        """Add a `uv pip install` step. `*packages` is the ordered install list (order is preserved). Each
-        call is its own step — adjacent calls are never coalesced."""
+        """Add a `uv pip install` step. Each of `packages` is a line of a requirements file, installed by the rules a
+        project's own files are (from_project), in the order given; each call is its own step, never coalesced
+        :
+
+            seq.Image.debian_slim().uv_pip_install("torch==2.7.1+cu128", "einops>=0.8")
+
+        torch, torchvision and torchaudio: a build you name, +cu128 or +cpu, is installed as written on every machine.
+        Name none - "torch", "torch==2.7.1" - and the machine picks it: with a GPU the newest CUDA build of that version
+        it runs, without one the CPU build. Any other package that comes in CUDA builds is the one its name says
+        ("onnxruntime-gpu", "jax[cuda12]").
+
+        "--index-url https://...", "--extra-index-url https://..." and "--find-links https://..." are lines too, as in any
+        requirements file: uv reads the first in PyPI's place and the second before it, a package found there coming
+        from there alone. A user name and password in an index's address are hidden in every log and plan; secrets
+        for the build itself are not supported yet. A step keeps what the steps before it installed, and fails, saying
+        so, where it needs another version: put both in one step.
+
+        For Linux and the worker, the build swaps a step's packages as it does a project's, each swap said in the
+        deploy's plan and the build log: macOS's own packages are left out, OpenCV's GUI build becomes its headless one
+        at the same version (a worker has no display), jax gets its CUDA 12 plugin on a GPU, and what builds against
+        torch (flash-attn, deepspeed) goes in after it - flash-attn, causal-conv1d and mamba-ssm from their release
+        page's wheel for the torch installed. A line that writes its own build (a local tag) or a wheel's URL, and the
+        lines of a step whose own index takes PyPI's place, are installed as written."""
+
+
+
         return self._extend(ImageStepUvPip(uv_pip_install=list(packages)))
 
     def apt_install(self, *packages: str) -> "Image":

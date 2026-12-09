@@ -61,7 +61,9 @@ pip install sequence-ai
 ```
 
 The same package goes on the GPU and on the robot: Python 3.10 or later, on Linux or macOS (a robot can `connect()` from
-3.9). The speed-ups use your model's own torch (2.4 or later) or JAX (0.4.30 or later).
+3.9). A policy deployed to the platform runs on the Python its image names: 3.10, 3.11 (the default), 3.12 or 3.13 -
+`seq.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
+model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
 General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython

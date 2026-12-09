@@ -3,6 +3,19 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.11 — 2026-12-09
+
+A deployed policy can run on Python 3.10, and torch is installed as the build you name, or the one its machine runs.
+
+### Added
+
+- `python="3.10"` on every `seq.Image`: a deployed policy runs on Python 3.10, 3.11 (the default), 3.12 or 3.13.
+
+### Changed
+
+- `uv_pip_install` takes a requirements file's lines, `torch==2.7.1+cu128` installed as written and `torch==2.7.1` as its machine's build.
+- A `uv_pip_install` step keeps what earlier steps installed, and fails where it needs another version.
+
 ## 0.71.10 — 2026-12-09
 
 A CUDA graph never replays work a policy does on the CPU, a worker waits 5 minutes after its last robot leaves unless `idle_timeout` is set, and prices show each GPU's own hour.

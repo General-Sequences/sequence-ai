@@ -1,5 +1,6 @@
 {
   "additionalProperties": false,
+  "description": "Lines of a requirements file, in their order, which the platform installs into the image as it builds.",
   "properties": {
     "uv_pip_install": {
       "items": {
@@ -14,5 +15,5 @@
   ],
   "title": "ImageStepUvPip",
   "type": "object",
-  "x-contract-version": "0.5.71"
+  "x-contract-version": "0.5.72"
 }
