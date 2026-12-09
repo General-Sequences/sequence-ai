@@ -105,6 +105,8 @@ holds is set from each run's seed, so two runs of one observation draw the same 
   exactly, so `cuda_graphs` and `whole_graph` stay off and their lines say which output changed.
 - A module that is called once per run, or whose shapes change within a run, has no graph to replay many times;
   `whole_graph` can still cover the run.
+- A graph replays the GPU's work alone. A module that runs on the CPU, such as one that resizes your camera's frames, is
+  not graphed, and neither is a call given a tensor on the CPU: each runs as it did, on every observation.
 - `cfg_parallel` needs `sequence serve` started as two processes, and a module the policy calls with the guidance's two
   halves in one even batch: a policy that runs its guidance as two calls has nothing to split.
 - `pipeline_parallel` needs `sequence serve` started as two processes or more, and a list of blocks (a `ModuleList` or

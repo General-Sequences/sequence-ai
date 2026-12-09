@@ -8,7 +8,7 @@ its cycle can take; each robot is evaluated by its own RTT, so a far one never l
 nearer ones and is the first over capacity; an open batch waits for the replica's other robots until its tightest
 request can wait no longer, and for none that cannot arrive or cannot share it; a far robot's request is dispatched
 separately, first, where the whole batch would make it late; and where a policy sets a wait, that wait replaces the
-buffer.
+buffer, and a robot's first request waits by it too, for the seated robots not heard from yet as well.
 
     python -m pytest -q tests/engine/test_slack.py
 """
@@ -755,7 +755,7 @@ def test_a_batch_is_dispatched_when_its_first_request_can_wait_no_longer():
 
 def test_a_request_from_a_robot_with_no_chunk_executing_is_dispatched_at_once():
     """A robot's first request (it has no response from the replica being executed while it waits) is dispatched at
-    once, with any batch it is in."""
+    once, with any batch it is in, where its policy sets no wait."""
     al = _aligner()
     for name, t in (("A", 0.0), ("C", 0.05)):
         al.arrived(name, t)
@@ -1330,3 +1330,70 @@ def test_where_its_policy_sets_a_wait_a_request_is_held_for_a_batch_by_it_from_w
     more request in it and the margin."""
     assert _held_waiting(None) == 0.0
     assert _held_waiting(1.7) == pytest.approx(1.7 - TRIP - FORWARD[2] / 1000 - MARGIN)
+
+
+def _first_held(wait_s, seated=("a", "b"), forward=FORWARD, seats=None) -> tuple:
+    """Robot a's first request, at 10 s, its robot reporting no RTT: no chunk from the replica is executing on it. The
+    replica has admitted `seated`, of the `seats` it has (None: not known), and has heard from no other robot; the
+    policy runs at 15 Hz, 15 valid steps, the next requested at the 8th (467 ms of a chunk left), and sets the wait
+    `wait_s` (None: none). (The aligner, how long a's request may wait.)"""
+    now = 10.0
+    al = slack.Aligner(_timed(forward), slack.playback(15.0, 15, 8, wait_s), seated=lambda: list(seated),
+                       seats=lambda: seats)
+    al.arrived("a", now)
+    return al, al.hold_s(["a"], now)
+
+
+def test_where_its_policy_sets_a_wait_a_first_request_waits_for_the_seated_robots_not_heard_from_yet():
+    """a and b are seated and neither has sent a request: a's first waits for b by the wait, counted from when it
+    entered the server, less its RTT, a batch of two and the margin, so never longer than the wait. Once b's first is
+    in, every seated robot has a request in the batch, and it is dispatched at once."""
+    al, held = _first_held(1.7)
+    assert held == pytest.approx(1.7 - TRIP - FORWARD[2] / 1000 - MARGIN)
+    assert 0.0 < held <= 1.7
+    al.arrived("b", 10.3)
+    assert al.hold_s(["a", "b"], 10.3) == 0.0
+
+
+def test_of_two_robots_that_start_together_the_first_to_ask_waits_for_the_other_to_take_its_seat():
+    """a's first request is in before anything of b's, so b is not admitted yet: a's waits by its policy's wait for a
+    robot to take the replica's free seat, and once b's is beside it every seat's robot is in the batch, and it goes at
+    once - though a batch of eight was timed. [fails before: a's request dispatched alone, b's behind it]"""
+    seated = ["a"]
+    al, held = _first_held(1.7, seated, seats=2)
+    assert held == pytest.approx(1.7 - TRIP - FORWARD[2] / 1000 - MARGIN)
+    seated.append("b")
+    al.arrived("b", 10.03)
+    assert al.hold_s(["a", "b"], 10.03) == 0.0
+
+
+@pytest.mark.parametrize("wait_s, seated, seats", [(1.7, ("a",), 1), (1.7, ("a",), None), (None, ("a", "b"), 2)])
+def test_a_first_request_with_no_robot_to_come_or_no_wait_set_is_dispatched_at_once(wait_s, seated, seats):
+    """On a replica that seats one robot, or whose seats are not known and has admitted no other, a's first has no robot
+    to wait for. With no wait set, nothing says how long a robot with no chunk executing can wait, and its first is
+    dispatched at once."""
+    assert _first_held(wait_s, seated, seats=seats)[1] == 0.0
+
+
+def test_a_batch_of_first_requests_as_large_as_the_largest_size_timed_is_dispatched_at_once():
+    """Batches of one and two timed, three robots seated: a's first alone waits for b and c. With b's first beside it
+    the batch is as large as a batch can be, no request can join it, and c is not waited for."""
+    al, held = _first_held(1.7, seated=("a", "b", "c"), forward={1: 100.0, 2: 120.0})
+    assert held > 0.0
+    al.arrived("b", 10.1)
+    assert al.hold_s(["a", "b"], 10.1) == 0.0
+
+
+@pytest.mark.parametrize("every, waits", [(0.5, True), (3.0, False)])
+def test_a_first_request_waits_for_a_robot_heard_from_only_if_its_next_is_due_before_it_must_go(every, waits):
+    """c is seated, has a chunk executing and sends a request every `every` s, its last at 9.9. a's first, at 10, must
+    go by 11.43 (the wait less the RTT, a batch of two and the margin). Due at 10.4, c's next request can join it, and
+    a's waits for it; due at 12.9, it cannot, and a's is dispatched at once, as a batch of later requests is."""
+    now = 10.0
+    al = slack.Aligner(_timed(FORWARD), slack.playback(15.0, 15, 8, 1.7), seated=lambda: ["a", "c"])
+    al.arrived("c", now - 0.1 - every)
+    al.arrived("c", now - 0.1)
+    al.answered(["c"], now - 0.05)
+    al.arrived("a", now)
+    must_go = 1.7 - TRIP - FORWARD[2] / 1000 - MARGIN
+    assert al.hold_s(["a"], now) == (pytest.approx(must_go) if waits else 0.0)

@@ -240,7 +240,11 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
     answers within the time its robots can wait for an answer - the steps from action_chunk_replan_at to
     action_chunk_valid_len, at hz (@seq.policy) - and holds an early act within that time, so they fall into one batch;
     acts that fill no listed size go as the sizes that fit them (3 of [1, 2, 4] as 2, then 1); a policy that asks at
-    its last valid step, or declares no action_chunk_valid_len, batches no robots, one robot a copy. When no copy can take a new robot, another worker starts within
+    its last valid step, or declares no action_chunk_valid_len, batches no robots, one robot a copy. One slow enough
+    that this leaves no room for a batch sets max_wait_for_batch (@seq.policy(max_wait_for_batch=1.7), or `sequence
+    policy set <name> max_wait_for_batch=1.7` once it is deployed): how long, in seconds and up to 60, a robot waits for
+    an answer from when it sends its act, so that its act can share a batch with other robots'. A copy then seats its
+    robots by that wait in place of those steps. When no copy can take a new robot, another worker starts within
     max_gpus.
 
     The declaration rides on the function (`__seq_concurrent__`) and `@seq.policy` puts it into the deploy request

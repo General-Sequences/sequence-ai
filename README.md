@@ -137,7 +137,9 @@ with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:  
 ```
 
 The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (`action_chunk_valid_len`), and asks for
-the next chunk at step 5 (`action_chunk_replan_at`). [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names ending in
+the next chunk at step 5 (`action_chunk_replan_at`). A policy that serves robots in batches (`@seq.concurrent`) and is too
+slow to batch within those steps can set `max_wait_for_batch`: how long, in seconds, a robot waits for an answer so that
+its request shares a batch. [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names ending in
 `_user` are yours to change.
 
 - **An official template**: `sequence init pi05-libero my_pi05_user`, then `sequence serve` in that folder

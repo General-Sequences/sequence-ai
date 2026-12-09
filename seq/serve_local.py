@@ -195,17 +195,23 @@ def _is(call: Any, kind: str) -> bool:
 
 def _examples(sample: Any, call: Callable) -> list:
     """What `call` (_checked's) is checked on, from the class's sample episode (@seq.sample): each of its observations;
-    or, for a call that plays an episode for each act (_Episodes), what was observed before each of the sample's acts,
-    in order, of its first CHECKED_ACTS: {"frames": [...]}. [] for a class without one."""
+    or, for a call that plays an episode for each act (_Episodes), each of the sample's acts with every call the sample
+    makes before it, in its order - its observations and its earlier acts - of its first CHECKED_ACTS:
+    {"calls": [("observe", <observation>) or ("act",), ...]}. [] for a class without one.
+    An act that follows another with nothing observed between them is an example of its own: it is answered after
+    that act, from another state."""
+
+
     if not hasattr(call, "around_act"):
         return _observed(sample)
-    frames: list = []
+    before: list = []
     out: list = []
     for made in sample or []:
         if _is(made, "observe") and len(made) >= 2:
-            frames.append(made[1])
-        elif _is(made, "act") and (not out or len(out[-1]["frames"]) < len(frames)):
-            out.append({"frames": list(frames)})
+            before.append(("observe", made[1]))
+        elif _is(made, "act"):
+            out.append({"calls": list(before)})
+            before.append(("act",))
     return out[:CHECKED_ACTS]
 
 
@@ -233,9 +239,12 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     by name, as torch tensors or as the robot-arm preset's - is called as a deployment calls it, through the platform's
     own adapter, each act in an episode of its own (_Episodes).
 
-    WHY an episode for each act: the same observations are then answered from the same state every time, which the
-    checks compare bit for bit - and one act alone in it, because a policy that answers from a queue runs its model in
-    the act that fills it and not in the ones that follow.
+    WHY an episode for each act, played from its start as the sample plays it - its observations and the acts before
+    it answered first, untimed: each act is then answered from the state the sample's own episode gives it, the same
+    state every time it is played, which the checks compare bit for bit. A policy that keeps state across its acts - a
+    history that grows, a cache made at its first act - is checked at its later acts as a robot's episode reaches them.
+    An act a policy answers without running a model (from a queue its earlier act filled) is neither counted nor timed
+    by sequence_ai.engine.optimize.
     WHY `named`, the name the act function is held by: engine.optimize names a policy's modules by it, a version's
     check keeps those names and its workers look for them - "self" for the act function itself, "infer" for a call made
     around it (_call) - so the same policy's modules have the same names whichever way it is called here."""
@@ -307,8 +316,9 @@ class _Begun:
 
 class _Episodes:
     """Each act of a policy answered in an episode of its own, by the platform's adapter (sequence_ai.engine.adapter):
-    the episode begun (its @seq.on_episode, phase "start"), its observations handed over in order - to its observe
-    function, or kept as the latest - one act answered, and the episode ended (phase "end"). The act alone is what
+    the episode begun (its @seq.on_episode, phase "start"), the sample's calls before the act made in their order - its
+    observations handed over, to its observe function or kept as the latest, and its earlier acts answered, their
+    answers dropped - then the act answered, and the episode ended (phase "end"). The act alone is what
     sequence_ai.engine.optimize times: the rest is `around_act` (that module's notes)."""
 
     def __init__(self, adapter: Any, sizes: list[int] | None) -> None:
@@ -316,18 +326,39 @@ class _Episodes:
 
     @contextlib.contextmanager
     def around_act(self, item: Any) -> Iterator[_Begun]:
-        """One act's episode, or a batch's, each with its example's observations handed over; ended after the act."""
+        """One act's episode, or a batch's, each played from its start as its example says - its observations handed
+        over and its earlier acts answered, in their order; ended after the act."""
         begun = _Begun([])
         try:
             for example in [item] if self._sizes is None else item:
                 episode = f"seq-checked-{next(self._number)}"
                 begun.ids.append(episode)
-                for step, frame in enumerate(example["frames"]):
-                    self._adapter.observe(frame, episode_id=episode, seq=step)
+                step = 0
+                for made in example["calls"]:
+                    if made[0] == "observe":
+                        self._adapter.observe(made[1], episode_id=episode, seq=step)
+                        step += 1
+                    else:
+                        self._earlier(episode)
             yield begun
         finally:
             for episode in begun.ids:
                 self._adapter.episode_reset(episode)
+
+    def _earlier(self, episode: str) -> None:
+        """An act the sample makes before the one checked, answered as that episode's robot would be answered, no seed
+        of its own (the run's random state, set before it): its answer dropped, or what it failed with raised."""
+        from sequence_ai.engine.batcher import output_of
+
+        latest = self._latest(episode)
+        if self._sizes is None:
+            self._adapter.infer(seed=None, episode_id=episode, latest=latest)
+            return
+
+        answers = self._adapter.infer_batch(seeds=[None], episode_ids=[episode], params=[None],
+                                            latest=None if latest is None else [latest])
+        for answer in answers:
+            output_of(answer)
 
     def act(self, begun: _Begun, seed: Any) -> Any:
         """The act of each episode begun: one's answer, or a batch's, one an act - or what one of them failed with,

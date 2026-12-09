@@ -16,6 +16,8 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
   as the autocast exits, and one captured for fp16 never answers for bf16;
   a graph shares the memory of its module's kept graphs alone, never that of one that is gone, which torch refuses;
   a capture that fails leaves the stream the process was on and torch's allocator as they were;
+  nothing that runs on the CPU is graphed: a module or a method that computes nothing on the GPU is no candidate, a call
+  given a tensor on the CPU is not captured, a capture that records nothing is not kept;
 
     python -m pytest -q tests/engine/test_cuda_graphs.py
 """
@@ -23,6 +25,8 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
+import warnings
 from types import SimpleNamespace
 
 import pytest
@@ -745,3 +749,156 @@ def test_the_census_takes_every_candidate_when_asked_for_all():
         census.end_act()
     census.close()
     assert len(census.candidates(min_ms=0.0)) == 4 and len(census.candidates(min_ms=0.0, most=None)) == 6
+
+
+# ── what runs on the CPU ─────────────────────────────────────────────────────────────────────────────────────────────
+class _Resize(torch.nn.Module):
+    """A camera frame prepared on the CPU before the model runs, as torchvision's transforms are: 2 ms a frame."""
+
+    def forward(self, frame):
+        time.sleep(0.002)
+        return frame.float().mean()
+
+
+class _Prepares:
+    """A policy that prepares its two cameras' frames with one module of its own: the same shapes, twice a run."""
+
+    def __init__(self) -> None:
+        self.prepare = _Resize()
+
+    def __call__(self, obs):
+        return {"actions": torch.stack([self.prepare(obs["left"]), self.prepare(obs["right"])])}
+
+
+@contextlib.contextmanager
+def _empty():
+    """torch's own end of a capture nothing was recorded in: it warns, and raises nothing."""
+    yield
+    warnings.warn("The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong "
+                  "device or stream.", stacklevel=2)
+
+
+def test_a_module_that_runs_on_the_cpu_goes_on_answering_each_frame_by_its_own(cuda_names):
+    """Its sample's frames are zeros, as most samples' are: every run checked answers alike, whatever a graph replays.
+    [fails before: cuda_graphs on, "the same outputs, bit for bit, on 8 runs", and frames of ones and fives answered
+    [0.0, 0.0] as the zeros were]"""
+    from sequence_ai.engine import optimize
+
+    def frames(left, right):
+        return {"left": torch.full((4, 4), left), "right": torch.full((4, 4), right)}
+
+    cuda_names.capture, said = _empty, []
+    recorder = lambda inner, args, kwargs, pool: cuda_graphs._Graph(inner, args, kwargs, pool)   # noqa: E731
+    for capture in (cuda_graphs._Graph, recorder):       # refused for its tensor on the CPU; and, were it taken, empty
+        with warnings.catch_warnings(record=True) as shown:
+            warnings.simplefilter("always")
+            fast = optimize(_Prepares(), [frames(0.0, 0.0)], capture=capture, say=said.append)
+        assert fast(frames(1.0, 5.0))["actions"].tolist() == [1.0, 5.0]
+        assert fast.report["on"] == [] and not [w for w in shown if "CUDA Graph" in str(w.message)]
+    whys = [line for line in said if line.startswith("optimize: cuda_graphs off")]
+    assert whys == ["optimize: cuda_graphs off - self.prepare: it is given a tensor on the CPU, and a graph replays "
+                    "the GPU's work alone",
+                    "optimize: cuda_graphs off - self.prepare: it runs nothing on the GPU for a graph to replay"]
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_capture_that_records_nothing_is_not_kept_and_the_next_is_captured_into_the_same_memory(cuda_names, whole):
+    """Reported once, in eager mode from then on, torch's warning of a wrong device or stream never shown; the process
+    is left as any capture leaves it, so no pool is given up and another shape is captured after it."""
+    said, cuda_names.capture = [], _empty
+    g = cuda_graphs.Graphed(_Double(), "norm", say=said.append, bound=whole,
+                            capture=lambda inner, args, kwargs, pool: cuda_graphs._Graph(inner, args, kwargs, pool))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for x in (torch.ones(3), torch.zeros(3), torch.ones(3)):
+            assert torch.equal(g(x), x * 2)
+    assert said == ["cuda graphs: norm runs in eager mode for one of its shapes: it runs nothing on the GPU for a "
+                    "graph to replay"]
+    assert not g.graphs and not g._spoiled and g.report()["eager"] == [["idle", ""]]
+    cuda_names.capture = contextlib.nullcontext
+    g(torch.ones(4))
+    assert len(g.graphs) == 1
+
+
+def test_another_warning_as_a_capture_ends_is_given_as_it_was(cuda_names):
+    @contextlib.contextmanager
+    def ends():
+        yield
+        warnings.warn("graph_ will not be freed until debug_dump is called", RuntimeWarning, stacklevel=2)
+
+    cuda_names.capture = ends
+    with pytest.warns(RuntimeWarning, match="debug_dump"):
+        cuda_graphs._Graph(lambda x: x * 2, (torch.ones(2),), {}, None)
+
+
+def test_a_call_given_a_tensor_on_the_cpu_is_never_captured():
+    """Its values are read on the CPU, into a kernel's constants or through the CPU's own work, which no replay reads
+    again; a tensor with no elements, a plain value (its graph's key holds it) and the GPU's tensors are no reason."""
+    refuses, meta = cuda_graphs._Graph.refuses, torch.ones(2, device="meta")        # "meta" in a GPU's place
+    assert refuses((meta, 0.5, None, "left"), {"mask": [meta], "none": torch.empty(0)}) is None
+    for args, kwargs in [((meta, torch.tensor(0.5)), {}), ((), {"batch": {"state": (meta, torch.ones(3))}})]:
+        assert refuses(args, kwargs) == "cpu"
+    said: list = []
+    g = cuda_graphs.Graphed(_Double(), "step", say=said.append)                 # torch's own capture: never begun
+    for value in (1.0, 5.0):
+        assert torch.equal(g(torch.full((3,), value)), torch.full((3,), 2 * value))
+    assert said == ["cuda graphs: step runs in eager mode for one of its shapes: it is given a tensor on the CPU, and "
+                    "a graph replays the GPU's work alone"]
+
+
+class _Parts(torch.nn.Module):
+    """A run of a model with every kind of call beside the one worth a graph (`step`): a module that runs on the CPU,
+    one called with no elements (an expert given no tokens), one that hands its input on (a dropout, in eval mode)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.scale, self.step = torch.nn.Linear(4, 4), torch.nn.Linear(4, 4, device="meta")
+        self.expert, self.drop = torch.nn.Linear(4, 4, device="meta"), torch.nn.Dropout().eval()
+
+    def normalize(self, state):
+        """A method that works on the CPU: what a whole call's graph was once tried on."""
+        return self.scale(state) + self.scale(state)
+
+    def denoise(self, x):
+        for _ in range(3):
+            x = self.drop(self.step(x))
+            self.expert(x[:0])
+        return x
+
+
+def test_what_computes_nothing_on_the_gpu_is_no_candidate():
+    """On a machine with a GPU ("meta" in its place): of a run's modules and methods, those that return something
+    computed there alone. [fails before: the module on the CPU, the expert with no tokens and the dropout were
+    candidates, and the method on the CPU a whole call to try]"""
+    model = _Parts()
+
+    def run():
+        model.normalize(torch.ones(1, 4))
+        model.denoise(torch.ones(1, 4, device="meta"))
+
+    for gpu, modules, methods in (("meta", ["step"], ["denoise"]),
+                                  ("", ["drop", "expert", "scale", "step"], ["denoise", "normalize"])):
+        census, calls = cuda_graphs.Census({"": model}, gpu=gpu), cuda_graphs.Calls({"": model}, gpu=gpu)
+        for _ in range(2):
+            with census.act():
+                run()
+        census.close()
+        for _ in range(2):
+            with calls.run():
+                run()
+        assert sorted(row["path"] for row in census.candidates(min_ms=0.0)) == modules and not census.idle
+        assert sorted(row["path"] for row in calls.outermost()) == methods
+
+
+def test_a_model_left_on_the_cpu_of_a_machine_with_a_gpu_is_told_so(monkeypatch):
+    """Neither graph switch is tried, and why is said: what its user who meant it to run on the GPU reads."""
+    from sequence_ai.engine import optimize
+
+    monkeypatch.setattr(cuda_graphs, "_gpu_counted", lambda gpu: "cuda")
+    said: list = []
+    fast = optimize(_Prepares(), [{"left": torch.zeros(4, 4), "right": torch.zeros(4, 4)}], capture=_Fake,
+                    say=said.append)
+    why = ("the policy's modules compute nothing on the GPU: they run on the CPU, and a graph replays the GPU's work "
+           "alone")
+    assert said == [f"optimize: cuda_graphs off - {why}", f"optimize: whole_graph off - {why}"]
+    assert fast.report["on"] == []

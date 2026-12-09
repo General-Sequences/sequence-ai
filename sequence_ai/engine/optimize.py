@@ -111,9 +111,17 @@ PRECISIONS = (None, "fp32", "fp16", "fp8")
 MIN_SPEEDUP = 1.10    # how much faster an act must be for a switch to stay on
 MIN_RUNS = 8          # the runs each switch is checked on, at the least: the examples again, each with its own seed
 TIMED = 12            # the acts timed with and without a switch, at the most
-BUDGET_S = 120.0      # no timed act is begun after this long on one switch; 3 are timed at the least
+BUDGET_S = 30.0       # no timed act is begun after this long on one switch; 3 are timed at the least
+# WHY 30 s: each switch's timing - each candidate's - stops there, so a slow model has each of its candidates timed
+# (three turns at the least: an act of 5 s still timed three times with the switch and without) and no candidate takes
+# the time of those after it; warming up and capturing are never cut. A model whose turn takes under 2.5 s is timed its
+# whole TIMED turns, as before: one whose act takes 1.1 s times its 12 turns in 26 s, one of 1.5 s ten of them.
 FEW = 32              # fewer examples than this, and the report says the check was a small one
 WHOLE_TRIES = 4       # the calls tried as a whole graph, at the most, the outermost first
+# Why neither graph switch is tried on a model that computes nothing on the GPU (cuda_graphs.Census.idle): its user left
+# it on the CPU of a machine with a GPU, and reads it here
+ON_CPU = ("the policy's modules compute nothing on the GPU: they run on the CPU, and a graph replays the GPU's work "
+          "alone")
 
 
 class Optimized:
@@ -284,7 +292,8 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     try:
         trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples))
         try:
-            trial.baseline(roots, graphs)
+            # a capture that is not torch's own (a test's) takes calls wherever they run: every one is counted
+            trial.baseline(roots, graphs, None if capture is None else "")
         except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
             return off_all(_raised(exc), "not tried")
         if trial.skip:
@@ -550,19 +559,21 @@ class _Trial:
             took = (time.perf_counter() - started) * 1e3
         return out, took
 
-    def baseline(self, roots: dict, graphs) -> None:
-        """Eager mode's outputs on every run, its modules' calls counted the while; then every run again: a value
-        that changed is a measurement of the run, left out of every comparison, unless it is an array - then no exact
-        switch can be checked. With no torch module (`roots` None: a JAX model), nothing is counted."""
+    def baseline(self, roots: dict, graphs, gpu: Optional[str] = None) -> None:
+        """Eager mode's outputs on every run, its modules' calls counted the while (`gpu`: as Census takes it); then
+        every run again: a value that changed is a measurement of the run, left out of every comparison, unless it is
+        an array - then no exact switch can be checked. With no torch module (`roots` None: a JAX model), nothing is
+        counted."""
         if roots is None:
             self.eager = [self.play(run)[0] for run in self.runs]
         else:
-            self.census, self.calls = graphs.Census(roots), graphs.Calls(roots)
+            self.census, self.calls = graphs.Census(roots, gpu=gpu), graphs.Calls(roots, gpu=gpu)
             try:
                 for run in self.runs:
                     self.eager.append(self.play(run, self.census.act)[0])
             finally:
                 self.census.close()
+            self._model_runs()
             for run in self.runs[:2]:
                 self.play(run, self.calls.run)
         varying: set = set()
@@ -574,6 +585,22 @@ class _Trial:
             leaf = arrays[0].split(":", 1)[1] or "its output"
             self.exact_why = (f"its outputs ({leaf}) differ from one eager run to the next with the same random state, "
                               "so no switch can be shown to keep them exactly")
+
+    def _model_runs(self) -> None:
+        """The runs whose act called no module of the model - answered from what an earlier act of its episode left,
+        a queue it filled - neither counted for the candidates nor timed: a module the model calls only in the acts
+        that run it is a candidate there, and an act that runs none of it is no measure of a switch. Their outputs are
+        still compared. Nothing changes where every run called the model, or none did.
+        WHY: each run plays its act after the acts its episode makes before it (the examples' `calls`), so such an act
+        can be one that runs no model, where each act alone in an episode once ran it."""
+        acts = self.census.acts
+        ran = [bool(act) for act in acts]
+        if len(ran) != len(self.runs) or all(ran) or not any(ran):
+            return
+        self.census.acts = [act for act in acts if act]
+        timed = [run._replace(timed=run.timed and r) for run, r in zip(self.runs, ran)]
+        if any(run.timed for run in timed):          # a timed run that ran the model is left to time on
+            self.runs = timed
 
     def reference(self) -> Optional[str]:
         """Why the exact switches cannot be checked, or None: then `_reference` holds the outputs they are held to,
@@ -891,6 +918,8 @@ class _Trial:
     def cuda_graphs(self, names: dict, graphs, capture) -> tuple[dict, list[str]]:
         """Every module the census found, graphed; kept, all of them, when the outputs stay the same and the act is
         faster."""
+        if self.census.idle:
+            return self._off("cuda_graphs", ON_CPU), []
         found = self.census.candidates(most=None)
         if not found:
             return self._off("cuda_graphs", "no module is called more than once a run with the same shapes"), []
@@ -925,6 +954,8 @@ class _Trial:
     def whole_graph(self, names: dict, graphs, capture, modules: set) -> dict:
         """The outermost calls a run makes into the model, tried one at a time as a whole graph: the first whose
         outputs stay the same and whose act is faster than with the modules alone stays on."""
+        if self.census.idle:
+            return self._off("whole_graph", ON_CPU)
         tried = [row for row in self.calls.outermost(most=WHOLE_TRIES + len(modules)) if row["path"] not in modules]
         tried = tried[:WHOLE_TRIES]
         if not tried:

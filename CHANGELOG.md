@@ -3,6 +3,19 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.10 — 2026-12-09
+
+A CUDA graph never replays work a policy does on the CPU, a worker waits 5 minutes after its last robot leaves unless `idle_timeout` is set, and prices show each GPU's own hour.
+
+### Fixed
+
+- A module or call that runs on the CPU, or is given a tensor there, is never kept as a CUDA graph.
+
+### Changed
+
+- A worker waits 5 minutes after its last robot disconnects unless `idle_timeout` is set, so a connect with little credit left can get a 402.
+- Prices show a GPU's own hour, `$0.80/h + CPU and memory`, in `sequence policy status`, `sequence deploy` and its `--dry-run`.
+
 ## 0.71.9 — 2026-12-08
 
 A deploy can have its check try the speed-ups again: `sequence deploy --speedups trial`.

@@ -25,6 +25,7 @@ from sequence_ai.base.constants.serving import MAX_ROBOTS
 from sequence_ai.base.contract.accounts import SecretRef
 from sequence_ai.base.contract.planner import PlannerSpec
 from sequence_ai.base.contract.policy import (
+    MAX_WAIT_FOR_BATCH_IS,
     ArmRef,
     ArmRefs,
     Concurrency,
@@ -196,7 +197,7 @@ class DeploymentPolicy(BaseModel):
     action_chunk_replan_at: int | None = Field(default=None, ge=1, le=100_000)
 
 
-    max_wait_for_batch: float | None = Field(default=None, gt=0, le=60)
+    max_wait_for_batch: float | None = Field(default=None, gt=0, le=60, description=MAX_WAIT_FOR_BATCH_IS)
 
 
 

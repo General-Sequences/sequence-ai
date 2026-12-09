@@ -145,8 +145,9 @@ LEFT_MAX_MS = 600_000
 # The longest `max_wait_s` a policy may set (playback), in seconds.
 WAIT_MAX_S = 60.0
 # A replica's robots run on a clock (on_a_clock): the cycles each start is run for, of which the first CLOCK_WARM are
-# not counted (a robot's first request has no chunk executing and is never held, so until every robot has a response
-# the batches are not those of a running fleet), and the most starts a number of robots is run from (starts).
+# not counted (a robot's first request has no chunk executing and, with no wait set, which is where the clock is run,
+# is never held, so until every robot has a response the batches are not those of a running fleet), and the most
+# starts a number of robots is run from (starts).
 CLOCK_CYCLES = 48
 CLOCK_WARM = 8
 CLOCK_STARTS = 128
@@ -673,19 +674,24 @@ class Aligner:
     four robots batched two by two once had each pair held for the other, which could not arrive in time, and 45% of
     their responses left late.
 
-    Not held: any robot of a policy with no playback (nothing states how long it can wait), and the request of a robot
-    that has no response from this replica being executed, that is, its first.
+    Not held: any robot of a policy with no playback (nothing states how long it can wait), and, where its policy sets
+    no wait, the request of a robot that has no response from this replica being executed, that is, its first. Where
+    its policy sets a wait, a robot's first request waits by it as any other does, for the robots not heard from yet as
+    well - those admitted, and one that may still take a free seat - and goes at once when its batch is as large as the
+    largest size timed, or holds every robot the replica seats (hold_s).
 
     `play`: how the policy's responses are executed by its robots (playback); with None, nothing is ever held. `seated`:
-    the robots admitted to the replica now, by the names their requests arrive under. Its batch times are `served`'s
-    (what the server's batches took once dispatched), else `table`'s (forward passes alone)."""
+    the robots admitted to the replica now, by the names their requests arrive under; `seats`: how many it admits (None,
+    or returning None: not known, and no request waits for a robot that is not admitted yet). Its batch times are
+    `served`'s (what the server's batches took once dispatched), else `table`'s (forward passes alone)."""
 
     def __init__(self, table: Table, play: Playback | None, seated: Callable[[], Iterable[str]],
-                 served: Served | None = None) -> None:
+                 served: Served | None = None, seats: Callable[[], int | None] | None = None) -> None:
         self._table = table
         self._served = served
         self.replay(play)
         self._seated = seated
+        self._seats = seats
         self._robots: dict[str, _Robot] = {}
 
     def replay(self, play: Playback | None) -> None:
@@ -727,16 +733,45 @@ class Aligner:
     def hold_s(self, waiting: list[str | None], now: float) -> float:
         """How long the open batch (the requests of `waiting`, by their robots) may wait for the replica's other robots
         to join it; 0 to run it now: when every robot admitted to the replica has a request in it, or none of the rest
-        is due before it must be dispatched, or one of its robots has no chunk executing. Never past the time the
-        first of its requests can wait no longer: when it entered the server plus its robot's buffer less the robot's
-        RTT, or when its robot's actions run out, whichever is first, less the batch's time with one more request in it
-        and MARGIN_MS. The tightest robot of the batch determines it."""
+        is due before it must be dispatched, or one of its robots has no chunk executing (its first request) and its
+        policy sets no wait. Never past the time the first of its requests can wait no longer: when it entered the
+        server plus its robot's buffer (the wait, where one is set) less the robot's RTT, or when its robot's actions
+        run out, whichever is first, less the batch's time with one more request in it and MARGIN_MS. The tightest
+        robot of the batch determines it.
+
+        A batch with a robot's first request in it, where the policy sets a wait, waits by that wait as any batch does,
+        for any robot that may still join it: one that may take a free seat, one admitted and not heard from yet, whose
+        first request may come at any time, or one heard from whose next is due before it must be dispatched (_to_come).
+        It is dispatched at once when no other request can join it: it is as large as the largest size timed, or holds
+        as many robots as the replica seats.
+
+        WHY a first request waits where a wait is set: the wait is how long the policy's robot may wait for a response
+        from when it sends a request, so that its request can share a batch, and its first request is no exception.
+        Not held, two robots of such a policy that started together had their first requests run one after the other,
+        the second queued behind the first's batch, and their requests first shared a batch well into the episode.
+        WHY for a free seat too: of two robots that start together, one's first request is a few ms ahead of everything
+        the other sends, so the other is not admitted yet. A robot alone on its server waits that long once, at its
+        first request, and its response is back within the wait its policy set."""
         robots = [self._robots.get(w) if w else None for w in waiting]
-        if self._play_s is None or not robots or any(r is None or r.dry_at is None for r in robots):
+        if self._play_s is None or not robots or any(r is None for r in robots):
+            return 0.0
+        # a robot with no chunk executing: its first request. With no wait set nothing states how long it can wait,
+        # and a batch as large as the largest size timed, or with every robot the replica seats in it, can take no
+        # other request: either way it runs now.
+        first = any(r.dry_at is None for r in robots)
+        seats = self._seats() if first and self._seats is not None else None
+        if first and (self._wait_s is None or len(waiting) >= min([*self._table.sizes()[-1:], seats or math.inf])):
             return 0.0
         last = min(self._end(r) for r in robots)
         batch_ms = self._batch_ms(len(waiting) + 1) or self._batch_ms(len(waiting)) or 0.0
         until = last - (batch_ms + MARGIN_MS) / 1000.0        # the latest it may be dispatched
+        if first:
+            # it waits for a robot that may take a free seat, or one admitted and not heard from yet (a robot heard
+            # from is in self._robots, as is each of this batch's), whose first request may come at any time, or for
+            # one heard from whose next is due by then; with none, or once it may wait no longer, it runs now
+            admitted = set(self._seated())
+            joins = len(admitted) < (seats or 0) or any(name not in self._robots for name in admitted)
+            return until - now if until > now and (joins or self._to_come(waiting, now, until)) else 0.0
         if not self._to_come(waiting, now, until) or until <= now:
             # every robot of the replica is in it, none of the rest is due by then, or it may wait no longer: it is
             # dispatched, except that a far robot's batch is not run ahead of a nearer robot's request that would be

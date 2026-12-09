@@ -74,7 +74,11 @@ the margin before that.
   waits only for a robot that is admitted to the replica, whose next request is due safely before then (a robot
   sends its next request k steps after its last one; one whose requests have arrived early and late is counted as
   that much later), and whose own deadline allows the batch. It is dispatched immediately when every admitted robot
-  has a request in it, or when one of its robots has no chunk executing yet.
+  has a request in it, or when one of its robots has no chunk executing yet and the policy sets no `max_wait_s`. With
+  one set, a robot's first request waits by it too, for a robot not heard from yet as well - one that is admitted, or
+  one that may still take a free seat - so robots that start together share their first batch. It is dispatched
+  immediately once the batch is as large as the largest size timed, or holds every robot the replica seats. A robot alone
+  on its server waits once, at its first request, and its response is still back within `max_wait_s`.
 - **A far robot's request is dispatched separately, first**, where the whole batch would miss its deadline: in the
   largest listed size its deadline allows, and only where the requests behind it still meet theirs.
 - **A far robot's batch waits one control step at most** for a near robot's request that is due as it would run.

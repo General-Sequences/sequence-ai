@@ -158,6 +158,7 @@
             }
           ],
           "default": null,
+          "description": "How long, in seconds, a robot waits for an answer from when it sends its act, so that its act can share a batch with other robots' (@seq.concurrent). Set, a copy's robots are seated by this wait; unset, by the steps left of the answer a robot plays when it asks for the next",
           "title": "Max Wait For Batch"
         },
         "models": {

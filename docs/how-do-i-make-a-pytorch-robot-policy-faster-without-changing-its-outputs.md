@@ -40,13 +40,19 @@ process.
 
 `sequence serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with
 fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
-byte. After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is
-kept only if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which
-is reported once.
+byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes gets a
+new episode for each run, the sample played from its start up to that act - its observations handed over and its
+earlier acts answered, untimed - so every run of an act starts from the state a robot's episode gives it. An act the
+policy answers without running the model, from a queue an earlier act filled, is neither counted nor timed.
+
+After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only
+if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported
+once.
 
 ## Which modules it graphs
 
-Each module called more than once per run with the same shapes. `sequence serve` counts the calls each module gets while
+Each module called more than once per run with the same shapes, on the GPU: a module that runs on the CPU, such as one
+that resizes your camera's frames, is never graphed. `sequence serve` counts the calls each module gets while
 the episode runs, graphs those that repeat, the outermost and slowest first, and then tries `whole_graph`: the
 run's whole call into the model as one graph, its denoising loop and the noise it draws included. Its `cuda_graphs`
 line names the modules, and its `whole_graph` line the call.

@@ -373,6 +373,11 @@ tried. Nothing was changed. Give `@seq.sample` the observations your robot sends
 A module called once per run has no launches to save across calls, so no module was graphed. `whole_graph` can still
 cover the run's whole call; its line says whether it did.
 
+### `optimize: cuda_graphs off - the policy's modules compute nothing on the GPU: they run on the CPU, ...`
+
+This machine has a GPU and the policy's torch modules are on the CPU, so there is nothing for a graph to replay. Move
+the model to the GPU as you load it: `model.to("cuda")`.
+
 ### `optimize: cuda_graphs off - its outputs differed from eager mode's on run ...`
 
 A graph replayed an output that is not eager mode's byte for byte, so it was taken out and the model runs as it did.

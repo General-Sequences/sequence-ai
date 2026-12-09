@@ -226,7 +226,8 @@ class _Fleet:
         self.table, self.served = slack.Table(), slack.Served()
         self.seats: "dict[str, _Seat]" = {}
         self.streams: "dict[str, int]" = {}                # each robot's streams open (GET /stream), by its name
-        self.aligner = slack.Aligner(self.table, play, seated=self.seats.keys, served=self.served)
+        self.aligner = slack.Aligner(self.table, play, seated=self.seats.keys, served=self.served,
+                                     seats=lambda: self.capacity)
         self.seating: Optional[slack.Seating] = None       # once the warm-up has timed each size (timed)
         self.capacity: Optional[int] = None                # the seats the latest count gave
         self.gone_s = slack.GONE_PERIODS * play["play_s"]  # how long a robot with no act in flight keeps its seat

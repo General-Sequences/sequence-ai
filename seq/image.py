@@ -65,6 +65,21 @@ _RESERVED_ENV_PREFIX = "SEQ_"
 
 
 
+
+
+
+_LOADER_ENV = frozenset({
+    "LD_PRELOAD", "LD_AUDIT",
+    "GCONV_PATH", "GETCONF_DIR", "GLIBC_TUNABLES", "LOCPATH", "NLSPATH",
+    "PYTHONHOME", "PYTHONPLATLIBDIR", "PYTHONEXECUTABLE", "PYTHONUSERBASE", "PYTHONSTARTUP", "PYTHONINSPECT",
+    "PYTHONBREAKPOINT", "PYTHONWARNINGS", "PYTHONPYCACHEPREFIX", "PYTHONCASEOK", "PYTHON_FROZEN_MODULES",
+    "PYTHON_PRESITE",
+})
+
+
+
+
+
 _PLATFORM_ENV = ("SEQ_MANIFEST", "SEQ_BENCH_REF")
 
 
@@ -398,6 +413,13 @@ class Image:
         caller's dict order. `env` carries ORDINARY build-time variables only — a `seq.Secret`
         (or any non-string value) is rejected so the image spec cannot become a credential side-channel
         : secret values travel only through `secrets=[seq.Secret.from_name(...)]`.
+
+        Each variable is in the image's build steps after it and in the policy's process on the platform's
+        workers, as its build wrote it - but for a name the worker sets itself (the policy's home, its GPUs,
+        its compile caches' folders), which is the worker's. LD_LIBRARY_PATH reaches the policy's process too.
+        A name that loads code into a program or changes what Python runs as it starts (LD_PRELOAD, LD_AUDIT,
+        PYTHONHOME, PYTHONSTARTUP, ...) is refused here: no worker hands it to a policy's process. A build
+        step that needs one sets it in its own command.
         """
 
         from seq.secret import Secret
@@ -415,6 +437,12 @@ class Image:
                 raise PolicyDefinitionError(
                     f"env[{key!r}] is set by the platform on every worker (PYTHONPATH, PORT and SEQ_* are "
                     "reserved); choose another name")
+            if key in _LOADER_ENV:
+
+                raise PolicyDefinitionError(
+                    f"env[{key!r}] loads code into programs or changes what Python runs as it starts, and no "
+                    "worker hands such a name to the policy's process: a build step that needs it sets it in "
+                    "its own command")
             if isinstance(value, Secret):
                 raise PolicyDefinitionError(
                     f"env[{key!r}] is a seq.Secret; a secret value must not travel through the image "

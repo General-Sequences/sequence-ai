@@ -391,6 +391,12 @@ def check_arm(arm: Any) -> Any:
     return arm
 
 
+
+MAX_WAIT_FOR_BATCH_IS = ("How long, in seconds, a robot waits for an answer from when it sends its act, so that its act can "
+                         "share a batch with other robots' (@seq.concurrent). Set, a copy's robots are seated by this wait; "
+                         "unset, by the steps left of the answer a robot plays when it asks for the next")
+
+
 class PolicySpec(BaseModel):
     """What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs
     are its own (north star 5): the platform hands it what its robot sends, and its robot what it answers.
@@ -440,7 +446,7 @@ class PolicySpec(BaseModel):
 
 
 
-    max_wait_for_batch: float | None = Field(default=None, gt=0, le=60)
+    max_wait_for_batch: float | None = Field(default=None, gt=0, le=60, description=MAX_WAIT_FOR_BATCH_IS)
 
 
 

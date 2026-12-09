@@ -538,8 +538,8 @@ class Policy(_Waits):
     def ready(self) -> Ready:
         """
         Is the model loaded and able to serve? Returns `(ready, eta_seconds)` - a `Ready`, which also says, once a
-        worker serves, the card it runs on (`card`) and what one worker costs an hour on it, as billed
-        (`usd_per_hour`).
+        worker serves, the card it runs on (`card`) and what that card costs an hour (`gpu_usd_per_hour`; its CPU and
+        memory are billed on top: `usd_per_hour` has them in).
 
         Does not block, does not need an observation, and the poll is not billed. Polling starts nothing: a poll only
         looks at what this robot holds. While it holds nothing - no seat, no worker starting for it, no place in line -

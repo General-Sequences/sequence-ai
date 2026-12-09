@@ -72,6 +72,13 @@ captured twice, the first graph dropped before the second. Measured on an L4 on 
 first one's pool, the second capture failed in each of 3 workers of a policy whose check had kept its whole call (torch
 2.7.1), and in the check of one whose model runs its loop in one call, which kept nothing (2.7.1, 2.8, 2.10 and 2.11).
 With a pool of its own it was kept, and an act took 0.9 ms in place of 2.5 to 3.6.
+WHY nothing that runs on the CPU is graphed: a graph replays the GPU's kernels alone, so what a call computes on the CPU
+is not computed again, and each replay would answer a new input with what it answered as it was captured. Neither the
+check at its capture nor one on examples that do not change can tell: on a machine with a GPU, a camera frame's resize
+on the CPU, called twice a run on frames of zeros, was kept - the same outputs, bit for bit, on 8 runs - and then
+answered every frame as it had the zeros. So a module or a method that computes nothing on the GPU is no candidate
+(_computes), a call given a tensor on the CPU is never captured (_Graph.refuses), and a capture that torch says recorded
+nothing is never kept (NoKernels): each runs in eager mode.
 
 Standard library and torch only; torch is imported where it is used, so importing this costs nothing.
 """
@@ -82,6 +89,7 @@ import os
 import sys
 import threading
 import time
+import warnings
 import weakref
 from collections import defaultdict
 from collections.abc import Mapping, MutableMapping
@@ -95,6 +103,8 @@ ACTIVE = True
 WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
              "unreturnable": "its output is of a type a graph cannot return",
              "differs": "its graph's output differed from eager mode's",
+             "cpu": "it is given a tensor on the CPU, and a graph replays the GPU's work alone",
+             "idle": "it runs nothing on the GPU for a graph to replay",
              "dropped": "a later capture on the generator failed, and the graphs drawing from it went with it"}
 # A thread's calls while one Graphed captures: run in eager mode, its own capture recording their kernels.
 _LOCAL = threading.local()
@@ -246,8 +256,47 @@ def same(a: Any, b: Any) -> bool:
     return a == b
 
 
+def _leaves(value: Any) -> Iterator[Any]:
+    """Each value in nested containers (tuples, lists, mappings) that is none of these itself."""
+    if isinstance(value, (tuple, list)):
+        for inner in value:
+            yield from _leaves(inner)
+    elif isinstance(value, Mapping):
+        for inner in value.values():
+            yield from _leaves(inner)
+    else:
+        yield value
+
+
+def _computes(given: Any, output: Any, gpu: str) -> bool:
+    """Whether a call computed anything on the GPU (`gpu`, its device's type), as its output says: a tensor there, with
+    elements, in memory the call was not `given` (an input passed on, or a view of one, is computed by nothing) - or an
+    object not looked into here, which may hold one. False for a call that ran on the CPU, or on tensors with no
+    elements: no kernel of it is there for a graph to replay (module notes)."""
+    import torch
+
+    leaves = list(_leaves(output))
+    made = [t for t in leaves if isinstance(t, torch.Tensor) and t.device.type == gpu and t.numel()]
+    if not made:
+        return any(not isinstance(leaf, (torch.Tensor, *NOT_A_TENSOR)) for leaf in leaves)
+    held = {t.untyped_storage()._cdata for t in _leaves(given) if isinstance(t, torch.Tensor)}
+    return any(t.untyped_storage()._cdata not in held for t in made)
+
+
+def _gpu_counted(gpu: Optional[str]) -> str:
+    """The type of the device whose work the counters (Census, Calls) count: `gpu` where given; else "cuda" on a machine
+    with a CUDA GPU, and "" on one without, where every call counts, wherever it ran."""
+    import torch
+
+    return gpu if gpu is not None else "cuda" if torch.cuda.is_available() else ""
+
+
 class NoSwap(RuntimeError):
     """This torch cannot swap the GPU's generator for a capture: no graph is captured with it."""
+
+
+class NoKernels(RuntimeError):
+    """A capture that recorded nothing: what ran in it ran on the CPU, which no replay runs again."""
 
 
 class _Random:
@@ -340,20 +389,48 @@ def _drop_bound(say) -> None:
         say(f"cuda graphs: {dropped} whole-call shapes run in eager mode: {WHY_EAGER['dropped']}")
 
 
+class _Ending:
+    """torch.cuda.graph's context, whose end says what torch only warns of: that the graph is empty (`empty`). Any other
+    warning torch gives there is given as it was.
+    WHY read from the warning: torch counts the graph's nodes as each capture ends and says it nowhere else (2.4 to
+    2.14); its warning, left alone, tells a user of a wrong device or stream, which this is not."""
+
+    def __init__(self, capture) -> None:
+        self.capture, self.empty = capture, False
+
+    def __enter__(self) -> None:
+        self.capture.__enter__()
+
+    def __exit__(self, *raised):
+        with warnings.catch_warnings(record=True) as given:      # around the end alone: the model's own are its own
+            warnings.simplefilter("always")
+            handled = self.capture.__exit__(*raised)
+        for warning in given:
+            if "CUDA Graph is empty" in str(warning.message):
+                self.empty = True
+            else:
+                warnings.warn_explicit(warning.message, warning.category, warning.filename, warning.lineno)
+        return handled
+
+
 @contextmanager
 def _recording(graph, pool) -> Iterator[None]:
-    """torch.cuda.graph(graph, pool), with the process put back as it was where the capture fails (module notes)."""
+    """torch.cuda.graph(graph, pool), with the process put back as it was where the capture fails, and NoKernels raised
+    where it recorded nothing (module notes)."""
     import torch
 
     stream = torch.cuda.current_stream()
     try:
-        with torch.cuda.graph(graph, pool=pool):
+        ending = _Ending(torch.cuda.graph(graph, pool=pool))
+        with ending:
             yield
     except BaseException:
         _FAILED.append(graph)
         torch.cuda.set_stream(stream)
         _end_recording(pool)
         raise
+    if ending.empty:                           # it ended as any other does: nothing to put back
+        raise NoKernels("its capture recorded nothing")
 
 
 def _end_recording(pool) -> None:
@@ -396,6 +473,16 @@ class _Graph:
         self.graph.replay()
         return _clone(self.out)
 
+    @staticmethod
+    def refuses(args: tuple, kwargs: dict) -> Optional[str]:
+        """Why a call with these arguments is never captured, as a kind of WHY_EAGER; None: it may be. One given a
+        tensor on the CPU reads it there - into a kernel's constants, or through work of the CPU's own - which no
+        replay reads again, so its graph would answer every other value of it as it did the one it was captured on."""
+        import torch
+
+        on_cpu = (t for t in _leaves((args, kwargs)) if isinstance(t, torch.Tensor) and t.device.type == "cpu")
+        return "cpu" if any(t.numel() for t in on_cpu) else None
+
 
 class Graphed:
     """A module's calls served from graphs of its own kernels, one per shape. Each shape's first call runs in eager
@@ -403,7 +490,7 @@ class Graphed:
     fails or differs runs in eager mode permanently, reported once. `inner` is what it runs in eager mode and captures:
     a module's original forward, or another method of it (install). `bound`: a whole call, whose graphs draw their
     random numbers from the GPU's generator itself (_try_bound). `capture` replaces the graph in tests: (inner, args,
-    kwargs, pool) -> an object with replay(args, kwargs)."""
+    kwargs, pool) -> an object with replay(args, kwargs); it takes every call, unless it has a `refuses` (_Graph's)."""
 
     def __init__(self, inner, path: str, *, say=print, capture=None, bound: bool = False) -> None:
         self.inner, self.path, self.say, self.bound = inner, path, say, bound
@@ -413,6 +500,7 @@ class Graphed:
         self.captures_s: list[float] = []
         self.unkeyed = 0                           # calls with an argument no graph is keyed on, run in eager mode
         self._capture = capture or _Graph
+        self._refuses = getattr(self._capture, "refuses", lambda args, kwargs: None)
         self._spoiled: set = set()                 # the pools a capture failed in, which none is captured into again
         self._lock = threading.Lock()
         self._running = threading.local()          # .on while this thread runs its inner, eagerly or under capture
@@ -435,6 +523,9 @@ class Graphed:
             if graph is not None:
                 return graph.replay(args, kwargs)
             trying = key not in self.eager
+            if trying and (kind := self._refuses(args, kwargs)) is not None:
+                self._eager(key, kind)                     # never captured: each of its calls runs in eager mode
+                trying = False
             before = _rng_state() if trying and self.bound else None
             self._running.on = True
             _LOCAL.depth = getattr(_LOCAL, "depth", 0) + trying
@@ -468,6 +559,9 @@ class Graphed:
         try:
             graph = self._capture(self.inner, args, kwargs, pool)
             replayed = graph.replay(args, kwargs)
+        except NoKernels:
+            self._eager(key, "idle")
+            return
         except Exception as exc:  # noqa: BLE001 (a failed capture only leaves this shape in eager mode)
             self._spoiled.add(pool)
             self._eager(key, "failed", _error(exc))
@@ -491,6 +585,9 @@ class Graphed:
         started, pool = time.perf_counter(), self._pool()
         try:
             trial = self._capture(self.inner, args, kwargs, pool)
+        except NoKernels:
+            self._eager(key, "idle")
+            return
         except Exception as exc:  # noqa: BLE001 (captured on a clone: a failure leaves this shape in eager mode alone)
             self._spoiled.add(pool)
             self._eager(key, "failed", _error(exc))
@@ -680,16 +777,20 @@ _NONE = _None()
 
 class Census:
     """Each module's calls per run of the model (an "act"), counted while the model runs a few times: how many, whether
-    their shapes stay the same, and the GPU time they take (CUDA events; the wall clock on a machine with no GPU). Hooks
-    on every module under `roots` ({its path: a module}, as modules_of returns them), removed by close(); end_act() ends
-    each run."""
+    their shapes stay the same, whether they compute anything on the GPU (_computes), and the time they take (CUDA
+    events; the wall clock on a machine with no GPU). Hooks on every module under `roots` ({its path: a module}, as
+    modules_of returns them), removed by close(); end_act() ends each run. `gpu`: as _gpu_counted takes it.
 
-    def __init__(self, roots: dict[str, object]) -> None:
+    WHY what it computes is read from its outputs, beside its time: the time between two CUDA events holds the GPU's
+    idle time too, so a module that works on the CPU alone takes as long by them as it keeps the GPU waiting."""
+
+    def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None) -> None:
         import torch
 
         self._cuda = torch.cuda.is_available()
+        self._gpu = _gpu_counted(gpu)
         self.acts: list[dict] = []
-        self._act: dict = defaultdict(lambda: {"calls": 0, "keys": set(), "spans": []})
+        self._act: dict = defaultdict(lambda: {"calls": 0, "keys": set(), "spans": [], "gpu": False})
         self._open: dict[int, list] = defaultdict(list)
         self._hooks = []
         for root, module in roots.items():
@@ -717,9 +818,10 @@ class Census:
 
     def _post(self, path: str):
         def hook(module, args, kwargs, output):
-            opened = self._open[id(module)]
+            opened, row = self._open[id(module)], self._act[path]
             if opened:
-                self._act[path]["spans"].append((opened.pop(), self._mark()))
+                row["spans"].append((opened.pop(), self._mark()))
+            row["gpu"] = row["gpu"] or not self._gpu or _computes((args, kwargs), output, self._gpu)
         return hook
 
     def end_act(self) -> None:
@@ -732,7 +834,7 @@ class Census:
         for path, row in self._act.items():
             ms = sum(a.elapsed_time(b) if self._cuda else (b - a) * 1e3 for a, b in row["spans"])
             done[path] = {"calls": row["calls"], "one_shape": len(row["keys"]) == 1 and None not in row["keys"],
-                          "ms": ms}
+                          "ms": ms, "gpu": row["gpu"]}
         self.acts.append(done)
         self._act.clear()
 
@@ -749,10 +851,16 @@ class Census:
             h.remove()
         self._hooks = []
 
+    @property
+    def idle(self) -> bool:
+        """Whether the runs counted called modules and none of them computed anything on the GPU: a model that runs on
+        the CPU, on a machine with a GPU."""
+        return any(self.acts) and not any(row["gpu"] for act in self.acts for row in act.values())
+
     def candidates(self, *, min_ms: float = 1.0, most: Optional[int] = 4) -> list[dict]:
         """The modules worth graphing: called more than once in every run counted, with one shape throughout each run,
-        and at least `min_ms` of GPU time per run. The outermost of nested ones, the slowest first, at most `most`
-        (None: all of them)."""
+        at least `min_ms` of GPU time per run, and something computed on the GPU. The outermost of nested ones, the
+        slowest first, at most `most` (None: all of them)."""
         return self._rows(2, min_ms, most)
 
     def called(self, *, min_ms: float = 1.0, most: Optional[int] = None) -> list[dict]:
@@ -765,7 +873,8 @@ class Census:
         if not self.acts:
             return []
         paths = set.intersection(*(set(a) for a in self.acts))
-        ok = {p for p in paths if all(a[p]["calls"] >= calls and a[p]["one_shape"] for a in self.acts)}
+        ok = {p for p in paths if all(a[p]["calls"] >= calls and a[p]["one_shape"] for a in self.acts)
+              and any(a[p]["gpu"] for a in self.acts)}
         outer = {p for p in ok if not any(_within(p, q) for q in ok)}
         rows = [{"path": p, "calls": min(a[p]["calls"] for a in self.acts),
                  "ms": round(sorted(a[p]["ms"] for a in self.acts)[len(self.acts) // 2], 2)} for p in outer]
@@ -786,11 +895,12 @@ class Calls:
 
     WHY the profiler and not forward hooks: a policy's whole run is often a method that is not a forward (a flow model's
     sampling loop, its noise drawn in it), which no hook sees; the profiler sees every Python call, and only the calls
-    whose `self` is one of the model's modules are kept."""
+    whose `self` is one of the model's modules are kept. `gpu`: as _gpu_counted takes it."""
 
-    def __init__(self, roots: dict[str, object]) -> None:
+    def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None) -> None:
         import torch
 
+        self._gpu = _gpu_counted(gpu)
         self._paths: dict[int, str] = {}
         for root, module in roots.items():
             for name, sub in module.named_modules():
@@ -821,23 +931,25 @@ class Calls:
             if path is not None:
                 parent = self._stack[-1][3] if self._stack else None
                 self._stack.append((frame, path, code.co_name, len(self._act), time.perf_counter()))
-                self._act.append({"path": path, "method": code.co_name, "parent": parent, "ms": 0.0})
+                self._act.append({"path": path, "method": code.co_name, "parent": parent, "ms": 0.0, "gpu": False})
         elif event == "return" and self._stack and self._stack[-1][0] is frame:
             _, _, _, index, started = self._stack.pop()
-            self._act[index]["ms"] = (time.perf_counter() - started) * 1e3
+            self._act[index].update(ms=(time.perf_counter() - started) * 1e3,          # `arg`: what it returned
+                                    gpu=not self._gpu or _computes((), arg, self._gpu))
 
     def outermost(self, *, most: int = 4) -> list[dict]:
         """The calls worth a whole graph, in the order to try them: each made the same number of times in every run
-        counted, the outermost first (those no other counted call made), then the calls they made, the slowest first
-        within each; at most `most`. Each as {"path": the module's path, or its method's (`model.sample_actions`),
-        "calls": per run, "ms": its time in the first run}."""
+        counted and returning something computed on the GPU, the outermost first (those no other counted call made),
+        then the calls they made, the slowest first within each; at most `most`. Each as {"path": the module's path, or
+        its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run}."""
         if not self.acts:
             return []
         counts = [defaultdict(int) for _ in self.acts]
         for counted, act in zip(counts, self.acts):
             for call in act:
                 counted[(call["path"], call["method"])] += 1
-        steady = {k for k in counts[0] if all(c.get(k) == counts[0][k] for c in counts)}
+        on_gpu = {(call["path"], call["method"]) for act in self.acts for call in act if call["gpu"]}
+        steady = {k for k in counts[0] if k in on_gpu and all(c.get(k) == counts[0][k] for c in counts)}
         first, rows, seen = self.acts[0], [], set()
         for depth_of in _depths(first):
             level = sorted(((i, c) for i, c in enumerate(first) if depth_of(i)), key=lambda ic: -ic[1]["ms"])

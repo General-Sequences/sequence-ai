@@ -15,7 +15,9 @@ class Ready(tuple):
     worker serves, the card it runs on, read as attributes:
 
     - `card`: the deployment's card ("L4", "H100:2");
-    - `usd_per_hour`: what one worker costs an hour on it, as billed (the price `sequence policy status` says for it).
+    - `gpu_usd_per_hour`: what its card costs an hour, all of them where it names more (the price `sequence policy status`
+      says for it), its CPU and memory billed on top;
+    - `usd_per_hour`: what one worker comes to an hour on it, as billed, its CPU and memory included.
 
     Each None while no worker serves, or for a worker on CPU.
 
@@ -34,9 +36,11 @@ class Ready(tuple):
     deployment on CPU does the same, with a machine in place of the GPU.
 
 
+    Printed, it says its card's own price alone.
     """
 
     card: str | None
+    gpu_usd_per_hour: float | None
     usd_per_hour: float | None
     queued: bool
     queue_position: int | None
@@ -47,6 +51,7 @@ class Ready(tuple):
         self = super().__new__(cls, (bool(ready), eta_s))
         said = card if isinstance(card, dict) else {}
         self.card = said.get("name")
+        self.gpu_usd_per_hour = said.get("gpu_usd_per_hour")
         self.usd_per_hour = said.get("usd_per_hour")
         b = body if isinstance(body, dict) else {}
         self.queued = b.get("status") == "queued"
@@ -67,6 +72,6 @@ class Ready(tuple):
         if self.queued:
             eta = f", eta_s={self[1]!r}" if self[1] is not None else f" ({self.eta_unknown})" if self.eta_unknown else ""
             return f"Ready(ready=False, queued=True, queue_position={self.queue_position!r}{eta})"
-        on = f", card={self.card!r}, usd_per_hour={self.usd_per_hour!r}" if self.card else ""
+        on = f", card={self.card!r}, gpu_usd_per_hour={self.gpu_usd_per_hour!r}" if self.card else ""
         why = f" ({self.eta_unknown})" if self.eta_unknown else ""
         return f"Ready(ready={self[0]!r}, eta_s={self[1]!r}{why}{on})"

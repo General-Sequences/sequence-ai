@@ -71,7 +71,8 @@ def _when(retry_after_s: Optional[float]) -> str:
 
 
 
-IDLE_S = 60
+
+IDLE_S = 300
 
 
 

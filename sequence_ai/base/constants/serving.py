@@ -8,7 +8,8 @@ cards one machine has and why a worker stopped serving - the gateway, the worker
 
 
 
-IDLE_S = 60
+
+IDLE_S = 300
 
 QUEUE_TIMEOUT_S = 120
 

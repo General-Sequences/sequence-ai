@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sequence-ai"
-version = "0.71.9"
+version = "0.71.10"
 description = "SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks (WANs)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -33,7 +33,7 @@ classifiers = [
 dependencies = [
     "httpx>=0.24,<1",
     "pydantic>=2; python_version >= '3.10'",
-    "sequence-cloud~=0.71.9; python_version >= '3.10' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
+    "sequence-cloud~=0.71.10; python_version >= '3.10' and platform_python_implementation == 'CPython' and (sys_platform == 'darwin' or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
     "pillow>=10",
     "uvicorn>=0.30,<1",
     "numpy>=1.24",
