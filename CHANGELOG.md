@@ -3,6 +3,15 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.9 — 2026-12-08
+
+A deploy can have its check try the speed-ups again: `sequence deploy --speedups trial`.
+
+### Added
+
+- `sequence deploy --speedups trial` has this deploy's check try the speed-ups (CUDA graphs) again, taking none found before.
+- Contract 0.5.71: `DeploymentChange.speedups`, and `speedups=trial` in the query of `POST /v1/deployments`.
+
 ## 0.71.8 — 2026-12-08
 
 A camera you did not wrap in `Video` is sent compressed harder on a slow uplink too, and a deployed policy's exception

@@ -1078,6 +1078,19 @@
     },
     "request": {
       "$ref": "#/$defs/DeploymentRequest"
+    },
+    "speedups": {
+      "anyOf": [
+        {
+          "const": "trial",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Speedups"
     }
   },
   "required": [
@@ -1085,5 +1098,5 @@
   ],
   "title": "DeploymentChange",
   "type": "object",
-  "x-contract-version": "0.5.70"
+  "x-contract-version": "0.5.71"
 }

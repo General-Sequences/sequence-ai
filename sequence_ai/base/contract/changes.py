@@ -79,6 +79,16 @@ REFUSAL_CODES: dict[ChangeRefusal, ErrorCode] = {
 }
 
 
+
+
+
+
+
+
+SPEEDUPS_TRIAL = "trial"
+SpeedupsAsk = Literal["trial"]
+
+
 class DeploymentChange(BaseModel):
     """`POST /v1/deployments/{name}/changes`, its owner's key: the deployment as its folder has it now - built anew
     (`rebuild`, what `sequence deploy` of a name deployed already asks), or what differs put in place (`sequence deploy
@@ -101,6 +111,20 @@ class DeploymentChange(BaseModel):
 
 
     rebuild: bool = False
+
+
+    speedups: SpeedupsAsk | None = None
+
+    @model_validator(mode="after")
+    def _trial_with_a_check(self) -> "DeploymentChange":
+        """`speedups` asks the check of a change built anew: a change put in place - `--dev`'s, `hot` or not - opens
+        none, so a trial asked of it is refused, never passed over nor taken as a rebuild. {Codex and Antigravity,
+        consult c-20261208-222658-cd491f: "Refuse it with --dev / hot=True", "do not imply rebuild"}
+        """
+        if self.speedups is not None and not self.rebuild:
+            raise ValueError("speedups asks a new build's check to try the speed-ups again, and a change put in place "
+                             "(rebuild False) opens no check: send speedups with rebuild True")
+        return self
 
     @model_validator(mode="after")
     def _hot_in_place_alone(self) -> "DeploymentChange":

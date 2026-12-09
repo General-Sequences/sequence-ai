@@ -50,5 +50,5 @@
   },
   "title": "Autoscaler",
   "type": "object",
-  "x-contract-version": "0.5.70"
+  "x-contract-version": "0.5.71"
 }

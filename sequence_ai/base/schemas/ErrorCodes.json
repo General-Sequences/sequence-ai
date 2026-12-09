@@ -23,7 +23,7 @@
   ],
   "title": "ErrorCode",
   "type": "string",
-  "x-contract-version": "0.5.70",
+  "x-contract-version": "0.5.71",
   "x-errors": {
     "budget_exhausted": {
       "exit_code": 6,
