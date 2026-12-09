@@ -242,6 +242,7 @@ the README's [results](../README.md#results).
 1. **Your model.** Load it in the class's `__init__` and call it in `infer_user`, which takes the observation the robot
    sent and returns what the robot needs, its first dimension time. A PyTorch model or an openpi policy goes in the
    same way: [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
+   Write a PyTorch model as the [CUDA graph checklist](#cuda-graph-checklist) below says.
 2. **Your robot.** Fill in `observation_now_user`, `move_user` and `hold_user` in `quickstart_robot.py`, send the keys
    your model reads, and put one real observation in the sample.
 3. **Its numbers.** Set `hz`, `action_chunk_valid_len` and `action_chunk_replan_at` to your robot's, and the same three
@@ -258,6 +259,29 @@ the README's [results](../README.md#results).
 6. **Measure the link.**
    [How do I measure the link between my robot and my GPU?](how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
    tells you which components help on it.
+
+### CUDA graph checklist
+
+`sequence serve` replays a PyTorch module your policy calls again and again from CUDA graphs, with the same outputs,
+when a graph can capture it. Write your model so that one can:
+
+- **Read nothing back to the CPU in a module called again and again:** no `.item()`, `.tolist()`, `.cpu()`,
+  `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing. On a GPU,
+  `"text_mask": None if text_valid.all() else text_valid` reads a value back to the CPU at every call, and a CUDA graph
+  cannot capture it.
+- **Make checks and mask decisions at the start of each act, outside the denoising loop.**
+- **Keep each step's shapes the same.**
+- **Draw noise from a generator with a seed.**
+- **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
+
+Where a capture fails, its optimize line says which line of your code read a value back, and links to this list:
+
+```text
+optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
+```
+
+On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
+`sequence policy status` after `CUDA graphs: off -`.
 
 ## Where to go next
 

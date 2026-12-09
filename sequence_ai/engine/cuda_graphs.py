@@ -99,8 +99,17 @@ from typing import Any, Callable, Iterator, Optional
 NOT_A_TENSOR = (bool, int, float, str, type(None))
 # Whether wrapped modules replay their graphs: set it False to time the same model in eager mode, True otherwise.
 ACTIVE = True
+# Where a policy's author reads what keeps a module from being captured, and how to write it so it can be: said after
+# a module that reads the GPU back to the CPU (WHY_EAGER's "syncs"), so the line naming the cause also names the fix.
+CHECKLIST = "https://generalsequences.com/docs/policy/#cuda-graph-checklist"
+# Whether each new shape's first call runs under torch's sync check before it is captured (Graphed._eagerly): while
+# optimize()'s checks run, in a process of their own - the check is the process's, and a policy thread of its own that
+# reads the GPU back meanwhile would raise too.
+SYNC_CHECK = False
 # Why a shape runs in eager mode, by kind: the text of its line (Graphed._eager), with its capture's error filled in.
 WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
+             "syncs": "it reads a value on the GPU back to the CPU at {}, which a CUDA graph cannot capture - see "
+                      + CHECKLIST,
              "unreturnable": "its output is of a type a graph cannot return",
              "differs": "its graph's output differed from eager mode's",
              "cpu": "it is given a tensor on the CPU, and a graph replays the GPU's work alone",
@@ -373,6 +382,79 @@ def _same_rng(a: tuple, b: tuple) -> bool:
     return a[1] is None or (a[1][0] == b[1][0] and bool((a[1][1] == b[1][1]).all()) and a[1][2:] == b[1][2:])
 
 
+# What torch raises at a read of the GPU back to the CPU under its sync check, set_sync_debug_mode("error") (2.1-2.15)
+_SYNCED = "called a synchronizing CUDA operation"
+
+
+@contextmanager
+def _sync_checked() -> Iterator[None]:
+    """torch's sync check on while a call runs - a read of the GPU back to the CPU (a tensor's bool, item(), .cpu())
+    then raises at once, before it reaches the GPU - and put back as it was after; nothing on a machine with no GPU."""
+    import torch
+
+    if not torch.cuda.is_available():
+        yield
+        return
+    before = torch.cuda.get_sync_debug_mode()
+    with _not_a_prototype():
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        yield
+    finally:
+        with _not_a_prototype():
+            torch.cuda.set_sync_debug_mode(before)
+
+
+@contextmanager
+def _not_a_prototype() -> Iterator[None]:
+    """torch's warning, as its sync check is turned on or off, that the check is a prototype, kept from the policy's
+    log: a line of no use to its author for each shape checked. Every other warning is said as before.
+    WHY: torch 2.15 warns "Synchronization debug mode is a prototype feature and does not detect all synchronizing
+    operations" each time the mode is set, which would put that line in the policy's log once a shape."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Synchronization debug mode is a prototype feature")
+        yield
+
+
+def _read_back_at(exc: BaseException) -> Optional[str]:
+    """Where a call read a value on the GPU back to the CPU, as torch's sync check raised it (`exc`): the file - by its
+    path from where Python imports it -, the line and the code of the innermost frame of its traceback in no file of
+    torch's or sequence_ai's, and in no torch function mode's handler: "mypkg/model/transformer.py:432 (None if
+    mask.all() else mask)". None for any other error.
+    WHY the innermost of the policy's: torch's check raises in the read itself - a tensor's bool, item() - which is C++
+    of torch's, so the line that asked for it is the policy's, or a library's it calls, and that is the line its author
+    changes, where the error a failed capture gives names no line at all."""
+    import linecache
+    import traceback
+
+    import torch
+
+    if not (isinstance(exc, RuntimeError) and _SYNCED in str(exc)):
+        return None
+    theirs = tuple(os.path.dirname(module.__file__) + os.sep for module in (torch, sys.modules["sequence_ai"]))
+    for frame in reversed(traceback.extract_tb(exc.__traceback__)):
+        if frame.filename.startswith(theirs) or frame.filename.startswith("<") or frame.name == "__torch_function__":
+            continue
+        raw = linecache.getline(frame.filename, frame.lineno or 0)
+        code = (frame.line or raw).strip()
+        start, end = getattr(frame, "colno", None), getattr(frame, "end_colno", None)
+        if start is not None and end is not None and frame.lineno == getattr(frame, "end_lineno", None) and raw:
+            code = raw[start:end].strip() or code         # the expression it raised in, where Python says it
+        return f"{_shown(frame.filename)}:{frame.lineno} ({code})"
+    return None
+
+
+def _shown(path: str) -> str:
+    """A file by its path from the folder Python imports it from - a site-packages' or the policy's own folder -, the
+    shortest such; as it is where none holds it."""
+    best = path
+    for root in sys.path:
+        root = os.path.abspath(root or ".") + os.sep
+        if path.startswith(root) and len(path) - len(root) < len(best):
+            best = path[len(root):]
+    return best
+
+
 def _error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {str(exc)[:120]}"
 
@@ -530,8 +612,10 @@ class Graphed:
             self._running.on = True
             _LOCAL.depth = getattr(_LOCAL, "depth", 0) + trying
             try:
-                eager = self.inner(*args, **kwargs)
-                if trying:
+                eager, read = self._eagerly(args, kwargs, checked=trying and SYNC_CHECK)
+                if read is not None:
+                    self._eager(key, "syncs", read)    # never captured: a capture of it fails half-way, on a GPU
+                elif trying:
                     if self.bound:
                         self._try_bound(key, args, kwargs, eager, before)
                     else:
@@ -540,6 +624,30 @@ class Graphed:
             finally:
                 self._running.on = False
                 _LOCAL.depth -= trying
+
+    def _eagerly(self, args: tuple, kwargs: dict, *, checked: bool) -> tuple:
+        """Its call in eager mode: (its output, where it read a value on the GPU back to the CPU, or None). `checked`, a
+        shape's first call as the checks run (SYNC_CHECK): under torch's sync check, which raises at such a read before
+        any capture began, leaving the process's CUDA context as it was - the call is then run again, unchecked, from
+        the random state it began with, for its output.
+        WHY before the capture: a read back in a capture fails it half-way - "operation failed due to a previous error
+        during capture", which names no line of the policy's - and may leave the process's CUDA context failing the
+        calls after it. Checked first, the capture never begins, and the line is named. On an L4 with torch 2.15 the
+        check named the line, cost no more than the failed capture did (about half a second for a small model), and
+        left the process capturing other graphs as before; checked only after a failed capture, it named the act's own
+        copy of its input to the GPU, not the module's read."""
+        if not checked:
+            return self.inner(*args, **kwargs), None
+        state = _rng_state()                            # taken before the check: reading a GPU's state reads it back
+        try:
+            with _sync_checked():
+                return self.inner(*args, **kwargs), None
+        except RuntimeError as exc:
+            read = _read_back_at(exc)
+            if read is None:
+                raise                                   # the policy's own error, as its eager run raises it
+        _put_rng(state)
+        return self.inner(*args, **kwargs), read
 
     def _pool(self):
         """The memory its kept graphs share, for the next one to share too; None, a new one, while it keeps none or a

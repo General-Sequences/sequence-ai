@@ -642,6 +642,7 @@ the README's [results](https://github.com/General-Sequences/sequence-ai/blob/mai
 1. **Your model.** Load it in the class's `__init__` and call it in `infer_user`, which takes the observation the robot
    sent and returns what the robot needs, its first dimension time. A PyTorch model or an openpi policy goes in the
    same way: [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
+   Write a PyTorch model as the [CUDA graph checklist](#cuda-graph-checklist) below says.
 2. **Your robot.** Fill in `observation_now_user`, `move_user` and `hold_user` in `quickstart_robot.py`, send the keys
    your model reads, and put one real observation in the sample.
 3. **Its numbers.** Set `hz`, `action_chunk_valid_len` and `action_chunk_replan_at` to your robot's, and the same three
@@ -658,6 +659,29 @@ the README's [results](https://github.com/General-Sequences/sequence-ai/blob/mai
 6. **Measure the link.**
    [How do I measure the link between my robot and my GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
    tells you which components help on it.
+
+### CUDA graph checklist
+
+`sequence serve` replays a PyTorch module your policy calls again and again from CUDA graphs, with the same outputs,
+when a graph can capture it. Write your model so that one can:
+
+- **Read nothing back to the CPU in a module called again and again:** no `.item()`, `.tolist()`, `.cpu()`,
+  `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing. On a GPU,
+  `"text_mask": None if text_valid.all() else text_valid` reads a value back to the CPU at every call, and a CUDA graph
+  cannot capture it.
+- **Make checks and mask decisions at the start of each act, outside the denoising loop.**
+- **Keep each step's shapes the same.**
+- **Draw noise from a generator with a seed.**
+- **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
+
+Where a capture fails, its optimize line says which line of your code read a value back, and links to this list:
+
+```text
+optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
+```
+
+On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
+`sequence policy status` after `CUDA graphs: off -`.
 
 ## Where to go next
 
@@ -1404,6 +1428,14 @@ cover the run's whole call; its line says whether it did.
 
 This machine has a GPU and the policy's torch modules are on the CPU, so there is nothing for a graph to replay. Move
 the model to the GPU as you load it: `model.to("cuda")`.
+
+### `optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see ...`
+
+The line it names reads a tensor on the GPU back to the CPU - `if mask.all():`, `x.item()`, `.cpu()`, `.tolist()` -
+which a CUDA graph cannot capture, so the module was never captured and runs as it did. Keep the decision on the GPU
+(`torch.where(mask.all(), a, b)` in place of an `if`), or do the read outside the module's call. The checklist at
+https://generalsequences.com/docs/policy/#cuda-graph-checklist has the usual ones. `whole_graph` says the same of a
+whole call where it finds one.
 
 ### `optimize: cuda_graphs off - its outputs differed from eager mode's on run ...`
 
@@ -2466,10 +2498,11 @@ process.
 
 `sequence serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with
 fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
-byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes gets a
-new episode for each run, the sample played from its start up to that act - its observations handed over and its
-earlier acts answered, untimed - so every run of an act starts from the state a robot's episode gives it. An act the
-policy answers without running the model, from a queue an earlier act filled, is neither counted nor timed.
+byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes has the
+sample's acts played in their order, one episode after another - its observations handed over before each act - so
+every act starts from the state a robot's episode gives it, and each pass plays each act once. Its timing goes in
+rounds of one episode each, every act timed where it comes, with the graphs and without in turn. An act the policy
+answers without running the model, from a queue an earlier act filled, is neither counted nor timed.
 
 After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only
 if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported
@@ -2485,6 +2518,28 @@ line names the modules, and its `whole_graph` line the call.
 
 [`examples/graph_a_module.py`](https://github.com/General-Sequences/sequence-ai/blob/main/examples/graph_a_module.py) runs it on a small flow-style model, and runs on a
 machine with no GPU, where it prints that nothing was captured and leaves the model unchanged.
+
+## CUDA graph checklist
+
+A module is graphed only when a graph can capture it. Write your model so that one can:
+
+- **Read nothing back to the CPU in a module called again and again:** no `.item()`, `.tolist()`, `.cpu()`,
+  `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing. On a GPU,
+  `"text_mask": None if text_valid.all() else text_valid` reads a value back to the CPU at every call, and a CUDA graph
+  cannot capture it.
+- **Make checks and mask decisions at the start of each act, outside the denoising loop.**
+- **Keep each step's shapes the same.**
+- **Draw noise from a generator with a seed.**
+- **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
+
+Where a capture fails, its optimize line says which line of your code read a value back, and links to this list:
+
+```text
+optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
+```
+
+On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
+`sequence policy status` after `CUDA graphs: off -`.
 
 ## Check it on your GPU
 

@@ -3,6 +3,16 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.71.12 — 2026-12-09
+
+A speed-up check plays your sample once a pass, a torch build your GPU cannot run is refused before any build, and a module a CUDA graph cannot capture says its line.
+
+### Fixed
+
+- A speed-up check plays a policy's sample in order, each act once a pass, where it replayed the acts before each one.
+- A torch build the GPU does not run, `+cu121` on an RTX-PRO-6000, is refused by `sequence deploy` and its `--dry-run`, naming one that runs.
+- A module that reads the GPU back to the CPU is never captured as a CUDA graph, and says its file and line.
+
 ## 0.71.11 — 2026-12-09
 
 A deployed policy can run on Python 3.10, and torch is installed as the build you name, or the one its machine runs.

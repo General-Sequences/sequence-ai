@@ -421,7 +421,8 @@ def test_a_switch_kept_under_graphs_that_do_not_stay_on_has_the_act_timed_again_
     monkeypatch.setattr(compiled, "torch_compile", _lighter_that(1e-6, launches=0))
     module = sys.modules["sequence_ai.engine.optimize"]
     turns, arms = module._Trial.turns, []
-    monkeypatch.setattr(module._Trial, "turns", lambda self, given: arms.append(len(given)) or turns(self, given))
+    monkeypatch.setattr(module._Trial, "turns",           # each timing's arms counted, what else it is handed passed on
+                        lambda self, given, **kw: arms.append(len(given)) or turns(self, given, **kw))
     fast = optimize(_policy_of(_HeavyFlow().eval()), _examples(), torch_compile=True, tolerance=1e-3, capture=_Replay,
                     whole_graph=False, say=lambda line: None)
     assert fast.on == ["torch_compile"] and fast.report["switches"]["torch_compile"]["timed_with"] == "cuda_graphs"

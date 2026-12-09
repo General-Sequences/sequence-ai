@@ -617,6 +617,9 @@ class App:
             self._speedups[name] or self._speedups[name] is None
             for name in ("cuda_graphs", "whole_graph", "torch_compile", "fused_kernels", "tensorrt"))
         self.optimized: dict = {"on": []}
+        # where optimize()'s lines go as the speed-ups are tried: the server's log; `sequence serve --time`'s output
+        # (time_policy), which runs no server and gives that log no handler
+        self.said: Callable[[str], Any] = lambda line: log.info("%s", line)
         # each robot's observations as they are made and its acts after them, on its stream - the platform's data
         # plane (engine.data_plane); the robots' steps for whoever records them, the last minute in memory
         # (engine.recorder)
@@ -859,8 +862,7 @@ class App:
 
         speedups = {name: value for name, value in self._speedups.items()
                     if name not in ("cfg_parallel", "pipeline_parallel")}
-        said = checked_once(self._checked(), examples, batch=self._sizes, say=lambda line: log.info("%s", line),
-                            **speedups)
+        said = checked_once(self._checked(), examples, batch=self._sizes, say=self.said, **speedups)
         return said.report
 
     def _checked(self) -> Any:
@@ -1345,10 +1347,15 @@ def _gpu_memory() -> tuple:
     return card, sum(torch.cuda.max_memory_reserved(d) for d in used)
 
 
-def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, **options: Any) -> dict:
+def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, say: Callable[[str], Any] = print,
+                **options: Any) -> dict:
     """`sequence serve --time`'s measure (App.time_acts) of `policy` as serve() would serve it with `options` - batch,
-    example, examples, copy, how its answers play and the speed-ups: no port opened, no robot taken."""
+    example, examples, copy, how its answers play and the speed-ups: no port opened, no robot taken. Its speed-ups'
+    lines go to `say` as they are tried (print: before its times), the words `sequence serve` logs them in.
+    WHY: those lines went to this module's logger, which only a server gives a handler, so up to 0.71.11 `--time` said
+    none of them - not why a speed-up stayed off, nor which line of the policy's kept it so."""
     app = App(policy, record=False, **options)
+    app.said = lambda line: say(line)            # optimize()'s lines, where the server's log would take them
     try:
         return app.time_acts(runs)
     finally:

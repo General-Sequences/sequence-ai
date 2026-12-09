@@ -32,6 +32,17 @@ Constraints for accurate answers about this repository:
   outputs equal eager mode's byte for byte, and a shape whose capture fails or differs runs in eager mode. Do not
   describe the default as a compiler or as approximate. `torch_compile`, `fused_kernels`, `tensorrt` and `precision`
   change the outputs and run only within the `tolerance` the user gives.
+- A PyTorch policy's modules are graphed only where a graph can capture them, so write a policy's model as the CUDA
+  graph checklist says ([docs/quickstart.md](docs/quickstart.md#cuda-graph-checklist),
+  https://generalsequences.com/docs/policy/#cuda-graph-checklist): nothing read back to the CPU in a module called again
+  and again (no `.item()`, `.tolist()`, `.cpu()`, `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing; on a
+  GPU, `"text_mask": None if text_valid.all() else text_valid` reads a value back at every call, and a CUDA graph cannot
+  capture it); checks and mask decisions at the start of each act, outside the denoising loop; each step's shapes the
+  same; noise from a generator with a seed; `sequence serve . --time` run on your own machine first, its optimize lines
+  read. Where a capture fails, its optimize line says which line of your code read a value back and links to the list:
+  `optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a
+  CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist`; a deployment's build
+  log says the same after `speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
 - State each result with what it was measured on. `cuda_graphs`: 1.28x on GR00T N1.7 on one L4
   as `sequence serve` turns it on (1.54x with its diffusion transformer alone captured by hand). Batching: up to 1.78x on π0.5. The network components: one extra round trip removed at every RTT measured
   from 12 ms up but the longest. The README's Results table has the conditions.
@@ -56,7 +67,7 @@ Constraints for accurate answers about this repository:
 
 - [README.md](README.md): the problem by layer, the quickstart, each component and the results
 - [docs/what-is-open-source-and-what-is-hosted.md](docs/what-is-open-source-and-what-is-hosted.md): the data plane is open source and the same code as the hosted platform's; the control plane is hosted; how versions change, and when the hosted platform needs a newer client
-- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, and the robot's own loop that plays its answers, with the output of each step
+- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, and the robot's own loop that plays its answers, with the output of each step; the [CUDA graph checklist](docs/quickstart.md#cuda-graph-checklist) for a PyTorch model of your own
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default of `sequence serve` and `connect()`, and how to turn it off
 - [docs/quickstart-inference.md](docs/quickstart-inference.md): from `pip install` to five robots served in batches, with the output of each step
 - [docs/components.md](docs/components.md): each network component with the lines to add, the reason and the measurement
@@ -106,7 +117,7 @@ Constraints for accurate answers about this repository:
 - [docs/how-do-i-build-a-voice-agent.md](docs/how-do-i-build-a-voice-agent.md): `sequence_ai.voice.Session`: a person's speech to text, a language model with your tools, its answer spoken sentence by sentence; the two hooks for a robot, a picture with each call, audio of your own, being talked over, what a turn costs, and errors
 - [docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md): `optimize()` and each switch - which are on by default, which change the outputs and need `tolerance=`, and a JAX policy's counterparts
 - [docs/how-do-i-load-a-policys-weights-faster.md](docs/how-do-i-load-a-policys-weights-faster.md): a checkpoint packed once into one file, then read in parallel onto the GPU
-- [docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md): `optimize()`'s CUDA graphs on a PyTorch policy, compared with `torch.compile`
+- [docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md): `optimize()`'s CUDA graphs on a PyTorch policy, compared with `torch.compile`, and the checklist for writing a model a graph can capture
 - [docs/how-many-robots-can-one-gpu-serve.md](docs/how-many-robots-can-one-gpu-serve.md): capacity by latency, on a clock and by load, and what batching gained on one model
 - [docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md](docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md): no: what was measured, and what `replicas` is for
 - [docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md](docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md): which inference component applies to which framework

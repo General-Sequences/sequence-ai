@@ -40,10 +40,11 @@ process.
 
 `sequence serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with
 fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
-byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes gets a
-new episode for each run, the sample played from its start up to that act - its observations handed over and its
-earlier acts answered, untimed - so every run of an act starts from the state a robot's episode gives it. An act the
-policy answers without running the model, from a queue an earlier act filled, is neither counted nor timed.
+byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes has the
+sample's acts played in their order, one episode after another - its observations handed over before each act - so
+every act starts from the state a robot's episode gives it, and each pass plays each act once. Its timing goes in
+rounds of one episode each, every act timed where it comes, with the graphs and without in turn. An act the policy
+answers without running the model, from a queue an earlier act filled, is neither counted nor timed.
 
 After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only
 if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported
@@ -59,6 +60,28 @@ line names the modules, and its `whole_graph` line the call.
 
 [`examples/graph_a_module.py`](../examples/graph_a_module.py) runs it on a small flow-style model, and runs on a
 machine with no GPU, where it prints that nothing was captured and leaves the model unchanged.
+
+## CUDA graph checklist
+
+A module is graphed only when a graph can capture it. Write your model so that one can:
+
+- **Read nothing back to the CPU in a module called again and again:** no `.item()`, `.tolist()`, `.cpu()`,
+  `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing. On a GPU,
+  `"text_mask": None if text_valid.all() else text_valid` reads a value back to the CPU at every call, and a CUDA graph
+  cannot capture it.
+- **Make checks and mask decisions at the start of each act, outside the denoising loop.**
+- **Keep each step's shapes the same.**
+- **Draw noise from a generator with a seed.**
+- **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
+
+Where a capture fails, its optimize line says which line of your code read a value back, and links to this list:
+
+```text
+optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
+```
+
+On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
+`sequence policy status` after `CUDA graphs: off -`.
 
 ## Check it on your GPU
 

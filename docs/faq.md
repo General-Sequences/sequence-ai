@@ -378,6 +378,14 @@ cover the run's whole call; its line says whether it did.
 This machine has a GPU and the policy's torch modules are on the CPU, so there is nothing for a graph to replay. Move
 the model to the GPU as you load it: `model.to("cuda")`.
 
+### `optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see ...`
+
+The line it names reads a tensor on the GPU back to the CPU - `if mask.all():`, `x.item()`, `.cpu()`, `.tolist()` -
+which a CUDA graph cannot capture, so the module was never captured and runs as it did. Keep the decision on the GPU
+(`torch.where(mask.all(), a, b)` in place of an `if`), or do the read outside the module's call. The checklist at
+https://generalsequences.com/docs/policy/#cuda-graph-checklist has the usual ones. `whole_graph` says the same of a
+whole call where it finds one.
+
 ### `optimize: cuda_graphs off - its outputs differed from eager mode's on run ...`
 
 A graph replayed an output that is not eager mode's byte for byte, so it was taken out and the model runs as it did.

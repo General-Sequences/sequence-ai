@@ -80,9 +80,18 @@ WHY the random states are put back afterwards: the checks draw from the global g
 after them should be what they would have been.
 WHY a policy may have something around its act (its call's `around_act`: a context manager that takes a run's item and
 gives what the call is handed in its place): a policy that keeps its robots' episodes answers from what came before.
-Each run is then an episode of its own, begun and handed its observations before the act and ended after it (as
-`sequence serve`'s call does), so every run starts from the same state. Only the act itself is timed, and only its
-modules' calls counted.
+Each run's act is then answered in an episode, handed its observations before it (as `sequence serve`'s call does), so
+every run starts from the state its sample's episode gives it. Only the act itself is timed, and only its modules'
+calls counted.
+WHY in passes (its call's `around_pass`, where it has one: a context manager each pass over the runs is played in): a
+policy that keeps its episodes plays its sample's acts in their order, each going on in the episode the act before it
+was answered in, a new episode once the sample is played through - so a pass costs each act once, where an episode
+played from its start for each act cost n(n+1)/2 acts a pass for a sample of n. Its timing goes in rounds: one episode
+a round, the sample's acts in their order, each timed where it comes, the switch's arms taking them in turn - the next
+arm first each round, so that over two rounds each act is timed with the switch and without - every act's outputs held
+to what its check found at that place, the first that is not ending its timing with the switch off; a switch that
+changes the outputs has each arm play the round's episode whole in turn. The budget is read at a round's end alone,
+after three rounds at the least. A sample of 8 acts that ran no switch was checked on 75 acts before this, 18 since.
 WHY a policy that raises with nothing turned on is reported as not tried (`report["tried"]` False, and why): its answers
 cannot be compared, and nothing was captured or changed, so it runs as it did.
 
@@ -110,8 +119,9 @@ CHANGING = ("precision", "tensorrt", "fused_kernels", "torch_compile")     # the
 PRECISIONS = (None, "fp32", "fp16", "fp8")
 MIN_SPEEDUP = 1.10    # how much faster an act must be for a switch to stay on
 MIN_RUNS = 8          # the runs each switch is checked on, at the least: the examples again, each with its own seed
-TIMED = 12            # the acts timed with and without a switch, at the most
-BUDGET_S = 30.0       # no timed act is begun after this long on one switch; 3 are timed at the least
+TIMED = 12            # the acts timed with and without a switch, at the most (a round of a sample's acts timed whole)
+BUDGET_S = 30.0       # no timed act - no round, where a sample's acts are timed in rounds - is begun after this long
+#                       on one switch; 3 are timed at the least, 3 rounds where they go in rounds
 # WHY 30 s: each switch's timing - each candidate's - stops there, so a slow model has each of its candidates timed
 # (three turns at the least: an act of 5 s still timed three times with the switch and without) and no candidate takes
 # the time of those after it; warming up and capturing are never cut. A model whose turn takes under 2.5 s is timed its
@@ -250,8 +260,12 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     report: dict = {"on": [], "switches": {}, "examples": len(examples)}
 
     def off_all(why: str, said: str = "nothing turned on") -> Optimized:
-        """Nothing tried, and why: the policy as it is."""
+        """Nothing tried, and why: the policy as it is - the acts its checks played before (none, where they never
+        began) and nothing put in place, said in its report."""
         report["tried"] = False
+        report.setdefault("acts", 0)
+        report.setdefault("captured", False)
+        report.setdefault("capture_failed", None)
         for name in SWITCHES:
             report["switches"][name] = {"on": False, "why": why if on[name] or on[name] is None else "turned off"}
         if any(on[name] or on[name] is None for name in SWITCHES):
@@ -282,19 +296,25 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     gpu = capture is not None or torch.cuda.is_available()
     if not gpu and not any(on[name] for name in CHANGING):
         return off_all("this machine has no CUDA GPU")
-    runs = _runs(examples, sizes, seed)
+    episodic = getattr(policy, "around_pass", None) is not None     # it plays its sample's acts in its episodes
+    runs = _runs(examples, sizes, seed, episodic=episodic)
     report["runs"] = len(runs)
     if len(examples) < FEW:
         report["note"] = (f"checked on {len(examples)} observation{'s' if len(examples) != 1 else ''}"
                           + (", each with several random states" if len(examples) < MIN_RUNS else "")
                           + f"; {FEW} or more of your robot's own check more")
     kept_rng = _states()
+    # each new shape's first call under torch's sync check before it is captured, while the checks run (cuda_graphs
+    # SYNC_CHECK): a module that reads the GPU back is said where, and never captured
+    synced, graphs.SYNC_CHECK = graphs.SYNC_CHECK, True
     try:
-        trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples))
+        trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples), batched=sizes is not None,
+                       episode=len(examples))
         try:
             # a capture that is not torch's own (a test's) takes calls wherever they run: every one is counted
             trial.baseline(roots, graphs, None if capture is None else "")
         except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
+            report["acts"] = trial.acts                    # what it played before it raised
             return off_all(_raised(exc), "not tried")
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
@@ -328,7 +348,15 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
             trial.now_ms = round(trial.turns([lambda: None])[0], 2)
         report["on"] = [name for name in SWITCHES if report["switches"][name]["on"]]
         report["act_ms"] = {"eager": trial.eager_ms, "optimized": trial.now_ms}
+        # the acts its checks played, those answered on the way to one among them, and whether anything was put in
+        # place on its modules - a graph captured, a switch's change made -, kept or taken out after: a process it put
+        # nothing in serves as any other does, so a server that ran the checks in a process of its own may serve from it
+        report["acts"], report["captured"] = trial.acts, trial.captured
+        # the first capture that failed, its module and why - its process's CUDA context may serve no more, which is
+        # what a server that ran the checks in a process of its own starts another for - or None
+        report["capture_failed"] = trial.capture_failed
     finally:
+        graphs.SYNC_CHECK = synced
         _put_states(kept_rng)
     return Optimized(policy, report)
 
@@ -451,8 +479,11 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
     if not cast and not graphs:
         for name in EXACT:
             report["switches"].setdefault(name, {"on": False, "why": "turned off"})
+        # nothing played, nothing put in place
+        report["acts"], report["captured"], report["capture_failed"] = 0, False, None
         return Optimized(policy, report)
-    runs = _runs(examples, sizes, options["seed"])
+    episodic = getattr(policy, "around_pass", None) is not None     # it plays its sample's acts in its episodes
+    runs = _runs(examples, sizes, options["seed"], episodic=episodic)
     report["runs"] = len(runs)
     if len(examples) < FEW:
         report["note"] = (f"checked on {len(examples)} observation{'s' if len(examples) != 1 else ''}"
@@ -460,11 +491,12 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
                           + f"; {FEW} or more of your robot's own check more")
     kept = _states()
     trial = _Trial(policy, runs, options["budget_s"], options["min_speedup"], say, limits, _digest(examples),
-                   seed_with=found.seed)
+                   seed_with=found.seed, batched=sizes is not None, episode=len(examples))
     try:
         try:
             trial.baseline(None, None)
         except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
+            report["acts"] = trial.acts                    # what it played before it raised
             return off_all(_raised(exc), "not tried")
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
@@ -483,10 +515,17 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
                 report["switches"][name] = trial.jax_graphs(name, found, options)
         report["on"] = [name for name in SWITCHES if report["switches"][name]["on"]]
         report["act_ms"] = {"eager": trial.eager_ms, "optimized": trial.now_ms}
+        report["acts"], report["captured"] = trial.acts, trial.captured     # as a torch policy's report says them
+        report["capture_failed"] = None                                     # XLA's own compile: no capture of torch's
     finally:
         found.put_back_keys()
         _put_states(kept)
     return Optimized(policy, report)
+
+
+class _Apart(Exception):
+    """An act's outputs, as a switch that keeps them exactly was timed, that are not those it was checked to give at
+    that place of the sample (_Trial._rounds): the switch is off, said why (_Trial.verdict)."""
 
 
 class _Runs:
@@ -517,10 +556,18 @@ class _Trial:
     """The checks of one optimize(): the eager outputs every switch is held to, and each switch's check and timing."""
 
     def __init__(self, policy, runs: list[_Run], budget_s: float, min_speedup: float, say, limits, key: str,
-                 seed_with: Optional[Callable[[int], Any]] = None) -> None:
+                 seed_with: Optional[Callable[[int], Any]] = None, *, batched: bool = False, episode: int = 1) -> None:
         self.policy, self.runs, self.budget_s, self.min_speedup, self.say = policy, runs, budget_s, min_speedup, say
         # what the policy has around its act (the module's notes): given a run's item, it gives what the call takes
         self.around: Callable[[Any], Any] = getattr(policy, "around_act", None) or contextlib.nullcontext
+        # what each pass over the runs is played in, for a policy that keeps its episodes (the module's notes); None for
+        # any other, each of whose runs is its own
+        self.around_pass: Optional[Callable[[], Any]] = getattr(policy, "around_pass", None)
+        self.batched = batched                   # a run's item is a batch, a list of its acts
+        self.episode = max(1, episode)           # the runs one playing of the sample takes: its examples, one an act
+        self.acts = 0                            # the acts the checks played, those on the way to one among them
+        self.captured = False                    # anything put in place on its modules: a graph, a switch's change
+        self.capture_failed: Optional[str] = None   # the first capture that failed: its module and why (_note_failed)
         self.limits, self.key, self.seed_with = limits, key, seed_with     # seed_with: a JAX policy's keys, each run
         self.takes_seed = _takes_seed(policy)    # a policy that takes seed=: given each run's, its noise from it
         self.eager: list = []
@@ -554,10 +601,19 @@ class _Trial:
         if self.takes_seed:                       # a batch function's acts each their own seed, from the run's
             kwargs["seed"] = [run.seed * 1000 + j for j in range(len(item))] if isinstance(item, list) else run.seed
         with self.around(item) as handed, counted():
+            # its acts counted as it is called, one that raises too: each of a batch's, and those its episode answered
+            # on the way to it (its around_act's `earlier`)
+            self.acts += (len(item) if self.batched else 1) + (int(getattr(handed, "earlier", 0) or 0)
+                                                                  if self.around_pass is not None else 0)
             started = time.perf_counter()
             out = _host(self.policy(handed, **kwargs))  # copied off the GPU, so its time is in the act's
             took = (time.perf_counter() - started) * 1e3
         return out, took
+
+    def passing(self):
+        """A pass over runs played in their order: in the policy's `around_pass` where it has one - each act going on in
+        the episode the act before it was answered in (the module's notes) -, else as each run is played alone."""
+        return self.around_pass() if self.around_pass is not None else contextlib.nullcontext()
 
     def baseline(self, roots: dict, graphs, gpu: Optional[str] = None) -> None:
         """Eager mode's outputs on every run, its modules' calls counted the while (`gpu`: as Census takes it); then
@@ -565,20 +621,24 @@ class _Trial:
         an array - then no exact switch can be checked. With no torch module (`roots` None: a JAX model), nothing is
         counted."""
         if roots is None:
-            self.eager = [self.play(run)[0] for run in self.runs]
+            with self.passing():
+                self.eager = [self.play(run)[0] for run in self.runs]
         else:
             self.census, self.calls = graphs.Census(roots, gpu=gpu), graphs.Calls(roots, gpu=gpu)
             try:
-                for run in self.runs:
-                    self.eager.append(self.play(run, self.census.act)[0])
+                with self.passing():
+                    for run in self.runs:
+                        self.eager.append(self.play(run, self.census.act)[0])
             finally:
                 self.census.close()
             self._model_runs()
-            for run in self.runs[:2]:
-                self.play(run, self.calls.run)
+            with self.passing():                     # its first two runs: the sample's first acts, in their order
+                for run in self.runs[:2]:
+                    self.play(run, self.calls.run)
         varying: set = set()
-        for run, first in zip(self.runs, self.eager):
-            varying |= _varying(first, self.play(run)[0])
+        with self.passing():
+            for run, first in zip(self.runs, self.eager):
+                varying |= _varying(first, self.play(run)[0])
         arrays = sorted(path for path in varying if path.startswith("array:"))
         self.skip = {path.split(":", 1)[1] for path in varying if path.startswith("scalar:")}
         if arrays:
@@ -611,13 +671,15 @@ class _Trial:
         if self.exact_why is None:
             self._reference = self.eager
             if self.changed:
-                first = [self.play(run)[0] for run in self.runs]
-                for run, want in zip(self.runs, first):
-                    if not _same(self.play(run)[0], want, self.skip):
-                        self._reference_why = (f"with {' and '.join(self.changed)} on, its outputs differ from one run "
-                                               "to the next with the same random state, so no graph can be shown to "
-                                               "keep them exactly")
-                        break
+                with self.passing():
+                    first = [self.play(run)[0] for run in self.runs]
+                with self.passing():
+                    for run, want in zip(self.runs, first):
+                        if not _same(self.play(run)[0], want, self.skip):
+                            self._reference_why = (f"with {' and '.join(self.changed)} on, its outputs differ from one "
+                                                   "run to the next with the same random state, so no graph can be "
+                                                   "shown to keep them exactly")
+                            break
                 self._reference = first
         return self._reference_why
 
@@ -626,40 +688,51 @@ class _Trial:
         mode's within the tolerance: (why they do not pass, or None; the largest differences found). A policy whose
         own code raises with the switch on refuses it."""
         toggle(True)
+        self.captured = True                     # the switch is in place from here: its graphs captured as it runs
         held = self._reference if exact else self.eager
         worst: dict = {}
-        for i, (run, want) in enumerate(zip(self.runs, held)):
-            try:
-                got = self.play(run)[0]
-            except Exception as exc:  # noqa: BLE001 (its own code refused the switch: the switch is taken out)
-                return f"the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}", None
-            where = f"on run {i + 1} of {len(self.runs)}"
-            if exact:
-                if not _same(got, want, self.skip):
-                    before = "eager mode" if not self.changed else "what ran before it"
-                    return f"its outputs differed from {before}'s {where}{_largest(want, got, self.skip)}", None
-                continue
-            found = differences(want, got, self.skip)
-            if found is None:
-                return f"its outputs were not shaped as eager mode's {where}", None
-            for name, value in found.items():
-                worst[name] = min(worst.get(name, 1.0), value) if name == "cosine" else max(worst.get(name, 0.0), value)
-            for name, limit in self.limits.items():
-                value = found[name]
-                if (value < limit) if name == "cosine" else (value > limit):
-                    return (f"its {name} from eager mode's was {value:.3g} {where}, past the {limit:g} of the "
-                            "tolerance"), _rounded(worst)
+        with self.passing():                     # every run, in their order: an early verdict ends the pass with it
+            for i, (run, want) in enumerate(zip(self.runs, held)):
+                try:
+                    got = self.play(run)[0]
+                except Exception as exc:  # noqa: BLE001 (its own code refused the switch: the switch is taken out)
+                    return f"the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}", None
+                where = f"on run {i + 1} of {len(self.runs)}"
+                if exact:
+                    if not _same(got, want, self.skip):
+                        before = "eager mode" if not self.changed else "what ran before it"
+                        return f"its outputs differed from {before}'s {where}{_largest(want, got, self.skip)}", None
+                    continue
+                found = differences(want, got, self.skip)
+                if found is None:
+                    return f"its outputs were not shaped as eager mode's {where}", None
+                for name, value in found.items():
+                    worst[name] = (min(worst.get(name, 1.0), value) if name == "cosine"
+                                   else max(worst.get(name, 0.0), value))
+                for name, limit in self.limits.items():
+                    value = found[name]
+                    if (value < limit) if name == "cosine" else (value > limit):
+                        return (f"its {name} from eager mode's was {value:.3g} {where}, past the {limit:g} of the "
+                                "tolerance"), _rounded(worst)
         return None, _rounded(worst) if worst else None
 
-    def timed(self, toggle: Callable[[bool], Any]) -> tuple[float, float]:
-        """The act's median milliseconds without the switch and with it, timed in turns on the timed runs."""
-        before, after = self.turns([lambda: toggle(False), lambda: toggle(True)])
+    def timed(self, toggle: Callable[[bool], Any], exact: bool = False) -> tuple[float, float]:
+        """The act's median milliseconds without the switch and with it, timed in turns on the timed runs - for a switch
+        that keeps the outputs exactly (`exact`), each act's outputs held to what they were checked against
+        (turns' `held`)."""
+        before, after = self.turns([lambda: toggle(False), lambda: toggle(True)],
+                                   held=self._reference if exact else None)
         return before, after
 
-    def turns(self, arms: list) -> list[float]:
+    def turns(self, arms: list, held: Optional[list] = None) -> list[float]:
         """The act's median milliseconds with each of `arms` in place - each a callable that puts its own in place -
-        timed in turns on the timed runs, so that a machine that slows or speeds up slows or speeds up each alike."""
+        timed in turns on the timed runs, so that a machine that slows or speeds up slows or speeds up each alike: a
+        policy that keeps its episodes in rounds (_rounds), any other an act at a time, each arm on the same run.
+        `held`: each run's outputs as the switch timed keeps them exactly (its reference), which the rounds hold every
+        act's outputs to; None for one that changes them, or a time with no switch to judge."""
         runs = [run for run in self.runs if run.timed]
+        if self.around_pass is not None and any(run.timed for run in self.runs[:self.episode]):
+            return self._rounds(arms, held)
         times: list = [[] for _ in arms]
         started = time.perf_counter()
         for k in range(TIMED):
@@ -669,6 +742,55 @@ class _Trial:
             for arm, got in zip(arms, times):
                 arm()                                  # its own switches in place, then one act timed with them
                 got.append(self.play(run)[1])
+        return [statistics.median(got) for got in times]
+
+    def _rounds(self, arms: list, held: Optional[list]) -> list[float]:
+        """turns() for a policy that keeps its episodes: rounds, each the sample's acts (the runs of one playing of it,
+        each with its own seed) in their order in one episode, each timed act timed where it comes. For a switch that
+        keeps the outputs exactly (`held`), the arms take the timed acts in turn, the next arm first each round, so that
+        over as many rounds as there are arms each act is timed with each one - and every act's outputs, whichever arm,
+        are what they were checked to be at that place (`held`): one that is not ends its timing at once, the switch off
+        (_Apart), as its episode's state would part from what the other arm is timed on. For one that changes them,
+        each arm plays the round's episode whole in turn, so that no episode is played part with it and part without.
+        The budget is read at a round's end alone: no round begun past it once three are timed and each arm at least
+        three times, and none once each arm is timed TIMED times. An act that is not timed (_model_runs: answered from a
+        queue) is played in its place, untimed, with its own seed, so each act's state is the one it was checked in.
+        WHY the arms in turn within one episode: it times each arm as often as two episodes an arm would at half the
+        acts, and a machine that slows or speeds up does so for both arms alike, act by act."""
+        lineup = list(enumerate(self.runs[:self.episode]))      # the sample's acts in their order, each its place
+        times: list = [[] for _ in arms]
+        started = time.perf_counter()
+        rounds = 0
+        while True:
+            if held is None and len(arms) > 1:
+                for arm, got in zip(arms, times):     # each arm a whole episode of its own, in turn
+                    arm()
+                    with self.passing():
+                        for _, run in lineup:
+                            took = self.play(run)[1]
+                            if run.timed:
+                                got.append(took)
+            else:
+                with self.passing():                   # the round's one episode, ended with it
+                    timed = 0
+                    for k, run in lineup:
+                        if not run.timed:
+                            self.play(run)             # its state's, untimed
+                            continue
+                        arm = (timed + rounds) % len(arms)
+                        timed += 1
+                        arms[arm]()                    # its own switches in place, then this act timed with them
+                        out, took = self.play(run)
+                        times[arm].append(took)
+                        if held is not None and not _same(out, held[k], self.skip):
+                            before = "eager mode" if not self.changed else "what ran before it"
+                            raise _Apart(f"its outputs differed from {before}'s at act {k + 1} of the sample as it "
+                                         f"was timed, on and off in turn in one episode"
+                                         f"{_largest(held[k], out, self.skip)}")
+            rounds += 1
+            least = min(len(got) for got in times)
+            if rounds >= 3 and least >= 3 and (least >= TIMED or time.perf_counter() - started > self.budget_s):
+                break
         return [statistics.median(got) for got in times]
 
     def verdict(self, name: str, toggle: Callable[[bool], Any], detail: dict, said: Any, *, exact: bool = True,
@@ -683,7 +805,11 @@ class _Trial:
         if why is not None:
             toggle(False)
             return self._off(name, why, detail)
-        before, after = self.timed(toggle) if stack is None else stack.timed(toggle)
+        try:
+            before, after = self.timed(toggle, exact) if stack is None else stack.timed(toggle)
+        except _Apart as apart:                    # an act's outputs parted from its check's as it was timed
+            toggle(False)
+            return self._off(name, str(apart), detail)
         speedup = before / after if after > 0 else math.inf
         times = {"act_ms": {"before": round(before, 2), "after": round(after, 2)}, "speedup": round(speedup, 2)}
         act = f"act {before:.1f} → {after:.1f} ms"
@@ -706,6 +832,21 @@ class _Trial:
         largest = f" (largest differences: {', '.join(f'{k} {v:g}' for k, v in found.items())})" if found else ""
         self.say(f"optimize: {name} on - {said}: {held} on {len(self.runs)} runs{largest}; {act}")
         return {"on": True, **detail, **times, "checked": len(self.runs)}
+
+    def _note_failed(self, installed: dict) -> None:
+        """The first capture that failed among `installed` ({path: Graphed}) - its "failed" or "dropped" shape -, kept
+        as the report's capture_failed where none was before: its module and why. A shape never captured - refused
+        before its capture, a read of the GPU back among them - is no failure of one: its process is as clean as
+        before."""
+        if self.capture_failed is not None:
+            return
+        from .cuda_graphs import WHY_EAGER
+
+        for path, graphed in installed.items():
+            for kind, error in graphed.report()["eager"]:
+                if kind in ("failed", "dropped"):
+                    self.capture_failed = f"{path}: {WHY_EAGER[kind].format(error)}"
+                    return
 
     def _off(self, name: str, why: str, detail: Optional[dict] = None) -> dict:
         self.say(f"optimize: {name} off - {why}")
@@ -744,6 +885,7 @@ class _Trial:
             return self._off(name, f"it could not be put in place: {type(exc).__name__}: {str(exc)[:200]}")
         if isinstance(found, str):
             return self._off(name, found)
+        self.captured = True                      # its change made - compiled, built, copied -, kept or taken out after
         patches, after, detail, said = found
         from . import fused
 
@@ -850,8 +992,9 @@ class _Trial:
         return torch.nn.ModuleDict({path.replace(".", "/") or "model": runs.module for path, runs in runs_of.items()})
 
     def _calibrate(self) -> None:
-        for run in self.runs:
-            self.play(run)
+        with self.passing():
+            for run in self.runs:
+                self.play(run)
 
     def _inputs(self) -> dict:
         """Each target module's inputs on one run, as it got them: (args, kwargs) copied, for TensorRT to build on."""
@@ -927,6 +1070,7 @@ class _Trial:
         installed = graphs.install(names, paths, say=_quiet, capture=capture)
         if not installed:
             return self._off("cuda_graphs", "no module could be graphed"), []
+        every = dict(installed)                   # each module tried, the ones kept() takes out among them
 
         def toggle(on: bool) -> None:
             for graphed in installed.values():
@@ -942,9 +1086,12 @@ class _Trial:
             return why
 
         calls = {row["path"]: row["calls"] for row in found}
-        result = self.verdict("cuda_graphs", toggle, {"modules": list(installed)},
-                              lambda: ", ".join(f"{path} ({calls[path]} calls a run)" for path in installed),
-                              kept=kept)
+        try:
+            result = self.verdict("cuda_graphs", toggle, {"modules": list(installed)},
+                                  lambda: ", ".join(f"{path} ({calls[path]} calls a run)" for path in installed),
+                                  kept=kept)
+        finally:
+            self._note_failed(every)
         if not result["on"]:
             graphs.uninstall(names, list(installed))
             return result, []
@@ -968,6 +1115,7 @@ class _Trial:
             if graphed is None:
                 whys.append(f"{path} could not be graphed")
                 continue
+            self.captured = True                      # captured below, as its first run plays
 
             def toggle(on: bool, graphed=graphed) -> None:
                 graphed.on = on
@@ -978,6 +1126,8 @@ class _Trial:
                 whys.append(f"{path}: the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}")
                 graphs.uninstall(names, [path])
                 continue
+            finally:
+                self._note_failed({path: graphed})
             if not graphed.graphs:
                 whys.append(f"{path}: {_why_none(graphed)}")
                 graphs.uninstall(names, [path])
@@ -1060,12 +1210,15 @@ class _Stack:
         """Graphs of what runs now: the modules graphed (cuda_graphs.install), each timed run played once so that its
         shape is captured - or left in eager mode, as cuda_graphs would leave it - and taken out again."""
         installed = self.graphs.install(self.names, self.paths, say=_quiet, capture=self.capture)
+        self.trial.captured = self.trial.captured or bool(installed)
         try:
-            for run in self.trial.runs:
-                if run.timed:
-                    self.trial.play(run)
+            with self.trial.passing():           # the timed runs in their order, those between answered on the way
+                for run in self.trial.runs:
+                    if run.timed:
+                        self.trial.play(run)
         finally:
             self._take(installed)
+            self.trial._note_failed(installed)   # a capture of them that failed, for the report (capture_failed)
         return installed
 
     def _take(self, graphed: dict) -> None:
@@ -1141,9 +1294,14 @@ def _examples(examples: Any) -> list:
     return [examples]
 
 
-def _runs(examples: list, sizes: Optional[list[int]], seed: int) -> list[_Run]:
+def _runs(examples: list, sizes: Optional[list[int]], seed: int, *, episodic: bool = False) -> list[_Run]:
     """What each check runs: every example at least once, and again with another seed until MIN_RUNS - for a batch
-    function in lists of its smallest size, and once at each of its other sizes."""
+    function in lists of its smallest size, and once at each of its other sizes: as many examples, or, for a policy
+    that keeps its episodes (`episodic`), as many episodes at its sample's first act.
+    WHY its first act at the other sizes: a pass plays the sample's acts in their order, each going on in an episode the
+    pass played up to it (the module's notes), and a batch of the sample's first acts begins that many episodes and
+    plays none up to a later act - a batch of its first, second … acts would play each episode from its start up to
+    its act, n(n-1)/2 acts more a pass for a batch of n."""
     first = 1 if sizes is None else sizes[0]
     runs = []
     for i in range(max(len(examples), MIN_RUNS)):
@@ -1153,7 +1311,8 @@ def _runs(examples: list, sizes: Optional[list[int]], seed: int) -> list[_Run]:
             item = [examples[(i + j) % len(examples)] for j in range(first)]
         runs.append(_Run(item, seed + i, True))
     for size in (sizes or [])[1:]:
-        runs.append(_Run([examples[j % len(examples)] for j in range(size)], seed + 100_000 + size, False))
+        item = [examples[0]] * size if episodic else [examples[j % len(examples)] for j in range(size)]
+        runs.append(_Run(item, seed + 100_000 + size, False))
     return runs
 
 

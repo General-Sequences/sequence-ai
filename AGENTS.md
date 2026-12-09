@@ -61,3 +61,26 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
 - Lines are at most 120 columns. Every commit is signed off: `git commit -s`.
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) has the full rules for a pull request.
+
+## A policy written with this package
+
+`sequence serve` replays a PyTorch module a policy calls again and again from CUDA graphs only where a graph can capture
+it. Write a policy's model as the CUDA graph checklist says
+([docs/quickstart.md](docs/quickstart.md#cuda-graph-checklist)):
+
+- Read nothing back to the CPU in a module called again and again: no `.item()`, `.tolist()`, `.cpu()`, `if t.any()`
+  or `if t.all()`, `nonzero`, or boolean indexing. On a GPU, `"text_mask": None if text_valid.all() else text_valid`
+  reads a value back to the CPU at every call, and a CUDA graph cannot capture it.
+- Make checks and mask decisions at the start of each act, outside the denoising loop.
+- Keep each step's shapes the same.
+- Draw noise from a generator with a seed.
+- Run `sequence serve . --time` on your own machine first, and read its optimize lines.
+
+Where a capture fails, its optimize line says which line of the policy's code read a value back, and links to the list:
+
+```text
+optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
+```
+
+A deployment's build log says the same after `speed-ups: off -`, and `sequence policy status` after
+`CUDA graphs: off -`.

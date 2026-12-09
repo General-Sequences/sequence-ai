@@ -39,6 +39,7 @@ from seq.errors import PolicyDefinitionError
 
 
 
+
 CHECKED_ACTS = 8
 
 
@@ -193,6 +194,12 @@ def _is(call: Any, kind: str) -> bool:
     return isinstance(call, (list, tuple)) and bool(call) and call[0] == kind
 
 
+def _kind(made: Any) -> str:
+    """A call of an example (_examples) by its kind: "observe" for an observation handed over, "act" for an act - as a
+    tuple, or as a list once msgpack has carried it."""
+    return "observe" if made[0] == "observe" else "act"
+
+
 def _examples(sample: Any, call: Callable) -> list:
     """What `call` (_checked's) is checked on, from the class's sample episode (@seq.sample): each of its observations;
     or, for a call that plays an episode for each act (_Episodes), each of the sample's acts with every call the sample
@@ -239,12 +246,18 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     by name, as torch tensors or as the robot-arm preset's - is called as a deployment calls it, through the platform's
     own adapter, each act in an episode of its own (_Episodes).
 
-    WHY an episode for each act, played from its start as the sample plays it - its observations and the acts before
-    it answered first, untimed: each act is then answered from the state the sample's own episode gives it, the same
-    state every time it is played, which the checks compare bit for bit. A policy that keeps state across its acts - a
-    history that grows, a cache made at its first act - is checked at its later acts as a robot's episode reaches them.
-    An act a policy answers without running a model (from a queue its earlier act filled) is neither counted nor timed
-    by sequence_ai.engine.optimize.
+    WHY each act after the calls the sample makes before it - its observations, and the acts before it answered first,
+    untimed: each act is then answered from the state the sample's own episode gives it, the same state every time it
+    is played, which the checks compare bit for bit. A policy that keeps state across its acts - a history that grows, a
+    cache made at its first act - is checked at its later acts as a robot's episode reaches them. An act a policy answers
+    without running a model (from a queue its earlier act filled) is neither counted nor timed by
+    sequence_ai.engine.optimize.
+    WHY in passes (`around_pass`), each act going on in the episode the act before it was answered in: the checks play
+    the sample's acts in their order, so an episode played to an act is the one the next act needs, and a pass costs
+    each act once. Played from its start for each act, as up to 0.71.11, a sample of n acts cost n(n+1)/2 acts a pass,
+    each one paid for.
+
+
     WHY `named`, the name the act function is held by: engine.optimize names a policy's modules by it, a version's
     check keeps those names and its workers look for them - "self" for the act function itself, "infer" for a call made
     around it (_call) - so the same policy's modules have the same names whichever way it is called here."""
@@ -270,6 +283,7 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     named = "self" if sizes is None and not seeded and not episodic else "infer"
     call = functools.partial(_played, **{named: infer}, episodes=episodes)
     call.around_act = episodes.around_act
+    call.around_pass = episodes.around_pass
     return call, sizes
 
 
@@ -308,42 +322,131 @@ def _call(infer: Callable, sizes: list[int] | None, collate: bool, seeded: bool)
 
 
 class _Begun:
-    """Episodes begun, their observations handed over, for the acts that answer them: what _played is called with."""
+    """Episodes begun, or gone on with, their observations handed over, for the acts that answer them: what _played is
+    called with. `earlier`: the acts answered on the way to theirs - the sample's acts before them that their episodes
+    had not answered yet - which sequence_ai.engine.optimize counts among the acts its checks played."""
 
     def __init__(self, ids: list[str]) -> None:
         self.ids = ids
+        self.earlier = 0
+
+
+class _Lane:
+    """One episode the checks play the sample in (_Episodes): its id, the calls of the sample it has made by their kind
+    - "observe" for an observation handed over, "act" for an act answered, in the sample's order - and how many
+    observations it was handed, the next one's seq."""
+
+    def __init__(self, episode: str) -> None:
+        self.episode, self.kinds, self.seen = episode, [], 0
+
+    @property
+    def made(self) -> int:
+        """How many of the sample's calls it has made."""
+        return len(self.kinds)
+
+    def goes_on_to(self, kinds: list) -> bool:
+        """Whether an act after calls of these kinds, in their order, goes on from where this episode is: what it made
+        is the first of them. An example whose calls are not the sample's as this episode made them - one of
+        observations alone, the acts between them left out - has an episode of its own."""
+        return self.made <= len(kinds) and kinds[:self.made] == self.kinds
 
 
 class _Episodes:
-    """Each act of a policy answered in an episode of its own, by the platform's adapter (sequence_ai.engine.adapter):
-    the episode begun (its @seq.on_episode, phase "start"), the sample's calls before the act made in their order - its
-    observations handed over, to its observe function or kept as the latest, and its earlier acts answered, their
-    answers dropped - then the act answered, and the episode ended (phase "end"). The act alone is what
+    """A policy's acts answered in episodes, by the platform's adapter (sequence_ai.engine.adapter), as the sample
+    plays them: an episode begun (its @seq.on_episode, phase "start"), the sample's calls before an act made in their
+    order - its observations handed over, to its observe function or kept as the latest, and its earlier acts answered,
+    their answers dropped - then the act answered. Within a pass of the checks (around_pass) the next act goes on in
+    the episode the act before it was answered in, and an episode is ended (phase "end") once the pass needs it no more;
+    outside one, each act's episode is begun for it and ended after it. The act alone is what
     sequence_ai.engine.optimize times: the rest is `around_act` (that module's notes)."""
 
     def __init__(self, adapter: Any, sizes: list[int] | None) -> None:
         self._adapter, self._sizes, self._number = adapter, sizes, itertools.count()
 
+        self._lanes: list[_Lane] | None = None
+
+    @contextlib.contextmanager
+    def around_pass(self) -> Iterator[None]:
+        """A pass of the checks over the sample's acts, played in their order (sequence_ai.engine.optimize): within it
+        each act goes on in the episode that answered the sample's acts before it, a new one begun where none did - its
+        first act, or one played again -, and every episode it began ended as it ends. A pass within a pass is the
+        outer one's."""
+        if self._lanes is not None:
+            yield
+            return
+        self._lanes = []
+        try:
+            yield
+        finally:
+            lanes, self._lanes = self._lanes, None
+            for lane in lanes:
+                self._adapter.episode_reset(lane.episode)
+
     @contextlib.contextmanager
     def around_act(self, item: Any) -> Iterator[_Begun]:
-        """One act's episode, or a batch's, each played from its start as its example says - its observations handed
-        over and its earlier acts answered, in their order; ended after the act."""
-        begun = _Begun([])
+        """One act's episode, or a batch's, each played up to its act as its example says - the sample's observations
+        handed over and its earlier acts answered, in their order, those its episode has not made yet -; ended after the
+        act outside a pass, and whatever the pass where the act or a call before it failed."""
+        examples = [item] if self._sizes is None else item
+        lanes = self._lanes_for(examples)
+        begun = _Begun([lane.episode for lane in lanes])
+        answered = False
         try:
-            for example in [item] if self._sizes is None else item:
-                episode = f"seq-checked-{next(self._number)}"
-                begun.ids.append(episode)
-                step = 0
-                for made in example["calls"]:
-                    if made[0] == "observe":
-                        self._adapter.observe(made[1], episode_id=episode, seq=step)
-                        step += 1
-                    else:
-                        self._earlier(episode)
+            for lane, example in zip(lanes, examples):
+                begun.earlier += self._up_to(lane, example["calls"])
             yield begun
+            answered = True
         finally:
-            for episode in begun.ids:
-                self._adapter.episode_reset(episode)
+            for lane in lanes:
+                lane.kinds.append("act")
+                if not answered or self._lanes is None:
+                    self._end(lane)
+
+    def _lanes_for(self, examples: list) -> list[_Lane]:
+        """Each example's episode: outside a pass, a new one; within one, the episode the pass has played furthest that
+        is not past the example's act - a new one where none is - and every other episode it left open ended, as no act
+        after this one comes back to it (a pass plays the sample's acts in their order)."""
+        if self._lanes is None:
+            return [self._new() for _ in examples]
+        free = list(self._lanes)
+        chosen: list[_Lane | None] = []
+        for example in examples:
+            kinds = [_kind(made) for made in example["calls"]]
+            fits = [lane for lane in free if lane.goes_on_to(kinds)]
+            lane = max(fits, key=lambda one: one.made, default=None)
+            if lane is not None:
+                free.remove(lane)
+            chosen.append(lane)
+        for lane in free:
+            self._end(lane)
+        return [lane if lane is not None else self._new() for lane in chosen]
+
+    def _new(self) -> _Lane:
+        """A new episode, kept by the pass where there is one."""
+        lane = _Lane(f"seq-checked-{next(self._number)}")
+        if self._lanes is not None:
+            self._lanes.append(lane)
+        return lane
+
+    def _end(self, lane: _Lane) -> None:
+        """An episode ended (phase "end"), and the pass's no more."""
+        if self._lanes is not None and lane in self._lanes:
+            self._lanes.remove(lane)
+        self._adapter.episode_reset(lane.episode)
+
+    def _up_to(self, lane: _Lane, calls: list) -> int:
+        """The calls `calls` holds that `lane`'s episode has not made yet, made in their order - each observation handed
+        over, each act answered (_earlier): how many acts that answered."""
+        acts = 0
+        for made in calls[lane.made:]:
+            if _kind(made) == "observe":
+                self._adapter.observe(made[1], episode_id=lane.episode, seq=lane.seen)
+                lane.seen += 1
+            else:
+                self._earlier(lane.episode)
+                acts += 1
+            lane.kinds.append(_kind(made))
+        return acts
 
     def _earlier(self, episode: str) -> None:
         """An act the sample makes before the one checked, answered as that episode's robot would be answered, no seed

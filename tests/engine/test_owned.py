@@ -1433,6 +1433,7 @@ def test_each_run_of_a_speed_ups_check_is_of_the_example_as_it_was_given_its_byt
 
     trial = object.__new__(optimize._Trial)
     trial.policy, trial.seed_with, trial.takes_seed, trial.around = policy, None, False, contextlib.nullcontext
+    trial.around_pass, trial.batched, trial.acts = None, False, 0       # each run its own, one act, counted
     item = {"joints": np.full(4, 5.0, np.float32).tobytes(), "state": np.full(4, 6.0, np.float32)}
     run = optimize._Run(**{**dict.fromkeys(optimize._Run._fields), "item": item, "seed": 0})
     assert [trial.play(run)[0] for _ in range(3)] == [{"joints": 5.0, "state": 6.0}] * 3
