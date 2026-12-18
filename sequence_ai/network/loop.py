@@ -7,8 +7,7 @@ In one sentence: a server that times its robots (serve(hz=)) reads the steps of 
 warms up (engine.serve) → warns where it holds fewer than its robots are timed to play of each answer, as each robot
 would run out of them before its next answer came.
 
-WHY no loop here that plays them: a robot's loop is its own, on connect(). The quickstart writes one out
-(examples/quickstart_robot.py), for the robot's to start from.
+A robot's loop uses connect(). The quickstart shows one in examples/quickstart_robot.py.
 """
 from __future__ import annotations
 

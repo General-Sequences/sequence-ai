@@ -6,7 +6,8 @@ goes from your machine to that server and returns the same result as any chat: `
 
 ```bash
 pip install sequence-ai
-export OPENROUTER_API_KEY=...      # your own OpenRouter key
+# your own OpenRouter key
+export OPENROUTER_API_KEY=...
 ```
 
 ```python

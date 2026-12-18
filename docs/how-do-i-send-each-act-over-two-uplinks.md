@@ -35,8 +35,11 @@ does not have is refused with the names it has, before anything is opened.
 Where the server has another address on each line (IPv6 on one, IPv4 alone on the other), name each line's:
 
 ```python
-policy_user = sequence_ai.connect(url_user, lines={"eth0": "http://[2001:db8::7]:8000",    # IPv6 by the terminal
-                                                  "wwan0": "http://203.0.113.7:8000"})     # IPv4 by the modem
+import sequence_ai
+
+policy_user = sequence_ai.connect(url_user, token="...",
+                                  lines={"eth0": "http://[2001:db8::7]:8000",     # IPv6 by the terminal
+                                         "wwan0": "http://203.0.113.7:8000"})     # IPv4 by the modem
 ```
 
 A deployed policy is reached at the address the platform gives, so for one reached by its name, `lines=` is a list.

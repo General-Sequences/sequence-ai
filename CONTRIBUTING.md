@@ -42,9 +42,12 @@ Python 3.9 or later: the tests run on 3.9, 3.10, 3.11 and 3.12. We use `uv`; `py
 ## Run the tests
 
 ```bash
-.venv/bin/python -m pytest -q                                  # all of them, about 7 minutes
-.venv/bin/python -m pytest tests/network/test_window.py -q     # one component's
-.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools    # the lint
+# all of them, about 7 minutes
+.venv/bin/python -m pytest -q
+# one component
+.venv/bin/python -m pytest tests/network/test_window.py -q
+# the lint
+.venv/bin/ruff check sequence_ai/engine sequence_ai/network sequence_ai/arms tests examples bench tools
 ```
 
 The tests run on a machine with no GPU: the `cuda_graphs` tests substitute a fake graph for the GPU's, and the

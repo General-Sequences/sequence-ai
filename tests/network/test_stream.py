@@ -4,7 +4,8 @@
 A robot's stream to serve() on a real port, through the platform's own client: sequence_ai.connect(url) gives the same
 Policy a policy's name gives. Each observation goes as it is made and the act after it names how many came before
 it; the policy is handed the newest byte for byte; a Video item comes back close to what was sent; two robots at once
-are kept apart; a picture not marked goes as a video keyframe of its own, every byte of it with pictures="exact";
+are kept apart; a picture not marked goes as it is, every byte of it, by default, and as a video keyframe of its own
+with pictures="keyframes";
 an observation the server lost is sent again, and so is one it had no room for, none left out (one refused for good
 ends its episode's answers: test_refused.py); a stream that broke is opened again with nothing lost; act() takes no
 observation, as the platform's workers do; the robots' steps read from GET /record into a file whose video plays, frame
@@ -119,7 +120,7 @@ def test_a_video_item_comes_back_close_to_what_was_sent():
 def test_an_unmarked_picture_goes_as_a_keyframe_of_its_own_and_comes_back_close():
     pytest.importorskip("av")
     with _serving(serving.App(_policy)) as url:
-        policy = sequence_ai.connect(url)
+        policy = sequence_ai.connect(url, pictures="keyframes")             # lossy by the robot's choice (0.73.0)
         worst, exact = 99.0, 0
         for k in range(5):
             picture = _scene(k)

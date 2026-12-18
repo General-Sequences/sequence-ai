@@ -4,19 +4,26 @@ Have the server ping each connection every 100 ms. A WebSocket library answers a
 server that pings makes the robot send a few bytes each interval, and the robot's kernel never counts the connection
 as idle. Nothing changes on the robot: not its program, and not its library.
 
-With the `websockets` library:
+With the `websockets` library, which sequence-ai does not install (`pip install websockets`):
 
 ```python
+import asyncio
+
 import websockets
 from sequence_ai.network import ping
 
-# websockets' own server, with a ping every 100 ms
-async with ping.serve(handler_user, host_user, port_user) as server_user:
-    await server_user.serve_forever()
 
-# the same, as its options
-async with websockets.serve(handler_user, host_user, port_user, **ping.websockets_options()):
-    ...
+async def main_user():
+    # websockets' own server, with a ping every 100 ms
+    async with ping.serve(handler_user, host_user, port_user) as server_user:
+        await server_user.serve_forever()
+
+    # the same, as its options
+    async with websockets.serve(handler_user, host_user, port_user, **ping.websockets_options()):
+        ...
+
+
+asyncio.run(main_user())
 ```
 
 Under uvicorn:
@@ -29,7 +36,8 @@ uvicorn.run(app_user, **ping.uvicorn_options())
 ```
 
 ```bash
-pip install sequence-ai          # this component imports only the standard library, and websockets for ping.serve
+# this component imports only the standard library, and websockets for ping.serve
+pip install sequence-ai
 ```
 
 `ping.websockets_options()` and `ping.uvicorn_options()` return plain options, so you can also write them out and

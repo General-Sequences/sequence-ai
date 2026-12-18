@@ -207,7 +207,14 @@ def test_on_stale_and_on_resume_say_the_name_the_robot_gave():
 
 # ── a program that ends ─────────────────────────────────────────────────────────────────────────────────────────────
 _PROGRAM = textwrap.dedent("""
-    import sys, time
+    import signal, sys, time
+
+    # Ctrl+C and SIGHUP as at a terminal: a suite run under nohup, or in a shell's background, hands both down
+    # ignored, and an ignored signal is one the SDK leaves alone (seat._guard_signals: "OVER A SIGNAL'S DEFAULT ACTION
+    # ONLY"), so the program slept on through them. Set back before the SDK is imported, as
+    # tests/test_own_server_wait_said.py does.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     import sequence_ai
 
     policy = sequence_ai.connect(sys.argv[1])

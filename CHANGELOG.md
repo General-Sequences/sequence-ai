@@ -3,6 +3,85 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.74.2 — 2026-12-17
+
+`sequence serve` tells robots exactly what a policy declares, a mistyped arm name raises `NotFound`, and Ctrl+C during a warm-up no longer blames the policy.
+
+### Fixed
+
+- `sequence serve` tells its robots exactly what its policy declares, where it dropped a lone `hz` and made up an `action_chunk_valid_len`.
+- A mistyped `connect(arm=)` name with no key raises `NotFound`, as it does with a key, instead of `AuthError`.
+- Ctrl+C while `serve()` warms up says the warm-up stopped, where it said the policy failed on the example.
+
+### Upgrading from 0.71.12
+
+0.71.13 to 0.74.1 were never released on PyPI, so 0.74.2 also brings the changes listed under them. `pip install -U sequence-ai` installs it, `sequence-cloud` 0.74.2 with it.
+
+## 0.74.1 — 2026-12-16
+
+An act never answers from a picture its own wait made old, and pictures waiting for a worker stay bounded.
+
+### Fixed
+
+- An act whose stream opened through a network cut is refused as waited, never answered from the picture taken before it.
+- While no worker answers, pictures waiting to go are trimmed to what its policy will still read, so the robot's memory stays bounded.
+- The quickstart loop holds and asks again with a fresh observation when an answer took as long as its rows play.
+
+### Not released on PyPI
+
+`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+
+## 0.74.0 — 2026-12-16
+
+Speech is removed from the platform: text to speech, speech to text and the voice agent are gone from `sequence-ai` and `sequence-cloud`.
+
+### Removed
+
+- `sequence_ai.speech()`, `sequence_ai.transcribe()`, `SpeechResult`, `TranscriptionResult`, the `sequence_ai.voice` package and
+  the `voice` extra are removed.
+- An older `sequence-ai` calling speech or transcribe gets the platform's 410, "Speech … was removed from the platform."
+
+### Not released on PyPI
+
+`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+
+## 0.73.0 — 2026-12-12
+
+`connect()` waits for startup, unmarked pictures go losslessly by default, `on_stale` times the first answer from arrival, far robots can go before blocking batches, and image decoding refuses unsupported or oversized pictures.
+
+### Added
+
+- With `connect(observe=)`, each `act()` reads the robot and can read it again after a wait.
+
+### Changed
+
+- The OpenPI example batches requests and reads larger programs already in JAX's cache on restart to shorten the first wait for those batches.
+
+### Fixed
+
+- A robot between episodes leaves its peers free to act, and repeating an old episode end preserves the current episode's timing.
+
+### Not released on PyPI
+
+`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+
+## 0.71.13 — 2026-12-09
+
+Why a speed-up is off is said on one line, and `sequence account` names your two GPU limits apart and counts your CPU machines as your plan does.
+
+### Fixed
+
+- Why a speed-up such as CUDA graphs is off is said on one line, cut at a whole word, in `sequence policy status` and the logs.
+- `sequence account`'s compute line says your CPU machines, the ones with no GPU, against your plan's limit, where it added a GPU's cores and memory.
+
+### Changed
+
+- `sequence account` names your two GPU limits apart, GPU cards for policies and GPU cards for the GPUs you add, and `sequence gpu ls` names the second.
+
+### Not released on PyPI
+
+`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+
 ## 0.71.12 — 2026-12-09
 
 A speed-up check plays your sample once a pass, a torch build your GPU cannot run is refused before any build, and a module a CUDA graph cannot capture says its line.
@@ -238,8 +317,9 @@ made for, in place of `robot=`.
 
 ## 0.68.0 — 2026-12-04
 
-From this release an arm is a thing of its own: a policy names the arm it was made for, and a robot the arm it is
-(`connect(arm=)`).
+From this release an arm is a thing of its own - a policy names the arm it was made for, a robot the arm it is
+(`connect(arm=)`) - and a robot can hear and speak (`sequence_ai.voice`, `speech(stream=True)`,
+`transcribe(keyterms=, diarize=)`).
 
 ### Added
 

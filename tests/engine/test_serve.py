@@ -679,7 +679,8 @@ def test_a_port_held_but_not_answering_is_named_by_the_bind():
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))                         # bound, not listen()ing
         port = taken.getsockname()[1]
-        with pytest.raises(OSError, match=f"port {port} on 127.0.0.1 is taken"):
+        with pytest.raises(OSError, match=f"port {port} on 127.0.0.1 is taken.*"
+                                          "another --port, and your robot the address it then prints$"):
             serving._listen("127.0.0.1", port)
 
 
@@ -694,7 +695,8 @@ def test_a_port_another_server_answers_on_this_machines_loopback_is_taken_for_ev
         other.bind(("127.0.0.1", 0))
         other.listen()
         port = other.getsockname()[1]
-        with pytest.raises(OSError, match=f"port {port} is taken: a server already answers at 127.0.0.1:{port}"):
+        with pytest.raises(OSError, match=f"port {port} is taken: a server already answers at 127.0.0.1:{port}.*"
+                                          "another --port, and your robot the address it then prints$"):
             serving._listen(host, port)
 
 

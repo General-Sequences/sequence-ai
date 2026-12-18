@@ -57,12 +57,17 @@ PLAN_STOP_S = 2.0
 
 
 class _Act:
-    """What an act hands the policy on serve() when it carries no data: its episode, which the adapter acts on."""
+    """What an act hands the policy on serve() when it carries no data: its episode, which the adapter acts on, and the
+    seed its robot asked for (policy.act(seed=...)), None where it asked for none."""
 
-    __slots__ = ("episode_id",)
+    __slots__ = ("episode_id", "seed")
 
-    def __init__(self, episode_id: str) -> None:
-        self.episode_id = episode_id
+    def __init__(self, episode_id: str, seed: Any = None) -> None:
+        self.episode_id, self.seed = episode_id, seed
+
+    def seeded(self, seed: Any) -> "_Act":
+        """This act, with the seed its robot asked for."""
+        return _Act(self.episode_id, seed)
 
     def __deepcopy__(self, memo) -> "_Act":
         return self                          # it names its episode and holds nothing of it: nothing to copy (owned.own)
@@ -156,16 +161,21 @@ class PolicyCopy:
     @staticmethod
     def wire(items: Any) -> Any:
         """An act's input, or a batch's, as it is sent to the other ranks: an act's handle on its episode as
-        {"seq.act": its episode}, an observation an act carried as it is."""
+        {"seq.act": its episode}, with "seq.seed" where its robot asked for one, so that every rank draws the same
+        noise; an observation an act carried as it is."""
         def one(item: Any) -> Any:
-            return {"seq.act": item.episode_id} if isinstance(item, _Act) else item
+            if not isinstance(item, _Act):
+                return item
+            return {"seq.act": item.episode_id, **({} if item.seed is None else {"seq.seed": item.seed})}
         return [one(item) for item in items] if isinstance(items, list) else one(items)
 
     @staticmethod
     def unwire(items: Any) -> Any:
         """wire's, read back on a rank: each {"seq.act": episode} the act's handle on that episode again."""
         def one(item: Any) -> Any:
-            return _Act(item["seq.act"]) if isinstance(item, dict) and set(item) == {"seq.act"} else item
+            if isinstance(item, dict) and "seq.act" in item and set(item) <= {"seq.act", "seq.seed"}:
+                return _Act(item["seq.act"], item.get("seq.seed"))
+            return item
         return [one(item) for item in items] if isinstance(items, list) else one(items)
 
     # ── the data plane's copy ────────────────────────────────────────────────────────────────────────────────────────
@@ -254,7 +264,8 @@ class PolicyCopy:
     def _call(self, handed: Any, seed: Any = None) -> Any:
         """One act's answer - `handed` an act's handle on its episode, or an observation an act carried - or, with
         `batch`, a list of them, answered in order. `seed`: what the speed-ups' checks pass (engine.optimize), one or a
-        list of them, so a policy's noise repeats from one run to the next; a robot's act has none."""
+        list of them, so a policy's noise repeats from one run to the next; where they pass none, each act's own, the
+        one its robot asked for."""
         if self.batch is None:
             return self._one(handed, seed)
         items = list(handed)
@@ -267,7 +278,8 @@ class PolicyCopy:
                 if eid is not None:
                     self._adapter.observe(item, episode_id=eid, seq=0)
             return self._adapter.infer_batch(
-                seeds=list(seed) if seed is not None else [None] * len(items),
+                seeds=(list(seed) if seed is not None else
+                       [item.seed if isinstance(item, _Act) else None for item in items]),
                 episode_ids=[item.episode_id if isinstance(item, _Act) else eid for item, eid in zip(items, own)],
                 params=[None] * len(items))
         finally:
@@ -277,7 +289,7 @@ class PolicyCopy:
 
     def _one(self, handed: Any, seed: Any = None) -> Any:
         if isinstance(handed, _Act):
-            return self._adapter.infer(seed=seed, episode_id=handed.episode_id)
+            return self._adapter.infer(seed=handed.seed if seed is None else seed, episode_id=handed.episode_id)
         # an act that carried its observation (the warm-up's example): an episode of its own, the observation observed,
         # then acted on, and ended
         episode_id = f"{PLATFORM_EPISODES}once-{next(self._once)}"

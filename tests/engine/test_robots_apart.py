@@ -207,6 +207,53 @@ def test_a_client_that_names_its_session_on_its_acts_alone_is_told_to_name_it_on
     _run(go())
 
 
+# An end that names no robot: a client of serve()'s own HTTP that names its robot (X-Seq-Session) on its posts and acts
+# and not on POST /act/episode_end. WHY: the end ended the episode kept under the id alone, which no robot that names
+# itself has (kept_id), and answered 200 all the same: the robot's next episode of that id acted on the last one's
+# observations.
+@pytest.mark.parametrize("kind", list(KINDS))
+def test_an_end_that_names_no_robot_ends_the_one_robots_episode_of_that_id(kind):
+    """Its next episode of that id acts on its own observations. Fails on the end as it was: from 1, the ended one's."""
+    async def go():
+        app = _app(kind)
+        try:
+            assert (await _post(app, A, 0, 1))[0] == 200
+            assert await _act(app, A, 1) == (200, {"from": 1})
+            assert await _end(app, "") == (200, {"ok": True, "episode_id": "left-arm"})
+            assert (await _post(app, A, 0, 2))[0] == 200     # its next episode of that name, from observation 0
+            assert await _act(app, A, 1) == (200, {"from": 2})
+        finally:
+            app.close()
+    _run(go())
+
+
+def test_an_end_that_names_no_robot_where_robots_of_two_names_keep_that_id_is_told_to_name_its_robot():
+    """Which of theirs it ends is not said: refused, theirs kept, until it names one - or one is left. Fails on the end
+    as it was: 200, and neither ended."""
+    async def go():
+        app = _app("a function")
+        try:
+            for robot, value in ((A, 1), (B, 100)):
+                assert (await _post(app, robot, 0, value))[0] == 200
+                assert await _act(app, robot, 1) == (200, {"from": value})
+            status, said = await _end(app, "")
+            assert (status, said["details"]) == (400, {"reason": "session"}), said
+            assert "X-Seq-Session" in said["detail"] and "'left-arm'" in said["detail"], said["detail"]
+            assert await _act(app, A, 1) == (200, {"from": 1})
+            assert await _act(app, B, 1) == (200, {"from": 100})
+            assert await _end(app, A) == (200, {"ok": True, "episode_id": "left-arm"})
+            assert await _end(app, "") == (200, {"ok": True, "episode_id": "left-arm"})     # B's, the one left
+            assert (await _post(app, B, 0, 101))[0] == 200
+            assert await _act(app, B, 1) == (200, {"from": 101})
+            assert (await _post(app, "", 0, 7))[0] == 200     # one that names none: its own, by the id alone
+            assert (await _post(app, A, 0, 3))[0] == 200
+            assert await _end(app, "") == (200, {"ok": True, "episode_id": "left-arm"})
+            assert await _act(app, A, 1) == (200, {"from": 3})
+        finally:
+            app.close()
+    _run(go())
+
+
 def test_a_session_too_long_to_name_a_robot_names_none():
     async def go():
         app = _app("a function")

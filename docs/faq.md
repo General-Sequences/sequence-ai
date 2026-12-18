@@ -1,7 +1,7 @@
 # FAQ: errors you may see, and what to do next
 
 Each entry starts with what to do. The error text under it is the code's own, as of sequence-ai 0.71.2 (macOS on Apple
-silicon, Python 3.12).
+silicon, Python 3.12), or of the release that added the entry, for one added since.
 
 Network layer (`sequence_ai.network`):
 
@@ -59,34 +59,48 @@ The first line is what `frames.resize_image` raises, the second what `frames.enc
 |---|---|
 | `connect()` on the robot, `frames`, `window`, `ping`, `tcp_link`, `one_write` under uvicorn, `wifi_power`, `msgpack_io`, `latency_stats`, every inference component, numpy arrays in observations or responses | `sequence-ai`, nothing more |
 | `sequence serve`, and the quick start's server | `sequence-ai`, on Python 3.10 or later |
-| `sequence_ai.Video`, `Depth` and `Tactile`, and pictures sent as video keyframes, `connect()`'s default | `sequence-ai`, on Python 3.10 or later; on 3.9, pictures go as they are |
+| `sequence_ai.Video`, `Depth` and `Tactile`, and pictures sent as video keyframes, `connect(pictures="keyframes")` or `"auto"` | `sequence-ai`, on Python 3.10 or later; on 3.9, pictures go as they are, as they do by default |
 | `bench/`, the measuring tool | a checkout of the repository; `client.py` and `server.py` are standard library only, `ws_bench.py` needs `websockets` and `zenoh_bench.py` `eclipse-zenoh` |
 
 Python 3.9 or later on the robot; 3.10 or later for `sequence serve` and for video.
 
 ## Connecting
 
-### `Unavailable: ... had no answer from http://...:8000 (nothing listens there, or this machine's network does not reach it)`
+### `[sequences] nothing answers at http://...:8000 yet: waiting for sequence serve there (Ctrl-C to stop)`
 
-`wait_until_ready()` reached nothing at that address before its bound. Check, in this order:
+Start the server at that address: the robot waits for it, in `wait_until_ready()` or its first `act()`, and goes on by
+itself once it answers. Where the server runs already, check, in this order:
 
 1. The server is running, and its log shows the port you gave `connect()`.
 2. The server listens on an address the robot can reach. `127.0.0.1` is reachable from the same machine only.
    `sequence serve` listens on every address unless it is given `--host`.
-3. The URL starts with `http://`, has the port, and its host name resolves: `connect("http://YOUR_GPU:8000")`. A
-   misspelled name gives the same line.
+3. The URL starts with `http://`, has the port, and its host name resolves:
+   `connect("http://YOUR_GPU:8000", token="...")`. For a misspelled name, the line says
+   `this machine finds no address for ...` instead.
 4. The GPU's firewall lets the robot's address in on that port: a closed one drops the robot's packets, and nothing
    answers.
 
-```text
-sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing listens there, or this machine's network does not reach it) after 3s (wait_until_ready timeout_s)
-```
-
-Without `wait_until_ready()`, the first act meets the same thing as it opens the robot's stream:
+`wait_until_ready()` gives up at its `timeout_s`, or after half an hour:
 
 ```text
-sequence_ai.errors.Unavailable: worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: a robot reaches its worker on one WebSocket (wss): check that this machine's network lets it through)
+sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing answers at http://127.0.0.1:8000, or this machine's network does not reach it: check that sequence serve runs there and listens on an address this machine reaches - by default it listens on every address of its machine; with --host 127.0.0.1, on that machine alone) after 3s (wait_until_ready timeout_s)
 ```
+
+Without it, the first act gives up sooner, once its tries to open the robot's stream run out:
+
+```text
+sequence_ai.errors.Unavailable: the server at http://127.0.0.1:8000 could not be reached after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: nothing answers at http://127.0.0.1:8000, or this machine's network does not reach it: check that sequence serve runs there and listens on an address this machine reaches - by default it listens on every address of its machine; with --host 127.0.0.1, on that machine alone)
+```
+
+### `[sequences] loading the video encoder (PyAV): the first run after installing it waits while macOS checks its libraries, once - later runs start at once`
+
+Nothing to do: wait, once. The first program to load PyAV after it is installed waits while macOS checks each library
+PyAV brings, one after another, and macOS remembers them: on a Mac mini (Apple silicon, macOS 26.1, Python 3.12) the
+first run in a new virtual environment waited 13 to 21 s in `wait_until_ready()`, and every run after it 0.1 to 0.4 s.
+A robot loads PyAV only where it may send a camera picture as video - with `connect(pictures="keyframes")` or `"auto"`,
+where its server's policy has one in its example or a server says nothing of it; by default its pictures go as they are
+and nothing is loaded for them. `sequence serve` loads PyAV too as soon as it says `ready`, so a robot started beside it
+a little later finds it checked. The line comes once the wait has lasted a second.
 
 ### `UserWarning: connect(): http://... is a public address, and nothing sent over http:// is encrypted`
 
@@ -97,6 +111,8 @@ fingerprint it prints: the robot then accepts that server's certificate alone, a
 encrypted. An address of this machine or of a private network is not warned of.
 
 ```python
+import sequence_ai
+
 policy_user = sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")   # the two it printed
 ```
 
@@ -106,6 +122,38 @@ What answered at the address serves another certificate than the one whose finge
 sent to it. Either the server's certificate was made again - it is kept in `~/.config/sequence-ai/tls`, and made anew
 only once that file is gone - or something between the robot and the server answers in its place. The server prints
 its fingerprint each time it starts: compare it with the one the robot passes.
+
+### My network's way out is a proxy
+
+`connect()`, its stream to the worker and every `sequence` command go through the proxy these variables name:
+`HTTPS_PROXY` (or `https_proxy`) for https:// addresses, `HTTP_PROXY` for http://, `ALL_PROXY` for either. `NO_PROXY`
+lists what goes directly: names (`example.com` covers its subdomains), addresses, ranges (`10.0.0.0/8`), `host:port`, or
+`*`. With none of them set, connections are made directly, whatever your macOS or Windows proxy settings say: where
+one fails and those settings name a proxy or a PAC file, the error names it - set `HTTPS_PROXY` to that proxy if your
+network's way out is through it. This machine's own addresses (`localhost`, `127.0.0.1`) never go through a proxy.
+
+- The proxy's address is an `http://` one. A SOCKS proxy is not used: Clash, V2Ray and most VPN clients serve an
+  http:// address beside it.
+- A proxy that asks for a sign-in takes it in its address, `HTTPS_PROXY=http://USER:PASSWORD@proxy.example:3128`, sent
+  to the proxy unencrypted; an error shows them as `***:***`. One that signs in by NTLM or Kerberos alone needs a local
+  helper such as px or cntlm.
+- A proxy that inspects TLS shows a certificate of its own: point `SSL_CERT_FILE` at your company's CA bundle for the
+  platform's address. A worker's certificate is pinned, so the connection to its port 8080 must be left uninspected.
+- A PAC file is not read: set `HTTPS_PROXY` to the proxy it names.
+- `sequence doctor` says which proxy reaches the platform, and `sequence check <deployment>` which way a robot's stream
+  goes.
+
+### `... the proxy http://... (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through ...`
+
+A robot's stream to its worker, `sequence policy shell` and `sequence connect` reach the worker at port 8080, and
+through a proxy they ask it to `CONNECT` there. Many company proxies let port 443 alone through. Ask your network admin
+to allow `CONNECT` to port 8080: the workers' addresses change with each machine, so it is the port that is allowed,
+not an address. Nothing goes around the proxy by itself: where your network lets connections out directly,
+`NO_PROXY=*` in the robot's process makes them directly.
+
+```text
+sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not reach its worker, on port 8080 for 3 s (worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through - ask your network admin to allow CONNECT to port 8080, or, where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still, and once it is reached call observe() and act() on this same policy again - it connects again by itself (hint: a firewall or a proxy may stop this machine's connections to port 8080: let WebSocket (wss) connections out to port 8080, or run the robot on a network that reaches it; in the robot's loop, catch sequence_ai.errors.Unavailable, hold the arm and go on to the next step, as the docs' loop does)
+```
 
 ## Sending and reading
 
@@ -248,14 +296,15 @@ Another program has the port, often an earlier `sequence serve` still running: `
 it. Stop it, or give the server and the robot another port:
 
 ```bash
-sequence serve --port 8001                               # in the policy's folder
+# in your policy folder
+sequence serve --port 8001
 python quickstart_robot.py http://127.0.0.1:8001
 ```
 
 `sequence serve` prints, and exits with 5:
 
 ```text
-error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier sequence serve still running?); stop it, or give sequence serve another --port
+error[conflict]: port 8000 is taken: a server already answers at 127.0.0.1:8000 on this machine (an earlier sequence serve still running?); stop it, with Ctrl+C in its terminal, or give sequence serve another --port, and your robot the address it then prints
 ```
 
 A uvicorn server of your own prints:
@@ -296,6 +345,19 @@ UserWarning: this machine restarts a connection's send window after each pause (
 
 [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md) explains it.
 
+### `UserWarning: this robot's asks come ... ms apart, where ... steps at ... Hz take ... ms`
+
+The robot's loop plays its answers slower than its policy's `hz`. The warning goes on to name why, as far as the robot
+can tell:
+
+- **`macOS runs this process in the background`**: a launchd job, or another program running in the background,
+  started it - or a tmux server one of those started - and macOS holds back its timers, so the loop sleeps longer than
+  it asks. On a Mac mini a 20 ms sleep took about 165 ms. Start the robot's program from a terminal window or an ssh session; as a launchd job of your own, give it
+  `ProcessType` `Interactive`. Nothing in its code needs changing. Started so, the warning names whatever else holds
+  the loop up, if anything does.
+- **`Either its loop waits for each answer before it plays on ... or its loop is slow`**: ask for the next answer while
+  the arm plays this one, or move operations that take longer than one step out of the loop.
+
 ### `Wi-Fi power saving is on for wlan0`
 
 Run the command it gives on the robot. The text is the package's own, printed here for an interface named `wlan0`; it
@@ -305,21 +367,40 @@ is issued on Linux only, when the robot's default route is a Wi-Fi interface wit
 Wi-Fi power saving is on for wlan0, so its adapter can delay this robot's packets while it sleeps; `sudo iw dev wlan0 set power_save off` disables it until the next reboot, and `wifi.powersave = 2` under [connection] in a file in /etc/NetworkManager/conf.d/ keeps it disabled
 ```
 
-### `UserWarning: this robot's observations take about ... a second at full quality and its connection carries ...`
+### `UserWarning: this robot's camera pictures take more than its connection carries: ...`
 
-The robot's cameras make more than its connection sends, so `sequence_ai.Video` items, `Tactile` images and the pictures
-it did not mark go compressed harder, every camera alike. Nothing needs doing: they are at full quality again once the connection carries it. It is said
-once a connection, after the quality has been lower for eight seconds; `policy.stats()["gauges"]["video_crf"]` says the
-one in use at any time, from 23, full quality, to 33 (28 for a picture under 100,000 pixels, such as 224×224). A robot that
-observes once for each act may read `this robot's largest observation is about ...` instead: one alone takes too long.
+Your cameras make more than your connection sends, and nothing is compressed harder for it: by default your pictures go
+as they are, every pixel, as your policy is handed them. It is said once a connection, after the connection has not kept
+up for a few seconds - never for a stall, nor while a worker starts - with what each picture comes to, how many a second,
+what the connection carried, and which of `pictures="auto"`'s levels would keep up, as an estimate. The time to
+upload one observation is estimated from the measured rate. When there are recent answers, the SDK also reports the
+median and 90th percentile age of the observations those answers used, measured from `observe()` to answer arrival.
+That measurement includes any time spent queued before the upload and the worker's time to answer.
 
-```text
-UserWarning: this robot's observations take about 457 KB a second at full quality and its connection carries about 102 KB, so its video is sent compressed harder, at crf 33 (full quality: 23), until the connection carries more; where that is still too much, the newest observation goes and those before it are left out
-```
+What to do is your choice: `connect(..., pictures="auto")` sends them as video keyframes where the connection asks for
+it - QP 17, 23 or 28, never coarser, as coarse as sequence-ai 0.72 sent them - or send smaller pictures, fewer cameras or
+fewer a second. A policy with no `@seq.observe` is meanwhile sent the newest observation, those before it left out, so an
+act never waits behind pictures it will not read. With `pictures="auto"` at QP 28 it says that is as hard as auto goes.
+Auto adjusts only pictures you send without a `Video` wrapper. Cameras wrapped in `Video` keep the quality you chose
+even on a slow connection.
 
-Smaller pictures, fewer cameras or fewer frames a second take less. Where even the lowest quality is too much, a policy
-with no `@seq.observe` is sent the newest observation and the ones before it are left out; one with `@seq.observe` is
-still sent every one, and `act()` waits for them.
+### `UserWarning: this robot's observations take about ... a second sent as they are and its connection carries ...`
+
+With `connect(pictures="auto")`: your cameras make more than the connection carries, so they go compressed harder, every
+unmarked camera alike, at QP 17, 23 or 28, and back as they
+are once the connection carries it, as an episode begins. It is said once a connection, after the quality has been
+lower for eight seconds; `policy.stats()["gauges"]["picture_qp"]` says the QP the pictures you did not mark go at (none
+while they go as they are) and `["video_crf"]` a `Video`'s. A robot that observes once for each act may read `this
+robot's largest observation is about ...` instead: one alone takes too long.
+
+### `Unavailable: observe(): this observation is not sent - its policy reads every observation, and those not up yet would take about ... s to go`
+
+Your policy has an `@seq.observe` method, so it is sent every observation and none is left out behind its back - and
+your connection carries fewer than your cameras make, so what waits to go grew past 5 s of it. No act could be answered
+from an observation that old, so `observe()` refuses the next rather than queue it, and says what your cameras make and
+what the connection carried. Once what waits has gone up, `observe()` takes observations again. `connect(...,
+pictures="auto")` sends pictures as video keyframes where the connection asks for it; smaller pictures, or fewer a
+second, keep up too.
 
 ### `window.keep(sock)` returns `False`, `tcp_link.read(sock)` and `wifi_power.check()` return `None`
 
@@ -512,9 +593,15 @@ size's time.
 
 ### Does any of this change my policy's outputs?
 
-No. `cuda_graphs` keeps a graph only when its output equals eager mode's byte for byte. `batcher` returns to each
-call the output your model produced for it. `replicas` and `slack` do not modify the model. No network component
-touches the model, and `compress` is lossless: the server gets back the bytes the robot built.
+Batch size can change the numbers your model returns. With the same observation and seed on one L4, we measured
+π0.5 DROID differences of up to 0.00147 at batch size 4 and 0.00168 at batch size 8, compared with batch size 1.
+For GR00T N1.7 DROID, the largest differences at size 4 were 0.0076 rad on a joint and 0.0117 on the gripper's
+0–1 scale. At size 8 they were 0.0120 rad and 0.0195. For both models, repeating the same inputs at the same batch
+size produced identical bytes, and moving the request to another slot in the batch did too.
+
+`cuda_graphs` keeps a graph only when its output equals eager mode's byte for byte. `batcher` returns each call its
+own row from the model. `replicas` leaves the model unchanged and `slack` can choose the batch size.
+`compress` sends the bytes losslessly.
 `frames.resize_image` and `frames.encode` do change pixels, which is their purpose, and only where you call them: the
 resize mode and filter have no default, so you name the ones your policy was trained with. Sent as JPEG at quality 95
 (`frames.encode`), a picture's pixels moved a π0.5 policy's actions by 5.9% on average over 50 real observations, about a

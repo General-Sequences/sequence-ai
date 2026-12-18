@@ -397,14 +397,35 @@ class DataPlane:
         """Raise what an observation of the episode failed for while its act ran (StreamStore.check)."""
         self.store.check(kept_id(episode_id, robot) if episode_id is not None else None)
 
-    def end(self, episode_id: Any, *, robot: str = "") -> None:
-        """POST /act/episode_end: everything kept of the robot's episode goes. Refused 400 for no episode_id."""
+    def end(self, episode_id: Any, *, robot: str = "") -> str:
+        """POST /act/episode_end: everything kept of the robot's episode goes; the robot whose it was, "" for one that
+        names none. An end that names no robot ends the episode its robot's id names (_unnamed). Refused 400 for no
+        episode_id, and for an end that names no robot where robots of more than one name keep one of that id."""
         if not isinstance(episode_id, str) or not episode_id:
             raise Refused(ErrorCode.INVALID_REQUEST, "episode_id is required", details={"reason": "episode_id"})
-        kept = kept_id(episode_id, robot)
+        kept = kept_id(episode_id, robot) if robot else self._unnamed(episode_id)
         self.store.end(kept)
         self.copy.end(kept)
-        self._known.pop(kept, None)
+        return self._known.pop(kept, (robot, episode_id))[0]
+
+    def _unnamed(self, episode_id: str) -> str:
+        """What an end that names no robot (X-Seq-Session) ends: the episode of a robot that names none, under the id
+        alone; where there is none, the episode of the one robot that keeps one of that id - a client that names its
+        robot on its posts and acts and not on the end. Refused 400 where robots of more than one name keep one: which
+        of theirs it ends is not said.
+        WHY: the end ended the episode under the id alone, which no robot that names itself has (kept_id), and answered
+        200 all the same: the robot's next episode of that id acted on the last one's observations, and its timing
+        stayed with the scheduler (sequence-ai issue 4 on GitHub). Held by tests/engine/test_robots_apart.py and
+        test_serve_slack.py, which fail on the end as it was."""
+        if episode_id in self._known:
+            return episode_id
+        theirs = [kept for kept, (robot, given) in self._known.items() if robot and given == episode_id]
+        if len(theirs) > 1:
+            raise Refused(ErrorCode.INVALID_REQUEST,
+                          f"robots of {len(theirs)} names here have an episode {episode_id!r}, and this end names "
+                          "none: send it with the X-Seq-Session its robot's acts sent - a robot's client sends it "
+                          "with each of its requests", details={"reason": "session"})
+        return theirs[0] if theirs else episode_id
 
     def close(self) -> None:
         """Stop the copy's decoding thread."""

@@ -80,6 +80,9 @@ def transport_said(exc: Exception) -> str:
     each retry and its last failure so."""
     import httpx
 
+    if getattr(exc, "through", None) is not None:
+
+        return str(exc)
     if isinstance(exc, httpx.ConnectTimeout):
         return "no connection within the time allowed"
     if isinstance(exc, httpx.TimeoutException):

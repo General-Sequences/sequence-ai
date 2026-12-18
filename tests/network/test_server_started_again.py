@@ -318,3 +318,38 @@ def test_which_policies_keep_their_episodes():
     assert not _copy(_Reads, {SeqFlags.INFER: "act"}).keeps_state
     assert (_copy(_Batched, {SeqFlags.INFER: "act"}).keeps_state,
             _copy(_BatchedEpisodes, {SeqFlags.INFER: "act"}).keeps_state) == (False, True)
+
+
+def test_an_act_that_reads_the_robot_goes_on_once_its_server_killed_under_it_is_back():
+    """connect(observe=): the server is gone at an act and back 1.5 s later. The act waits for it, reads the robot once
+    it serves, and is answered from that read - not raised at once, its wait to RUN_WAIT_S not spent, which ended the
+    loop /docs/run/ writes: with the server killed and started again 5 s later, an act raised after 0.1 s "its network
+    held this act for 0.1 s; a new observation is needed before acting; act() read the robot again once after a wait
+    already"."""
+    reads: list = []
+
+    def read_user():
+        reads.append(time.monotonic())
+        return {"x": np.int64(len(reads))}
+
+    url, stop = _running(_function())
+    port = int(url.rsplit(":", 1)[1])
+    back: dict = {}
+
+    def start_again() -> None:
+        time.sleep(1.5)
+        back["stop"] = _running(_function(), port)[1]
+        back["at"] = time.monotonic()
+
+    try:
+        with sequence_ai.connect(url, token="", timeout_s=20.0, observe=read_user) as policy_user:
+            assert policy_user.act()["x"] == 1
+            stop()
+            stop = None
+            threading.Thread(target=start_again, daemon=True).start()
+            answer = policy_user.act()
+    finally:
+        for end in (stop, back.get("stop")):
+            if end is not None:
+                end()
+    assert reads[answer["x"] - 1] >= back["at"] - 0.05            # answered from a read made once its server was back

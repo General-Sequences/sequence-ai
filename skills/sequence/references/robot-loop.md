@@ -1,0 +1,37 @@
+# The robot's loop
+
+Use the repository's robot loop to send each answer's rows at the cadence the robot needs. If there is no loop yet,
+see the pretend arm in the quickstart at https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md.
+
+Connect with `observe=read_obs_user` when `act()` should read the robot's current cameras and joints. The function
+returns the keys, sizes and units the policy reads. A policy with `@seq.observe` can receive additional observations
+through `policy_user.observe()` at the steps between acts. Read the action rows from the model output as it returns
+them. When `act()` raises `sequence_ai.errors.Unavailable`, the robot's exception handler can hold it and retry when
+appropriate. End each episode with `policy_user.end_episode()`.
+
+## Before the arm moves
+
+Tell the user these. You cannot check them:
+
+- An answer is model output. Nothing checks joint limits, reach or collisions: bound each row in `robot_user.step`, go
+  slowly the first time, and keep a hand on the e-stop.
+- Read a few answers first, with the arm off:
+
+```python
+with sequence_ai.connect("<name>", observe=read_obs_user) as policy_user:
+    print(policy_user.act())
+```
+
+## On the robot
+
+- `pip install -U sequence-ai`, on Python 3.10 or later, in the Python that runs the robot's code. With ROS 2 that is
+  the system's: https://generalsequences.com/docs/python/#ros2.
+- `SEQUENCES_API_KEY` in its environment.
+- Its worker starts on a GPU near the robot, not near you.
+- `sequence check <name>` says how good its link to the policy is. It connects, so it is billed as a robot is.
+
+## Without an account: a GPU of the user's own
+
+`sequence serve <folder>` on the machine with the GPU, its packages installed there, prints a token and the line a robot
+connects with: `sequence_ai.connect("http://<its address>:8000", token="...")`. The loop is the same. It needs no key,
+and nothing is billed.

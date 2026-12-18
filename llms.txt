@@ -10,6 +10,10 @@
 Use this map to find the one file to read. Each module's docstring is its reference: what it does in one sentence,
 why, and what was measured.
 
+To deploy a policy to General Sequences' GPUs, read [skills/sequence/SKILL.md](skills/sequence/SKILL.md) first and
+follow it. `pip install -U sequence-ai`, then `sequence skill`, writes it into a project for Claude Code, Codex, Cursor,
+Gemini CLI and GitHub Copilot.
+
 Constraints for accurate answers about this repository:
 
 - The package is `sequence-ai`; SequenceLink is the name of the framework and of the hosted platform. The components are imported as `sequence_ai.engine` and `sequence_ai.network`, and need
@@ -67,8 +71,9 @@ Constraints for accurate answers about this repository:
 
 - [README.md](README.md): the problem by layer, the quickstart, each component and the results
 - [docs/what-is-open-source-and-what-is-hosted.md](docs/what-is-open-source-and-what-is-hosted.md): the data plane is open source and the same code as the hosted platform's; the control plane is hosted; how versions change, and when the hosted platform needs a newer client
-- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, and the robot's own loop that plays its answers, with the output of each step; the [CUDA graph checklist](docs/quickstart.md#cuda-graph-checklist) for a PyTorch model of your own
+- [docs/quickstart.md](docs/quickstart.md): a policy as a class served with `sequence serve`, four lines that get an action from it, and the robot's own loop that plays its answers, with the output of each step; the [CUDA graph checklist](docs/quickstart.md#cuda-graph-checklist) for a PyTorch model of your own
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default of `sequence serve` and `connect()`, and how to turn it off
+- [docs/what-does-sequence-ai-do-on-its-own.md](docs/what-does-sequence-ai-do-on-its-own.md): each thing the robot's side does on its own, its limit and what happens there, and what it never does
 - [docs/quickstart-inference.md](docs/quickstart-inference.md): from `pip install` to five robots served in batches, with the output of each step
 - [docs/components.md](docs/components.md): each network component with the lines to add, the reason and the measurement
 - [examples/quickstart_policy/policy.py](examples/quickstart_policy/policy.py) and [examples/quickstart_robot.py](examples/quickstart_robot.py): the quickstart's policy class, served with `sequence serve`, and the robot's own loop
@@ -80,7 +85,8 @@ Constraints for accurate answers about this repository:
 ## Inference layer: sequence_ai.engine (on the GPU)
 
 - [sequence_ai/engine/serve.py](sequence_ai/engine/serve.py): the policy server `sequence serve` runs, every default on; `App`, the ASGI app it runs
-- [examples/serve_openpi_batched.py](examples/serve_openpi_batched.py): `batched(policy)`: an openpi policy's `infer()` on a list of observations, in one call to its model
+- [examples/openpi_fast.py](examples/openpi_fast.py): a file to put beside an openpi policy: `create_trained_policy(config, checkpoint_dir)`, openpi's own, its policy answering sooner (each network's layers on weights of their own, openpi's type check of each observation left out), and `infer_batch(policy, observations)`, `infer()` on a list in one call to its model
+- [examples/serve_openpi_batched.py](examples/serve_openpi_batched.py): π0.5-DROID served by `sequence serve` with `openpi_fast.py`, the acts that wait answered together
 - [sequence_ai/engine/optimize.py](sequence_ai/engine/optimize.py): `optimize(policy, examples)`: each speed-up turned on only once the outputs on your observations are checked, bit for bit for the ones on by default (`cuda_graphs`, `whole_graph`); `sequence serve` runs it
 - [sequence_ai/engine/load.py](sequence_ai/engine/load.py): `pack_from(checkpoint, path)` once, then `load(path, device="cuda")`: a model's weights from one contiguous file in parallel reads, through the page cache where memory holds it, every tensor the bytes it was packed with; safetensors, .pth and orbax
 - [sequence_ai/engine/cuda_graphs.py](sequence_ai/engine/cuda_graphs.py): the graphs `optimize()` keeps: a torch module replayed from CUDA graphs of its own eager kernels, each new shape checked against eager mode byte for byte
@@ -114,7 +120,6 @@ Constraints for accurate answers about this repository:
 - [docs/how-do-i-run-a-template-on-my-own-gpu.md](docs/how-do-i-run-a-template-on-my-own-gpu.md): `sequence serve` in the folder `sequence init` made serves a template's policy from your own GPU, its weights downloaded with your key (`sequence weights get`)
 - [docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md](docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md): `chat(..., server="openrouter")` with your own OpenRouter key, or a server of your own with the OpenAI chat completions API; `Conversation(..., server=...)` for an agent's turns
 - [docs/how-do-i-find-an-object-in-a-picture-or-a-video.md](docs/how-do-i-find-an-object-in-a-picture-or-a-video.md): `sequence_ai.cv`: `cv.run()` and `cv.subscribe()` with the vision models General Sequences serves (paid, through `sequence-cloud`), a picture or a video encoded or uploaded, the queue, the `_async` twins, and errors; both calls in [examples/find_an_object.py](examples/find_an_object.py)
-- [docs/how-do-i-build-a-voice-agent.md](docs/how-do-i-build-a-voice-agent.md): `sequence_ai.voice.Session`: a person's speech to text, a language model with your tools, its answer spoken sentence by sentence; the two hooks for a robot, a picture with each call, audio of your own, being talked over, what a turn costs, and errors
 - [docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md): `optimize()` and each switch - which are on by default, which change the outputs and need `tolerance=`, and a JAX policy's counterparts
 - [docs/how-do-i-load-a-policys-weights-faster.md](docs/how-do-i-load-a-policys-weights-faster.md): a checkpoint packed once into one file, then read in parallel onto the GPU
 - [docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md](docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md): `optimize()`'s CUDA graphs on a PyTorch policy, compared with `torch.compile`, and the checklist for writing a model a graph can capture

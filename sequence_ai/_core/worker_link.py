@@ -23,6 +23,7 @@ import httpx
 from ..errors import AuthError, CertPinError, InvalidRequest, StreamRefused
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
+from . import proxy as _proxy
 from . import worker_stream as _stream
 from .transport import Transport
 
@@ -60,6 +61,9 @@ def why_not_opened(exc: BaseException) -> str:
         return "the worker did not answer in time"
     if isinstance(exc, _stream.StreamClosed):
         return str(exc)
+    if isinstance(exc, _proxy.ProxyFailed):
+
+        return str(exc)
     if isinstance(exc, OSError):
         return "the worker could not be reached"
     return f"opening it failed with {type(exc).__name__}"
@@ -90,17 +94,25 @@ def _is_local(host: str) -> bool:
 def _no_worker(base: str, verify: Any) -> Optional[InvalidRequest]:
     """What a robot is told where a program that is no policy worker of Sequence's answers at `base`: asked its GET
     /ping - with no token, whose answer names a worker: 200 for a platform worker's, whoever asks, 401 from serve() - it
-    says neither X-Seq-Server, which serve() says on every answer, nor a worker's status beside what it serves
+    says neither X-Seq-Server, which serve() says on every answer, nor X-Seq-Act-Formats, which a platform worker's
+    harness - and the guard in front of it - says on every answer, nor a worker's status beside what it serves
     (PingAnswer). None where it is a worker, or where nothing said who it is: what is said of one then stands. A
     robot's own address, on this machine, is named; one further away never is, as a worker's never is.
 
 
  """
     try:
-        answer = httpx.get(f"{base}/ping", timeout=_WHO_S, verify=verify if verify is not None else True)
+
+        with _proxy.client(timeout=_WHO_S, verify=verify if verify is not None else True) as asking:
+            answer = asking.get(f"{base}/ping")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
         return None
-    if "x-seq-server" in answer.headers:
+
+
+
+
+
+    if "x-seq-server" in answer.headers or "x-seq-act-formats" in answer.headers:
         return None
     try:
         said = answer.json()
@@ -146,7 +158,7 @@ class StreamLink:
         (_stream_error, _warm_failed) for the request that waits for it (_route). On its way as an act is
         (_on_its_way): a close() meanwhile closes the stream once it ended."""
         with self._sends:
-            if (self._closed or (self._stream is not None and self._stream.alive)
+            if (self._closed or self._given_up or (self._stream is not None and self._stream.alive)
                     or (self._stream_opening is not None and not self._stream_opening.is_set())):
                 return
             self._stream_opening = opening = threading.Event()
@@ -258,6 +270,16 @@ class StreamLink:
             raise self._stream_error
         raise _stream.NotOpened(f"the stream to the worker did not open: "
                                 f"{self._warm_failed or 'it ended as it opened'}")
+
+    def give_up_opening(self) -> None:
+        """Let go of whoever waits for a stream that has not opened, and open none again: its robot is closing
+        (DirectConnection.end_waits), and what waits for it was never sent. The try under way ends by itself, on its
+        own thread, which holds up no program that ends; a stream already open is left as it is, with what is on it."""
+        with self._sends:
+            self._given_up = True
+            opening = self._stream_opening
+        if opening is not None:
+            opening.set()
 
     def _route(self, request: Any) -> "_stream.WorkerStream":
         """The stream a request goes on (worker_stream.StreamRouted): _open_stream, within the request's own bound."""

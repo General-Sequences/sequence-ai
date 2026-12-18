@@ -17,6 +17,7 @@ one 30 s wait, ending on the transport's own words ("[Errno 54] Connection reset
 """
 from __future__ import annotations
 
+import math
 import sys
 import time
 
@@ -41,8 +42,14 @@ class ReadFailed(httpx.TransportError):
 
 
 def _transport(**kwargs) -> httpx.BaseTransport:
-    """A transport over the network (`local_address`: where its connections go out from)."""
-    return httpx.HTTPTransport(**kwargs)
+    """A transport over the network (`local_address`: where its connections go out from), each request through the
+    proxy its address has or directly, by the package's one rule (sequence_ai._core.proxy) - every command's reads and
+    writes, and sequence-cloud's downloads, which make theirs here. Before, httpx.HTTPTransport alone: no command went
+    through a proxy, whatever HTTPS_PROXY said.
+ """
+    from sequence_ai._core import proxy
+
+    return proxy.transport(**kwargs)
 
 
 def _say(line: str) -> None:
@@ -88,7 +95,8 @@ class RetryReads(httpx.BaseTransport):
                     fresh.close()
                 why = ("this key made more requests than its minute allows" if response.status_code == 429
                        else "the platform's database was busy")
-                _say(f"{why}; asking again in {wait:g} s (try {n + 1} of {TRIES})")
+
+                _say(f"{why}; asking again in {math.ceil(wait)} s (try {n + 1} of {TRIES})")
                 time.sleep(wait)
                 continue
             except RETRIED as exc:
@@ -99,10 +107,15 @@ class RetryReads(httpx.BaseTransport):
                     break
                 if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)) and self._local is None:
                     side = _FROM[1] if side == _FROM[0] else _FROM[0]
-                _say(f"{transport_said(exc)}; asking the platform again in {PAUSES_S[n - 1]:g} s on a new connection "
-                     f"(try {n + 1} of {TRIES})")
+
+                _say(f"{transport_said(exc)}; asking the platform again in {math.ceil(PAUSES_S[n - 1])} s "
+                     f"on a new connection (try {n + 1} of {TRIES})")
                 time.sleep(PAUSES_S[n - 1])
         what = request.url.path + (f"?{request.url.query.decode()}" if request.url.query else "")
+        if getattr(last, "through", None) is not None:
+
+            raise ReadFailed(f"reading {what}: {TRIES} tries over {time.monotonic() - started:.1f} s failed, the last: "
+                             f"{last}; nothing was changed", request=request) from last
         raise ReadFailed(f"reading {what}: {TRIES} tries over {time.monotonic() - started:.1f} s failed, the last: "
                          f"{transport_said(last)} ({last}) - the network between this machine and the platform is "
                          "failing; nothing was changed, run the command again", request=request) from last

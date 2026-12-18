@@ -38,7 +38,26 @@ class _DescFromHelp(argparse._SubParsersAction):
 
 _ELSEWHERE: dict = {}
 
-_SAME = {"delete": "rm", "remove": "rm", "list": "ls"}
+
+
+
+
+
+
+
+
+
+_SAME = (("rm", "remove", "delete"), ("ls", "list"))
+
+
+def _same(value: str, choices: Any) -> str | None:
+    """The command among `choices` that `value` names another way (_SAME): the first word of its group that this level
+    has; None when `value` is in no group, or the level has none of its group's words."""
+    for words in _SAME:
+        if value in words:
+
+            return next((word for word in words if word in choices), None)
+    return None
 
 
 
@@ -55,20 +74,44 @@ _REMOVED = {
     "recording": "Recording was removed from the platform.",
     "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
               "(PUT /v1/gpus/{id}/allow).",
+    "speech": "Speech (text to speech and speech to text) was removed from the platform.",
 }
 
 
 
-_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow"}
+_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
+         "speech": "speech", "transcribe": "speech"}
+
+
+
+
+
+
+
+
+
+_KEY_NOW = ("set SEQUENCES_API_KEY to a key made in the console (https://app.generalsequences.com/): every call is sent "
+            "with it")
+_REPLACED = {
+    **dict.fromkeys(("login", "logout", "profile", "key", "account set", "account delete"), _KEY_NOW),
+
+    "billing": "sequence account says this month's spend and the card its bill goes to, sequence usage what each "
+               "machine cost",
+}
+
+
+def _replaced(typed: str) -> str | None:
+    """The line `sequence <typed>` is refused with where sequence-ai 0.70.0 removed it (_REPLACED), else None."""
+    now = _REPLACED.get(typed)
+    return f"error[invalid_request]: `{PROG} {typed}` is no command since sequence-ai 0.70.0: {now}\n" if now else None
 
 
 def _meant(prog: str, value: str, choices: list[str]) -> list[str]:
-    """The one or two commands `prog value` most likely meant: another name for one of `choices`, a command elsewhere
-    the word names, else the nearest spellings among `choices`; none when nothing is near."""
+    """The one or two commands `prog value` most likely meant: a command elsewhere the word names, else the nearest
+    spellings among `choices`; none when nothing is near. (A word that names one of `choices` another way runs it, and
+    never reaches here: _SAME.)"""
     import difflib
 
-    if _SAME.get(value) in choices:
-        return [f"{prog} {_SAME[value]}"]
     if value in _ELSEWHERE:
         return list(_ELSEWHERE[value])
     return [f"{prog} {c}" for c in difflib.get_close_matches(value, choices, n=2, cutoff=0.6)]
@@ -126,12 +169,43 @@ class _Parser(argparse.ArgumentParser):
         kwargs.setdefault("formatter_class", _Help)
         super().__init__(*args, **kwargs)
 
+    def parse_args(self, args: Any = None, namespace: Any = None) -> argparse.Namespace:
+        """argparse's own, but for a word left over after a command sequence-ai 0.70.0 cut its subcommands from:
+        `sequence account set` is said as removed, with what does its work now (_REPLACED), where argparse printed its
+        usage and "unrecognized arguments: set". Every other leftover word is argparse's error, word for word."""
+        parsed, extra = self.parse_known_args(args, namespace)
+        if extra:
+            removed = _replaced(f"{getattr(parsed, 'cmd', None)} {extra[0]}")
+            if removed:
+                self.exit(2, removed)
+
+            from gettext import gettext as _
+
+            self.error(_("unrecognized arguments: %s") % " ".join(extra))
+        return parsed
+
+    def _get_values(self, action: argparse.Action, arg_strings: list) -> Any:
+        """argparse's own, but a command named another way (_SAME) is the command: `sequence policy delete NAME` reads as
+        `sequence policy rm NAME`, so its parser, its --yes and its question are rm's, and the command it runs reads rm
+        (args.policy_cmd). argparse hands a subcommand's word here first, before checking it (_check_value) and before
+        its action picks the subcommand's parser, in every Python sequence-ai takes (3.10-3.15)."""
+        if isinstance(action, argparse._SubParsersAction) and arg_strings and arg_strings[0] not in action.choices:
+            same = _same(arg_strings[0], action.choices)
+            if same is not None:
+                arg_strings = [same, *arg_strings[1:]]
+        return super()._get_values(action, arg_strings)
+
     def _check_value(self, action: argparse.Action, value: Any) -> None:
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
-            gone = _GONE.get(f"{self.prog[len(PROG):]} {value}".strip())
+            typed = f"{self.prog[len(PROG):]} {value}".strip()
+            gone = _GONE.get(typed)
             if gone is not None:
 
                 self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {_REMOVED[gone]}\n")
+            removed = _replaced(typed)
+            if removed:
+
+                self.exit(2, removed)
             if self.prog == PROG and value in _CLOUD_COMMANDS and not loaded("seq.commands"):
 
 
@@ -156,22 +230,30 @@ def _version() -> str:
 
 
 
+
+
+
+
 _OVERVIEW = """\
 Serve a robot policy from this machine and connect a robot to it - no account, no key, a CPU is enough: sequence
-serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...") with the token it prints, and act().
+serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...") with the token it prints,
+wait_until_ready(), observe() and act().
 
   serve [folder]            serve a @seq.policy from this machine, on a CPU or a GPU: toy-policy needs no key, a
                             template's weights are downloaded with your key; a robot connects with
-                            connect("http://<this machine>:8000", token="...") and the token it prints
+                            connect("http://127.0.0.1:8000", token="...") and the token it prints - from another
+                            machine, with this machine's address on your network in place of 127.0.0.1
   check <url|name>          what is on, and what is not, between this machine and a policy server, or a deployment
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
   weights get <template>    download one version of a template's weights, with your key
   doctor                    what this machine has for sequence-ai, and what it lacks
+  skill                     teach your coding assistant (Claude Code, Codex, Cursor ...) to deploy a policy
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
   arm check [folder]        whether a folder is an arm to push (@seq.arm in arm.py, its URDF), or what keeps it from it
 
-`sequence <command> --help` tells more.
+Behind a proxy, every command and a robot's connection read HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY:
+`sequence doctor` says which way GS's platform is reached. `sequence <command> --help` tells more.
 """
 
 
@@ -210,13 +292,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="do not download a template's large upstream sources (third_party/SOURCES.json) - the image "
                         "installs them from their official packages either way")
 
+
+
+
     p = sub.add_parser("serve", description="Serve a folder's @seq.policy, or an official template's by its name, from "
                                             "this machine until Ctrl-C: the class "
                                             "built as the platform builds it - its init= filled, a template's weights "
                                             "downloaded with your key into ~/.cache/sequence-ai/weights and checked by "
                                             "their sha256 - a @seq.concurrent policy's acts batched in its sizes as the "
-                                            "platform batches them. A robot connects with sequence_ai.connect("
-                                            "\"http://<this machine>:<port>\"). What the folder's code imports must be "
+                                            "platform batches them. A robot on this machine connects with "
+                                            "sequence_ai.connect(\"http://127.0.0.1:8000\", token=\"...\") and the "
+                                            "token it prints, one on another machine with this machine's address on "
+                                            "your network in place of 127.0.0.1: the line it prints as it starts says "
+                                            "both. What the folder's code imports must be "
                                             "installed here, as its image installs it (requirements-policy.lock).")
 
 
@@ -241,7 +329,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "$SEQ_SERVE_TOKEN, or one made and printed as it starts ('': no token)")
     p.add_argument("--tls", action="store_true",
                    help="serve HTTPS, on a certificate made for this user the first time and kept in "
-                        "~/.config/sequence-ai/tls: a robot connects to https://<this machine>:<port> with the "
+                        "~/.config/sequence-ai/tls: a robot connects to https://127.0.0.1:<port> (this machine's "
+                        "address on your network from another) with the "
                         "SHA-256 fingerprint it prints, sequence_ai.connect(url, token=..., fingerprint=...), and "
                         "accepts no other certificate")
     p.add_argument("--no-cuda-graphs", action="store_const", const=False, dest="cuda_graphs", default=None,
@@ -313,6 +402,16 @@ def build_parser() -> argparse.ArgumentParser:
     from sequence_ai import doctor as _doctor
 
     sub.add_parser("doctor", description=_doctor.DESCRIPTION)
+
+
+    p = sub.add_parser("skill", description="Teach your coding assistant to deploy a robot policy with General "
+                                            "Sequences: writes the skill that Claude Code, Codex, Cursor, Gemini CLI "
+                                            "and GitHub Copilot read into this folder, at .claude/skills/sequence and "
+                                            ".agents/skills/sequence. Then ask it, in your policy's repository: "
+                                            "\"Deploy this policy with General Sequences.\" Run it again after "
+                                            "installing a newer sequence-ai. It needs no key.")
+    p.add_argument("--global", action="store_true", dest="everywhere",
+                   help="write it into your home folder instead, for every project on this machine")
 
     for plugin in loaded("seq.commands"):
         plugin.register(ap, sub)

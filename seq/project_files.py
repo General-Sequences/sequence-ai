@@ -49,6 +49,17 @@ ARM_WHY = ("the robot's arm (arm/arm.py's @seq.arm class): it runs on the robot,
            "robot runs it as it is with connect(..., arm=\"<this folder>/arm\")")
 
 
+
+
+
+
+
+
+
+ASSISTANT_DIRS = frozenset({".claude", ".agents", ".codex", ".cursor"})
+ASSISTANT_WHY = "a coding assistant's own files"
+
+
 _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "version control"}
 
 
@@ -174,6 +185,8 @@ def _folder_files(root: Path, official: set[str]) -> tuple[list[tuple[Path, str]
                 why = "a version's build context, as its source download writes it - not its code"
             elif not here and d == ARM_DIR and is_arm_package(Path(dirpath) / d):
                 why = ARM_WHY
+            elif not here and d in ASSISTANT_DIRS:
+                why = _decided(rel, True, layers, ASSISTANT_WHY)
             else:
                 why = _decided(rel, True, layers)
             if why:

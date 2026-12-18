@@ -28,8 +28,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import os
+import signal
 import socket
+import sys
 import threading
 import time
 
@@ -73,7 +76,13 @@ class Delay:
         self._loop.run_forever()
 
     async def _carry(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        to_reader, to_writer = await asyncio.open_connection("127.0.0.1", self._target)
+        """A robot's connection carried to the server and back; where the server is gone - Ctrl+C stopped it while a
+        robot connected - the robot's connection closed, as the server's own refusal would close it."""
+        try:
+            to_reader, to_writer = await asyncio.open_connection("127.0.0.1", self._target)
+        except ConnectionError:            # refused: no server left to carry it to, which is no error of the fleet's
+            writer.close()
+            return
         await asyncio.gather(self._pipe(reader, to_writer), self._pipe(to_reader, writer))
 
     async def _pipe(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -112,14 +121,15 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-def drive(policy, begin: float, until: float, counted_from: float, said: dict) -> None:
+def drive(policy, begin: float, until: float, counted_from: float, said: dict, stop: threading.Event) -> None:
     """One robot: an act every k / hz from `begin`, or as soon as its answer is back when that took longer; each answer
     late when back after the chunk before it ran out (N / hz from when that act was sent), counted for acts sent from
-    `counted_from` on."""
+    `counted_from` on. Once `stop` is set, it sends no other act."""
     cycle_s, play_s = REPLAN / HZ, VALID / HZ
     send_at, runs_out = begin, None
     while send_at < until:
-        time.sleep(max(0.0, send_at - time.perf_counter()))
+        if stop.wait(max(0.0, send_at - time.perf_counter())):
+            return
         sent = time.perf_counter()
         try:
             policy.observe(OBSERVATION)
@@ -137,35 +147,43 @@ def drive(policy, begin: float, until: float, counted_from: float, said: dict) -
 def run(seconds: float = 30.0, start: int = 7, robots: list = ROBOTS, times: dict = TIMES_MS) -> dict:
     """The fleet for `seconds`, the robots seated first starting at slack.starts' start number `start`: each robot's
     own count, what the server's /ping says at the end, and the clock's count for the robots seated. `robots`: (its
-    name, its round trip in ms), the last connecting after the others; `times`: the stand-in's batch times, in ms."""
+    name, its round trip in ms), the last connecting after the others; `times`: the stand-in's batch times, in ms.
+    However it ends - its time up, an error or Ctrl+C - every robot stops first: none sends another act, each act on
+    its way is answered, and then each robot's connection is closed."""
     port = _free_port()
     threading.Thread(target=serve, args=(stand_in(times),), daemon=True,
                      kwargs=dict(host="127.0.0.1", port=port, batch=sorted(times), example=OBSERVATION, hz=HZ,
                                  action_chunk_valid_len=VALID, action_chunk_replan_at=REPLAN,
                                  log_level="warning")).start()
-    links = {}
-    for name, rtt in robots:                                       # nearest first: each seated before the next
-        links[name] = sequence_ai.connect(f"http://127.0.0.1:{Delay(port, rtt).port}")
-        links[name].wait_until_ready(60.0)
-    cycle_s = REPLAN / HZ
-    last = robots[-1][0]
-    first = [name for name, _ in robots if name != last]
-    begins = dict(zip(first, slack.starts(len(first), cycle_s, start + 1)[start]))
-    begins[last] = cycle_s                                         # after the others' first acts
-    t0 = time.perf_counter() + 0.5
-    until, counted_from = t0 + seconds, t0 + slack.CLOCK_WARM * cycle_s
-    said = {name: {"rtt_ms": rtt, "answers": 0, "late": 0, "refused": None} for name, rtt in robots}
-    threads = [threading.Thread(target=drive, args=(links[name], t0 + begins[name], until, counted_from, said[name]))
-               for name, _ in robots]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    token = os.environ.get("SEQ_SERVE_TOKEN")                      # serve() asks for it where it is set, /ping too
-    server = httpx.get(f"http://127.0.0.1:{port}/ping", headers={"Authorization": f"Bearer {token}"} if token else {})
-    server = server.json()
-    for link in links.values():
-        link.close()
+    # Each robot's loop runs on a pool, and the run waits on their futures: a Ctrl+C that interrupts Thread.join()
+    # instead has CPython 3.12 and earlier take the thread for ended while it still runs.
+    links, stop = {}, threading.Event()
+    pool = concurrent.futures.ThreadPoolExecutor(len(robots), thread_name_prefix="robot")
+    try:
+        for name, rtt in robots:                                   # nearest first: each seated before the next
+            links[name] = sequence_ai.connect(f"http://127.0.0.1:{Delay(port, rtt).port}")
+            links[name].wait_until_ready(60.0)
+        cycle_s = REPLAN / HZ
+        last = robots[-1][0]
+        first = [name for name, _ in robots if name != last]
+        begins = dict(zip(first, slack.starts(len(first), cycle_s, start + 1)[start]))
+        begins[last] = cycle_s                                     # after the others' first acts
+        t0 = time.perf_counter() + 0.5
+        until, counted_from = t0 + seconds, t0 + slack.CLOCK_WARM * cycle_s
+        said = {name: {"rtt_ms": rtt, "answers": 0, "late": 0, "refused": None} for name, rtt in robots}
+        driving = [pool.submit(drive, links[name], t0 + begins[name], until, counted_from, said[name], stop)
+                   for name, _ in robots]
+        for robot in driving:
+            robot.result()                                         # what a robot's loop raised, raised here
+        token = os.environ.get("SEQ_SERVE_TOKEN")                  # serve() asks for it where it is set, /ping too
+        server = httpx.get(f"http://127.0.0.1:{port}/ping",
+                           headers={"Authorization": f"Bearer {token}"} if token else {})
+        server = server.json()
+    finally:
+        stop.set()                                                 # the robots first: no act after the one on its way,
+        pool.shutdown()                                            # each loop ended,
+        for link in links.values():                                # and only then their connections closed
+            link.close()
     seated = [name for name, _ in robots if said[name]["refused"] is None]
     measured = slack.Table()                                       # what a batch took in the server, as it says
     for size, ms in server["batch_ms"].items():
@@ -196,7 +214,15 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=30.0)
     parser.add_argument("--start", type=int, default=7, help="which of slack.starts' starts the seated robots take")
     args = parser.parse_args()
-    out = run(args.seconds, args.start)
+    try:
+        out = run(args.seconds, args.start)
+    except KeyboardInterrupt:
+        # run() stopped every robot and closed its connection on its way out; serve(), on a thread of this program, ends
+        # with it - one still warming up stops there. Ctrl+C pressed again is ignored.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        print("\ncancelled: Ctrl+C stopped the robots before the run's end, so it prints no results", file=sys.stderr,
+              flush=True)
+        sys.exit(130)
     server, clock = out["server"], out["clock"]
     print(f"serve() at {HZ:g} Hz, {VALID} valid steps, the next asked for at step {REPLAN}; a batch of "
           f"{', '.join(f'{n}: {ms:g}' for n, ms in TIMES_MS.items())} ms in the stand-in, "

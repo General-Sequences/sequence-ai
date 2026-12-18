@@ -10,8 +10,13 @@ from sequence_ai.engine.replicas import ReplicaPool
 
 # one replica per GPU; load_user() runs in the replica's process
 pool_user = ReplicaPool(load_user, replicas=2, devices=[0, 1])
-output_user = await pool_user.run(observation_user)  # in a request's handler: off the event loop
-pool_user.close()
+
+
+async def handle_user(observation_user):  # a request's handler: the model off the event loop
+    return await pool_user.run(observation_user)
+
+
+pool_user.close()  # as the server stops
 ```
 
 ## What was measured

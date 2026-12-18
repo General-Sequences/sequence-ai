@@ -27,6 +27,7 @@ from ..errors import CertPinError, SequencesError, StreamRefused, Unavailable
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import outside as _outside
+from . import proxy as _proxy
 from . import wifi_power
 from . import worker_stream as _stream
 from .worker_link import StreamLink
@@ -322,6 +323,7 @@ class _WorkerTransport(StreamLink):
         self._verify, self._stream_options = verify, options
         self._stream: Optional[_stream.WorkerStream] = None
         self._stream_opening: Optional[threading.Event] = None
+        self._given_up = False
 
         self._stream_error: Optional[Exception] = None
 
@@ -352,8 +354,9 @@ class _WorkerTransport(StreamLink):
 
 
 
-        self._ask_client = httpx.Client(base_url=self._base, timeout=timeout_s, verify=verify if verify else True,
-                                        limits=httpx.Limits(max_connections=2, max_keepalive_connections=1))
+
+        self._ask_client = _proxy.client(base_url=self._base, timeout=timeout_s, verify=verify if verify else True,
+                                         limits=httpx.Limits(max_connections=2, max_keepalive_connections=1))
 
         self._sends = threading.Lock()
         self._closed = False
@@ -552,6 +555,8 @@ class _WorkerTransport(StreamLink):
 
 
                 self.frames_first(payload.get("episode_id"), min(timeout_s or self._timeout_s, _OBSERVE_STALL_S))
+
+            network_started = time.monotonic()
             with self._on_its_way():
                 r = self._send_act(payload, timeout_s, headers, opened, answer_s=answer_s)
         except httpx.ReadTimeout:
@@ -598,9 +603,16 @@ class _WorkerTransport(StreamLink):
 
 
 
-        trip = time.monotonic() - (opened.began("send_request_headers") or sent_at)
+        now, request_started = time.monotonic(), opened.began("send_request_headers")
+        trip = now - (request_started or sent_at)
         perf = answer.get("perf") if isinstance(answer, dict) else None
         handler = perf.get("handler_ms") if isinstance(perf, dict) else None
+        if metrics is not None and isinstance(handler, (int, float)) and not isinstance(handler, bool):
+
+
+
+            wire_trip = now - (request_started or network_started)
+            metrics.net_s = max(0.0, wire_trip - handler / 1000.0) + (waited[1] - waited[0] if waited else 0.0)
         if again or first:
 
 
@@ -609,7 +621,8 @@ class _WorkerTransport(StreamLink):
         with self._sends:
             self._trips.append(trip)
             if isinstance(handler, (int, float)) and not isinstance(handler, bool):
-                self._nets.append(max(0.0, trip - handler / 1000.0))
+
+                self._nets.append(max(0.0, now - (request_started or network_started) - handler / 1000.0))
         return answer
 
     def stuck_after(self) -> Optional[float]:
@@ -626,6 +639,10 @@ class _WorkerTransport(StreamLink):
         period = gaps[len(gaps) // 2] if gaps else 0.0
         return max(_STUCK_PERIODS * period, _STUCK_P99 * p99, _STUCK_MIN_S)
 
+    def network_probe_budget(self) -> float:
+        """How long a reachability probe allows for this worker's network, including a small scheduling margin."""
+        return 3 * self._net_rtt() + 0.1
+
     def stuck_probe(self, waited_s: float, rid: Optional[str] = None) -> Optional[str]:
         """What this worker says of the act it has not answered for `waited_s`, asked with a /ping within 3 network round
         trips and 100 ms: its TCP connect and TLS handshake, and its answer. Asked twice at once, on the robot's stream -
@@ -636,12 +653,12 @@ class _WorkerTransport(StreamLink):
         neither question was answered in that time.
 
 """
-        net = self._net_rtt()
+        budget = self.network_probe_budget()
         said: queue.Queue = queue.Queue()
 
         def ask(client: Any) -> None:
             try:
-                said.put(self._ping_act(waited_s, budget_s=3 * net + 0.1, rid=rid, client=client))
+                said.put(self._ping_act(waited_s, budget_s=budget, rid=rid, client=client))
             except BaseException:
                 said.put((False, None, None))
 

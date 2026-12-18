@@ -3,9 +3,15 @@
 checked by its sha256, kept under ~/.cache/sequence-ai/weights/<template>/v<N> ($SEQ_WEIGHTS_DIR, or a folder named).
 
 In one sentence: GET /v1/templates/{name}/weights with your key → each file's size, sha256 and a URL signed for an hour
-→ each file this machine does not hold already is read from its URL into `<file>.part`, hashed as it arrives, and put in
-place only when its size and sha256 are the listed ones → a file whose URL ran out is asked for again → `.complete` is
-written last, so a folder that has it holds every file.
+→ each file this machine does not hold already is read from its URL into `<file>.part`, written and hashed as it
+arrives, the rest asked for from the byte it reached where its link fails on the way (_read), and put in place only
+when its size and sha256 are the listed ones → a file whose URL ran out is asked for again → `.complete` is written
+last, so a folder that has it holds every file.
+
+WHY each file as it arrives, and not through seq._http's RetryReads, which reads an answer whole before it hands on its
+first byte: that kept every file of a download in memory, four at a time - MolmoAct2's, of 5 GB each, took 11 GB of a
+16 GB machine, and stopped it; four files of 200 MB took 1,726 MB, and take 85.
+
 
 WHY by sha256: they are the bytes a deployment of the template reads, so a policy served here answers as it does on the
 platform. WHY kept: pi05-libero's are 12.4 GB, and a second `sequence serve` reads none of them again.
@@ -17,18 +23,21 @@ import hashlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 import httpx
 
-from seq.errors import raise_for, unreachable
+from seq.errors import raise_for, transport_said, unreachable
 
 CACHE_ENV = "SEQ_WEIGHTS_DIR"
 COMPLETE = ".complete"
 VERIFIED = ".verified.json"
-_CHUNK = 8 * 1024 * 1024
+_CHUNK = 1024 * 1024
 _EXPIRED = (401, 403, 410)
+TRIES = 6
+PAUSES_S = (0.5, 1.0, 2.0, 4.0, 8.0)
 
 
 class _Expired(Exception):
@@ -165,42 +174,75 @@ def _download(folder: Path, f: dict, url: str | None, verified: _Verified) -> No
         raise _unavailable(f"{f['path']}: a path outside the weights folder")
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
-    digest = hashlib.sha256()
-    n = 0
-    if int(f["size"]) == 0:
-        part.write_bytes(b"")
-    else:
-        if not url:
-            raise _unavailable(f"{f['path']}: the platform gave no link to read it from")
-        from seq import template_fetch
-        from seq._http import RetryReads
-
-
-        with httpx.Client(headers=template_fetch._headers(), timeout=httpx.Timeout(30.0, read=120.0),
-                          transport=RetryReads(), follow_redirects=True) as client:
-            with client.stream("GET", url) as r:
-                if r.status_code in _EXPIRED:
-                    raise _Expired(f["path"])
-                if r.status_code >= 400:
-                    raise _unavailable(f"{f['path']}: its link answered {r.status_code}")
-                with part.open("wb") as out:
-                    for chunk in r.iter_bytes(_CHUNK):
-                        digest.update(chunk)
-                        n += len(chunk)
-
-
-
-                        if n > int(f["size"]):
-                            break
-                        out.write(chunk)
-    size = max(part.stat().st_size, n)
-    got = digest.hexdigest()
+    digest, have = hashlib.sha256(), 0
+    if part.is_file() and part.stat().st_size < int(f["size"]):
+        with part.open("rb") as had:
+            while chunk := had.read(_CHUNK):
+                digest.update(chunk)
+                have += len(chunk)
+    with part.open("r+b" if have else "wb") as out:
+        out.seek(have)
+        size, got = _read(f, url, out, have, digest)
     if size != int(f["size"]) or (f.get("sha256") and got != f["sha256"]):
         part.unlink(missing_ok=True)
         raise _unavailable(f"{f['path']}: {size} bytes with sha256 {got[:12]}, where the template lists "
                            f"{f['size']} bytes and {str(f.get('sha256'))[:12]}: run the command again")
     os.replace(part, target)
     verified.add(f)
+
+
+def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any) -> tuple[int, str]:
+    """A file's bytes after its first `n`, which `out` and `digest` hold, read from its URL and written to `out` as they
+    arrive: how many it has then - past the listed size, nothing more is read, so a body without end never fills the
+    disk - and the sha256 of them all. A link that fails on the way is asked for the rest, from the byte it reached,
+    until TRIES answers in a row bring nothing more.
+    """
+    from seq import _http, template_fetch
+
+    path, size, stuck, side = f["path"], int(f["size"]), 0, None
+    if size and not url:
+        raise _unavailable(f"{path}: the platform gave no link to read it from")
+    while n < size:
+        reached, met = n, "its link ended early"
+        try:
+
+
+            with httpx.Client(headers={**template_fetch._headers(), "Accept-Encoding": "identity",
+                                       **({"Range": f"bytes={n}-"} if n else {})},
+                              timeout=httpx.Timeout(30.0, connect=_http.CONNECT_S),
+                              transport=_http._transport(**({"local_address": side} if side else {})),
+                              follow_redirects=True) as client, client.stream("GET", url) as r:
+                if r.status_code in _EXPIRED:
+                    raise _Expired(path)
+                if r.status_code in (200, 206):
+                    if n and r.status_code == 200:
+                        n, digest = 0, hashlib.sha256()
+                        out.seek(0)
+                        out.truncate()
+                    for chunk in r.iter_bytes(_CHUNK):
+                        digest.update(chunk)
+                        n += len(chunk)
+                        if n > size:
+                            break
+                        out.write(chunk)
+                elif r.status_code == 429 or r.status_code >= 500:
+                    met = f"its link answered {r.status_code}"
+                else:
+                    raise _unavailable(f"{path}: its link answered {r.status_code}")
+        except httpx.TransportError as exc:
+            met = transport_said(exc)
+            if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                side = _http._FROM[1] if side == _http._FROM[0] else _http._FROM[0]
+        if n >= size:
+            break
+        stuck = 0 if n > reached else stuck + 1
+        if stuck >= TRIES:
+            raise _unavailable(f"{path}: its download stopped at {n:,} of {size:,} bytes, {TRIES} tries in a row bringing "
+                               f"nothing more, the last: {met} - run the command again, and it goes on from there")
+        pause = PAUSES_S[stuck - 1] if stuck else 0.0
+        _http._say(f"{path}: {met}, at {n:,} of {size:,} bytes; asking for the rest" + (f" in {pause:g} s" if pause else ""))
+        time.sleep(pause)
+    return n, digest.hexdigest()
 
 
 def _unavailable(message: str) -> Exception:

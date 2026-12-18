@@ -21,7 +21,8 @@ something this machine needs, or nothing to read it with):
     flash-attn       installed or not: many policies' attention kernels, which sequence-ai leaves to them
     PyAV             what observe() encodes a Video, Depth or Tactile item with
     zstd             what large arrays are compressed with: Python 3.14's own, else zstandard; zlib without either
-    GS's platform    whether this machine reaches GS's API (its /v1/health): said in no time
+    GS's platform    whether this machine reaches GS's API (its /v1/health): said in no time, and named
+                     "(SEQUENCES_BASE_URL)" when that variable chose the address rather than the package's default
 
 It changes nothing here, and times nothing: `sequence check` says what is on between this machine and a server, and `sequence
 serve --time` how fast a policy runs here. Exit status: 0 when no line is `no`, 1 when one is.
@@ -191,17 +192,40 @@ def _kernels_and_codecs() -> List[Row]:
     return rows
 
 
+def _health(url: str) -> int:
+    """The status GS's API answers its /v1/health with, asked the way every command and a robot's REST ask it: through
+    the proxy its address has, by the package's one rule (proxy.client). Before, this alone read the proxy variables
+    (httpx.get), and said the platform answered while every command went around the proxy. {dev loop #70: sys3-186
+    12-10, 18 of 19 commands sent the proxy nothing, `sequence doctor` alone went through it}
+"""
+    from sequence_ai._core import proxy
+
+    with proxy.client(timeout=10.0) as asking:
+        return asking.get(url).status_code
+
+
 def _platform() -> Row:
-    """Whether GS's API answers its /v1/health from here - at SEQUENCES_BASE_URL where it is set - said in no time."""
+    """Whether GS's API answers its /v1/health from here - at SEQUENCES_BASE_URL where it is set - said in no time, the
+    host named with "(SEQUENCES_BASE_URL)" when that variable chose it, so a line says which API a key is checked by.
+
+    WHY the variable is named: a key is good on the API that made it alone, and a key made on another of GS's APIs was
+    refused 401 "invalid or revoked api key" by the default one with nothing in the line to say which answered (dev loop
+    item #21, USER LEAD 12-09: dev's key, no SEQUENCES_BASE_URL, this line "api.generalsequences.com answers"). With
+    the variable unset the line is as it was.
+"""
     import httpx
 
     from sequence_ai._core.transport import DEFAULT_BASE_URL
 
-    base = (os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    host = httpx.URL(base).host
+    named = os.environ.get("SEQUENCES_BASE_URL")
+    base = (named or DEFAULT_BASE_URL).rstrip("/")
+
+    host = httpx.URL(base).host + (" (SEQUENCES_BASE_URL)" if named else "")
     try:
-        status = httpx.get(base + "/v1/health", timeout=10.0).status_code
+        status = _health(base + "/v1/health")
     except httpx.HTTPError as e:
+        if getattr(e, "through", None) is not None:
+            return Row("no", "GS's platform", f"{host} not reached: {e}")
         return Row("no", "GS's platform", f"{host} not reached ({type(e).__name__}): this machine's network or proxy "
                                           "stops it")
     if status == 200:
@@ -209,9 +233,31 @@ def _platform() -> Row:
     return Row("no", "GS's platform", f"{host} answered {status}")
 
 
+def _proxy() -> Row:
+    """The way a connection to GS's platform goes from here - directly, or through which proxy, named by which variable
+    (proxy.route: this machine's own proxy settings are never gone by) - and that a robot's stream goes the same way
+    to its worker's port 8080, which many company proxies refuse: `sequence check <deployment>` opens one. A proxy
+    this package does not use (SOCKS) is a "no".
+
+ """
+    from sequence_ai._core import proxy
+    from sequence_ai._core.transport import DEFAULT_BASE_URL
+
+    base = (os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    try:
+        through = proxy.proxy_for(base)
+    except proxy.ProxyFailed as exc:
+        return Row("no", "proxy", str(exc))
+    if through is None:
+        return Row("--", "proxy", "none for GS's platform: this machine connects to it directly")
+    return Row("ok", "proxy", f"GS's platform is reached {proxy.route(base)}; a robot's stream goes through it to its "
+                              "worker's port 8080, which many company proxies refuse - `sequence check <deployment>` "
+                              "opens one")
+
+
 def run() -> "tuple[List[Row], int]":
     """This machine read (the module's docstring): its rows, and the exit status they give."""
-    rows = [*_packages(), *_gpu(), *_kernels_and_codecs(), _platform()]
+    rows = [*_packages(), *_gpu(), *_kernels_and_codecs(), _proxy(), _platform()]
     return rows, (1 if any(row.status == "no" for row in rows) else 0)
 
 

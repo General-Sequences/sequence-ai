@@ -37,7 +37,8 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
 - `bench/`: the tool that measures a link. Standard library only; it imports nothing from the package.
 - `examples/`: `first_action.py` is one action from the toy policy; `quickstart_policy/` and `quickstart_robot.py` are
   the quickstart, a policy served with `sequence serve` and the robot's own loop; `quickstart_batching.py` batches five
-  robots; `pytorch_policy/` is a PyTorch model in a policy class; `serve_openpi_batched.py` batches an openpi policy;
+  robots; `pytorch_policy/` is a PyTorch model in a policy class; `openpi_fast.py` is openpi's loading and `infer()`
+  for a batch, faster, a file a user puts beside an openpi policy, and `serve_openpi_batched.py` serves with it;
   `serve_with_replicas.py` uses three inference components together; `graph_a_module.py` and `check_on_a_gpu.py` run
   `optimize()`; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;
   `fleet_on_serve.py` runs four robots in front of `serve(hz=...)`; `components/` has a file for each component.

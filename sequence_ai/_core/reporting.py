@@ -108,6 +108,11 @@ class CallMetrics:
 
     chunk_left_ms: Optional[float] = None
 
+
+
+
+    net_s: Optional[float] = None
+
     def finalize(self) -> None:
         """Derive `network_ms` from `rtt_ms` and the worker's `handler_ms`, applying None-not-zero.
 

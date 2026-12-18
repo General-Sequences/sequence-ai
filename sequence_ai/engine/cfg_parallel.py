@@ -217,7 +217,7 @@ def trial(policy: Any, call: Callable[[Any], Any], toggle: Callable[[list, bool]
             before, after = statistics.median(times[False]), statistics.median(times[True])
         except Exception as exc:  # noqa: BLE001 - the policy refused the split: it is taken out, saying why
             toggle(paths, False)
-            return off(f"the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}", modules=paths)
+            return off(f"the policy raised with it on: {opt._said(exc)}", modules=paths)
         faster = round(before / after, 2) if after > 0 else None
         act = f"act {before:.1f} → {after:.1f} ms"
         if faster is None or faster < min_speedup:

@@ -24,8 +24,10 @@ class MyPolicy_user:
 ```
 
 ```bash
-sequence serve                                                   # in the policy's folder: port 8000, every address
-sequence serve --time                                            # first, if you like: how fast each act runs here, serving nothing
+# in your policy folder: port 8000, every address
+sequence serve
+# first, if you like: how fast each act runs here, serving nothing
+sequence serve --time
 ```
 
 On the robot:
@@ -46,11 +48,15 @@ its own, answers pings at once, warms the policy up on its sample, and sends tor
 and `python -m sequence_ai.check http://YOUR_GPU:8000` says which are on between your robot and your server.
 
 The [Quickstart](quickstart.md) runs both sides on one machine first, with the robot's own loop and the output of each
-step. Run between two addresses of one machine, its robot printed:
+step. Run between two addresses of one machine, its robot - a pretend arm, which prints its joints at each step -
+printed:
 
 ```text
-the first answer: 8 steps of 7 joints, the first [128. 128. 128.]
-45 steps played at 15 a second; 9 answers, the slowest in 6.0 ms
+joints 0.01 0.01 0.01 0.01 0.01 0.01 0.01
+joints 0.02 0.02 0.02 0.02 0.02 0.02 0.02
+...
+joints 0.45 0.45 0.45 0.45 0.45 0.45 0.45
+45 steps played at 15.0 a second, the policy's 15; 9 answers, the slowest in 9.4 ms
 ```
 
 ## Your model, in a class
@@ -66,7 +72,8 @@ returns one step, held a simulated arm still for all 1,200 steps of a 40 s run. 
 `hz` steps a second, the first `action_chunk_valid_len` steps of each, the next asked for at `action_chunk_replan_at`.
 
 A PyTorch module, LeRobot's, GR00T's or your own, is called in `@seq.infer` on the inputs it takes, as
-[`examples/pytorch_policy/policy.py`](../examples/pytorch_policy/policy.py) does:
+[`examples/pytorch_policy/policy.py`](../examples/pytorch_policy/policy.py) does, PyTorch installed beside sequence-ai
+(`pip install torch sequence-ai`):
 
 ```python
 import torch
@@ -92,35 +99,44 @@ class TorchPolicy_user:
 ```
 
 An openpi policy, its checkpoint downloaded by openpi's own `download.maybe_download` (once, into `~/.cache/openpi`, from
-the address openpi's README gives), at the numbers its DROID example plays:
+the address openpi's README gives), runs in openpi's environment with sequence-ai installed beside it
+(`pip install sequence-ai`). Copy [`openpi_fast.py`](../examples/openpi_fast.py) beside the policy to load the model and
+answer waiting acts together with `infer_batch`. [The OpenPI guide](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) gives the
+measured speed and output differences.
 
 ```python
-from openpi.policies import droid_policy, policy_config
+from openpi.policies import droid_policy
 from openpi.shared import download
 from openpi.training import config as openpi_config
 
 import seq
+from openpi_fast import create_trained_policy, infer_batch  # beside this file, in place of openpi's own
+
+SIZES_USER = (1, 2, 4, 8)         # the batch sizes the model runs at: each compiled once, in the warm-up on the sample
 
 
 @seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
-class Pi05Droid_user:
+class Pi05DroidBatched_user:
     def __init__(self):
-        checkpoint_dir_user = download.maybe_download(pi05_droid_checkpoint_user)   # the address in openpi's README
-        self.policy_user = policy_config.create_trained_policy(openpi_config.get_config("pi05_droid"),
-                                                               checkpoint_dir_user)
+        # openpi's checkpoint, fetched once into ~/.cache/openpi, from the address openpi's README gives
+        checkpoint_dir_user = download.maybe_download("gs://openpi-assets/checkpoints/pi05_droid")
+        self.policy_user = create_trained_policy(openpi_config.get_config("pi05_droid"), checkpoint_dir_user)
 
     @seq.sample
-    def sample_user(self):
+    def sample_user(self):     # two 224x224 pictures, 7 joint positions, a gripper, a prompt: an act after each
         return [("observe", droid_policy.make_droid_example()), ("act",)] * 3
 
+    @seq.concurrent(sizes=list(SIZES_USER), collate=False)
     @seq.infer
-    def infer_user(self, observation_user):
-        return self.policy_user.infer(observation_user)
+    def infer_user(self, observations_user):     # the acts that run together, as a list
+        return infer_batch(self.policy_user, observations_user, sizes=SIZES_USER)
 ```
 
 **Batching.** `@seq.concurrent(sizes=[1, 2, 4, 8])` on the `@seq.infer` method hands it the observations of the acts
 that wait while the policy runs, together: each array stacked along a new first axis, in the largest listed size they
-fill. It returns one batch, a row an act, and each robot gets its own row back. List the sizes your model is compiled
+fill. It returns one batch, a row an act, and each robot gets its own row back. With `collate=False`, as in the openpi
+policy above, it hands them as a list instead, each act's observation as its robot sent it, and returns a list, an
+answer an act. List the sizes your model is compiled
 or graphed for: a batch of an unlisted size is never sent to it. Batching serves several robots in fewer forward
 passes; one robot's request is no faster for it.
 [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md) has what it gained on one model.
@@ -128,7 +144,7 @@ passes; one robot's request is no faster for it.
 Robots need not all send the same sizes:
 
 - **Pictures are never padded or converted.** Acts whose pictures differ in size or in type (`uint8` beside `float32`)
-  run in separate calls, each answered as it would be alone. Separate calls take longer than one batch, so send
+  run in separate calls, with each picture kept at its own size and type. Separate calls take longer than one batch, so send
   pictures of one size and type where you can. An array counts as a picture when it has three axes. One with two axes
   counts when it is unsigned (`uint8`, `uint16`) or `bool`, or when both sides are at least 64. To make a smaller
   `float32` picture count, add a channel axis: `depth[..., None]`.

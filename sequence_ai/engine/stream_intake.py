@@ -34,12 +34,15 @@ The robot's side is sequence_ai/_core/worker_stream.py, the same protocol; netwo
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections import deque
 from typing import Any, Callable, Optional
 
 from ..network import msgpack_io
 
 __all__ = ["FORMAT", "PATH", "PIECE_BYTES", "THROUGH_HEADER", "StreamIntake"]
+
+log = logging.getLogger("sequence_ai.serve")     # the log of the server it runs in (engine.serve)
 
 PATH = "/stream"
 # What the upgrade's answer names in X-Seq-Act-Formats: the robot's side opens a stream only to a server that names it.
@@ -58,6 +61,11 @@ MOST_BEGUN = 8
 CARRIED = (b"authorization", b"user-agent", b"host", b"x-seq-robot")
 # What frames a body over HTTP/1.1, which a message's own body length takes the place of.
 _FRAMING = (b"content-length", b"transfer-encoding", b"connection", b"upgrade")
+# What a message never says over its connection: the credential its stream was let in by and the address it reached.
+# A message's own would be served in their place - a credential the stream was never let in by, and a Host that a
+# server judging a request by its URL can read as another path. A robot's side sends neither
+# (_core/worker_stream.py _NOT_SENT); tests/test_stream_intake_connection_headers.py holds it.
+_CONNECTIONS_OWN = (b"authorization", b"host")
 # Requests served on a task of their own, their answers first: what comes while one runs is taken meanwhile.
 _ON_A_TASK = {("POST", "/act")}
 _END = "/act/episode_end"
@@ -199,6 +207,8 @@ class StreamIntake:
             try:
                 return await self._serve(scope, carried, request, closed)
             except Exception as exc:  # noqa: BLE001 - the app's own error, answered as a 500 over HTTP would be
+                # and said in the server's log, as an HTTP server says one: its robot is told no more than the status
+                log.error("%s %s failed", request["m"], request["p"], exc_info=exc)
                 return {"s": 500, "h": [], "b": f"{type(exc).__name__}: {exc}"[:500].encode()}
 
         async def act(number: int, request: dict) -> None:
@@ -280,7 +290,7 @@ class StreamIntake:
         """One request of the stream served by the app as it comes over HTTP/1.1, its answer whole."""
         path, _, query = str(request["p"]).partition("?")
         own = [(str(k).lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in request.get("h") or ()]
-        own = [(k, v) for k, v in own if k not in _FRAMING]
+        own = [(k, v) for k, v in own if k not in _FRAMING and k not in _CONNECTIONS_OWN]
         named = {k for k, _ in own}
         body = bytes(request.get("b") or b"")
         length = request.get("n", len(body))     # its body's length, whether or not all of it was held (`most`)

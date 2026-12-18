@@ -1,80 +1,67 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
-"""
-Quickstart, robot side: the robot's own loop. Each answer is played a step at a time at the policy's hz, and the next is
-asked for in the background a few steps after the last one was, so the robot need not wait for it. As soon as it is in,
-the robot goes on with it from the step it has reached; and it is held still while the server cannot answer.
-
-    export SEQ_SERVE_TOKEN=my-token_user             # on both sides: the token the server asks for
-    python quickstart_robot.py                       # against `sequence serve examples/quickstart_policy` here
-    python quickstart_robot.py http://YOUR_GPU:8000  # against the same policy on your GPU
-
-An answer's first dimension is time: its row i is the step to play i steps after the observation it answers.
-docs/quickstart.md walks through it.
-"""
+"""A user-written robot loop for the quickstart, with a pretend seven-joint arm."""
+import itertools
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 import sequence_ai
-
-HZ_USER = 15            # the policy's hz: the steps a second
-VALID_USER = 8          # its action_chunk_valid_len: the steps of an answer the robot plays
-REPLAN_AT_USER = 5      # its action_chunk_replan_at: the step at which the robot asks for the next answer
+from sequence_ai.errors import Unavailable
 
 url_user = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+joints_user = np.zeros(7, dtype=np.float32)
+frames_user = itertools.count()                         # the pretend camera's frame numbers: 0, 1, 2, ...
 
 
-def observation_now_user() -> dict:
-    """Your robot here: its camera's frame and its joints."""
-    return {"image": np.full((224, 224, 3), 128, dtype=np.uint8), "state": np.zeros(7, dtype=np.float32)}
+def read_obs_user():
+    """Read the camera and joints where your robot is each time it asks for an answer."""
+    image_user = np.full((224, 224, 3), 128, dtype=np.uint8)    # the pretend camera: a gray picture with a
+    image_user[:, next(frames_user) % 224] = 255                 # white line one pixel further along each frame
+    return {"image": image_user, "state": joints_user.copy()}
 
 
-def move_user(step_user: np.ndarray) -> None:
-    """Your robot here: one step's 7 joint targets."""
+def move_user(command_user):
+    """Send a joint target at your robot's cadence. The pretend arm moves there immediately."""
+    joints_user[:] = command_user
+    print("joints", " ".join(f"{joint_user:.2f}" for joint_user in joints_user))
 
 
-def hold_user() -> None:
-    """Your robot here: hold still where it is."""
+def hold_user():
+    """Keep the arm still while your loop waits to try again. The pretend arm holds its last position."""
 
 
-def ask_user(policy_user) -> np.ndarray:
-    """The next answer's valid steps."""
-    return policy_user.act()[:VALID_USER]
+# Acts in a row that may reach their wait limit before the loop stops.
+tries_user = 10
 
-
-with sequence_ai.connect(url_user) as policy_user, ThreadPoolExecutor(1) as background_user:
-    policy_user.wait_until_ready()                                         # once, before the robot moves
-    policy_user.observe(observation_now_user())
-    chunk_user = ask_user(policy_user)
-    print(f"the first answer: {len(chunk_user)} steps of {chunk_user.shape[1]} joints, the first {chunk_user[0, :3]}")
-    row_user, since_user, played_user = 0, 0, 0            # the row to play next; steps since the last request; in all
-    next_user, asked_user = None, 0.0                      # the next answer, and when it was asked for
-    tick_user = time.monotonic()                           # when the next step is played
-    while played_user < 3 * HZ_USER:                                       # 3 s of steps
-        if next_user is None and row_user >= min(REPLAN_AT_USER, len(chunk_user)):
-            next_user = background_user.submit(ask_user, policy_user)      # 1. ask early, in the background
-            asked_user, since_user = time.monotonic(), 0
-        time.sleep(max(0.0, tick_user - time.monotonic()))                 # 2. until the next step's time
-        if next_user is not None and (next_user.done() or row_user >= len(chunk_user)):
-            try:
-                chunk_user, row_user = next_user.result(), since_user      # 3. it is in: on from the step reached
-                late_user = time.monotonic() - asked_user >= len(chunk_user) / HZ_USER
-            except Exception:                      #    (a dropped link, a restarted server, the policy raising)
-                late_user = True
-            if late_user:                          # 5. none, or one whose steps' time has passed:
-                hold_user()                        #    hold still,
-                policy_user.wait_until_ready()     #    wait until the server answers,
-                policy_user.observe(observation_now_user())
-                chunk_user, row_user = ask_user(policy_user), 0            #    and go on from a fresh answer
-            next_user, tick_user = None, max(tick_user, time.monotonic())  #    (after a wait, no hurry to catch up)
+with sequence_ai.connect(url_user, observe=read_obs_user) as policy_user:
+    played_user, again_user, failed_user = 0, False, 0
+    while played_user < 45:
+        asked_user = time.monotonic()
+        try:
+            rows_user = policy_user.act()
+        except Unavailable as error_user:
+            # Put your robot into its hold state before deciding whether to try another act.
+            hold_user()
+            failed_user += 1
+            if failed_user >= tries_user:
+                raise
+            print(error_user, file=sys.stderr)
+            time.sleep(1 / policy_user.hz)
             continue
-        move_user(chunk_user[row_user])
-        row_user, since_user, played_user = row_user + 1, since_user + 1, played_user + 1
-        tick_user += 1 / HZ_USER
-        policy_user.observe(observation_now_user())                        # 4. the newest observation, each step
-    acts_user = policy_user.stats()["latency_us"]["act_us"]
-    print(f"{played_user} steps played at {HZ_USER} a second; {acts_user['n']} answers, the slowest in "
-          f"{acts_user['max'] / 1000:.1f} ms")
+        failed_user = 0
+        # An answer that took as long as its rows play is for moments gone by: hold, and play
+        # the answer to a fresh observation instead, however long that one takes.
+        if not again_user and time.monotonic() - asked_user >= len(rows_user) / policy_user.hz:
+            hold_user()
+            again_user = True
+            continue
+        again_user = False
+        # This loop chooses how many rows to use before asking again and when to send them.
+        count_user = min(policy_user.action_chunk_replan_at, len(rows_user), 45 - played_user)
+        for command_user in rows_user[:count_user]:
+            move_user(command_user)
+            time.sleep(1 / policy_user.hz)
+        played_user += count_user
+    policy_user.end_episode()

@@ -65,6 +65,10 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 `seq.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
 model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
+On a robot with ROS 2, install it into the Python your nodes run on, beside `rclpy` and `cv_bridge`: it takes the numpy
+Humble and Jazzy ship (1.21.5 or later) as it is
+([with ROS 2](https://generalsequences.com/docs/python/#ros2)).
+
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
 General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
 3.10 or later on macOS, Linux x86_64 and aarch64, Windows AMD64): only the platform needs it
@@ -79,18 +83,22 @@ sequence serve toy-policy
 ```
 
 ```text
-serving toy-policy on port 8000: a robot connects with sequence_ai.connect("http://<this machine>:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
+serving toy-policy on port 8000: a robot on this machine connects with sequence_ai.connect("http://127.0.0.1:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
+a robot on another machine connects with this machine's address on your network in place of 127.0.0.1: 192.168.1.20 is the one this machine's traffic leaves from; ifconfig on a Mac, ip addr on Linux and ipconfig on Windows list them all
 ```
 
-It makes a token each time it starts, so nobody else who can reach the port runs the policy. Then, in a second terminal,
-with the token it printed:
+It makes a token each time it starts, so nobody else who can reach the port runs the policy. Then, in a second terminal
+with the same environment, save this as `first_action.py`, with the token it printed, and run `python first_action.py`:
 
 ```python
 import sequence_ai
 
-with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:   # the token it printed
-    policy_user.observe({"state": [0.0], "target": [0.5]})   # where the arm is, and where it should go
-    print(policy_user.act())                                   # {'delta': [0.1]}: one step toward the target
+# the token it printed, in place of "..."; connect() waits until it can answer
+with sequence_ai.connect("http://127.0.0.1:8000",
+                         token="...") as policy_user:
+    policy_user.observe({"state": [0.0], "target": [0.5]})
+    # {'delta': [0.1]}: one step toward the target
+    print(policy_user.act())
 ```
 
 `SEQ_SERVE_TOKEN` set in both terminals gives them one of your own, and neither is told it again.
@@ -111,8 +119,9 @@ class QuickstartPolicy_user:
 
     @seq.infer
     def infer_user(self, observation_user):
-        frame_user = observation_user["image"]                       # your model here: the next 10 steps, 7 joints each
-        return np.full((10, 7), float(frame_user.mean()), dtype=np.float32)        # 10 actions, one a step
+        joints_user = observation_user["state"]                     # your model here: the next 10 steps, 7 joints each
+        steps_user = np.arange(1, 11, dtype=np.float32)[:, None]    # 1 to 10 steps from now, one a row
+        return joints_user + 0.01 * steps_user                       # each joint 0.01 further a step: the arm turns
 ```
 
 Then serve it from that folder:
@@ -122,7 +131,8 @@ sequence serve
 ```
 
 ```text
-serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot connects with sequence_ai.connect("http://<this machine>:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
+serving quickstart-policy-user on port 8000, each robot held and seated by its time at 15 Hz: a robot on this machine connects with sequence_ai.connect("http://127.0.0.1:8000", token="b2Kq9vX0sLwT7yRzN4hPgA")
+a robot on another machine connects with this machine's address on your network in place of 127.0.0.1: 192.168.1.20 is the one this machine's traffic leaves from; ifconfig on a Mac, ip addr on Linux and ipconfig on Windows list them all
 ```
 
 **On the robot**:
@@ -131,12 +141,16 @@ serving quickstart-policy-user on port 8000, each robot held and seated by its t
 import numpy as np
 import sequence_ai
 
-with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:   # your GPU's address, its token
-    policy_user.wait_until_ready()                                     # once, before the robot moves
-    frame_user = np.zeros((224, 224, 3), dtype=np.uint8)               # your camera's frame, streamed as video
-    policy_user.observe({"image": sequence_ai.Video(frame_user), "state": np.zeros(7, dtype=np.float32)})
+# your GPU's address and its token; connect() waits until the policy can answer, before the robot moves
+with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:
+    frame_user = np.zeros((224, 224, 3), dtype=np.uint8)               # your camera's frame, sent as it is
+    policy_user.observe({"image": frame_user, "state": np.zeros(7, dtype=np.float32)})
     print(policy_user.act().shape)                                      # (10, 7)
 ```
+
+In [your robot loop](docs/quickstart.md#5-run-the-robots-loop), call `act()` and send the rows at the cadence your
+robot needs. Pass `connect(..., observe=read_obs_user)` to read the robot at each act. At its wait limit, `act()`
+raises `sequence_ai.errors.Unavailable` and returns no rows. Your code decides how to hold and when to try again.
 
 The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (`action_chunk_valid_len`), and asks for
 the next chunk at step 5 (`action_chunk_replan_at`). A policy that serves robots in batches (`@seq.concurrent`) and is too
@@ -172,8 +186,8 @@ every RTT measured from 12 ms up but the longest. `window`, `ping` and `connect`
 
 **A request carries more round trips and bytes than it needs.** A response split across writes can wait a round trip
 behind a tunnel, and a camera frame is 50 to 100 KB. `one_write` sends each response in one write, `connect()` sends each
-camera as video and compresses a large array only when that shortens the upload, and `frames` resizes a frame before it
-is sent.
+camera picture as it is, compressed losslessly, or as video where you choose that, and compresses a large array only when
+that shortens the upload, and `frames` resizes a frame before it is sent.
 
 **GPUs are in short supply.** Few are near any given robot, and every millisecond of round-trip time comes out of the
 slack an action chunk leaves. Getting a GPU near the robot is the routing layer, which is outside this package.
@@ -272,18 +286,6 @@ result_user = sequence_ai.chat("qwen/qwen3-next-80b-a3b-instruct", [{"role": "us
 
 [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 
-## Voice
-
-`sequence_ai.voice.Session` is for a robot you talk to: it hears a person, calls a language model with your tools, one of
-them your robot's loop, and speaks the answer. Two hooks tell that loop the moment someone starts to speak, and what they
-said. The speech models are General Sequences', with your key.
-
-```bash
-pip install "sequence-ai[voice]"
-```
-
-[How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
-
 ## Results
 
 Across thirteen model and network configurations, the time a request spends outside the model is 4 to 32% of its
@@ -324,7 +326,6 @@ sequence_ai/
   arms/          an arm, one robot: its package and sha256, its checks, its load on the robot (connect(arm=)),
                  robot_description, and any URDF read into memory (arm_urdf)
   chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
-  voice/         a voice agent: speech in, a language model with your tools, speech out
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
   base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
@@ -341,6 +342,7 @@ tools/           writes llms-full.txt
 - [What is open source, and what does General Sequences host?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)
 - [Quickstart: a policy and a robot](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md)
 - [What is on by default, and how do I turn each part off?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md)
+- [What does sequence-ai do on its own, and what does it never do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-does-sequence-ai-do-on-its-own.md)
 - [Parts for a server you already run](https://github.com/General-Sequences/sequence-ai/blob/main/docs/parts-for-a-server-you-already-run.md)
 - [Quickstart: batching and replicas](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart-inference.md)
 - Inference layer
@@ -365,8 +367,7 @@ tools/           writes llms-full.txt
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
-- Voice
-  - [How do I build a voice agent?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-build-a-voice-agent.md)
+- Computer vision
   - [How do I find an object in a picture or a video?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-find-an-object-in-a-picture-or-a-video.md)
 - A GPU near your robot
   - [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)

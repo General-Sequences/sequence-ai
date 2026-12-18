@@ -4,8 +4,10 @@ What a network component of SequenceLink saves depends on the link between your 
 that link, so you add the components that help on it and leave the ones that do not.
 
 ```bash
-python3 bench/server.py --port 9000                       # where the GPU is
-python3 bench/client.py --host GPU_ADDRESS --port 9000    # where the robot is
+# where the GPU is
+python3 bench/server.py --port 9000
+# where the robot is
+python3 bench/client.py --host GPU_ADDRESS --port 9000
 ```
 
 Standard library only, Linux and macOS, one TCP connection. The client prints a table and writes `result.json` with
@@ -37,17 +39,21 @@ python3 bench/client.py --host HOST --sizes 24k --idle-ms 530 --samples 40 --mod
 **Uploads of 100 KB to 1 MB after half a second of silence, and camera streams.**
 
 ```bash
-python3 bench/client.py --host HOST          # the defaults
+# the defaults
+python3 bench/client.py --host HOST
 ```
 
 To try other distances from one pair of machines, add delay or loss where the client sends from (Linux, root):
 
 ```bash
-sudo tc qdisc add dev eth0 root netem delay 40ms          # about 40 ms more on the round trip
+# about 40 ms more on the round trip
+sudo tc qdisc add dev eth0 root netem delay 40ms
 sudo tc qdisc change dev eth0 root netem delay 40ms loss 1%
 sudo tc qdisc del dev eth0 root
-sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0       # the kernel setting the pause goes through
-sudo sysctl -w net.ipv4.tcp_no_metrics_save=1 && sudo ip tcp_metrics flush all    # between runs
+# the kernel setting the pause goes through
+sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0
+# between runs
+sudo sysctl -w net.ipv4.tcp_no_metrics_save=1 && sudo ip tcp_metrics flush all
 ```
 
 ## Measured results
@@ -93,8 +99,10 @@ GPU.
 may already use:
 
 ```bash
-python3 bench/ws_bench.py server 9101                     # server side; --ping: the server pings every 100 ms
-python3 bench/ws_bench.py client HOST 9101 plain          # client side: plain, or bbr (BBR on its socket)
+# server side. With --ping the server pings every 100 ms
+python3 bench/ws_bench.py server 9101
+# client side: plain, or bbr for BBR on its socket
+python3 bench/ws_bench.py client HOST 9101 plain
 
 python3 bench/zenoh_bench.py server 7447
 python3 bench/zenoh_bench.py client HOST 7447

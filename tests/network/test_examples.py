@@ -4,6 +4,8 @@
 The examples run: each component's own, and the quickstart's robot against its server. An example that stops running
 is a line in the README that is no longer true.
 """
+import contextlib
+import gc
 import importlib.util
 import os
 import pathlib
@@ -11,6 +13,7 @@ import re
 import socket
 import subprocess
 import sys
+import textwrap
 import time
 
 import pytest
@@ -45,26 +48,23 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
-    """README.md's Quick start, your own policy - after the toy policy it opens with: its policy class
-    saved as my_policy_user/policy.py and served with `sequence serve`, on a free port where it says 8000, and its
-    robot's lines run against it, the token the server printed where they leave it out ("..."), get a chunk of 10 steps
-    of 7 joints."""
-    for need in ("uvicorn", "httpx", "numpy", "pydantic", "av"):   # pydantic: the contract, sequence_ai.base
+def _needs(*names: str) -> None:
+    """Skip where one of them is not installed: what serving a policy here takes."""
+    for need in names:
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
-    quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
-    # the policy's block and its robot's: the blocks after the toy policy's, which test_first_action_no_key holds
-    blocks = re.findall(r"```python\n(.*?)```", quick, re.S)
-    policy = next(b for b in blocks if "@seq.policy" in b)
-    robot = blocks[blocks.index(policy) + 1]
-    assert "@seq.sample" in policy and "gpu=" not in policy and "wait_until_ready()" in robot
-    (tmp_path / "my_policy_user").mkdir()
-    (tmp_path / "my_policy_user" / "policy.py").write_text(policy)
+
+
+def _served_and_asked(tmp_path, served: str, policy: str, robot: str) -> str:
+    """A page's own lines, run as its reader copies them: `policy` saved as <served>/policy.py and served with
+    `sequence serve <served>`, then `robot` run against it - a free port where it says 8000, and the token the server
+    printed where it says "..." -: what it printed."""
+    (tmp_path / served).mkdir()
+    (tmp_path / served / "policy.py").write_text(policy)
     port = _free_port()
     assert 'token="..."' in robot
     # what it keeps for its next start (sequence_ai.engine.kept) goes in the test's own folder
-    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", "my_policy_user", "--port", str(port)],
+    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", served, "--port", str(port)],
                               cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True)
     try:
@@ -86,43 +86,272 @@ def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
         done = subprocess.run([sys.executable, str(tmp_path / "robot.py")], capture_output=True, text=True,
                               timeout=60, cwd=tmp_path, env=ENV)
         assert done.returncode == 0, done.stderr[-2000:]
-        assert done.stdout.strip().splitlines()[-1] == "(10, 7)"
+        return done.stdout.strip()
     finally:
         server.terminate()
         server.wait(10)
 
 
-# a server answering as examples/quickstart_policy does: the frame's mean, 8 steps of 7 joints
-SERVER = """import sys
-import numpy as np
-from sequence_ai.engine.serve import serve
-def model(observation):
-    return np.full((8, 7), float(observation["image"].mean()), dtype=np.float32)
-serve(model, host="127.0.0.1", port=int(sys.argv[1]),
-      example={"image": np.zeros((224, 224, 3), np.uint8), "state": np.zeros(7, np.float32)})
+def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
+    """README.md's Quick start, your own policy - after the toy policy it opens with: its policy class
+    saved as my_policy_user/policy.py and served with `sequence serve`, on a free port where it says 8000, and its
+    robot's lines run against it, the token the server printed where they leave it out ("..."), get a chunk of 10 steps
+    of 7 joints."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic", "av")     # pydantic: the contract, sequence_ai.base
+    quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
+    # the policy's block and its robot's: the blocks after the toy policy's, which the test below runs
+    blocks = re.findall(r"```python\n(.*?)```", quick, re.S)
+    policy = next(b for b in blocks if "@seq.policy" in b)
+    robot = blocks[blocks.index(policy) + 1]
+    # connect() waits until the policy can answer before the robot moves, so its robot neither opts out (wait=False)
+    # nor waits again
+    assert "@seq.sample" in policy and "gpu=" not in policy
+    assert "wait=False" not in robot and "wait_until_ready()" not in robot
+    assert _served_and_asked(tmp_path, "my_policy_user", policy, robot).splitlines()[-1] == "(10, 7)"
+
+
+# The toy policy as its template is: where the arm is and where it should go in, a step of at most 0.1 toward it out.
+# Served in its template's place, so a suite with no network still runs the lines it is the first of: where there is a
+# folder of that name here, `sequence serve toy-policy` serves it instead (`sequence serve --help`).
+TOY = """import seq
+
+
+@seq.policy(name="toy-policy", hz=15, action_chunk_valid_len=1)
+class ToyPolicy(seq.Policy):
+    @seq.sample
+    def sample(self):
+        return [("observe", {"state": [0.0], "target": [0.5]}), ("act",)]
+
+    @seq.infer
+    def infer(self, obs, *, seed=None):
+        step = obs["target"][0] - obs["state"][0]
+        return {"delta": [max(-0.1, min(0.1, step))]}
 """
 
 
-def test_the_quickstart_robot_plays_its_servers_answers():
-    for need in ("uvicorn", "httpx", "numpy", "pydantic"):   # its server is serve(): the contract, on pydantic
-        if importlib.util.find_spec(need) is None:
-            pytest.skip(f"needs {need}")
-    port = _free_port()
-    server = subprocess.Popen([sys.executable, "-c", SERVER, str(port)],
-                              cwd=EXAMPLES.parent, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def test_the_readmes_first_action_runs_as_a_reader_copies_it(tmp_path):
+    """README.md's first lines, which the docs' front page has too: `sequence serve toy-policy`, then the four lines
+    against it - connect(), which waits until it can answer, observe, act, print - the printed token in place of "...",
+    print the action the comment beside them says."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic")
+    quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
+    serve = re.search(r"```bash\n(.*?)```", quick, re.S).group(1).split()
+    assert serve[:2] == ["sequence", "serve"]
+    robot = re.search(r"```python\n(.*?)```", quick, re.S).group(1)
+    said = re.search(r"# (\{.*?\})", robot).group(1)               # what it says it prints, in the comment beside it
+    assert _served_and_asked(tmp_path, serve[2], TOY, robot) == said
+
+
+def test_the_quickstarts_first_file_is_four_lines_and_its_loop_comes_after():
+    """docs/quickstart.md gives the robot four lines first - connect, which waits until it can answer, observe, act,
+    print - and the loop after them, in a section of its own that begins by saying what it does: a reader's first file
+    is not the loop. Waited for before the robot first looks: an observation a long wait for its worker leaves too old
+    is never acted on, and a reader's first run should not meet that - connect() waits, with no wait=False."""
+    page = (EXAMPLES.parent / "docs" / "quickstart.md").read_text()
+    sections = page.split("\n## ")
+    first, loop = (next(n for n, s in enumerate(sections) if s.startswith(head)) for head in ("4. ", "5. "))
+    robots = [re.findall(r"```python\n(.*?)```", sections[n], re.S) for n in (first, loop)]
+    assert [len(r) for r in robots] == [1, 1]
+    # connect (with its import), which waits until ready, observe, act, print: the lines of code, less imports,
+    # comments and blank ones
+    lines = [ln for ln in robots[0][0].splitlines() if ln.strip() and not ln.strip().startswith(("#", "import "))]
+    assert len(lines) <= 4 and "connect(" in lines[0] and "wait=False" not in lines[0] and ".observe(" in lines[1]
+    assert "print(policy_user.act()" in lines[-1]
+    # The documented loop is the runnable user program, and owns its own cadence and error handling.
+    example = (EXAMPLES / "quickstart_robot.py").read_text()
+    assert example.endswith(robots[1][0])
+    assert "observe=read_obs_user" in robots[1][0] and "except Unavailable" in robots[1][0]
+    opening = sections[loop].split("\n\n")[1]
+    assert "plays your policy's answers" in opening and opening.count(". ") <= 1, opening    # what it does, at once
+
+
+def test_the_quickstarts_first_action_runs_as_a_reader_copies_it(tmp_path):
+    """docs/quickstart.md's policy, served, and the four lines of its robot's first file against it."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic", "av")
+    page = (EXAMPLES.parent / "docs" / "quickstart.md").read_text()
+    policy, robot = (re.search(r"```python\n(.*?)```", page.split(f"\n## {head}", 1)[1], re.S).group(1)
+                     for head in ("2. ", "4. "))
+    said = re.search(r"# (\(\d.*?\))", robot).group(1)
+    assert _served_and_asked(tmp_path, "my_policy_user", policy, robot) == said
+
+
+@contextlib.contextmanager
+def _quickstart_served(tmp_path):
+    """The example's policy served with `sequence serve`, as README.md runs the quickstart's two halves on one machine:
+    yields a function that runs a robot's program against it, its address and token as the reader gives them, and
+    returns how it ran."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic", "av")
+    port, token = _free_port(), "quickstart-user"
+    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", str(EXAMPLES / "quickstart_policy"), "--port",
+                               str(port), "--token", token], cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        deadline = time.time() + 20
-        while time.time() < deadline:
+        deadline = time.time() + 30
+        while time.time() < deadline and server.poll() is None:
             with socket.socket() as probe:
                 if probe.connect_ex(("127.0.0.1", port)) == 0:
                     break
             time.sleep(0.1)
-        done = _run(EXAMPLES / "quickstart_robot.py", f"http://127.0.0.1:{port}")
-        assert done.returncode == 0, done.stderr[-2000:]
-        # the lines docs/quickstart.md and the README show
-        assert "the first answer: 8 steps of 7 joints, the first [128. 128. 128.]" in done.stdout
-        assert "steps played at 15 a second; " in done.stdout
+        yield lambda robot: subprocess.run([sys.executable, str(robot), f"http://127.0.0.1:{port}"],
+                                           capture_output=True, text=True, timeout=60, cwd=tmp_path,
+                                           env={**ENV, "SEQ_SERVE_TOKEN": token})
     finally:
         server.terminate()
         server.wait(10)
 
+
+def test_the_quickstart_robot_plays_its_servers_answers(tmp_path):
+    """Both halves of the quickstart as README.md runs them on one machine: the example's policy served with `sequence
+    serve`, and the example's robot playing its answers through its own loop."""
+    with _quickstart_served(tmp_path) as robot:
+        done = robot(EXAMPLES / "quickstart_robot.py")
+    assert done.returncode == 0, done.stderr[-2000:]
+    # the pretend arm says where its joints went at each step it played, and they turned: the stand-in policy's
+    # answers take each joint 0.01 further a step from where the robot said it was. Before, the stand-in answered
+    # the same 128 every time and the robot's functions were empty: nothing a first run printed moved.
+    joints = [[float(j) for j in line.split()[1:]] for line in done.stdout.splitlines()
+              if line.startswith("joints ")]
+    assert len(joints) == 45 and all(len(row) == 7 for row in joints), done.stdout
+    assert [row[0] for row in joints] == [round(0.01 * (n + 1), 2) for n in range(45)], done.stdout
+
+
+def test_the_quickstarts_pretend_camera_is_never_taken_for_a_stuck_one(tmp_path):
+    """The quickstart's robot run as its reader runs it is warned of nothing: its pretend camera hands act() a new
+    picture at each read, as a real camera does. Before, it handed act() the same gray picture each time, and a first
+    run ended in act()'s warning of a camera that is stuck. The same robot with that camera again is warned: the
+    warning is the one act() gives."""
+    said = "the same picture twice in a row"
+    example = (EXAMPLES / "quickstart_robot.py").read_text()
+    with _quickstart_served(tmp_path) as robot:
+        done = robot(EXAMPLES / "quickstart_robot.py")
+        assert done.returncode == 0 and said not in done.stderr, done.stderr[-2000:]
+        moving = "image_user[:, next(frames_user) % 224] = 255"
+        assert example.count(moving) == 1
+        stuck = tmp_path / "stuck_camera.py"
+        stuck.write_text(example.replace(moving, "pass"))         # the gray picture alone, at every read
+        done = robot(stuck)
+    assert done.returncode == 0 and said in done.stderr, done.stderr[-2000:]
+
+
+# examples/fleet_on_serve.py run as at a terminal, and Ctrl+C pressed while its robots connect or once they send their
+# acts: then, as its program ends - os._exit() or not -, how many threads are still in a robot's loop. Read from the
+# threads' stacks: a Thread.join() that Ctrl+C interrupts has CPython 3.12 and earlier call a running thread not alive.
+_PRESSED = textwrap.dedent("""
+    import os, runpy, signal, sys, threading, time
+
+    # Ctrl+C as at a terminal: a suite run in a shell's background hands SIGINT down ignored
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    path, when = sys.argv[1], sys.argv[2]
+
+    def inside(function):
+        def called(frame):
+            while frame is not None:
+                yield frame.f_code.co_name
+                frame = frame.f_back
+        return sum(function in called(frame) for frame in sys._current_frames().values())
+
+    def said():
+        print(f"robots still driving: {inside('drive')}", flush=True)
+
+    exit_now = os._exit
+
+    def ends(status):
+        said()
+        exit_now(status)
+
+    os._exit = ends
+
+    def press():
+        # "connecting": the server warming up, its first robot's connect() waiting; "driving": its robots acting
+        deadline = time.monotonic() + 60
+        while not inside("serve" if when == "connecting" else "drive"):
+            if time.monotonic() > deadline:
+                print("no thread reached it", flush=True)
+                os._exit(3)
+            time.sleep(0.01)
+        time.sleep(0.3 if when == "connecting" else 1.0)
+        print("pressed", flush=True)
+        os.kill(os.getpid(), signal.SIGINT)
+
+    threading.Thread(target=press, daemon=True).start()
+    sys.argv = [path]
+    try:
+        runpy.run_path(path, run_name="__main__")
+    finally:
+        said()
+""")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+@pytest.mark.parametrize("when", ["connecting", "driving"])
+def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when):
+    """Ctrl+C in examples/fleet_on_serve.py stops each robot first, closes its connection, and ends the program at once
+    as `sequence` ends on Ctrl+C: exit status 130 and one line, no traceback. Before, its robots went on acting while
+    the server under them shut down, and Ctrl+C ended in tracebacks that blamed the policy ("cannot schedule new
+    futures after shutdown") and the robots' frames ("could not be read"); and Ctrl+C pressed while the server warmed up
+    had it say that its policy failed on the example."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic")
+    program = subprocess.Popen([sys.executable, "-c", _PRESSED, str(EXAMPLES / "fleet_on_serve.py"), when],
+                               cwd=EXAMPLES.parent, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert program.stdout.readline().strip() == "pressed"
+        pressed = time.monotonic()
+        out, err = program.communicate(timeout=60)
+        took = time.monotonic() - pressed
+    finally:
+        program.kill()
+        program.wait()
+    lines = err.strip().splitlines()
+    assert program.returncode == 130 and "Traceback" not in err, err[-3000:]
+    assert len(lines) == 1 and lines[0].startswith("cancelled: Ctrl+C stopped the robots"), err[-3000:]
+    assert out.strip() == "robots still driving: 0" and took < 5, (out, took)
+
+
+def test_the_fleets_proxy_closes_a_robots_connection_its_gone_server_refuses_and_says_nothing():
+    """examples/fleet_on_serve.py's proxy (Delay) whose server is gone - Ctrl+C stopped it, so the connection it opens
+    for a robot then is refused - closes that robot's connection and says nothing. Before, the refusal was raised out
+    of its callback: "Unhandled exception in client_connected_cb" (ConnectionRefusedError) on 3.12, "Task exception was
+    never retrieved" on 3.11 and earlier, which ended the Ctrl+C test above red at times on Linux."""
+    _needs("uvicorn", "httpx", "numpy", "pydantic")
+    spec = importlib.util.spec_from_file_location("fleet_on_serve", EXAMPLES / "fleet_on_serve.py")
+    fleet = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fleet)
+    delay = fleet.Delay(_free_port(), 20.0)            # its server's port, where nothing listens any longer
+    said = []
+    delay._loop.set_exception_handler(lambda loop, context: said.append(context))
+    try:
+        with socket.create_connection(("127.0.0.1", delay.port), timeout=5) as robot:
+            assert robot.recv(1) == b""                # the robot's connection closed, not left open
+        gc.collect()                                   # a task's exception never retrieved is said as it is collected
+        time.sleep(0.1)
+        assert said == []
+    finally:
+        delay._loop.call_soon_threadsafe(delay._loop.stop)
+
+
+def test_the_package_offers_no_loop_of_its_own():
+    """play() is gone: a robot's loop is its own, on connect(). What reads an answer's steps stays, for the server."""
+    import sequence_ai.network as network
+    from sequence_ai.network import loop
+
+    assert not hasattr(network, "play") and not hasattr(loop, "play") and loop.__all__ == ["steps"]
+    for page in [EXAMPLES.parent / "README.md", *(EXAMPLES.parent / "docs").rglob("*.md"), *EXAMPLES.rglob("*"),
+                 *(EXAMPLES.parent / "public").rglob("*.md"),
+                 EXAMPLES.parent / "sequence_ai" / "network" / "__init__.py"]:
+        if page.is_file() and page.suffix in (".md", ".py", ".txt"):
+            text = page.read_text()
+            assert "play()" not in text and "import play" not in text and "network.play" not in text, page
+
+
+def test_an_answers_steps_are_the_answer_itself_or_its_one_list_or_its_actions():
+    """Serve reads action rows from arrays or named model outputs to validate its example."""
+    np = pytest.importorskip("numpy")
+    from sequence_ai.network import loop
+
+    chunk = np.zeros((5, 7))
+    assert loop.steps([1, 2]) == [1, 2] and loop.steps(chunk) is chunk
+    assert loop.steps({"actions": chunk, "state": "x"}) is chunk
+    assert loop.steps({"actions": chunk, "gripper": np.zeros(5)}) is chunk
+    assert loop.steps({"arm": chunk}) is chunk
+    with pytest.raises(ValueError, match="which of the answer's values are its steps"):
+        loop.steps({"left": chunk, "right": chunk})

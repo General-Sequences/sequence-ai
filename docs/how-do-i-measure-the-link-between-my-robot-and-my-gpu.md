@@ -5,9 +5,12 @@ pause, with a ping through the pause, back to back, and as a camera stream. That
 help on your link and which do not.
 
 ```bash
-git clone https://github.com/General-Sequences/sequence-ai && cd sequence-ai     # on both machines
-python3 bench/server.py --port 9000                        # where the GPU is
-python3 bench/client.py --host GPU_ADDRESS --port 9000     # where the robot is
+# on both machines
+git clone https://github.com/General-Sequences/sequence-ai && cd sequence-ai
+# where the GPU is
+python3 bench/server.py --port 9000
+# where the robot is
+python3 bench/client.py --host GPU_ADDRESS --port 9000
 ```
 
 Both files are standard library only and run on Linux and macOS. Nothing needs installing, and no model is involved.
@@ -101,7 +104,8 @@ python3 bench/client.py --host HOST --sizes 24k --idle-ms 530 --samples 40 --mod
 On Linux, as root, where the client sends from:
 
 ```bash
-sudo tc qdisc add dev eth0 root netem delay 40ms          # about 40 ms more on the round trip
+# about 40 ms more on the round trip
+sudo tc qdisc add dev eth0 root netem delay 40ms
 sudo tc qdisc change dev eth0 root netem delay 40ms loss 1%
 sudo tc qdisc del dev eth0 root
 ```

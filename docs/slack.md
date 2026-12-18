@@ -24,7 +24,8 @@ would then miss its deadline. A batch of four fits the buffer of a robot 30 ms a
 a clock with these batch times, had every response in time.
 
 ```bash
-python examples/components/slack.py        # no model and no GPU: the rules on one pattern of arrivals
+# no model and no GPU: the rules on one pattern of arrivals
+python examples/components/slack.py
 ```
 
 **Terms.** A *request* is one robot's request for its next action chunk. A *replica* is one loaded model, which runs
@@ -78,11 +79,22 @@ the margin before that.
   one set, a robot's first request waits by it too, for a robot not heard from yet as well - one that is admitted, or
   one that may still take a free seat - so robots that start together share their first batch. It is dispatched
   immediately once the batch is as large as the largest size timed, or holds every robot the replica seats. A robot alone
-  on its server waits once, at its first request, and its response is still back within `max_wait_s`.
+  on its server waits once at the first request of each episode, and its response is still back within `max_wait_s`.
 - **A far robot's request is dispatched separately, first**, where the whole batch would miss its deadline: in the
-  largest listed size its deadline allows, and only where the requests behind it still meet theirs.
+  largest listed size its deadline allows, and only where the requests behind it still meet theirs. A robot's first
+  request in the batch counts by its own deadline (its buffer less its RTT), like any other.
+- **A robot whose episode ends (`POST /act/episode_end`) is dropped from the schedule at once**, and keeps its seat and
+  its RTT: no batch waits for it while it resets, and its next request is a first request again. The end names the
+  robot as its acts do (`X-Seq-Session`), as `connect()`'s client does on every request. An end that names none ends the
+  episode of that id of the one robot that has one, and drops that robot from the schedule the same way; where robots
+  of more than one name have an episode of that id, it is refused (400, reason `session`) until it names one. Acts that
+  name no robot are not scheduled at all.
 - **A far robot's batch waits one control step at most** for a near robot's request that is due as it would run.
   Dispatched immediately, it would make the near request wait behind it for a full batch time.
+- **A near robots' batch waits one control step at most for a far robot's request** that is due as it would run and
+  would be late behind it, where the batch can still go after it: the far request then goes first, alone, and the near
+  batch after it, each of its requests with its deadline and the margin. It is a request whose deadline allows no batch
+  of two; a robot that can share one is batched with the others as it comes.
 - **A robot that sends nothing for four times its chunk's length (N / hz, or its period where that is longer) is dropped
   from the schedule**: no batch waits for it.
 - **Where a policy sets `max_wait_s`** (up to 60 s), that wait replaces the buffer, for capacity and for the batching
@@ -94,6 +106,9 @@ the margin before that.
 sizes, and give the policy a sample to time the batches on:
 
 ```python
+import seq
+
+
 @seq.policy(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class BatchedPolicy_user:
     @seq.sample

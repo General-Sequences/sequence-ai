@@ -18,13 +18,15 @@ inference components (`sequence_ai.engine`) are described in the [README](../REA
 ### `window`: the congestion window, kept through the pauses
 
 ```python
+import httpx
 from sequence_ai.network import window
 
 transport_user = httpx.HTTPTransport(socket_options=window.socket_options())    # BBR and TCP keepalive, where it can
 window.keep(sock_user)                                                          # or BBR on your own socket
 
-warm_user = window.Warm(ping=lambda: client.get("/ping"))    # a ping while the connection is idle
-warm_user.used()                                              # each time you send on it
+client_user = httpx.Client(base_url="http://YOUR_GPU:8000", transport=transport_user)
+warm_user = window.Warm(ping=lambda: client_user.get("/ping"))    # a ping while the connection is idle
+warm_user.used()                                                   # each time you send on it
 
 window.check()                                           # warns once: what this machine does after a pause
 ```
@@ -121,7 +123,7 @@ in, from the newest. What it does by default:
 |---|---|---|
 | the stream | one WebSocket, kept open, with `window`'s socket options; a ping after each 100 ms of idle time, for 60 s after the last request | - |
 | video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can | - |
-| pictures | a picture you did not mark (H×W×3 uint8, each side 32 pixels or more) goes as a video keyframe of its own | `pictures="exact"` |
+| pictures | a picture you did not mark (H×W×3 uint8, each side 32 pixels or more) goes as it is: the server is handed the very pixels, compressed losslessly on the way | `pictures="keyframes"`: each as a lossy video keyframe of its own, at a quality its size sets; `pictures="auto"`: as it is where the connection carries it, else a keyframe |
 | large arrays | compressed where that saves upload time | - |
 | lost and refused | an observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | - |
 | lines | one line, by the default route | `lines=["eth0", "wwan0"]` |
@@ -139,17 +141,27 @@ difference was the handshake, on every call. `connect()` keeps one.
 
 ### `ping`: a server-side ping
 
+Its WebSocket server runs on the `websockets` library, which sequence-ai does not install: `pip install websockets`.
+
 ```python
+import asyncio
+
+import uvicorn
 import websockets
 from sequence_ai.network import ping
 
-# websockets' own server, with a ping every 100 ms
-async with ping.serve(handler_user, host_user, port_user) as server_user:
-    await server_user.serve_forever()
 
-# the same, as its options
-async with websockets.serve(handler_user, host_user, port_user, **ping.websockets_options()):
-    ...
+async def main_user():
+    # websockets' own server, with a ping every 100 ms
+    async with ping.serve(handler_user, host_user, port_user) as server_user:
+        await server_user.serve_forever()
+
+    # the same, as its options
+    async with websockets.serve(handler_user, host_user, port_user, **ping.websockets_options()):
+        ...
+
+
+asyncio.run(main_user())
 
 uvicorn.run(app_user, **ping.uvicorn_options())                                         # the same, under uvicorn
 ```

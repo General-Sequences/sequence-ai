@@ -49,8 +49,8 @@ checking and an e-stop belong between this library and your motors. connect(on_s
 the moment the arm runs out of answer, so that you can hold it; it is no emergency stop, which stays physical.
 
 ── On GS's platform ──────────────────────────────────────────────────
-A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and text to speech, speech to
-text and computer vision among them, speech(), transcribe() and cv (`from sequence_ai import cv`) - your account, GPUs,
+A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and computer vision among them,
+cv (`from sequence_ai import cv`) - your account, GPUs,
 billing and usage are sequence-cloud's, GS's client for its platform, which `pip install sequence-ai` installs with it
 on every machine one of its wheels installs on (`sequence doctor` says whether this is one), your key in
 SEQUENCES_API_KEY. A server of your own - connect("http://..."), chat(server=...) - is this package's, on any machine.
@@ -171,7 +171,7 @@ __all__ = [
 
 _CLOUD_NAMES = frozenset((
         "record", "models", "account", "gpu", "gpus", "billing", "usage", "fleet", "decide", "DecideResult", "Model",
-        "speech", "SpeechResult", "transcribe", "TranscriptionResult", "cv",
+        "cv",
         "GpuBadRequest", "GpuOverLimit", "GpuNoCard", "DEFAULT_BASE_URL", "Transport",
 ))
 
@@ -211,9 +211,11 @@ def connect(
     on_stale: Callable[[Stale], None] | None = None,
     on_resume: Callable[[Stale], None] | None = None,
     lines: list[str] | dict[str, str] | None = None,
-    pictures: str = "keyframes",
+    pictures: str = "exact",
     arm: str | os.PathLike[str] | None = None,
     language_model: str | None = None,
+    observe: Callable[[], Any] | None = None,
+    wait: bool = True,
 ) -> Policy | Any:
     """
     Open the robot's connection to a policy server of your own - `sequence serve` - by its address:
@@ -238,7 +240,9 @@ def connect(
     timeout_s   how long one request waits for its answer, in seconds
     startup_timeout_s, on_warming, on_stale, on_resume
                 how long an act waits for a server that is starting, and what it is told as it waits or as the answer the
-                robot plays runs out and the next comes
+                robot plays runs out and the next comes. An answer runs out its valid steps at the policy's hz after
+                its act was sent, whatever the robot's loop does; a loop that asks later than the policy's numbers
+                have it is told so, once a process, with the times it was measured at
     lines       the robot's uplinks, two or more, by network interface - a satellite terminal's and a cellular modem's,
                 say: lines=["eth0", "wwan0"]. Its stream goes over each, each observation and act on every one, and
                 an act's first answer is the one used; a line that drops leaves everything to the others while it
@@ -246,10 +250,22 @@ def connect(
                 own address of it: {"eth0": "http://[2001:db8::7]:8000", "wwan0": "http://203.0.113.7:8000"}. Each
                 line's numbers are in stats()["lines"]. Linux 5.7 or later, or macOS
     pictures    what observe() does with a camera picture you did not mark (an HxWx3 uint8 array, each side 32 pixels
-                or more): "keyframes", the default - each one sent as a video keyframe of its own, lossy, a small part
-                of its bytes - or "exact", every byte as it is. A marked item goes as its marker says
-                (sequence_ai.Video, Depth, Tactile); sending a picture as video needs Python 3.10 or later
-                (3.11 on Windows ARM64), and without it it goes as it is, said once
+                or more): "exact", the default - as it is, every pixel: the policy is handed the very bytes observe()
+                was, compressed losslessly on the way (zstd level 1, zlib where this machine has none) - about 111-132
+                KB a 224x224 picture of a real camera and 492-662 KB a 640x480 one, where sequence-ai 0.72 sent about
+                4 and 15 KB. Never compressed harder by the SDK: where the connection does not carry them, the robot
+                is told once - what its cameras need, what the connection carried, what that costs each act, and what
+                would keep up - and a policy that reads each act's newest observation alone is sent the newest, those
+                before it left out. Or "auto": as they are where the connection carries that, else each one a video
+                keyframe of its own at QP 17, 23 or 28 as the connection asks for, never coarser than 28 - as coarse as
+                0.72 sent a picture - its tries back to as they are made only as an episode begins
+                (stats()["gauges"]["picture_qp"] says the QP, absent as they are). Or "keyframes", lossy by your own
+                choice: each a video keyframe of its own at the QP its size sets - 17 up to 100,000 pixels, a policy's
+                224x224 among them (40-42 dB PSNR on LIBERO's, DROID's and a SO-101's cameras); 28 from 640x480 on
+                (36-42 dB); between them in step - whatever the connection. How they go is written in the log of
+                "sequence_ai" as connect() is called. A marked item goes as its marker says (sequence_ai.Video, Depth,
+                Tactile); a marked Video stays at CRF 23 in all picture modes. Sending a picture as
+                video needs Python 3.10 or later (3.11 on Windows ARM64), and without it it goes as it is, said once
     arm         the arm this robot is, by its name on GS's platform: "my-panda-user". This machine runs the copy of it
                 it keeps - the one it downloaded, whatever is pushed after, with no key and nothing asked of the
                 platform - and a machine that keeps none downloads the newest, checked by its sha256: with your key
@@ -280,6 +296,21 @@ def connect(
 
 
 
+    observe     the function act() reads the robot with: one that returns the observation, as observe() takes it -
+                read_sensors_user. With it, each act() calls it on the thread that calls act() - never on another, so
+                a camera or a motor bus that is not safe from two threads needs nothing more - and asks with what it
+                returned, pinned to it; after a wait in the act - a worker starting, a line, its connection made again
+                - it calls it once more, never twice. Where the call before an act still runs (one it gave up on), the
+                act waits for that call to end before it calls the function, and it waits for that and for its answer
+                5 s at most from when it began, raising then - Unavailable, details.reason "waited" - so your loop has
+                its control back: an answer that comes after is handed to no act. What it raises is raised as it is. A loop may still observe()
+                between acts, for a policy that reads every step. The platform's robot agents, which think a step for
+                up to 30 s, take none yet: connect() refuses one (InvalidRequest). None: act() goes on what observe()
+                handed over, as ever
+    wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
+                the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
+                a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
+                False returns at once - for a program that connects several robots before it waits for each
     base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its name
     *more, api_key, on_queue
                 a deployment on GS's platform by its name, connect("my_policy_user"), and its options: sequence-cloud's,
@@ -292,14 +323,18 @@ def connect(
             policy_user.observe(frame_user)
             actions_user = policy_user.act()
 
-    connect() asks the address what it serves, and nothing more: the first observe() or act() opens the stream, and
-    wait_until_ready() waits for a server that is still starting. A robot names nothing of the policy's: its control
+    connect() asks the address what it serves and waits until it is ready (wait=); the first observe() or act() opens
+    the stream. A robot names nothing of the policy's: its control
     rate, how many steps of an answer are valid and when the next is asked for are the policy's to declare
     (@seq.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and what differs between robots goes in their
     observations.
     """
     for name in (model, *more):
         _not_an_address(name)
+    if observe is not None and not callable(observe):
+
+        raise InvalidRequest(f"observe= is the function act() reads the robot with - one that returns the observation, "
+                             f"as observe() takes it - not {type(observe).__name__}")
     if arm is not None:
 
 
@@ -308,11 +343,12 @@ def connect(
         read_ref(arm)
     if lines is not None:
         lines = _lines_of(lines, address="://" in model)
-    from ._core.marked_observe import PICTURES
+    from ._core.marked_observe import PICTURES, say_pictures
     from ._core.server_token import token_of
 
     if pictures not in PICTURES:
         raise InvalidRequest(f"pictures= is one of {', '.join(map(repr, PICTURES))}, not {pictures!r}")
+    say_pictures(pictures)
     if "://" in model:
 
 
@@ -329,10 +365,11 @@ def connect(
             raise InvalidRequest(f"language_model= is the platform's, and {model} is a server of your own: it runs the "
                                  "policy it serves - a language model is chosen for one of the platform's robot "
                                  "agents, connected to by its name")
-        return _own_server(model, more, timeout_s, token_of(token), fingerprint=fingerprint, lines=lines,
-                           pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
-                           on_stale=on_stale, on_resume=on_resume,
-                           arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s))
+        return _ready(_own_server(model, more, timeout_s, token_of(token), fingerprint=fingerprint, lines=lines,
+                                  pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
+                                  on_stale=on_stale, on_resume=on_resume,
+                                  arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
+                      observe, wait)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -342,15 +379,79 @@ def connect(
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
                              hint=install())
+    if observe is not None:
+        _no_robot_agent(api, (model, *more), api_key=api_key, base_url=base_url)
 
 
-    return api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
-                       startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
-                       on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines, pictures=pictures,
-                       **({"arm": arm} if arm is not None else {}),
+    return _ready(api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
+                              startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
+                              on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines,
+                              pictures=pictures, **({"arm": arm} if arm is not None else {}),
 
 
-                       **({"language_model": language_model} if language_model is not None else {}))
+                              **({"language_model": language_model} if language_model is not None else {})),
+                  observe, wait)
+
+
+def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: str | None) -> None:
+    """connect(observe=) refused, before anything else is asked, for a name the platform's catalogue lists as one of its
+    robot agents: a row on its act endpoint - the one kind of act row it lists, the platform's own, an account's policy
+    never being a catalogue model - by its id, an alias, or the last segment of either, as the platform finds one
+    (platform_models.model_of: "a full id, an alias of one, or the bare name"), spelled as the platform spells it: its
+    catalogue resolves a name as written (catalog_db resolve), so a spelling it would not take goes to it, to be answered
+    as it answers any. By the catalogue's word alone, never by how a name looks. A deployment of an account's own by an agent's bare name ("hexashell"), which
+    the platform connects to before its agent, is refused too: the catalogue cannot tell the two apart.
+    WHY: a robot agent thinks a step for up to 30 s, and the step it gives is planned from the picture its act was asked
+    with: act() under observe= hands back nothing past 5 s of that picture, while the agent goes on as if the step was
+    taken - so it takes no observe= until the act and the agent carry the picture's age between them (a version to come).
+
+
+    
+
+
+"""
+
+
+    agents: dict = {}
+    for row in api.models(endpoint="act", api_key=api_key, base_url=base_url):
+        for said in (row.id, *(row.raw.get("aliases") or ())):
+            if isinstance(said, str) and said:
+                agents[said] = agents[said.rsplit("/", 1)[-1]] = row.id
+    for name in names:
+
+        agent = agents.get(name)
+        if agent is not None:
+            raise InvalidRequest(
+                f"{name} is one of the platform's robot agents, which think a step for up to 30 s - longer than the 5 s "
+                "a picture may be used - so it takes no connect(observe=) yet: connect to it without observe=, as "
+                "https://generalsequences.com/docs/robot-agents/ shows; a version to come takes it",
+                details={"reason": "robot_agent", "model": agent})
+
+
+def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool) -> Any:
+    """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
+    takes neither of these): act() reading the robot with `observe`, and, `wait`, the policy waited for until it is
+    ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
+    then is raised: nothing is left open for a handle the robot never got.
+    
+"""
+    try:
+        if observe is not None:
+            chain = getattr(policy, "_chain", None)
+            if chain is None:
+                raise InvalidRequest(f"observe= is act()'s, and this connection's handle ({type(policy).__name__}) "
+                                     "has no act() that reads the robot")
+            chain(observe)
+        if wait:
+            waits = getattr(policy, "_connect_wait", None) or getattr(policy, "wait_until_ready", None)
+            if waits is not None:
+                waits()
+    except BaseException:
+        close = getattr(policy, "close", None)
+        if close is not None:
+            close()
+        raise
+    return policy
 
 
 def _loaded(arm: Any, *, api_key: str | None, base_url: str | None, timeout_s: float | None) -> Any:
@@ -367,7 +468,7 @@ def _loaded(arm: Any, *, api_key: str | None, base_url: str | None, timeout_s: f
 
 def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | None = None, *,
                 fingerprint: str | None = None,
-                lines: list[str] | dict[str, str] | None = None, pictures: str = "keyframes",
+                lines: list[str] | dict[str, str] | None = None, pictures: str = "exact",
                 startup_timeout_s: float | None = None, on_warming: Callable[[float, float], None] | None = None,
                 on_stale: Callable[[Stale], None] | None = None,
                 on_resume: Callable[[Stale], None] | None = None, arm: Any = None) -> Policy:
@@ -385,6 +486,15 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
     from ._core.warn import warn
 
     parts = urlsplit(url)
+    from ._core.own_server import PUT_IN, placeholder
+
+    if placeholder(parts.hostname):
+
+
+
+
+
+        raise InvalidRequest(f"{url} has a placeholder where its address goes: {PUT_IN}")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
 
         bare = urlunsplit((parts.scheme, parts.netloc, "", "", ""))
@@ -415,12 +525,15 @@ def _pinged(url: str, token: str | None, timeout_s: float | None, fingerprint: s
     another certificate raises CertPinError, at once."""
     import httpx
 
+    from ._core import proxy
     from ._core.pinned_tls import build_pinned_ssl_context
 
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     verify: Any = build_pinned_ssl_context(fingerprint) if fingerprint else True
     try:
-        return httpx.get(f"{url}/ping", headers=headers, timeout=min(_ASK_S, timeout_s or _ASK_S), verify=verify)
+
+        with proxy.client(timeout=min(_ASK_S, timeout_s or _ASK_S), verify=verify) as asking:
+            return asking.get(f"{url}/ping", headers=headers)
     except httpx.HTTPError:
         return None
     except CertPinError as refused:
@@ -563,8 +676,13 @@ def read_record(path: str) -> Iterator[dict[str, Any]]:
     return _recorder.read(path)
 
 
+
+
+_SPEECH_REMOVED = frozenset({"speech", "transcribe", "SpeechResult", "TranscriptionResult", "voice"})
+
+
 def __getattr__(name: str) -> Any:
-    """`sequence_ai.network`, `sequence_ai.engine` and `sequence_ai.voice` are imported when first used, so a robot that
+    """`sequence_ai.network` and `sequence_ai.engine` are imported when first used, so a robot that
     only connects loads none of them; and the platform's names (models, account, gpu, ...) are sequence-cloud's, there
     once it is installed - as chat() with a model of the platform's is sequence-cloud's to answer (chat/infer.py hands
     it over), chat(server=...) staying this package's own.
@@ -575,6 +693,10 @@ def __getattr__(name: str) -> Any:
     their modules here, the first time each is asked for, and bound in the module, so the package imports none of the
     robot's client with it: what reads the contract alone (sequence_ai.base) loads pydantic and no httpx."""
 
+    if name in _SPEECH_REMOVED:
+        raise AttributeError(f"sequence_ai.{name} was removed in sequence-ai 0.74.0: speech (text to speech and speech "
+                             "to text) was removed from the platform")
+
 
     where = _LAZY.get(name)
     if where is not None:
@@ -583,7 +705,7 @@ def __getattr__(name: str) -> Any:
         return value
 
 
-    if name in ("network", "engine", "voice", "act", "markers"):
+    if name in ("network", "engine", "act", "markers"):
         return importlib.import_module(f".{name}", __name__)
 
 

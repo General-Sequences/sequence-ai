@@ -108,6 +108,11 @@ def _pil_as_array(obj: Any) -> Any:
     except ImportError as missing:
         raise MsgpackError("a PIL image is sent as its numpy array, and numpy is not installed: pip install numpy") \
             from missing
+
+
+
+
+    obj.load()
     return np.asarray(obj)
 
 

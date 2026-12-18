@@ -57,7 +57,10 @@ from sequence_ai.engine.batcher import Batcher
 
 # model_on_a_list_user(inputs: list) -> list
 batcher_user = Batcher(model_on_a_list_user, sizes=[1, 2, 4, 8], wait_ms=2.0)
-output_user = await batcher_user(observation_user)  # in each request's handler
+
+
+async def handle_user(observation_user):  # each request's handler
+    return await batcher_user(observation_user)
 ```
 
 - A batch is dispatched as soon as it is full, or `wait_ms` after its first call arrived while the model is free.

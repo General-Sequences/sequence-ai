@@ -22,8 +22,8 @@ class Model:
     """One entry of `models()`: everything on the platform a user can start from, told apart by `kind`.
 
     kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "chat",
-                      "decide", "speech" (text to speech) or "cv" (computer vision), the rest of the row (pricing,
-                      supported_parameters, a speech model's voices and formats, ...) is in `raw`.
+                      "decide" or "cv" (computer vision), the rest of the row (pricing, supported_parameters, ...) is
+                      in `raw`.
     kind="template" — a starting point for `sequence init <name>` (GET /v1/templates): `template_kind` is "policy",
                       `version` its one version, `usage` the command; it has no endpoint.
 

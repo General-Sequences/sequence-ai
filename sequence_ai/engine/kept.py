@@ -290,7 +290,7 @@ def _put_in_place(policy: Any, names: dict, found: dict, say: Callable[[str], An
         missing = [name for name in report["on"] if name not in fast.on]
         why = "; ".join(f"{name}: {fast.report['switches'][name]['why']}" for name in missing)
     except Exception as exc:  # noqa: BLE001 (whatever went wrong, the policy is checked again)
-        fast, missing, why = None, True, f"{type(exc).__name__}: {str(exc)[:160]}"
+        fast, missing, why = None, True, graphs._error(exc, 160)          # on one line, cut where a word ends
     if not missing:
         told[0] = say
         for line in lines:
@@ -301,7 +301,7 @@ def _put_in_place(policy: Any, names: dict, found: dict, say: Callable[[str], An
     try:
         graphs.uninstall(names, [path for path in [*modules, whole] if path])
     except Exception as exc:  # noqa: BLE001
-        why = f"{why}; taking it out again: {type(exc).__name__}: {str(exc)[:160]}"
+        why = f"{why}; taking it out again: {graphs._error(exc, 160)}"
     say(f"optimize: what an earlier check turned on could not be put in place ({why}): checked again")
     return None
 

@@ -18,13 +18,20 @@ whether its GPU is its own or the platform's - only what connect() is given chan
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+import contextlib
+import re
+import socket
+import sys
+import threading
+import time
+from typing import Any, Callable, Iterator, Optional
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, SequencesError, StreamRefused,
                       Unavailable)
+from . import proxy as _proxy
 from .pinned_tls import build_pinned_ssl_context
 from .server_token import asked_for
 
@@ -33,6 +40,55 @@ _LEASE_S = 10 * 365 * 24 * 3600.0
 
 
 _DECLARED = ("hz", "action_chunk_valid_len", "action_chunk_replan_at", "max_wait_for_batch")
+
+
+
+_NOT_A_HOST = re.compile(r"[^A-Za-z0-9._:%-]")
+
+
+
+PUT_IN = ("put the address of the machine running sequence serve in its place - 127.0.0.1 on that machine itself, its "
+          "address on your network from another (sequence serve prints both as it starts)")
+
+
+
+
+_SAY_AFTER_S, _SAY_EVERY_S = 3.0, 15.0
+
+
+def placeholder(host: Optional[str]) -> bool:
+    """Whether a URL's host is a placeholder - something no address or name can be (_NOT_A_HOST), such as
+    "<this machine>" - rather than an address that may just not answer."""
+    return bool(host) and _NOT_A_HOST.search(host) is not None
+
+
+def finds(url: str) -> bool:
+    """Whether this machine finds an address for `url`'s host, looked up as a connection would: no address for it - a
+    name mistyped, or one only another network knows - is no server to reach, whatever listens."""
+    parts = urlsplit(url)
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        socket.getaddrinfo(parts.hostname or "", port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return True
+
+
+def unreached_why(url: str) -> str:
+    """Why a server of your own at `url` had no answer, in words its owner acts on: a host that is a placeholder, or a
+    name this machine finds no address for (mistyped, or one only another network knows), is to be put in as the
+    address of the machine running sequence serve (PUT_IN); a host that is an address, or resolves to one, is one where
+    nothing listens, or that this machine's network does not reach. Never the platform's WebSocket (wss) to let through:
+    a server of your own is reached at the address given, over its scheme.
+ """
+    host = urlsplit(url).hostname or ""
+    if placeholder(host):
+        return f"{host} is a placeholder, not an address: {PUT_IN}"
+    if not finds(url):
+        return f"this machine finds no address for {host}: {PUT_IN}"
+    return (f"nothing answers at {url}, or this machine's network does not reach it: check that sequence serve runs "
+            "there and listens on an address this machine reaches - by default it listens on every address of its "
+            "machine; with --host 127.0.0.1, on that machine alone")
 
 
 class OwnGateway:
@@ -54,6 +110,14 @@ class OwnGateway:
         self._heard = False
         self._plays: dict = {}
         self._asked = False
+        self._unreached: Optional[str] = None
+        self._proxied: Optional[str] = None
+        self._status: Optional[str] = None
+        self._said_at = float("-inf")
+
+
+
+        self.video: Optional[bool] = None
         if pinged is not None:
             self._heard = True
             self._take_play(pinged)
@@ -93,18 +157,28 @@ class OwnGateway:
 
         verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
         try:
-            r = httpx.get(f"{self.base_url}/ping", headers=headers, timeout=self._timeout_s, verify=verify)
+
+            with _proxy.client(timeout=self._timeout_s, verify=verify) as asking:
+                r = asking.get(f"{self.base_url}/ping", headers=headers)
         except httpx.HTTPError as exc:
 
 
 
             stopped = self._heard and _refused(exc)
-            return {"ready": False, "status": "stopped" if stopped else "unreached", "eta_s": None,
-                    "address": self.base_url}
+            self._status = "stopped" if stopped else "unreached"
+
+
+            self._proxied = str(exc) if hasattr(exc, "through") else None
+
+
+
+            return {"ready": False, "status": self._status, "eta_s": None, "address": self.base_url,
+                    "failed": _failed(exc), **({} if stopped else {"why": self._proxied or self.unreached()})}
         self._heard = True
         self._take_play(r)
         serve_said = "x-seq-server" in r.headers
         if r.status_code == 200 and serve_said:
+            self._status = "ready"
             return {"ready": True, "status": "ready", "eta_s": 0}
         if r.status_code in (401, 403):
             refused = AuthError if r.status_code == 401 else PermissionDenied
@@ -121,8 +195,69 @@ class OwnGateway:
                               status=r.status_code, retryable=False, details={"reason": "worker_failed"})
         why = _not_seated(r)
         if why is not None:
+            self._status = "no_seat"
             return {"ready": False, "status": "no_seat", "eta_s": None, "why": why, "address": self.base_url}
+        self._status = "loading"
         return {"ready": False, "status": "loading", "eta_s": None}
+
+    @property
+    def heard(self) -> bool:
+        """Whether a ping of this server has been answered: there is one there, or there was."""
+        return self._heard
+
+    @contextlib.contextmanager
+    def waited_for(self, answered: Callable[[], bool] = lambda: False) -> Iterator[None]:
+        """A robot's wait for this server, said on stderr while it lasts: a line once _SAY_AFTER_S have passed - where it
+        waits, what is there, and that Ctrl-C ends it (_waiting) - and one each _SAY_EVERY_S after, whichever wait they
+        fall in. Nothing more once `answered` says something has answered there.
+        Before, a robot started ahead of its server - or pointed at an address nothing listens at - waited up to 1800 s
+        in silence, its owner left to guess at what:
+; after, it says so.
+        WHY on a thread of its own: one ask of a host that drops what it is sent takes as long as its timeout (10 s a
+        ping, 30 s an act's connection), and the line is due well within it.
+        
+"""
+        over = threading.Event()
+        self._status = None
+
+        def say() -> None:
+
+            due = max(time.monotonic() + _SAY_AFTER_S, self._said_at + _SAY_EVERY_S)
+            while not over.wait(max(0.0, due - time.monotonic())):
+                line = None if answered() else self._waiting()
+                if line is not None and not over.is_set():
+                    self._said_at = time.monotonic()
+                    print(f"[sequences] {line}", file=sys.stderr, flush=True)
+                due = time.monotonic() + _SAY_EVERY_S
+
+        threading.Thread(target=say, daemon=True, name="seq-own-wait").start()
+        try:
+            yield
+        finally:
+            over.set()
+
+    def _waiting(self) -> Optional[str]:
+        """What a robot that waits for this server is told (waited_for), by what its latest ready poll answered: one
+        line, no time in it - the robot's owner reads none. None where there is nothing to say: it is ready, or it has
+        no seat for this robot, which wait_until_ready() says in the server's own words."""
+        if self._status in ("ready", "no_seat"):
+            return None
+        if self._status == "loading":
+            return f"the server at {self.base_url} is warming up: waiting for it (Ctrl-C to stop)"
+        if self._proxied:
+            return f"{self._proxied}: waiting for {self.base_url} meanwhile (Ctrl-C to stop)"
+
+
+        said = (f"nothing answers at {self.base_url} {'any more' if self._heard else 'yet'}" if finds(self.base_url)
+                else f"this machine finds no address for {urlsplit(self.base_url).hostname}")
+        return f"{said}: waiting for sequence serve there (Ctrl-C to stop)"
+
+    def unreached(self) -> str:
+        """Why nothing answered at its address (unreached_why), looked up once: a name's lookup can take seconds, and a
+        ready poll asks every poll_s."""
+        if self._unreached is None:
+            self._unreached = unreached_why(self.base_url)
+        return self._unreached
 
     def stream_refused(self, status: Optional[int]) -> SequencesError:
         """What a robot is told when its stream's upgrade was refused (`status`, 401 or 403): its ping's refusal, where
@@ -138,15 +273,19 @@ class OwnGateway:
                              hint="let WebSockets (GET /stream) through this network's proxy or firewall")
 
     def _take_play(self, r: Any) -> None:
-        """What a 200 of the server's /ping says of how its robots play an answer, kept (_declared)."""
+        """What a 200 of the server's /ping says of how its robots play an answer, kept (_declared), and whether they
+        may send video (`video`)."""
         if r.status_code != 200:
             return
         try:
-            play = r.json().get("play")
+            said = r.json()
+            play, video = said.get("play"), said.get("video")
         except (ValueError, AttributeError):
-            play = None
+            play = video = None
         if isinstance(play, dict):
             self._plays = {k: play[k] for k in _DECLARED if play.get(k) is not None}
+        if isinstance(video, bool):
+            self.video = video
 
     def _declared(self) -> dict:
         """How the server's robots play an answer, as its GET /ping says it (serve(hz=, action_chunk_valid_len=,
@@ -159,8 +298,8 @@ class OwnGateway:
             headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
             verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
             try:
-                self._take_play(httpx.get(f"{self.base_url}/ping", headers=headers, timeout=self._timeout_s,
-                                          verify=verify))
+                with _proxy.client(timeout=self._timeout_s, verify=verify) as asking:
+                    self._take_play(asking.get(f"{self.base_url}/ping", headers=headers))
             except httpx.HTTPError:
                 pass
         return dict(self._plays)
@@ -179,6 +318,17 @@ def _not_seated(r: Any) -> Optional[str]:
     if not isinstance(said, dict) or (said.get("details") or {}).get("reason") != "not_seated":
         return None
     return str(said.get("detail") or "")
+
+
+def _failed(exc: BaseException) -> str:
+    """How a ping's connection failed, in words a wait's give-up says (waits._not_up): "refused" - nothing listens at the
+    address, or something on the way refuses the connection; "no answer" - nothing came back in time, as where a network
+    drops what it is sent; else the error's own words."""
+    if _refused(exc):
+        return "refused"
+    if isinstance(exc, httpx.TimeoutException):
+        return "no answer"
+    return str(exc) or type(exc).__name__
 
 
 def _refused(exc: BaseException) -> bool:

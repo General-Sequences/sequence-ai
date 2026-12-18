@@ -28,7 +28,7 @@ from sequence_ai._core.plugins import first
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "weights", "data", "check", "doctor")
+_OWN = ("init", "serve", "weights", "data", "check", "doctor", "skill")
 
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
 
@@ -52,13 +52,16 @@ def main(argv: list[str] | None = None) -> int:
     
 
 """
-    from sequence_ai._core import transport
+    from sequence_ai._core import proxy, transport
 
     _line_by_line(sys.stdout)
 
     out = _Watched(sys.stdout)
     sys.stdout = out
     transport.send_through(RetryReads)
+
+
+    proxy.say_through(lambda text: print(text, file=sys.stderr))
     try:
         code = _main(argv)
         try:
@@ -78,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         transport.send_through(None)
+        proxy.say_through(None)
         if sys.stdout is out:
             sys.stdout = out.stream
 
@@ -343,6 +347,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         from sequence_ai import doctor
 
         return doctor.report(args)
+    if args.cmd == "skill":
+        from seq import skill
+
+        return skill.run(args.everywhere)
     if args.cmd == "arm":
         from seq.arm import check_report
 
@@ -426,6 +434,21 @@ def _cmd_weights(args: argparse.Namespace) -> int:
 
 
 
+def _closest_template(name: str, base_url: str | None) -> str:
+    """The commands a mistyped template or arm's name was likely meant to be, as `sequence init --list` has them, a
+    mistyped command's are found - "" where none is close, or the names cannot be had."""
+    import difflib
+
+    from seq import template_arm, template_fetch
+
+    try:
+        names = [r["name"] for r in template_fetch.list_remote(base_url)] + list(template_arm.names(base_url))
+    except SequencesError:
+        return ""
+    close = difflib.get_close_matches(name, names, n=2, cutoff=0.6)
+    return " or ".join(f"`sequence init {m}`" for m in close)
+
+
 def _cmd_init(template: str | None, dest: str | None, list_only: bool, base_url: str | None, *,
               no_source: bool = False) -> int:
     """`sequence init <template> [directory]`: a template from the platform, unpacked into the directory, with the large upstream sources its image installs unless `--no-source`. `--list`
@@ -434,7 +457,9 @@ def _cmd_init(template: str | None, dest: str | None, list_only: bool, base_url:
         _print_templates(base_url)
         return 0 if list_only else 2
     if _init_official(template, dest, base_url, no_source=no_source) is None:
-        raise NotFound(f"no template named {template!r}", hint="sequence init --list shows the templates")
+        meant = _closest_template(template, base_url)
+        raise NotFound(f"no template named {template!r}" + (f" - did you mean {meant}?" if meant else ""),
+                       hint="sequence init --list shows the templates")
     return 0
 
 
@@ -482,8 +507,16 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
         client = f"{dest}/client.py" if (dest / "client.py").exists() else None
         after = (f"; on the robot, see {' and '.join(filter(None, (readme, client)))}" if client
                  else f"; see {readme}" if readme else "")
-        print(f"next: `sequence serve {dest}` serves it from this machine - a robot connects with "
-              f'sequence_ai.connect("http://<this machine>:8000", token="...") and the token it prints{after}')
+
+
+
+
+
+
+        print(f"next: `sequence serve {dest}` serves it from this machine - a robot on it connects with "
+              f'sequence_ai.connect("http://127.0.0.1:8000", token="...") and the token it prints, and calls '
+              f"policy.wait_until_ready() before it first observes; one on another machine as the line it prints "
+              f"says{after}")
         if template_fetch.weights_from_gs(dest, entry):
             print("its weights download with a General Sequences key: sequence serve reads it from SEQUENCES_API_KEY")
         if cloud:
@@ -492,6 +525,9 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
             flags = template_fetch.deploy_flags(template_fetch.deploy_items(dest)) or ["--gpu", "CARD"]
             print(f"on the General Sequences platform: `sequence deploy {dest}{f' --name {pick}' if pick else ''} "
                   f"{' '.join(flags)}`")
+
+
+        print("with a coding assistant: `sequence skill` teaches Claude Code, Codex or Cursor to deploy a policy")
     return 0
 
 
@@ -584,7 +620,7 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
             raise
         except SequencesError as exc:
             print(f"  could not download it ({exc}); the folder still deploys - the image installs it from its "
-                  f"official package - and `sequence init {name}@{version} <another directory>` tries again")
+                  f"official package - and `sequence init {name} <another directory>` tries again")
             continue
         for done, n in got:
             print(f"  {done.place}: {n / 1e6:.0f} MB, as published (package sha256 "

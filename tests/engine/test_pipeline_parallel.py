@@ -178,6 +178,44 @@ def test_a_trial_keeps_the_fastest_form_within_the_tolerance_and_none_without_on
                                         "the largest difference you accept from eager mode's"]
 
 
+@pytest.mark.parametrize("changed, why", [
+    (lambda out, last: out + 0.05, None),                                  # within the 0.1 accepted
+    (lambda out, last: out + 0.5, "its max_abs from eager mode's was 0.5 on run 1 of 8, past the 0.1 of the tolerance"),
+    (lambda out, last: out + 0.5 * last, "its max_abs from eager mode's was 0.5 on run 3 of 8, past the 0.1 of the "
+                                         "tolerance"),
+    (lambda out, last: out[:, :2], "its outputs were not shaped as eager mode's on run 1 of 8"),
+], ids=["within it", "the first run's past it", "the third run's past it", "another shape"])
+def test_a_trial_takes_out_every_form_whose_answers_are_past_the_tolerance(changed, why):
+    """What robots are answered with: a form that moves any run's answer further than its owner accepts, or answers in
+    another shape, is taken out before it is timed, its reason said. Every trial above plays the same answers whole and
+    split. Here both patch counts must be checked, including runs after the first."""
+    chain, split = _Chain(), [False]
+    examples = [{"x": torch.randn(1, 4, 6).numpy()} for _ in range(3)]
+
+    def policy(observation):
+        out = chain(torch.as_tensor(observation["x"])).detach().numpy()
+        return {"out": changed(out, observation["x"] is examples[-1]["x"]) if split[0] else out}
+
+    toggled: list = []
+
+    def toggle(spec, on):
+        split[0] = on
+        toggled.append((spec["parts"], on))
+
+    said: list = []
+    with torch.inference_mode():
+        report = pipeline_parallel.trial(policy, policy, toggle, examples, size=2, limits={"max_abs": 0.1},
+                                         min_speedup=0.0, rounds=1, say=said.append)
+    if why is None:
+        assert report["on"] == ["pipeline_parallel"] and toggled[-1][1] is True, report
+    else:
+        assert report["on"] == [] and said == [
+            f"optimize: pipeline_parallel off - each call's tokens in 2 patches, {why}; "
+            f"each call's tokens in 4 patches, {why}"
+        ]
+        assert toggled == [(2, True), (2, False), (4, True), (4, False)]   # each put in, taken out, never timed
+
+
 def test_without_a_tolerance_it_is_refused_before_the_server_starts():
     """check_switches: pipeline_parallel changes the outputs, so it needs tolerance=."""
     from sequence_ai.engine.optimize import check_switches

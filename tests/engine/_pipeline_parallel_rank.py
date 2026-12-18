@@ -135,3 +135,11 @@ def main(out: pathlib.Path) -> None:
 
 if __name__ == "__main__":
     main(pathlib.Path(sys.argv[1]))
+    # A workaround, not a fix: on torch 2.16.0+cpu a rank whose results are written is at times aborted by native code
+    # as its process ends ("terminate called without an active exception", exit -6), which fails the test though every
+    # result is right. os._exit ends the process before that teardown runs. Why torch aborts is still being found:
+    # ending the process group first (a barrier, then destroy_process_group) did not stop it, and the CI does not hold
+    # torch below 2.16 for it.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)

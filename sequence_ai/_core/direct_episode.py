@@ -95,6 +95,7 @@ class _Episodes:
             self._last_seen.pop(episode_id, None)
             self._tables.pop(episode_id, None)
             self._drop_kept_back(episode_id)
+            self._ended_turn(episode_id)
             if self._stream is not None and wid:
                 self._stream.end(wid)
             self._unread.pop(episode_id, None)

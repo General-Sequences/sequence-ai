@@ -675,7 +675,8 @@ class Aligner:
     their responses left late.
 
     Not held: any robot of a policy with no playback (nothing states how long it can wait), and, where its policy sets
-    no wait, the request of a robot that has no response from this replica being executed, that is, its first. Where
+    no wait, the request of a robot that has no response from this replica being executed, that is, its first - its
+    first ever, or its first since it was forgotten (left), as a server forgets a robot whose episode ended. Where
     its policy sets a wait, a robot's first request waits by it as any other does, for the robots not heard from yet as
     well - those admitted, and one that may still take a free seat - and goes at once when its batch is as large as the
     largest size timed, or holds every robot the replica seats (hold_s).
@@ -693,6 +694,8 @@ class Aligner:
         self._seated = seated
         self._seats = seats
         self._robots: dict[str, _Robot] = {}
+        # An explicit episode end keeps the seat without making the robot a newly admitted peer.
+        self._paused: set[str] = set()
 
     def replay(self, play: Playback | None) -> None:
         """Update how the policy's responses are executed from now on (playback): its parameters changed while it
@@ -713,6 +716,8 @@ class Aligner:
         request)."""
         if not robot or self._play_s is None:
             return
+        # The next act re-enters scheduling with no timing from the episode that ended.
+        self._paused.discard(robot)
         for name in [n for n, r in self._robots.items() if self._gone(r, now)]:
             del self._robots[name]
         r = self._robots.get(robot)
@@ -750,8 +755,9 @@ class Aligner:
         Not held, two robots of such a policy that started together had their first requests run one after the other,
         the second queued behind the first's batch, and their requests first shared a batch well into the episode.
         WHY for a free seat too: of two robots that start together, one's first request is a few ms ahead of everything
-        the other sends, so the other is not admitted yet. A robot alone on its server waits that long once, at its
-        first request, and its response is back within the wait its policy set."""
+        the other sends, so the other is not admitted yet. A robot alone on its server waits that long at the first
+        request of each episode (where its server forgets a robot at its episode's end, as serve() does), and its
+        response is back within the wait its policy set."""
         robots = [self._robots.get(w) if w else None for w in waiting]
         if self._play_s is None or not robots or any(r is None for r in robots):
             return 0.0
@@ -770,13 +776,15 @@ class Aligner:
             # from is in self._robots, as is each of this batch's), whose first request may come at any time, or for
             # one heard from whose next is due by then; with none, or once it may wait no longer, it runs now
             admitted = set(self._seated())
-            joins = len(admitted) < (seats or 0) or any(name not in self._robots for name in admitted)
+            # A resetting robot occupies a seat but will not send until it starts another episode.
+            joins = len(admitted) < (seats or 0) or bool(admitted.difference(self._robots, self._paused))
             return until - now if until > now and (joins or self._to_come(waiting, now, until)) else 0.0
         if not self._to_come(waiting, now, until) or until <= now:
             # every robot of the replica is in it, none of the rest is due by then, or it may wait no longer: it is
             # dispatched, except that a far robot's batch is not run ahead of a nearer robot's request that would be
-            # late behind it (_guard)
-            return self._guard(waiting, robots, now)
+            # late behind it (_guard), nor a near robots' batch ahead of a far robot's request that would be late
+            # behind it, where the batch can go after that request and keep its own deadlines (_make_way)
+            return max(self._guard(waiting, robots, now), self._make_way(waiting, robots, now))
         return until - now
 
     def _guard(self, waiting: list[str | None], robots: list[_Robot], now: float) -> float:
@@ -813,6 +821,61 @@ class Aligner:
                 latest = max(latest, due + give)
         return min(latest - now, self._step_s or 0.0)
 
+    def _make_way(self, waiting: list[str | None], robots: list[_Robot], now: float) -> float:
+        """How long a batch waits for a far robot's next request (one whose deadline allows no batch of two, _shares,
+        so that it is dispatched first, alone, split) that is due while the batch would run and would be worse off
+        behind it: that request would wait for the whole batch, then run alone, and keep less of its own time than
+        going first keeps it - its deadline, and up to MARGIN_MS of what it has to spare alone. The batch waits for that
+        request where it can go after it: the far request goes first, alone, and the batch after it, each of its
+        requests out with its deadline and MARGIN_MS. It waits at most one control step each time it is asked, as
+        _guard, and never past the time the request is due and its robot's tolerance (_give), however often it is
+        asked; a request not due within that step is not waited for, nor one late even alone. 0 for a batch with none
+        such: a robot that can share a batch of two is batched with the others as it comes (_to_come).
+
+        WHY: _guard holds a far robot's batch for a near robot's request, and nothing held a near robot's batch for a
+        far robot's. A robot on a long link (137 ms of its own in the server; a batch of one 100 ms), whose requests
+        reached the server 30 ms after a near robot's, waited for the near robot's batch, ran alone and was out 33 ms
+        late: in a simulation of an hour of the two and a third near robot that came and went (15 Hz, 15 valid steps,
+        the next asked for at the 8th; batches of 1, 2 and 3 in 100, 120 and 140 ms), 2,016 of the far robot's 6,748
+        responses were late, and none of the near robots'. Making way took that to 716, with still none of the near
+        robots' late, and while the third robot was away, from 644 of 3,676 to 72 of 3,687.
+        WHY what going first keeps it, up to the margin, and not its deadline alone or the margin alone: by its
+        deadline alone, a request due just past the point it would be late at is not waited for and is out with a few
+        ms to spare, where the batch could have kept it its margin; by the margin alone, a robot that cannot keep the
+        margin even alone, as the one above, would be waited for where the batch is out before it comes, which gains
+        it nothing.
+        WHY a step from now and an end at the request's due time and tolerance, not a step from the batch's first
+        request: a batch that had queued behind another one could then no longer make way once it could go, and 933 of
+        the far robot's responses were late in the same simulation, not 716. Only a request due within the step is
+        waited for: a wait that ends before the request arrives only moves the near batch onto it."""
+        size = len(waiting)
+        took, alone = self._batch_ms(size), self._batch_ms(1)
+        if took is None or alone is None:
+            return 0.0
+        # the latest the batch may wait: one control step from now, as _guard, and no later than it can go after a
+        # request dispatched first, alone, each of its own out with its deadline and margin
+        reach = min(now + (self._step_s or 0.0),
+                    min(self._end(r) for r in robots) - (alone + took + MARGIN_MS) / 1000.0)
+        seated, latest = set(self._seated()), now
+        for name, r in self._robots.items():
+            if (name in waiting or name not in seated or self._gone(r, now) or r.dry_at is None
+                    or self._shares(r, 2)):
+                continue
+            outside = r.outside_s if r.outside_s is not None else ROUND_TRIP_MS / 1000.0
+            own = self._left(r) - outside                  # the time its request has in the server
+            if own < alone / 1000.0:
+                continue                                   # late even alone: going first saves it nothing
+            # what going first keeps it: its deadline, and up to MARGIN_MS of what it has to spare alone
+            keeps = min(MARGIN_MS / 1000.0, own - alone / 1000.0)
+            # its next request, arriving at t, waits for this batch and runs alone: out at now + took + alone, due at
+            # t + own, so it keeps what going first would keep it only once t is past `safe`
+            safe = now + (took + alone) / 1000.0 + keeps - own
+            due = r.seen + (r.period_s if r.period_s is not None else (self._play_s or 0.0) - (self._buffer_s or 0.0))
+            give = self._give(r)
+            if due - give < safe and due + give > now and due <= reach:
+                latest = max(latest, min(due + give, reach))
+        return latest - now
+
     def _give(self, r: _Robot) -> float:
         """The tolerance around when `r`'s next request is due: three times the spread of its gaps, at least half a
         control step and at most a whole one. With arrivals jittered by up to 60 ms in a simulation at 15 Hz, a fixed
@@ -834,10 +897,17 @@ class Aligner:
         after the first batch; each must then keep what the whole batch would have left it when the first batch is
         requests that are late even alone, and otherwise its deadline and MARGIN_MS.
 
+        A robot's first request (no chunk of it executing) is due by its own deadline, as hold_s holds it (_end): it is
+        ordered among the others by it, and kept to it, with MARGIN_MS, where it is one of the remaining requests.
+        WHY: a batch with a first request in it was once never separated. A robot seated while two others ran sent its
+        first request into their batch, and the three went as one, in 140 ms, 3.3 ms past the deadline of the far one
+        of them, which alone beside the near one went first, in 100 ms (sequence-ai issue 4 on GitHub).
+
         Call it only when a replica is free to run the batch: a batch taken while every replica is busy waits behind
         theirs, and `now` is not when it runs."""
         robots = [self._robots.get(w) if w else None for w in waiting]
-        if self._play_s is None or not robots or any(r is None or r.dry_at is None for r in robots):
+        # a robot not tracked has no deadline to order it by; one with no chunk executing has its own (_end: _due)
+        if self._play_s is None or not robots or any(r is None for r in robots):
             return None
         size = max((n for n in sizes if n <= len(waiting)), default=0)
         took = self._batch_ms(size) if size > 1 else None
@@ -966,10 +1036,16 @@ class Aligner:
             if r is not None and self._play_s is not None:
                 r.dry_at = at + self._play_s
 
+    def pause(self, robot: str) -> None:
+        """Forget an ended episode and keep its seated robot out of first-act waits until it sends again."""
+        self._robots.pop(robot, None)
+        self._paused.add(robot)
+
     def left(self, robot: str | None) -> None:
-        """`robot` has finished, or is no longer admitted: none of the replica's batches waits for it from now on."""
+        """Forget a robot that released its seat, including any episode-end pause."""
         if robot:
             self._robots.pop(robot, None)
+            self._paused.discard(robot)
 
 
 def _kept(whole: float, apart: float, end: float, margin: float) -> bool:

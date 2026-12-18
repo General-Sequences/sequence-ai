@@ -200,11 +200,15 @@ def source_stream(name: str, version: str, upstream: str, base_url: str | None =
     """The official package of one large upstream a template version installs (third_party/SOURCES.json), streamed:
     GET /v1/templates/{name}/source answers with where the platform keeps it, and the download follows there (no key;
     the platform's address for it is never printed)."""
+    from sequence_ai._core import proxy
+
     base = _base(base_url)
     try:
-        with httpx.stream("GET", f"{base}/v1/templates/{segment(name)}/source",
-                          params={"ref": version, "upstream": upstream}, headers=_headers(), follow_redirects=True,
-                          timeout=httpx.Timeout(60.0, read=300.0)) as r:
+
+
+        with proxy.client(follow_redirects=True, timeout=httpx.Timeout(60.0, read=300.0)) as asking, \
+                asking.stream("GET", f"{base}/v1/templates/{segment(name)}/source",
+                              params={"ref": version, "upstream": upstream}, headers=_headers()) as r:
             if r.status_code >= 400:
                 r.read()
                 raise_for(r)

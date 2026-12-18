@@ -1,9 +1,10 @@
 """
 `sequence serve [folder]`: a @seq.policy served from this machine's GPU - the class its folder declares, built as the platform
 builds it, with its template's own weights read with your key - to robots that connect to this machine with
-`sequence_ai.connect("http://<this machine>:8000", token="...")`, the token it prints as it starts - with --tls,
-`sequence_ai.connect("https://<this machine>:8000", token="...", fingerprint="...")`, its certificate's fingerprint
-printed beside the token.
+`sequence_ai.connect("http://127.0.0.1:8000", token="...")` (from another machine, this machine's address on its
+network in place of 127.0.0.1), the token it prints as it starts - with --tls,
+`sequence_ai.connect("https://127.0.0.1:8000", token="...", fingerprint="...")`, its certificate's fingerprint
+printed beside the token. The line it prints holds the address itself, to be pasted as it is (engine.serve.robot_url).
 
 In one sentence: the folder's class, found and imported as `sequence deploy` finds it (seq.loading) → each of its weights
 parts a folder here: an official template's fetched by weights_get, an hf:// repo downloaded by huggingface_hub, or the
@@ -575,7 +576,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     from sequence_ai.engine.kept import jax_cache
     from sequence_ai.engine.optimize import check_switches
     from sequence_ai.engine import ranks as _ranks
-    from sequence_ai.engine.serve import answered_at, serve as engine_serve
+    from sequence_ai.engine.serve import answered_at, robot_url, serve as engine_serve
     from sequence_ai.errors import Conflict
 
     check_switches(cuda_graphs=cuda_graphs, whole_graph=whole_graph, torch_compile=torch_compile,
@@ -614,15 +615,24 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     token = made or token
     asks = f', token="{made or "..."}"' if token_of(token) else ""
 
-    scheme, pinned = ("https", f', fingerprint="{pin}"') if pin else ("http", "")
+    pinned = f', fingerprint="{pin}"' if pin else ""
+
+
+
+
+
+
+    url, elsewhere = robot_url(host, port, tls=pin is not None)
+    who = "a robot on this machine" if elsewhere else "a robot"
     print(f"serving {served.name} on port {port}"
           + (f", in batches of {served.batch}" if served.batch else "")
           + (f", planning each episode every {served.copy.plan_every_s:g} s"
              if served.copy is not None and served.copy.plan_every_s else "")
           + (f", each robot held and seated by its time at {plays['hz']:g} Hz" if plays else "")
-          + (f": a robot connects with sequence_ai.connect(\"{scheme}://<this machine>:{port}\"{asks}{pinned})"
-             if leads else ""),
+          + (f": {who} connects with sequence_ai.connect(\"{url}\"{asks}{pinned})" if leads else ""),
           flush=True)
+    if leads and elsewhere:
+        print(elsewhere, flush=True)
     try:
         engine_serve(served.call, host=host, port=port, batch=served.batch, example=served.example, token=token,
                      tls=certificate or False, examples=served.examples, cuda_graphs=cuda_graphs,

@@ -359,8 +359,20 @@ class Image:
         deploy's plan and the build log: macOS's own packages are left out, OpenCV's GUI build becomes its headless one
         at the same version (a worker has no display), jax gets its CUDA 12 plugin on a GPU, and what builds against
         torch (flash-attn, deepspeed) goes in after it - flash-attn, causal-conv1d and mamba-ssm from their release
-        page's wheel for the torch installed. A line that writes its own build (a local tag) or a wheel's URL, and the
-        lines of a step whose own index takes PyPI's place, are installed as written."""
+        page's wheel for the torch installed: their own version's page, else the newest v<version>.post<N> page of the
+        same version. A line that writes its own build (a local tag) or a wheel's URL, and the lines of a step whose own
+        index takes PyPI's place, are installed as written.
+
+        A repository cloned by run_commands that reads data files from its own source tree installs as its README's
+        `pip install -e .` does with the line "-e /opt/<repo>" - "-e /opt/<repo>[extra]" for its `pip install -e
+        ".[extra]"` -: a plain install leaves those files out unless it declares them as package data.
+
+        `sequence deploy --dry-run` checks the steps of a debian_slim() image on this machine as the build installs
+        them - each resolved with uv for the worker's Linux and Python, the steps before it held, those release pages
+        read - and ends non-zero, in the build's own words, on a step that would stop the build; what it cannot check
+        as the build would, it says it did not check."""
+
+
 
 
 

@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-Quickstart, GPU side: a policy as a class. Put your model where `infer_user` returns.
+Quickstart, GPU side: a policy as a class. Put your model where `infer_user` returns. In its place, a stand-in that
+turns each of the arm's 7 joints 0.01 further a step from where the robot says it is, so a robot that plays its answers
+moves on and on.
 
     sequence serve examples/quickstart_policy        # every address of this machine, port 8000
 
@@ -25,5 +27,6 @@ class QuickstartPolicy_user:
 
     @seq.infer
     def infer_user(self, observation_user):
-        frame_user = observation_user["image"]                       # your model here: the next 10 steps, 7 joints each
-        return np.full((10, 7), float(frame_user.mean()), dtype=np.float32)        # 10 actions, one a step
+        joints_user = observation_user["state"]                     # your model here: the next 10 steps, 7 joints each
+        steps_user = np.arange(1, 11, dtype=np.float32)[:, None]    # 1 to 10 steps from now, one a row
+        return joints_user + 0.01 * steps_user                       # each joint 0.01 further a step: the arm turns

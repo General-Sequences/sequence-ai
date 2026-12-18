@@ -8,19 +8,30 @@ In one sentence: observe(x) → each marker in x, by its path (keys and indices 
 an item of each worker-side episode, its stream's frames numbered, a keyframe every second - and the map it writes
 takes the marker's place → the frame is packed and numbered as any other → what breaks a stream at the worker forces a
 keyframe: a reconnect, a worker missing frames (frames_missing), frames it refused to keep (left out); frames encoded
-before the refusal, which the worker could no longer decode, go as left out with it. Its Video and image-like Tactile
-items, and its cameras not wrapped in a Video (each picture a keyframe of its own), are compressed as hard as the robot's
-line asks for (video_line), every one of the connection's alike.
+before the refusal, which the worker could no longer decode, go as left out with it. Its cameras not wrapped in a Video
+go as connect(pictures=) says (PICTURES): by default every pixel as it is, losslessly (a compressed item: _lossless);
+as a video keyframe of its own where the robot chose that. Every camera of the connection is counted on its line
+(video_line): with connect(pictures="auto") its Video and image-like Tactile items, and its pictures, go as hard as the
+line asks for, every one alike and never coarser than sequence-ai 0.72 sent them; otherwise none is ever compressed
+harder, and a line that cannot carry them is said, with what would keep up.
 
 WHY one encoder set per worker-side episode: an episode the platform starts anew (a copy that stopped, another worker)
 is a fresh decoder at the worker, whose first frame must be a keyframe - a new episode id, new encoders, so it is.
 WHY imported only for a marker: sequence_ai.base and the encoders need Python 3.10; a robot that marks
-nothing needs neither, and this core stays 3.9 and httpx-only.
+nothing needs neither, and this core stays 3.9 and httpx-only. A picture sent as it is needs neither either: its
+compressing is this core's own (compress.py).
+WHY pictures as they are by default: the robot's own pictures are what its policy is handed, whatever its line - a
+lossy picture is the robot's choice alone, and so is having the SDK choose (auto).
+
+
+
 """
 from __future__ import annotations
 
 import collections
 import contextlib
+import logging
+import sys
 import threading
 import weakref
 from typing import Any, Callable, Iterator, Optional
@@ -28,10 +39,13 @@ from typing import Any, Callable, Iterator, Optional
 from ..errors import InvalidRequest, MissingPackage
 from ..markers import _Marked
 from . import blocks as _blocks
+from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from .video_line import VideoLine
 from .warn import warn
+
+_log = logging.getLogger("sequence_ai")
 
 _EPISODES_KEPT = 8
 _NEEDS = ("the observation format's markers (sequence_ai.Video, Depth, Tactile) need Python 3.10 or later and their "
@@ -40,16 +54,60 @@ _INSTALL = "pip install -U sequence-ai, on Python 3.10 or later (3.11 or later o
 
 
 
-PICTURES = ("keyframes", "exact")
+
+
+
+
+
+
+
+PICTURES = ("exact", "auto", "keyframes")
+DEFAULT_PICTURES = "exact"
 PICTURE_MIN_SIDE = 32
+
+
+
+
+
+
+
+AUTO_QPS = (17, 23, 28)
+
+
+
+
+
+AUTO_LEVELS = ((0, 1.0, 1.0), (1, 0.094, 1.0), (2, 0.060, 1.0), (3, 0.042, 1.0))
+AUTO_LARGE_LEVELS = ((0, 1.0, 1.0), (1, 0.078, 1.0), (2, 0.043, 1.0), (3, 0.027, 1.0))
+_SMALL_PIXELS = 100_000
 
 
 class _Picture(_Marked):
     """An unmarked camera picture (HxWx3 uint8, each side PICTURE_MIN_SIDE or more), as connect(pictures="keyframes")
-    sends it: a video keyframe of its own, never a frame another is decoded from."""
+    sends it: a video keyframe of its own at its own QP (codec.marked's picture encoder), never a frame another is
+    decoded from. The other ways one goes are its subclasses (_Auto, _Exact): a picture all the same, counted on its
+    line (_fitted)."""
 
     kind = "video"
     __slots__ = ()
+
+
+class _Auto(_Picture):
+    """An unmarked camera picture as connect(pictures="auto") sends it: as it is (_lossless) at its line's level 0, else
+    a keyframe of its own at that level's QP (AUTO_QPS)."""
+
+    __slots__ = ()
+
+
+class _Exact(_Picture):
+    """An unmarked camera picture as connect(pictures="exact"), the default, sends it: every pixel as it is (_lossless),
+    no H.264 at all - so neither sequence_ai.base nor PyAV, and Python 3.9 sends it too."""
+
+    __slots__ = ()
+
+
+
+_MARKS = {"exact": _Exact, "auto": _Auto, "keyframes": _Picture}
 
 
 def is_picture(value: Any) -> bool:
@@ -69,29 +127,80 @@ def _holds_picture(value: Any) -> bool:
     return False
 
 
-def _pictures_marked(value: Any) -> Any:
-    """`value` with each unmarked picture in it - in dicts, lists and tuples - marked to go as a keyframe of its own."""
+def _pictures_marked(value: Any, mark: type) -> Any:
+    """`value` with each unmarked picture in it - in dicts, lists and tuples - marked `mark` (_MARKS)."""
     if is_picture(value):
-        return _Picture(value)
+        return mark(value)
     if isinstance(value, dict):
-        return {k: _pictures_marked(v) for k, v in value.items()} if _holds_picture(value) else value
+        return {k: _pictures_marked(v, mark) for k, v in value.items()} if _holds_picture(value) else value
     if isinstance(value, (list, tuple)):
-        return [_pictures_marked(v) for v in value] if _holds_picture(value) else value
+        return [_pictures_marked(v, mark) for v in value] if _holds_picture(value) else value
     return value
 
 
-def _keyframes(conn: Any, inputs: Any) -> Any:
-    """`inputs` as connect(pictures=) sends them: with "keyframes", the default, each unmarked picture marked to go as a
-    keyframe of its own - as it is, said once a connection, where this machine has no encoder for it."""
-    if getattr(conn, "pictures", "keyframes") != "keyframes" or not _holds_picture(inputs):
+def _marked_pictures(conn: Any, inputs: Any) -> Any:
+    """`inputs` as connect(pictures=) sends them: each unmarked picture marked to go as it says (_MARKS) - as it is,
+    where it says H.264 and this machine has no encoder for it, said once a connection. A picture as it is needs none
+    (_Exact)."""
+    if not _holds_picture(inputs):
         return inputs
-    if not _can_encode():
+    how = getattr(conn, "pictures", DEFAULT_PICTURES)
+    if how != "exact" and not _can_encode():
         if not conn.__dict__.get("_pictures_said"):
             conn.__dict__["_pictures_said"] = True
-            warn("observe(): pictures go as they are, every byte of them: sending each as a video keyframe, "
-                 f"connect()'s default, needs Python 3.10 or later and the encoders: {_INSTALL}")
-        return inputs
-    return _pictures_marked(inputs)
+            warn(f'observe(): pictures go as they are, every pixel of them: connect(pictures="{how}") sends them as '
+                 f"video keyframes, which needs Python 3.10 or later and the encoders: {_INSTALL}")
+        how = "exact"
+    return _pictures_marked(inputs, _MARKS.get(how, _Exact))
+
+
+def say_pictures(pictures: str) -> str:
+    """What connect() writes in the log (logger "sequence_ai", INFO) of how this robot's unmarked camera pictures go,
+    and returns: connect(pictures=) in words, with the codec this machine sends them with.
+    WHY at connect: the default changed under robots that ran on lossy pictures - a policy trained or judged on them is
+    handed other bytes - so how its pictures go is said before the first goes.
+
+ """
+    if pictures == "auto":
+        said = ('camera pictures go as connect(pictures="auto") chooses: as they are where the connection carries '
+                f"that, else as H.264 keyframes at QP {', '.join(map(str, AUTO_QPS))} - {AUTO_QPS[-1]} the most")
+    elif pictures == "keyframes":
+        said = ('camera pictures go as connect(pictures="keyframes") says: H.264 keyframes, lossy, at QP 17 to 28 by '
+                "their size, whatever the connection")
+    else:
+        said = ('camera pictures go as they are, every pixel (connect(pictures="exact"), the default): lossless, '
+                f"{_codec_name()} level 1")
+    _log.info("%s", said)
+    return said
+
+
+_PACK: list = []
+
+
+def _codec_name() -> str:
+    """The codec a picture as it is goes with on this machine: "zstd", else "zlib" (compress._codec)."""
+    if not _PACK:
+        _PACK.append(_compress._codec())
+    return _PACK[0][0]
+
+
+def _lossless(picture: Any) -> dict:
+    """A camera picture as it is, every pixel: its bytes compressed by this machine's zstd level 1 (zlib level 1 where
+    it has none: compress._codec), as the compressed item every worker turns back as a post comes, before anything reads
+    it (sequence_ai.base codec.compressed.expand) - an array of the robot's own bytes, of its dtype and shape.
+    WHY always compressed: a real camera's picture comes to 0.33-0.94 of its bytes (the median of 56 of a SO-101's two
+    cameras: 132,019 of 150,528 at 224x224, 661,797 of 921,600 at 640x480) in 0.2-1.3 ms of a Mac mini's core, which no
+    line a robot's pictures cross to a GPU carries faster. WHY this item, which a worker reads already: FFV1 comes to
+    2.3-2.8 times fewer bytes still, and a worker from before it cannot decode it.
+    """
+    import numpy as np
+
+    _codec_name()
+    name, pack, _ = _PACK[0]
+    a = np.ascontiguousarray(picture)
+    raw = a.tobytes()
+    return dict([(_compress.MARK, _compress.KIND), ("v", _compress.VERSION), ("codec", name), ("n", len(raw)),
+                 ("type", a.dtype.str), ("shape", list(a.shape)), ("data", pack(raw))])
 
 
 _ENCODES: list = []
@@ -114,6 +223,45 @@ def _can_encode() -> bool:
 
 _WARM: list = []
 _WARM_LOCK = threading.Lock()
+
+
+
+
+SAY_LOADING_AFTER_S = 1.0
+
+
+def loading_words() -> str:
+    """What a robot that waits for the encoders says (Policy._wait_loaded): what it waits for, and on a Mac why the
+    first run after an install waits - macOS checks each library PyAV brings (17 of FFmpeg's and 50 of its own, PyAV
+    19.0.2) as a process first loads it, one after another, and remembers it. No seconds, as no wait a robot says does.
+    
+
+
+    """
+    if sys.platform == "darwin":
+        return ("loading the video encoder (PyAV): the first run after installing it waits while macOS checks its "
+                "libraries, once - later runs start at once")
+    return "loading the video encoder (PyAV) for this robot's camera pictures"
+
+
+def may_send_video(value: Any) -> bool:
+    """Whether a robot whose observations are like `value` - a policy's example, as its server reads it - may send some
+    of them as video: an array of three dimensions or more, a camera's picture of any size or several at once, which
+    connect() sends as a keyframe as it is (is_picture) or marked (sequence_ai.Video, an image-like Tactile). An
+    example holds no marker: it is sent as msgpack, which takes none. Read wide - any dtype, numpy's or another
+    library's array - so a robot whose example has its picture as floats, or as a tensor, still loads its encoder
+    before its first act, as warm() is for; one that turns out to send none only loads what it did before.
+    
+
+"""
+    shape = getattr(value, "shape", None)
+    if shape is not None and hasattr(value, "dtype"):
+        return len(shape) >= 3
+    if isinstance(value, dict):
+        return any(may_send_video(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(may_send_video(v) for v in value)
+    return False
 
 
 def warm() -> threading.Event:
@@ -182,12 +330,22 @@ def _encoding(path: tuple, kind: str) -> Iterator[None]:
 
 class Marked:
     """One connection's encoders, by worker-side episode and item path, and which numbers of each episode hold video.
-    `line`: how hard their video is compressed (video_line), from the connection's first that is decoded from the frames
-    before it."""
+    `line`: its cameras' line (video_line), from the connection's first observation with a camera picture - which sets
+    how hard they are compressed where the robot chose connect(pictures="auto") (`auto`), and says what does not keep up
+    otherwise."""
 
-    def __init__(self) -> None:
+    def __init__(self, pictures: str = DEFAULT_PICTURES) -> None:
         self.line: Optional[VideoLine] = None
+
+        self.auto = pictures == "auto"
         self.crf: dict = {}
+        self.crf_full: dict = {}
+
+
+        self.qp: Optional[int] = None
+        self.cameras = 0
+
+        self.names: tuple = ()
         self._lock = threading.Lock()
         self._encoders: "collections.OrderedDict[str, dict]" = collections.OrderedDict()
         self._epoch: dict = {}
@@ -196,14 +354,26 @@ class Marked:
     def encode(self, episode: str, value: Any) -> "tuple[Any, int, int, dict, int]":
         """`value` with each marker replaced by its encoder's map; the bytes of the video items among them, 0 for none;
         the episode's epoch it was encoded at, which current() checks; by its path, each marker whose map is decoded
-        from the frames before it, a copy of its picture in it (Shown); and the bytes of its unmarked pictures, each a
-        keyframe of its own - fitted to the line as the video is, never a frame another is decoded from.
-        WHY its pictures fitted too: a camera not wrapped in a Video, as most robots' are, went at crf 23 on any line -
-        three of them took about 1.9 s an act at 100 KB/s.
+        from the frames before it, a copy of its picture in it (Shown); and the bytes of its unmarked pictures - each as
+        it is (_lossless), or a keyframe of its own at its own QP (codec.marked's picture encoder), never a frame
+        another is decoded from - which the line counts as it counts video.
+        How hard: as connect(pictures=) says - with "auto" (`auto`), at its line's level: a picture as it is at level 0,
+        else at that level's QP (AUTO_QPS); a Video or a Tactile image at that level, its floor at most
+        (codec.marked.floor_levels). Otherwise every one at its own quality, whatever its line.
+        WHY its pictures counted on the line too: a camera not wrapped in a Video, as most robots' are, went at crf 23
+        on any line - three of them took about 1.9 s an act at 100 KB/s.
+
+
+        WHY the line moves auto's alone: compressing harder as the line asks changes what the policy is handed, which
+        the robot chooses.
+
+        WHY an encoder of their own, not a Video's with its keyframes forced: x264's crf carried its rate control from
+        one picture to the next, so a picture went at QP 20 first and 28-29 after, as the pictures before it had been -
+        the same picture reached its policy as two.
  """
-        marked = _codec()
         with self._lock:
             encoders = self._encoders.get(episode)
+            began = encoders is None
             if encoders is None:
                 encoders = self._encoders[episode] = {}
                 while len(self._encoders) > _EPISODES_KEPT:
@@ -213,24 +383,46 @@ class Marked:
             else:
                 self._encoders.move_to_end(episode)
             epoch = self._epoch.get(episode, 0)
-        video, pictures, crf, stills = [], {}, {}, []
+        if began and self.auto and self.line is not None:
+            self.line.episode_begins()
+        video, pictures, crf, stills, qp, full = [], {}, {}, [], {}, {}
+
+
+
+        level = self.line.level if self.auto and self.line is not None else 0
+        cameras, exact = [0], [0]
 
         def one(path: tuple, m: _Marked) -> Any:
+            still = isinstance(m, _Picture)
+            cameras[0] += still or m.kind == "video"
+            if isinstance(m, _Exact) or (isinstance(m, _Auto) and not level):
+
+
+                wire = _lossless(m.value)
+                stills.append(len(wire["data"]))
+                exact[0] += 1
+                return wire
+            marked = _codec()
             with _encoding(path, m.kind):
                 with self._lock:
                     enc = encoders.get(path)
-                    if enc is None or enc.kind != m.kind:
-                        enc = encoders[path] = marked.encoder(m.kind)
-                if isinstance(m, _Picture):
-                    enc.force_keyframe()
-                if self.line is not None:
-                    enc.level(self.line.level)
+
+                    if enc is None or enc.kind != m.kind or enc.picture != still:
+                        enc = encoders[path] = marked.encoder(m.kind, picture=still)
+                if isinstance(m, _Auto):
+                    enc.at(AUTO_QPS[min(level, len(AUTO_QPS)) - 1])
+                elif self.auto and _streamed(m):
+
+                    enc.level(min(level, marked.floor_levels(m.kind, m.value)[-1][0]))
                 wire = enc.encode(m.value)
             if wire.get("codec") == "h264":
-                crf[m.kind] = max(enc.crf, crf.get(m.kind, 0))
-                if isinstance(m, _Picture):
+                if still:
                     stills.append(len(wire["data"]))
+                    qp["now"] = max(enc.qp, qp.get("now", 0))
                 else:
+                    crf[m.kind] = max(enc.crf, crf.get(m.kind, 0))
+
+                    full[m.kind] = max(marked.stream_crf(m.kind, wire["h"], wire["w"]), full.get(m.kind, 0))
                     video.append(len(wire["data"]))
                     if not wire.get("kf"):
                         pictures[path] = type(m)(_copy(m.value))
@@ -238,6 +430,11 @@ class Marked:
 
         encoded = _replaced(value, (), one)
         self.crf.update(crf)
+        self.crf_full.update(full)
+        if qp or exact[0]:
+            self.qp = qp.get("now")
+        if cameras[0]:
+            self.cameras = cameras[0]
         return encoded, sum(video), epoch, pictures, sum(stills)
 
     def current(self, episode: str, epoch: int) -> bool:
@@ -276,8 +473,8 @@ def packed(conn: Any, inputs: Any, episode_id: str, squeeze: Any = None) -> "tup
     """observe()'s packing: data with markers encoded for the episode's worker-side id and packed (and a _Pending to
     settle once it is numbered), anything else packed as it always was - its large arrays and bytes compressed where
     that pays, and its blocks cut (`squeeze`: blocks.Cut, compress.Squeeze); its unmarked pictures as connect(pictures=)
-    says (_keyframes). ValueError (msgpack's) as _observe.packed."""
-    inputs = _keyframes(conn, inputs)
+    says (_marked_pictures). ValueError (msgpack's) as _observe.packed."""
+    inputs = _marked_pictures(conn, inputs)
     if not holds(inputs):
         return _observe.packed(inputs if squeeze is None else squeeze.apply(inputs)), None
     marks = of(conn)
@@ -289,8 +486,18 @@ def packed(conn: Any, inputs: Any, episode_id: str, squeeze: Any = None) -> "tup
 
 
 def _copy(picture: Any) -> Any:
+    """A picture of the robot's as an array of its own (np.array copies), kept for the frames decoded from it: what its
+    robot writes into its buffers next changes nothing of it. A PIL image is decoded first, where Pillow raises for one
+    it cannot read; an array, the usual picture, goes as it is."""
     import numpy as np
 
+
+    cls = getattr(sys.modules.get("PIL.Image"), "Image", None)
+    if isinstance(cls, type) and isinstance(picture, cls):
+
+
+
+        picture.load()
     return np.array(picture)
 
 
@@ -309,11 +516,10 @@ class Shown:
         self._packed, self._contents, self._pictures = packed_frame, contents, pictures
 
     def again(self) -> bytes:
-        """It packed for a new episode, whole: no block its worker would have to hold, and each such picture a keyframe
-        of an encoder of its own, which the episode's own frames, from encoders new to it, do not follow."""
+        """It packed for a new episode, whole: no block its worker would have to hold, and each such picture encoded
+        alone (_alone), which the episode's own frames, from encoders new to it, do not follow."""
         frame = _blocks.whole(self._packed, self._contents) if self._contents else self._packed
-        return _observe.packed(self._with(frame, lambda m: _codec().encoder(m.kind).encode(m.value))) \
-            if self._pictures else frame
+        return _observe.packed(self._with(frame, _alone)) if self._pictures else frame
 
     @property
     def size(self) -> int:
@@ -335,6 +541,15 @@ class Shown:
                 at = at[key]
             at[path[-1]] = of(m)
         return value
+
+
+def _alone(m: _Marked) -> Any:
+    """A picture of an observation that goes again for a new episode (Shown.again), encoded alone: as it is where its
+    connection sends pictures so (connect(pictures="exact"), and "auto", which begins there anew), else a keyframe of an
+    encoder of its own - no sequence_ai.base for one as it is."""
+    if isinstance(m, (_Exact, _Auto)):
+        return _lossless(m.value)
+    return _codec().encoder(m.kind, picture=isinstance(m, _Picture)).encode(m.value)
 
 
 class _Pending:
@@ -376,8 +591,8 @@ def _streams(value: Any) -> "Iterator[_Marked]":
 
 
 def _fitted(value: Any) -> "Iterator[_Marked]":
-    """Each marker in `value` whose H.264 is fitted to the line: those decoded from the frames before them, and the
-    unmarked pictures that go each as a keyframe of its own (_Picture)."""
+    """Each marker in `value` that its line counts as a camera: those decoded from the frames before them, and the
+    unmarked pictures, whichever way they go (_Picture and its subclasses)."""
     if isinstance(value, _Marked):
         if _streamed(value) or isinstance(value, _Picture):
             yield value
@@ -387,31 +602,93 @@ def _fitted(value: Any) -> "Iterator[_Marked]":
 
 
 def line_of(conn: Any, inputs: Any) -> Optional[VideoLine]:
-    """The connection's VideoLine, where `inputs` hold video decoded from the observations before it, or unmarked
-    pictures it sends each as a keyframe of its own (connect(pictures="keyframes"), the default) - None where they hold
-    neither, or this machine lacks the encoders, which its encoding says. Its levels: those of its first observation's
-    pictures, the most of any."""
-    inputs = _keyframes(conn, inputs)
-    if not holds(inputs) or not _can_encode():
+    """The connection's VideoLine, where `inputs` hold a camera - video decoded from the observations before it, or
+    unmarked pictures, whichever way connect(pictures=) sends them - None where they hold neither, or a camera this
+    machine lacks the encoders for, which its encoding says. Its levels: auto's for its first observation's cameras, the
+    most of any (_levels). It moves among them where the robot chose connect(pictures="auto") alone; otherwise it stays
+    where its cameras go (_fixed) and says what does not keep up (line_words).
+    WHY every way counted on it: with its pictures as they are a robot's upload is 33-45 times what sequence-ai 0.72
+    sent, and a line that cannot carry that is said - by what each observation takes to go up and what is left out - not
+    left to show as acts that wait; and an observation the line is behind for is kept back, a newer one going in its
+    place (direct_observe._keep_back), for a policy that reads the newest alone.
+ 
+"""
+    inputs = _marked_pictures(conn, inputs)
+    fitted = list(_fitted(inputs)) if holds(inputs) else []
+    if not fitted:
         return None
-    first = next(_fitted(inputs), None)
-    if first is None:
+
+    if not all(isinstance(m, _Exact) for m in fitted) and not _can_encode():
         return None
     marks = of(conn)
     if marks.line is None:
         try:
-            marks.line = VideoLine(max((_codec().levels(m.kind, m.value) for m in _fitted(inputs)), key=len))
+            ladders = [_levels(m) for m in fitted]
         except ValueError:
             return None
+        levels = max(ladders, key=len)
+        first = fitted[ladders.index(levels)]
+        marks.names = _names(first, levels)
+
+
+        marks.auto = marks.auto and not all(isinstance(m, _Exact) for m in fitted)
+        marks.line = VideoLine(levels, adapts=marks.auto, at=0 if marks.auto else _fixed(first))
     return marks.line
 
 
+def _levels(m: _Marked) -> tuple:
+    """The levels a line of `m`'s has (VideoLine): auto's - a picture's by its size (AUTO_LEVELS, AUTO_LARGE_LEVELS), a
+    stream's to its floor (codec.marked.floor_levels) - whichever way it goes: a line that does not move says by them
+    what auto would send."""
+    if isinstance(m, _Picture):
+        h, w = m.value.shape[:2]
+        return AUTO_LEVELS if h * w < _SMALL_PIXELS else AUTO_LARGE_LEVELS
+    return _codec().floor_levels(m.kind, m.value)
+
+
+def _names(m: _Marked, levels: tuple) -> tuple:
+    """What each of `levels` is called where its line is said: "as they are" and auto's QPs for a picture, a stream's
+    crf."""
+    if isinstance(m, _Picture):
+        return ("as they are", *(f"QP {qp}" for qp in AUTO_QPS))[:len(levels)]
+    h, w = m.value.shape[:2]
+    return tuple(f"crf {_codec().stream_crf(m.kind, h, w, lv[0])}" for lv in levels)
+
+
+def _fixed(m: _Marked) -> int:
+    """The level of auto's where a camera that goes as it was chosen goes, for a line that does not move: a picture sent
+    as a keyframe (connect(pictures="keyframes")) at the first of AUTO_QPS as coarse as its own QP or coarser - 17 at
+    224x224, 28 at 640x480 - else 0: a picture as it is, a stream at its full quality."""
+    if type(m) is not _Picture:
+        return 0
+    h, w = m.value.shape[:2]
+    qp = _codec().picture_qp(h, w)
+    return next((i + 1 for i, q in enumerate(AUTO_QPS) if q >= qp), len(AUTO_QPS))
+
+
 def line_words(conn: Any, every: bool) -> Optional[str]:
-    """What the robot is told of its line, once (VideoLine.words): the crf said is its Videos', else its Tactiles'."""
+    """What the robot is told of its line, once each (VideoLine): that it does not keep up - where nothing is compressed
+    harder for it, or auto is at its floor - and what would; and, with auto, how hard its cameras went while compressed
+    harder for a while."""
     marks = of(conn)
-    kind = "video" if "video" in marks.crf else "tactile"
-    full = _codec().VIDEO_CRF if kind == "video" else _codec().TACTILE_CRF
-    return marks.line.words(every, marks.crf.get(kind), full)
+    pictures = marks.names[:1] == ("as they are",)
+    said = marks.line.short_words(every, marks.cameras, marks.names, auto=marks.auto, pictures=pictures)
+    if said is not None or not marks.auto:
+        return said
+    return marks.line.words(every, marks.names, pictures=pictures)
+
+
+def backlog_words(conn: Any, waits: int, most_s: float) -> Optional[str]:
+    """For direct_observe._hand_over, of a policy sent every observation (its worker's not latest_only): the words
+    observe() raises Unavailable with, refusing the observation it was handed, where what waits to go up - `waits` bytes
+    not on the robot's stream yet, and those on their way - would take past `most_s` (waits.FRESH_S) at what its line
+    was seen to carry (VideoLine.backlog_words). None where it would not, the connection has no line - no camera -, or
+    nothing was seen carried yet.
+ """
+    marks = conn.__dict__.get("_marked")
+    if marks is None or marks.line is None:
+        return None
+    return marks.line.backlog_words(waits, marks.cameras, marks.names, most_s, auto=marks.auto)
 
 
 def acted(conn: Any, total_ms: float, perf: dict) -> None:
@@ -424,25 +701,42 @@ def acted(conn: Any, total_ms: float, perf: dict) -> None:
         marks.line.acted((total_ms - sum(ms for ms in theirs if isinstance(ms, (int, float)))) / 1000.0)
 
 
+def answer_age(conn: Any, worker: Any, observed_at: float) -> None:
+    """Record an observation's age when its act answer reached this robot, on the same clock as observe()."""
+    marks = conn.__dict__.get("_marked")
+    if marks is not None and marks.line is not None:
+        marks.line.answer_age(getattr(worker, "_stream", None), observed_at)
+
+
 def video_crf(conn: Any) -> Optional[int]:
     """The crf the connection's Videos are compressed at now, the most of its cameras: None before its first."""
     marks = conn.__dict__.get("_marked")
     return marks.crf.get("video") if marks is not None else None
 
 
+def pictures_qp(conn: Any) -> Optional[int]:
+    """The QP the connection's pictures not marked go at now, the most of its cameras: None before its first."""
+    marks = conn.__dict__.get("_marked")
+    return marks.qp if marks is not None else None
+
+
 def kept_back(conn: Any, inputs: Any) -> Shown:
     """An observation that goes later, or never (direct_observe._keep_back): what H.264 carries of it copied as it is,
     encoded only once it goes, and the rest packed now - so what cannot be sent is refused to the robot's own call, and
     what its robot writes into its buffers next changes nothing of it."""
-    marked, pictures = _codec(), {}
+    pictures: dict = {}
 
     def one(path: tuple, m: _Marked) -> Any:
+        if isinstance(m, _Exact):
+            pictures[path] = _Exact(_copy(m.value))
+            return None
+        marked = _codec()
         with _encoding(path, m.kind):
             if isinstance(m, _Picture) or _streamed(m):
                 pictures[path] = type(m)(_copy(marked.picture(m.value, m.kind)))
                 return None
             return marked.encoder(m.kind).encode(m.value)
-    return Shown(_observe.packed(_replaced(_keyframes(conn, inputs), (), one)), {}, pictures)
+    return Shown(_observe.packed(_replaced(_marked_pictures(conn, inputs), (), one)), {}, pictures)
 
 
 def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
@@ -471,10 +765,10 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
 
 
 def of(conn: Any) -> Marked:
-    """The connection's encoders, made at its first marked observation."""
+    """The connection's encoders, made at its first marked observation, for the way connect(pictures=) said."""
     marks = conn.__dict__.get("_marked")
     if marks is None:
-        marks = conn.__dict__.setdefault("_marked", Marked())
+        marks = conn.__dict__.setdefault("_marked", Marked(getattr(conn, "pictures", DEFAULT_PICTURES)))
     return marks
 
 

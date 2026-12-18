@@ -12,7 +12,10 @@ from sequence_ai.engine.batcher import Batcher
 
 optimize(model_user, examples_user)                              # faster in place; kept only where outputs match
 batcher_user = Batcher(infer_a_batch_user, sizes=[1, 2, 4, 8])   # several robots' requests in one forward pass
-action_user = await batcher_user(observation_user)               # in each request's handler
+
+
+async def handle_user(observation_user):                         # each request's handler
+    return await batcher_user(observation_user)
 ```
 
 | Part | What it does | Read |

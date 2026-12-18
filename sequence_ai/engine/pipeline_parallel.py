@@ -591,7 +591,7 @@ def _tried(spec: dict, runs: list, eager: list, played: Callable, toggle: Callab
                     times[on].append((time.perf_counter() - started) * 1000.0)
         before, after = statistics.median(times[False]), statistics.median(times[True])
     except Exception as exc:  # noqa: BLE001 - the policy refused the split: it is taken out, saying why
-        return {"spec": spec, "why": f"the policy raised with it on: {type(exc).__name__}: {str(exc)[:200]}"}
+        return {"spec": spec, "why": f"the policy raised with it on: {opt._said(exc, 200)}"}
     finally:
         try:
             toggle(spec, False)

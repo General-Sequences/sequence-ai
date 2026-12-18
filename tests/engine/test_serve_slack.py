@@ -8,7 +8,8 @@ times; a robot seated at its first act - each act the platform's, its observatio
 beside the seated refused with why at each act, and none seated by putting a seated one out; robots that report no round
 trip seated while seats are left; an act that names no robot served, unseated; a robot gone giving its seat up, and one
 whose last stream closed giving it up then, or as its act in flight ends; a ping that names a robot with no seat saying
-why; an act held for a robot due before it must go, and the two run as one batch; the platform's own Policy
+why; an act held for a robot due before it must go, and the two run as one batch; an episode's end clearing its
+robot's timing, its seat and round trip kept; the platform's own Policy
 (connect(url)) naming its robot on every act, saying its round trip and what is left of the answer it plays (none of a
 pause), raising serve()'s words for a robot with no seat, the next robot served at once after the one that held the
 only seat closed, and its wait_until_ready() waiting while it has no seat; and four robots in front of serve()
@@ -76,14 +77,16 @@ async def _request(app: App, method: str, path: str, body: bytes = b"", *, heade
 _SENT: dict = {}                                 # (app, episode): the observations posted, each next act's seq
 
 
-async def _act(app: App, robot=None, outside=None, left=None):
+async def _act(app: App, robot=None, outside=None, left=None, *, episode=None):
     """An act as the platform's client sends it to serve(): its episode's next observation posted (POST /observe),
     then the act on it (POST /act), both naming its robot, the act its round trip and what is left of its chunk, each
     if given - the act's (status, headers, body). A robot keeps one episode; an act that names none, one of its own."""
     pytest.importorskip("sequence_ai.base")
     headers = [(name, str(value)) for name, value in (("X-Seq-Session", robot), ("X-Seq-Outside-Ms", outside),
                                                       ("X-Seq-Chunk-Left-Ms", left)) if value is not None]
-    episode = f"episode-{robot}" if robot is not None else f"episode-{len(_SENT)}-{time.perf_counter_ns()}"
+    # Keep the caller-selected episode for tests that move a robot to another one.
+    if episode is None:
+        episode = f"episode-{robot}" if robot is not None else f"episode-{len(_SENT)}-{time.perf_counter_ns()}"
     seq = _SENT.get((id(app), episode), 0)
     _SENT[(id(app), episode)] = seq + 1
     post = json.dumps({"episode_id": episode, "frames": [{"seq": seq, "inputs": OBSERVATION}]}).encode()
@@ -118,6 +121,75 @@ async def _ready(app: App) -> dict:
             break
         await asyncio.sleep(0.01)
     return json.loads((await _request(app, "GET", "/ping"))[2])
+
+
+# ── before the warm-up is done ──────────────────────────────────────────────────────────────────────────────────────
+def test_an_act_before_the_warm_up_is_done_is_answered_warming_and_served_after():
+    gate = threading.Event()
+
+    def held(observations: list) -> list:
+        gate.wait(10)
+        return stand_in(observations)
+
+    async def go():
+        app = App(held, batch=sorted(TIMES), example=OBSERVATION, **PLAY)
+        try:
+            await _request(app, "GET", "/ping")                    # the first request starts the warm-up
+            before = await _act(app, "one")
+            gate.set()
+            await _ready(app)
+            return before, await _act(app, "one")
+        finally:
+            gate.set()
+            app.close()
+
+    (status, headers, body), (after, _, answer) = _run(go())
+    said = json.loads(body)
+    assert (status, headers["retry-after"], said["code"], said["retryable"]) == (503, "1", "warming", True), said
+    assert after == 200 and len(_actions(answer)) == 15
+
+
+def test_an_act_on_a_policy_that_failed_on_the_example_says_so():
+    def failing(observations: list) -> list:
+        raise ValueError("no camera named wrist")
+
+    async def go():
+        app = App(failing, batch=sorted(TIMES), example=OBSERVATION, **PLAY)
+        try:
+            for _ in range(1000):
+                if (await _request(app, "GET", "/ping"))[0] == 500:
+                    break
+                await asyncio.sleep(0.01)
+            return await _act(app, "one")
+        finally:
+            app.close()
+
+    status, _, body = _run(go())
+    said = json.loads(body)
+    assert status == 503 and said["code"] == "unavailable" and "no camera named wrist" in said["detail"], said
+
+
+def test_a_robot_connected_while_the_server_warms_up_is_told_so_and_gets_its_answer(capfd):
+    """connect(url), observe() and act() with no wait_until_ready(), as the line `sequence serve` prints first is
+    pasted: the act waits for the warm-up, saying so, where it raised a 500 that said nothing."""
+    import sequence_ai
+
+    gate = threading.Event()
+
+    def held(observations: list) -> list:
+        gate.wait(10)
+        return stand_in(observations)
+
+    app = App(held, batch=sorted(TIMES), example=OBSERVATION, **PLAY)
+    try:
+        with _served(app) as url, sequence_ai.connect(url, wait=False) as policy:
+            policy.observe(_observation())
+            threading.Timer(1.5, gate.set).start()
+            out = policy.act()
+    finally:
+        gate.set()
+    assert len(out["actions"]) == 15
+    assert "warming up" in capfd.readouterr().err
 
 
 # ── how a robot plays an answer ───────────────────────────────────────────────────────────────────────────────────────
@@ -185,6 +257,40 @@ def test_the_warm_up_times_each_size_as_slack_measure_does_and_ping_says_how_rob
     assert table.sizes() == [1, 2] and sorted(table.first_ms) == [1, 2]
     assert table.as_dict()["1"]["n"] == slack.RUNS == table.as_dict()["2"]["n"]
     assert said["batch_ms"] == {"1": 80.0, "2": 110.0}               # each size's time, the stand-in's own (TIMES)
+
+
+def test_ping_and_the_log_say_no_valid_length_where_none_is_given_and_its_robots_are_seated_all_the_same(monkeypatch,
+                                                                                                      caplog):
+    """hz and action_chunk_replan_at given, and no action_chunk_valid_len: /ping and serve()'s log say the two given and
+    no valid length - none made up from the step its robot asks again at - so its robot reads None for it and plays
+    every row of an answer. Its robots are seated all the same, as slack.playback times them: by the steps up to the
+    next ask."""
+    def quick(observations: list) -> list:
+        return [{"actions": [[0.0] * 7] * 15} for _ in observations]
+
+    class Server:                                                     # serve() run to where it serves, then returned
+        should_exit = False
+
+        def run(self, sockets):
+            pass
+
+    monkeypatch.setattr(serving, "_uvicorn", lambda app, log_level, **options: Server())
+    with caplog.at_level("INFO", logger="sequence_ai.serve"):
+        serving.serve(quick, host="127.0.0.1", port=0, log_level=None, token="t", batch=sorted(TIMES),
+                      example=OBSERVATION, hz=20, action_chunk_replan_at=8)
+    timed = [r.getMessage() for r in caplog.records if r.getMessage().startswith("holds and seats")]
+    assert timed == ["holds and seats each robot by its own time: 20 Hz, the next asked for at step 8"]
+
+    async def go():
+        app = App(quick, batch=sorted(TIMES), example=OBSERVATION, hz=20, action_chunk_replan_at=8)
+        try:
+            return await _ready(app)
+        finally:
+            app.close()
+
+    said = _run(go())
+    assert said["play"] == {"hz": 20.0, "action_chunk_replan_at": 8}
+    assert said["seats"] == 1                                         # seated by the steps up to the next ask
 
 
 # ── seats ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -440,6 +546,97 @@ def test_an_act_waits_for_a_robot_due_before_it_must_go_and_the_two_run_as_one_b
     before, after, took = _run(go())
     assert after.get(2, 0) == before.get(2, 0) + 1                     # a's act waited for b's: one batch of two
     assert took >= 0.03 + TIMES[2]
+
+
+def test_an_episodes_end_clears_its_robots_timing_and_keeps_its_seat_and_its_round_trip():
+    """A seated robot ends its episode (POST /act/episode_end): its seat stays, and its next act - which says no round
+    trip - is scheduled as a first request, with nothing of the episode that ended: no actions left to run out, no
+    pause counted as the time between its requests, and the round trip it last reported. Alone, it is dispatched at
+    once, as before. Kept, the ended episode's timing had a robot back after a short pause judged too late to share a
+    batch (sequence-ai issue 4 on GitHub)."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            status, _, said = await _act(app, "r1", 20)
+            assert status == 200, said
+            aligner = app._fleet.aligner
+            assert aligner._robots["r1"].dry_at is not None              # its answer plays: its actions run out later
+            ended = json.dumps({"episode_id": "episode-r1"}).encode()
+            status, _, said = await _request(app, "POST", "/act/episode_end", ended,
+                                             headers=[("X-Seq-Session", "r1"), ("Content-Type", "application/json")])
+            assert status == 200, said
+            seated = "r1" in app._fleet.seats
+            # its next episode's first act, as _policy_on tells the fleet of it: no round trip said
+            app._fleet.arrived("r1", time.perf_counter(), None, None)
+            r1 = aligner._robots["r1"]
+            timing = (r1.dry_at, r1.period_s, r1.outside_s)
+            held = aligner.hold_s(["r1"], time.perf_counter())
+            app._fleet.done("r1")
+            return seated, timing, held
+        finally:
+            app.close()
+
+    seated, (dry_at, period_s, outside_s), held = _run(go())
+    assert seated
+    assert dry_at is None and period_s is None                           # a first request: nothing of the last episode
+    assert outside_s == 0.020                                            # the round trip it reported before
+    assert held == 0.0                                                   # alone, with no max_wait_for_batch: at once
+
+
+def test_an_episodes_end_that_names_no_robot_clears_the_timing_of_the_robot_whose_episode_it_ends():
+    """A client that names its robot on its acts and not on POST /act/episode_end: the end is its robot's, the one robot
+    with an episode of that id here, and clears that robot's timing as a named end does - the fix of sequence-ai issue 4
+    on GitHub, for each client. Fails on the end as it was: the ended episode's timing kept."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            status, _, said = await _act(app, "r1", 20)
+            assert status == 200, said
+            aligner = app._fleet.aligner
+            assert aligner._robots["r1"].dry_at is not None
+            ended = json.dumps({"episode_id": "episode-r1"}).encode()
+            status, _, said = await _request(app, "POST", "/act/episode_end", ended,
+                                             headers=[("Content-Type", "application/json")])
+            assert status == 200, said
+            seated = "r1" in app._fleet.seats
+            # its next episode's first act, as _policy_on tells the fleet of it: no round trip said
+            app._fleet.arrived("r1", time.perf_counter(), None, None)
+            r1 = aligner._robots["r1"]
+            timing = (r1.dry_at, r1.period_s)
+            app._fleet.done("r1")
+            return seated, timing
+        finally:
+            app.close()
+
+    seated, (dry_at, period_s) = _run(go())
+    assert seated
+    assert dry_at is None and period_s is None                           # a first request: nothing of the last episode
+
+
+def test_replaying_an_old_episode_end_keeps_the_current_episodes_timing():
+    """A late duplicate end answers as before and leaves the timing of the next episode intact.
+    The older episode and the current one share a seat, so the episode ID must govern the reset."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            headers = [("X-Seq-Session", "r1"), ("Content-Type", "application/json")]
+            old_end = b'{"episode_id": "old"}'
+            assert (await _act(app, "r1", 20, episode="old"))[0] == 200
+            assert (await _request(app, "POST", "/act/episode_end", old_end, headers=headers))[0] == 200
+            assert (await _act(app, "r1", 20, episode="current"))[0] == 200
+            timing = app._fleet.aligner._robots["r1"].dry_at
+            status, _, body = await _request(app, "POST", "/act/episode_end", old_end, headers=headers)
+            assert (status, json.loads(body)) == (200, {"ok": True, "episode_id": "old"})
+            current = app._fleet.aligner._robots.get("r1")
+            print("current timing kept:", current is not None and current.dry_at == timing)
+            assert current is not None and current.dry_at == timing
+        finally:
+            app.close()
+
+    _run(go())
 
 
 # ── the robot's side: the platform's own Policy ─────────────────────────────────────────────────────────────────────

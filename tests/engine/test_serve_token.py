@@ -21,8 +21,10 @@ from sequence_ai.engine import serve as serving
 
 pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
-# the line seq serve prints too, after what it serves: the token whole, to be pasted as it is
-LINE = re.compile(r'a robot connects with sequence_ai\.connect\("http://<this machine>:(\d+)", '
+# the line seq serve prints too, after what it serves: the address a robot on this machine reaches - every address of
+# it served, its loopback - and the token whole, to be pasted as it is; the line after it says how a robot on another
+# machine connects
+LINE = re.compile(r'a robot on this machine connects with sequence_ai\.connect\("http://127\.0\.0\.1:(\d+)", '
                   r'token="([A-Za-z0-9_-]{20,})"\)')
 
 
@@ -70,7 +72,8 @@ def started(monkeypatch):
 
 def test_with_no_token_given_one_is_made_and_printed_whole_in_the_line_to_connect_with(started, capsys):
     app, unasked, port = started()
-    line = capsys.readouterr().out.strip().splitlines()[-1]
+    # the connect line, wherever it falls among what serve() prints: the line after it is a robot's on another machine
+    line = next(said for said in capsys.readouterr().out.strip().splitlines() if said.startswith("a robot on this"))
     made = LINE.fullmatch(line)
     assert made, line
     assert int(made.group(1)) == port and app._token == made.group(2).encode()

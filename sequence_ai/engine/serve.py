@@ -11,8 +11,9 @@ A policy server in one call: your model as a function, served to robots elsewher
 
     serve(policy, port=8000, example=observation)
 
-On the robot, sequence_ai.connect("http://<this machine>:8000") gives the same Policy a deployed policy's name gives:
-observe(observation) as the robot makes each, act() when it wants an answer.
+On the robot, sequence_ai.connect("http://127.0.0.1:8000", token="...") - this machine's address on your network in
+place of 127.0.0.1 from another machine, and the token serve() prints as it starts - gives the same Policy a deployed
+policy's name gives: observe(observation) as the robot makes each, act() when it wants an answer.
 
 In one sentence: serve() listens on every address of this machine → a robot opens its stream (GET /stream, a
 WebSocket) → each observation goes on it as it is made (POST /observe: a sequence_ai.Video item as video), kept in order
@@ -39,13 +40,14 @@ What each part does by default, and how to change it:
                          act waiting for it (engine.data_plane, engine.stream)
     ping                 GET /ping is answered at once, even while the policy runs: 503 with          -
                          Retry-After until the warm-up is done, then 200 with what it is, as JSON
-                         (server, version, up_s, pid, policy, and the speed-ups on: optimized); with
-                         hz, a ping that names a robot with no seat, and none free for it, 503
-                         not_seated with why
+                         (server, version, up_s, pid, policy, and the speed-ups on: optimized; with
+                         `example`, whether its robots may send video: video); with hz, a ping that
+                         names a robot with no seat, and none free for it, 503 not_seated with why
     identity             X-Seq-Server: sequence-ai/<version> on every response                        -
     warm-up              with `example`, the policy runs on it twice at each batch size before        example=None
                          /ping says ready, and GET /example hands it out; with hz, a warning where
-                         its answer holds fewer steps than a robot plays of each
+                         its answer holds fewer steps than a robot plays of each; where it holds a
+                         camera's picture, PyAV loaded once ready, on a thread of its own
     speed-ups            during the warm-up, those that keep the policy's outputs exactly as they     cuda_graphs=False
                          are - CUDA graphs of its modules, and of its whole run - each checked on     whole_graph=False
                          `example` (or `examples`) and kept where it is faster (engine.optimize);
@@ -88,7 +90,8 @@ server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks (X-
 act it is seated if the robots seated and it are all answered in time
 however their acts fall, each by its own round trip (slack.Seating, which runs them on a clock from every start), none
 of them put out for it; else that act is refused 503, unavailable, reason not_seated, with why, and so is each next one
-until there is room → each act of a seated robot waits for the others' only as long as its own answer leaves it time
+until there is room (before the warm-up has timed the batches, each is answered 503, warming, and asked again) → each
+act of a seated robot waits for the others' only as long as its own answer leaves it time
 (slack.Aligner.hold_s), and goes first, apart, where one batch with them would make it late (Aligner.split) → each
 forward pass and each answer's time goes into the times its seats and waits are counted by (slack.Table, slack.Served).
 A robot gives its seat up as the last of its streams closes (the end of its Policy's `with`), or as its act in flight
@@ -209,10 +212,11 @@ class _Seat:
     was last heard - its latest act's arrival or answer - and whether its last stream closed while an act of it ran,
     which gives the seat up as that act ends."""
 
-    __slots__ = ("outside", "acting", "heard", "left")
+    __slots__ = ("outside", "acting", "heard", "left", "episode")
 
     def __init__(self, outside: Optional[float], now: float) -> None:
         self.outside, self.acting, self.heard, self.left = outside, 0, now, False
+        self.episode: Optional[str] = None
 
 
 class _Fleet:
@@ -245,7 +249,7 @@ class _Fleet:
 
     async def count(self, robots: list) -> tuple:
         """seating.seat(robots) - (seats, the robots over them) - on the thread counts run on."""
-        return await asyncio.get_running_loop().run_in_executor(self._counter, _count, self.seating, robots)
+        return await _taken(self._counter, _count, self.seating, robots)
 
     async def admit(self, robot: str, outside: Optional[float], *, look: bool = False) -> Optional[str]:
         """None once `robot` is seated - now, or at an earlier act; else why it is not, in words its robot is shown. A
@@ -318,21 +322,47 @@ class _Fleet:
         self.aligner.left(robot)
         log.info("a robot gave its seat up (%d seated)", len(self.seats))
 
-    def arrived(self, robot: str, entered: float, outside: Optional[float], left: Optional[float]) -> None:
+    def arrived(self, robot: str, entered: float, outside: Optional[float], left: Optional[float],
+                *, episode: Optional[str] = None) -> None:
         """An act of seated `robot` that entered the server at `entered` (its last byte), its robot reporting a round
-        trip of `outside` ms and `left` ms of the answer it plays."""
+        trip of `outside` ms and `left` ms of the answer it plays. The Aligner is told the round trip its seat keeps:
+        this act's, else the last its robot reported, which the Aligner no longer has once the robot's episode ended
+        (ended) or it was silent for slack.GONE_PERIODS - so the next act's batch is held by the robot's own round trip,
+        not by slack.ROUND_TRIP_MS, where that act reports none."""
         seat, now = self.seats[robot], time.perf_counter()
         seat.acting, seat.heard = seat.acting + 1, now
+        # A new episode starts with no previous timing even when its predecessor's end arrives later.
+        if seat.episode is not None and seat.episode != episode:
+            self.aligner.left(robot)
+        seat.episode = episode
         if outside is not None:
             seat.outside = outside
-        self.aligner.arrived(robot, now, entered=entered, outside_ms=outside, left_ms=left)
+        self.aligner.arrived(robot, now, entered=entered, outside_ms=seat.outside, left_ms=left)
 
-    def answered(self, robot: Optional[str], size: int, dispatched: float, model_s: float) -> None:
+    def ended(self, robot: str, episode: str) -> None:
+        """`robot`'s episode ended (POST /act/episode_end): its timing goes from the Aligner - when its actions run out,
+        the time between its requests - and its seat stays, with the round trip it last reported. No batch waits for
+        it while it resets, and its next act is a first request, as its first act was (Aligner.hold_s).
+        WHY: kept, the ended episode's timing scheduled the next one. A robot back after a pause shorter than
+        slack.GONE_PERIODS chunks had its first act judged by when the last episode's actions ran out - too late to
+        share a batch, so sent apart, or held as though it still played them - and the pause counted as the time
+        between its requests. Meanwhile the other robots' batches were held for a request it was not sending
+        (sequence-ai issue 4 on GitHub)."""
+        seat = self.seats.get(robot)
+        if seat is not None and seat.episode == episode:
+            # A duplicate end can arrive after the next episode has started.
+            seat.episode = None
+            self.aligner.pause(robot)
+
+    def answered(self, robot: Optional[str], size: int, dispatched: float, model_s: float,
+                 *, episode: Optional[str] = None) -> None:
         """An act answered, its batch of `size` dispatched at `dispatched` and the policy's call `model_s`: its time in
         the server once dispatched into slack.Served, and its robot's answer, leaving now, into the Aligner."""
         now = time.perf_counter()
         self.served.add(size, (now - dispatched) * 1000.0, model_s * 1000.0)
-        if robot is not None:
+        seat = self.seats.get(robot) if robot is not None else None
+        # An answer still in flight when its episode ended must not mark the next episode as playing.
+        if seat is not None and seat.episode == episode:
             self.aligner.answered([robot], now)
 
     def done(self, robot: str) -> None:
@@ -406,9 +436,12 @@ def _count(seating: "slack.Seating", robots: list) -> tuple:
 
 
 def _plays(hz: Any, valid: Any, replan_at: Any, wait_s: Any) -> Optional[tuple]:
-    """(slack.playback's playback, what /ping says of it - @seq.policy's declarations, by their names) for how a robot
-    plays an answer: its hz, action_chunk_valid_len, action_chunk_replan_at and max_wait_for_batch; None when none is
-    given. ValueError for numbers that do not say it."""
+    """(slack.playback's playback, the numbers it times a seat by) for how a robot plays an answer, which serve() holds
+    and seats its robots by: its hz, action_chunk_valid_len, action_chunk_replan_at and max_wait_for_batch; None when
+    none is given. One chunk number alone, the other is taken as slack.playback takes it - what a refusal and the
+    warm-up's check count an answer's steps by, never said as the policy's: /ping and the log say the numbers given and
+    no other (_declared). ValueError for numbers that do not say it - a seat is timed by an answer's valid steps, so hz
+    alone is refused here, and said on /ping all the same where a copy's policy declares it (App, _declared)."""
     if hz is None and valid is None and replan_at is None and wait_s is None:
         return None
     whole = [n for n in (valid, replan_at) if n is not None]
@@ -421,12 +454,37 @@ def _plays(hz: Any, valid: Any, replan_at: Any, wait_s: Any) -> Optional[tuple]:
                          f"max_wait_for_batch, if given, how long it waits for an answer (above 0, up to "
                          f"{slack.WAIT_MAX_S:g} s). It was given hz={hz!r}, action_chunk_valid_len={valid!r}, "
                          f"action_chunk_replan_at={replan_at!r}, max_wait_for_batch={wait_s!r}")
-    valid = valid if valid is not None else replan_at
-    plays = {"hz": float(hz), "action_chunk_valid_len": valid,
-             "action_chunk_replan_at": min(replan_at, valid) if replan_at else valid}
+    # one chunk number alone, the other as slack.playback plays it: its valid steps those it asks again at, or its
+    # next answer asked at its last valid step
+    steps = valid if valid is not None else replan_at
+    timed = {"hz": float(hz), "action_chunk_valid_len": steps,
+             "action_chunk_replan_at": min(replan_at, steps) if replan_at else steps}
     if wait_s is not None:
-        plays["max_wait_for_batch"] = float(wait_s)
-    return play, plays
+        timed["max_wait_for_batch"] = float(wait_s)
+    return play, timed
+
+
+def _declared(hz: Any, valid: Any, replan_at: Any, wait_s: Any) -> dict:
+    """What /ping says under "play" of how a robot plays an answer, which the robot's Policy.hz, .action_chunk_valid_len
+    and .action_chunk_replan_at read: @seq.policy's declarations by their names, those given and no other - hz,
+    action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch - as the platform's connect says them for the
+    same policy. A number not given is not said: its robot reads None for it.
+    WHY: /ping said these only where slack.playback could time a seat by them, so a policy that declares hz alone - all
+    @seq.policy needs - was said nothing at all. Its robot read hz None, and the docs' loop, which steps a row every
+    1 / hz, stopped at its first row with a TypeError.
+    WHY no number filled in: a policy that declares action_chunk_replan_at alone was said to have as many valid steps -
+    the number slack.playback times a seat by, not one the policy declared. Its robot read it as its
+    action_chunk_valid_len, and the docs' loop, which plays every row of an answer where none is declared, played that
+    many rows of each and dropped the rest."""
+    said = {} if hz is None else {"hz": float(hz)}
+    if valid is not None:
+        said["action_chunk_valid_len"] = valid
+    if replan_at is not None:
+        # asked for at its last valid step at the latest, as slack.playback plays it
+        said["action_chunk_replan_at"] = replan_at if valid is None else min(replan_at, valid)
+    if wait_s is not None:
+        said["max_wait_for_batch"] = float(wait_s)
+    return said
 
 
 def _refused_for(e: BaseException) -> "_Refused":
@@ -517,6 +575,29 @@ def _robot(scope) -> Optional[str]:
     return name if 0 < len(name) <= SESSION_MAX else None
 
 
+class _Closed(Exception):
+    """A call an executor of this server's did not take - its submit refused it, so no call ran: Python is exiting, as
+    a Ctrl+C makes it, and shut every executor down, or the server shut that one down. Nothing the policy did: the
+    warm-up stops on one and says so (App._fail), where it said the policy failed on the example.
+    WHY: a script that ran serve() on a thread, stopped by Ctrl+C while its server warmed up, was told "the policy
+    failed on the example (RuntimeError: cannot schedule new futures after interpreter shutdown): stopping" - the
+    policy blamed for Python's own exit."""
+
+    def __str__(self) -> str:
+        return (f"this server's threads take no more calls ({self.__cause__}): it is closing, or Python is exiting, as "
+                "a Ctrl+C makes it")
+
+
+async def _taken(executor: concurrent.futures.Executor, call: Callable[..., Any], *args: Any) -> Any:
+    """`call(*args)` run on `executor` and awaited, what it raises raised, as loop.run_in_executor runs it - but one the
+    executor does not take raises _Closed."""
+    try:
+        pending = asyncio.get_running_loop().run_in_executor(executor, call, *args)
+    except RuntimeError as e:                            # its submit refused it: no call ran
+        raise _Closed() from e
+    return await pending
+
+
 class App:
     """
     The ASGI app serve() runs (the module's docstring has what each part does): GET /stream, GET /record and each of
@@ -574,18 +655,18 @@ class App:
                              "times on the example: pass example=, an observation as a robot sends it")
         # the robots it schedules by their answers' slack: with hz (and action_chunk_valid_len or _replan_at), else None
         self._fleet = None if played is None else _Fleet(*played, sizes=list(self._sizes or (1,)))
-        # how its robots play an answer, said on /ping where it seats none by it: what its copy's policy declares
-        # (sequence serve of a policy with no @seq.sample to time its batches on), which its robots' Policy reads its hz
-        # and chunk from - the declarations as serve() takes them, or none where they say no playback
+        # how its robots play an answer, said on /ping and in the log, which its robots' Policy reads its hz and chunk
+        # from: the declarations it seats them by, as given; where it seats none by it, what its copy's policy declares
+        # (sequence serve of a policy with no @seq.sample to time its batches on, or one that declares hz alone) -
+        # each declaration given (_declared), checked where @seq.policy took it (PolicySpec), and none where none is
         self._play_said: Optional[dict] = None
-        if self._fleet is None and copy is not None:
+        if self._fleet is not None:
+            self._play_said = _declared(hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch)
+        elif copy is not None:
             declared = getattr(copy, "plays", None) or {}
-            try:
-                given = _plays(declared.get("hz"), declared.get("action_chunk_valid_len"),
-                               declared.get("action_chunk_replan_at"), declared.get("max_wait_for_batch"))
-            except ValueError:
-                given = None
-            self._play_said = given[1] if given else None
+            self._play_said = _declared(declared.get("hz"), declared.get("action_chunk_valid_len"),
+                                        declared.get("action_chunk_replan_at"),
+                                        declared.get("max_wait_for_batch")) or None
         # which of the two said how many steps of an answer a robot plays, for the warm-up's check of the answer
         self._steps_named = "action_chunk_valid_len" if action_chunk_valid_len is not None else "action_chunk_replan_at"
         hold = first = None
@@ -601,6 +682,15 @@ class App:
         if example is None and examples:
             example = examples[0]
         self._example_body = None if example is None else msgpack_io.pack(example)
+        # whether its robots may send video, as any of its examples says (marked_observe.may_send_video): said on
+        # /ping, so a robot that sends none loads no encoder for it, and PyAV loaded ahead once the server is ready
+        # (obs_format.load_video); None with no example, as a server said nothing of it before
+        if example is None:
+            self._video: Optional[bool] = None
+        else:
+            from .._core.marked_observe import may_send_video
+
+            self._video = may_send_video([example, *(examples or [])])
         # what the warm-up checks the speed-ups on, and which it tries (engine.optimize); what it kept, for /ping
         self._examples = [example] if example is not None and not examples else list(examples or [])
         from .optimize import check_switches  # a switch that changes the outputs, without a tolerance: said now
@@ -750,14 +840,14 @@ class App:
             try:   # the speed-ups first, so the warm-up below runs, and times, what the robots will be served
                 tried_on = getattr(self._plane.copy, "checked_on", None) or self._examples
                 examples = [own(msgpack_io.unpack(msgpack_io.pack(example))) for example in tried_on]
-                self.optimized = await loop.run_in_executor(self._thread, self._optimize, examples)
+                self.optimized = await _taken(self._thread, self._optimize, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, as it would below)
                 self._fail(e)
                 return
         if self._speedups["cfg_parallel"]:         # its trial runs every call and every toggle on every rank
             try:
                 examples = [own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
-                tried = await loop.run_in_executor(self._thread, split_trials.cfg_trial, self, examples)
+                tried = await _taken(self._thread, split_trials.cfg_trial, self, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, or a rank left)
                 self._fail(e)
                 return
@@ -765,7 +855,7 @@ class App:
         if self._speedups["pipeline_parallel"]:    # its trial too: every call and every toggle on every rank
             try:
                 examples = [own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
-                tried = await loop.run_in_executor(self._thread, split_trials.pp_trial, self, examples)
+                tried = await _taken(self._thread, split_trials.pp_trial, self, examples)
             except Exception as e:  # noqa: BLE001 (the policy raised on an example in eager mode, or a rank left)
                 self._fail(e)
                 return
@@ -776,7 +866,7 @@ class App:
                 took, forward = [], []
                 for _ in range(runs):
                     started = time.perf_counter()
-                    answered = await loop.run_in_executor(self._thread, self._call, [example] * n)
+                    answered = await _taken(self._thread, self._call, [example] * n)
                     for output, _ in answered:
                         msgpack_io.pack(output_of(output))   # one that cannot be sent fails here, not at a robot
                     took.append(time.perf_counter() - started)
@@ -805,6 +895,13 @@ class App:
             return
         self._state = "ready"
         log.info("ready")
+        # PyAV loaded ahead, the server ready and said so, where its robots may send video - as it serves, not as
+        # `sequence serve --time` times the policy (time_acts runs this warm-up with no _start, so no _warming), where a
+        # load on another thread would take the GIL from the calls it times
+        if self._video and self._warming is not None:
+            from . import obs_format
+
+            obs_format.load_video()
 
     def time_acts(self, runs: int = 100) -> dict:
         """`sequence serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the
@@ -871,6 +968,9 @@ class App:
         return getattr(self._plane.copy, "checked", None) or self._policy
 
     def _fail(self, e: BaseException) -> None:
+        if isinstance(e, _Closed):                       # not the policy's: the warm-up stops, and says why
+            log.info("warm-up stopped: %s", e)
+            return
         self.failure = e
         self._state = "failed"
         if isinstance(e, _ranks.GroupHalted):
@@ -988,13 +1088,16 @@ class App:
             said = {"server": "sequence-ai", "version": self._version, "up_s": round(time.monotonic() - self._began, 1),
                     "pid": os.getpid(), "policy": self._name,
                     "optimized": list(self.optimized.get("on") or [])}
+            if self._video is not None:
+                # whether its robots may send video: a robot told False loads no video encoder (OwnGateway.video)
+                said["video"] = self._video
             if self._fleet is not None:
                 # how its robots play an answer, which a robot's Policy counts what is left of one by; the robots
                 # seated against the seats the latest count gave; and what a batch of each size takes here, which
                 # robots are seated and held by
                 fleet = self._fleet
                 fleet.let_go(time.perf_counter())
-                said.update(play=fleet.plays, robots=len(fleet.seats), seats=fleet.capacity,
+                said.update(play=dict(self._play_said), robots=len(fleet.seats), seats=fleet.capacity,
                             batch_ms={str(n): round(ms, 1) for n in fleet.sizes
                                       if (ms := fleet.served.post_ms(n, fleet.table)) is not None})
             elif self._play_said:
@@ -1138,6 +1241,8 @@ class App:
             return _refusal(_Refused("UNAVAILABLE", f"this server's ranks serve no more: {self._group.halted}",
                                      details={"reason": "crashed"}))
         if said is not None:
+            if self._fleet.seating is None:      # no batch timed yet to seat its robot by: said before it waits
+                return _refusal(self._not_ready())
             refused = await self._fleet.admit(said[0], said[1])
             if refused is not None:
                 return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
@@ -1145,6 +1250,10 @@ class App:
             if call.get("call") == "act" and "inputs" not in call:     # the call alone, as the platform's worker
                 observation = await self._plane.act(episode, call.get("seq"), robot=robot,
                                                     resends=call.get("resends") is True)
+                # its seed (policy.act(seed=...)) goes with it to a policy that takes one, as a platform's worker hands
+                # it on: on the act's handle (episodes._Act), which a plain function, handed its observation, lacks
+                if call.get("seed") is not None and hasattr(observation, "seeded"):
+                    observation = observation.seeded(call["seed"])
             else:
                 raise _Refused("INVALID_REQUEST", 'an act\'s body is {"call": "act", "episode_id", "seq"}: it '
                                "carries no data, which goes by POST /observe", details={"reason": "call"})
@@ -1156,18 +1265,34 @@ class App:
             binary=wants, began=began, said=said)
         return status, payload, content_type, ()
 
+    def _not_ready(self) -> "_Refused":
+        """Why an act's robot cannot be seated yet: the warm-up, which times the batches, still runs - the robot says
+        so and asks again after RETRY_AFTER_S, as while a platform's worker starts (warming) - or it failed, and this
+        server stops."""
+        if self._state == "failed":
+            return _Refused("UNAVAILABLE", f"the policy failed on the example: {_said(self.failure)}",
+                            details={"reason": "crashed"})
+        return _Refused("WARMING", "warming up: the policy is running on the example",
+                        details={"stage": "warming up"}, retry_after_s=RETRY_AFTER_S)
+
     async def _episode_end(self, scope, receive, send) -> None:
-        """POST /act/episode_end {"episode_id"}: everything kept of the episode goes - {"ok": true, "episode_id"}."""
+        """POST /act/episode_end {"episode_id"}: everything kept of the episode goes - {"ok": true, "episode_id"} -
+        and, where robots are scheduled, its robot's timing with it (_Fleet.ended): its seat and round trip stay."""
         body = await _body(receive, self._limit)
         try:
             episode = json.loads(body or b"{}").get("episode_id")
         except (ValueError, AttributeError):
             episode = None
+        robot = _robot(scope)
         try:
-            self._plane.end(episode, robot=_robot(scope) or "")
+            whose = self._plane.end(episode, robot=robot or "")
         except _Refused as e:
             await self._refuse(send, e)
             return
+        if self._fleet is not None and whose:
+            # its next act starts an episode: scheduled as a first request, not by the one that ended - the robot's
+            # whose episode it was, where the end names none too (DataPlane._unnamed)
+            self._fleet.ended(whose, episode)
         await self._respond(send, 200, json.dumps({"ok": True, "episode_id": episode}).encode(), content_type=_JSON)
 
     async def _refuse(self, send, refused: Any, robot: str = "") -> None:
@@ -1184,7 +1309,8 @@ class App:
         the answer it plays leaves it (slack.Aligner), from `began`."""
         name = None if said is None else said[0]
         if name is not None:
-            self._fleet.arrived(name, time.perf_counter() if began is None else began, said[1], said[2])
+            entered = time.perf_counter() if began is None else began
+            self._fleet.arrived(name, entered, said[1], said[2], episode=episode)
         try:
             return await self._answered(observation, robot, episode, step, binary, began, name)
         finally:
@@ -1215,7 +1341,7 @@ class App:
                                details={"reason": "msgpack"})
             return refused.status, refused.body(), _JSON
         if self._fleet is not None:
-            self._fleet.answered(name, size, dispatched, model_s)
+            self._fleet.answered(name, size, dispatched, model_s, episode=episode)
         if self._window is not None:
             self._window.act(robot, episode, step, output)
         return 200, payload, msgpack_io.MEDIA_TYPE.encode() if binary else _JSON
@@ -1388,7 +1514,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     port       the port, 8000
     batch      None: one observation per call. A list of batch sizes, 1 among them: `policy` takes a list of
                observations and returns a list of outputs, one for each, in order, and is called with the largest
-               listed number of the observations waiting; examples/serve_openpi_batched.py has one
+               listed number of the observations waiting; examples/openpi_fast.py's infer_batch is one
     token      a robot must send Authorization: Bearer <token> (connect(url, token=...)); None: $SEQ_SERVE_TOKEN if
                it is set, else one made as it starts and printed whole - none where `host` is this machine's
                loopback alone (127.0.0.1, ::1), which only this machine reaches, where `sequence serve` makes one
@@ -1479,17 +1605,27 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
         f"batches of {', '.join(str(n) for n in sorted({int(n) for n in batch}))}"
     log.info("serving %s on %s (%s); %s", getattr(policy, "__qualname__", type(policy).__name__), where, paths, calls)
     if app._fleet is not None:
-        plays = app._fleet.plays
-        log.info("holds and seats each robot by its own time: %g Hz, %d valid steps, the next asked for at step %d%s",
-                 plays["hz"], plays["action_chunk_valid_len"], plays["action_chunk_replan_at"],
-                 f", answers waited for {plays['max_wait_for_batch']:g} s at most" if "max_wait_for_batch" in plays
-                 else "")
+        # the numbers the policy declares and none it does not, as /ping says them (_declared)
+        plays = app._play_said
+        said = [f"{plays['hz']:g} Hz"]
+        if "action_chunk_valid_len" in plays:
+            said.append(f"{plays['action_chunk_valid_len']} valid steps")
+        if "action_chunk_replan_at" in plays:
+            said.append(f"the next asked for at step {plays['action_chunk_replan_at']}")
+        if "max_wait_for_batch" in plays:
+            said.append(f"answers waited for {plays['max_wait_for_batch']:g} s at most")
+        log.info("holds and seats each robot by its own time: %s", ", ".join(said))
     # what a robot must be told to connect, printed at once and whole, whatever the log level hides: the token made here
     # and, over HTTPS, the fingerprint it pins. A token of its own the robot has already: never printed.
     pinned = f', fingerprint="{pin}"' if pin else ""
     if made:
-        print(f'a robot connects with sequence_ai.connect("{"https" if pin else "http"}://<this machine>:'
-              f'{sockets[0].getsockname()[1]}", token="{made}"{pinned})', flush=True)
+        # an address a robot reaches, never a placeholder: the line is pasted as it is (robot_url) - and, where the
+        # server listens on every address, a second line for a robot on another machine
+        url, elsewhere = robot_url(host, sockets[0].getsockname()[1], tls=pin is not None)
+        who = "a robot on this machine" if elsewhere else "a robot"
+        print(f'{who} connects with sequence_ai.connect("{url}", token="{made}"{pinned})', flush=True)
+        if elsewhere:
+            print(elsewhere, flush=True)
     elif pin:
         print(f"serving HTTPS: its certificate's SHA-256 fingerprint is {pin}, which a robot passes as "
               "connect(url, fingerprint=...)", flush=True)
@@ -1609,6 +1745,12 @@ def _listen(host: Optional[str], port: int) -> list:
     return sockets
 
 
+# What to do where a port is taken. Another port moves the server alone: a robot's program names the address it connects
+# to, as the quickstart's robot.py names 8000.
+_ANOTHER_PORT = ("stop it, with Ctrl+C in its terminal, or give sequence serve another --port, and your robot the "
+                 "address it then prints")
+
+
 def _unanswered(port: int, loopbacks: list) -> None:
     """OSError when a server already answers at `port` on this machine's loopback.
     WHY: macOS lets a socket bind every address (0.0.0.0) at a port another program holds on 127.0.0.1, and a robot on
@@ -1622,8 +1764,7 @@ def _unanswered(port: int, loopbacks: list) -> None:
                 continue                              # refused, or no such address here: nothing answers there
         where = f"[{address}]:{port}" if family == socket.AF_INET6 else f"{address}:{port}"
         raise OSError(errno.EADDRINUSE, f"port {port} is taken: a server already answers at {where} on this machine "
-                                        "(an earlier sequence serve still running?); stop it, or give sequence serve "
-                                        "another --port")
+                                        f"(an earlier sequence serve still running?); {_ANOTHER_PORT}")
 
 
 def _bind(family: int, address: str, port: int, *, v6only: Optional[bool] = None) -> socket.socket:
@@ -1638,8 +1779,7 @@ def _bind(family: int, address: str, port: int, *, v6only: Optional[bool] = None
         sock.close()
         if e.errno == errno.EADDRINUSE:
             raise OSError(e.errno, f"port {port} on {address} is taken: another server listens there (an earlier "
-                                   "sequence serve still running?); stop it, or give sequence serve another "
-                                   "--port") from e
+                                   f"sequence serve still running?); {_ANOTHER_PORT}") from e
         raise
     return sock
 
@@ -1649,6 +1789,56 @@ def _url(sock: socket.socket, *, tls: bool = False) -> str:
     address, port = sock.getsockname()[:2]
     scheme = "https" if tls else "http"
     return f"{scheme}://[{address}]:{port}" if sock.family == socket.AF_INET6 else f"{scheme}://{address}:{port}"
+
+
+# An address kept for documentation (TEST-NET-1): a UDP socket connected to it makes the kernel pick the route a packet
+# off this machine would take, and so the source address of this machine's default route - nothing is sent.
+_ROUTE_PROBE = ("192.0.2.1", 9)
+# The wildcard hosts: a server bound to one listens on every address of this machine (None and "" as serve() takes
+# them, 0.0.0.0 and :: as written).
+_EVERY_ADDRESS = (None, "", "0.0.0.0", "::")
+
+
+def robot_url(host: Optional[str], port: int, *, tls: bool = False) -> tuple:
+    """How a robot connects to a server listening at `host`:`port`, as serve() and `sequence serve` print it: (the URL
+    a robot on this machine connects to, to be pasted as it is printed; and, where the server listens on every address
+    of this machine - so robots on other machines reach it too - the sentence that says how they do, else None).
+
+    The URL holds an address, never a placeholder: the line is pasted into a robot's script as it is printed, and an
+    address left for the reader to fill in gets pasted unfilled, which a robot can only fail to reach. The address a
+    robot on this machine uses is known for certain - the one the server listens on, or this machine's loopback where
+    it listens on every address - while which of this machine's addresses another machine reaches depends on the
+    network between them, so that one is said rather than guessed: the address this machine's traffic leaves from, and
+    how to list the others."""
+    scheme = "https" if tls else "http"
+    everywhere = host in _EVERY_ADDRESS
+    if everywhere:
+        # every address: this machine's loopback reaches it from here (IPv6's where it listens on IPv6's wildcard)
+        here = "[::1]" if host == "::" else "127.0.0.1"
+    else:
+        # the one address it listens on, as it was given: a name stays a name, an IPv6 address goes in brackets
+        here = f"[{host}]" if ":" in host else host
+    url = f"{scheme}://{here}:{port}"
+    if not everywhere:
+        return url, None
+    outward = _outward_address()
+    # the one address this machine's traffic leaves from, said as exactly that - another network may reach another
+    found = f"{outward} is the one this machine's traffic leaves from; " if outward else ""
+    return url, (f"a robot on another machine connects with this machine's address on your network in place of {here}: "
+                 f"{found}ifconfig on a Mac, ip addr on Linux and ipconfig on Windows list them all")
+
+
+def _outward_address() -> Optional[str]:
+    """The address this machine's default route leaves from - the source address its kernel picks for an address off
+    this machine - or None where it has no such route, or that address is its loopback. Nothing is sent: connecting a
+    UDP socket only picks the route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(_ROUTE_PROBE)
+            address = probe.getsockname()[0]
+    except OSError:
+        return None                                   # no route off this machine: nothing to say of one
+    return None if _loopback_address(address) or address == "0.0.0.0" else address
 
 
 def _loopback(sock: socket.socket) -> bool:

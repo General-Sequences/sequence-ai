@@ -47,6 +47,10 @@ class ConnectTrace:
         self.stages: Dict[str, float] = {}
         self._waiting: Optional[float] = None
         self._waited_for = "cold_start"
+
+
+
+        self.waited_start = False
         self.done = False
 
     def attempt(self) -> float:
@@ -63,6 +67,7 @@ class ConnectTrace:
             if self._waiting is None:
                 self._waiting = self._clock()
             self._waited_for = "queue" if queued else "cold_start"
+            self.waited_start = self.waited_start or not queued
             self.stage = self._waited_for
 
     def connected(self, sent_at: float, timing: Any = None) -> None:

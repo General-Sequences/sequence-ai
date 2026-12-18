@@ -6,3 +6,6 @@ target-version = "py39"
 [lint]
 # errors, pyflakes, warnings, import order, likely bugs
 select = ["E", "F", "W", "I", "B"]
+
+[lint.isort]
+known-first-party = ["sequence_ai", "seq", "openpi_fast"]

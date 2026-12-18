@@ -11,6 +11,7 @@ toward the target, {"delta": [dx]}. Names ending in _user are yours to change.
 """
 import sequence_ai
 
-with sequence_ai.connect("http://127.0.0.1:8000") as policy_user:   # its token: $SEQ_SERVE_TOKEN
+# its token: $SEQ_SERVE_TOKEN; connect() waits until the policy can answer, before the robot looks
+with sequence_ai.connect("http://127.0.0.1:8000") as policy_user:
     policy_user.observe({"state": [0.0], "target": [0.5]})   # where the arm is, and where it should go
     print(policy_user.act())                                   # {'delta': [0.1]}: one step toward the target

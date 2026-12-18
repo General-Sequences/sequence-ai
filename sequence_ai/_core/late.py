@@ -13,7 +13,13 @@ time (its loop's own pace) or RUN_REPORT_S goes by → and the first late answer
 as its Policy closes before then, once a process: how many came late, and the step to ask at that leaves time for the
 slowest - its time split into the worker's own and the rest, on the way - or, where an answer and the one before it
 took longer together than an answer plays, that asking earlier does not help: a longer valid length or a shorter
-round trip does.
+round trip does. Its answers are timed by the declared numbers whatever the robot's loop does; where its own loop
+asked later than those numbers have it while they came late (pace.py), that is said in place of all of it - when it
+asked, what that left each answer, the two things it can be - and never a step to ask at, which would only ask later.
+That, and its asks found later than its policy's step at hz (asked_later), is the loop's: told in one warning a process
+with what pace.py and stale.py have of it - by whichever saw it first (pace.explain_once) - else on the log at INFO.
+
+
 Not held to anything: the first act on a new connection (it also opens it, and nothing was left to say), one that waited
 for a starting worker, one sent after its robot had played the answer before, and a policy that declares no valid
 length, no hz, or asks at its last valid step (its robot waits for every answer).
@@ -32,14 +38,18 @@ one before it came by the step asked at: past that a robot asks when the answer 
 """
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
 import uuid
 from typing import Any, Callable, Optional
 
+from .pace import Asks, Pace, cap, explain_once, held_back, held_up, lines, link
+from .pace import ms as millis
 from .warn import warn
 
+_log = logging.getLogger("sequence_ai")
 
 SAY_AFTER_S = 60.0
 
@@ -65,6 +75,15 @@ def wait_steps(valid_len: Any, replan_at: Any) -> Optional[int]:
     return max(0, valid_len - (replan_at if whole(replan_at) else valid_len))
 
 
+def asked_later(ask: Optional[int], slowest: Optional[tuple], replan: Optional[int], held: int, judged: int) -> bool:
+    """Whether what words() says of late answers is the robot's own loop asking later than its policy's step at hz: the
+    step that would make room for them (`ask`) no earlier than the one its policy asks at (`replan`), and not each ask
+    held back by the answer before it (`held` of the `judged`, pace.held_back) - that is the answers' time, not the
+    loop's. The loop's is what pace.py and stale.py say of a loop too, told in one warning with theirs (_say)."""
+    return (ask is not None and slowest is not None and replan is not None and ask >= replan
+            and not (judged and held >= judged))
+
+
 def _split(ms: float, worker_ms: Optional[float]) -> str:
     """An answer's time, and its worker's part of it where the worker said it (handler_ms)."""
     if worker_ms is None or not 0 <= worker_ms <= ms:
@@ -73,18 +92,51 @@ def _split(ms: float, worker_ms: Optional[float]) -> str:
 
 
 def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int] = None,
-          slowest: Optional[tuple] = None, helped: int = 0, worst: Optional[tuple] = None) -> str:
+          slowest: Optional[tuple] = None, helped: int = 0, worst: Optional[tuple] = None,
+          replan: Optional[int] = None, held: int = 0, judged: int = 0) -> str:
     """What is said: how many of the answers came late; then the step `ask` that leaves time for the `helped` of them
     a step makes room for, `slowest` the slowest of those (ms, its worker's ms) - and, for the rest, `worst` the pair
-    that took longest together (the answer before's ms, the answer's ms, its worker's ms), that no step does."""
+    that took longest together (the answer before's ms, the answer's ms, its worker's ms), that no step does.
+    `replan` the step its policy asks at now: a step no earlier than it is never said - asked at that step on time,
+    these answers had room, so the robot asked later than the step at hz, and that is said instead, with why: where
+    each of them whose act before was asked ahead (`judged`, one at least) was asked within two steps of the answer
+    before, that answer past a step before that step (`held` of them, all - pace.held_back), the robot asked as it
+    came - a robot has one act on its way at a time - and that is the answers' time, not its loop's; else its loop
+    slower (pace.py), or its steps counted from elsewhere than its act's send. One whose act before was sent with
+    nothing playing tells neither: the robot counted its steps from that act's answer.
+    
+
+"""
     whole = valid_len / hz * 1000.0
     lead = (f"{late} of {acts} answers came after this robot played the one before ({valid_len} valid steps, "
             f"{whole:.0f} ms at {hz:g} Hz from when it asked)")
     said = ""
     if ask is not None and slowest is not None:
         for_ = "the slowest" if helped == late else f"{helped} of them, the slowest"
-        said = (f"; asking for the next one at step {ask} or earlier (action_chunk_replan_at={ask} on @seq.policy) "
-                f"leaves {(valid_len - ask) / hz * 1000.0:.0f} ms, enough for {for_} ({_split(*slowest)})")
+        if replan is not None and ask >= replan and judged and held >= judged:
+
+
+            room_ms = (valid_len - replan) / hz * 1000.0
+            said = ".\n" + lines(
+                f"Its policy asks at step {replan} already, which leaves {room_ms:.0f} ms.",
+                f"That is enough for {for_} ({_split(*slowest)}).",
+                f"But the answer before each came more than {(replan - 1) / hz * 1000.0:.0f} ms after its own act, a "
+                f"step before step {replan}.",
+                "A robot has one act on its way at a time, so this robot asked for them as it came.",
+                f"Asking earlier does not help; {_REST}.")
+        elif asked_later(ask, slowest, replan, held, judged):
+
+            room_ms = (valid_len - replan) / hz * 1000.0
+            said = ".\n" + lines(
+                f"Its policy asks at step {replan} already, which leaves {room_ms:.0f} ms.",
+                f"That is enough for {for_} ({_split(*slowest)}).",
+                f"So this robot asked for them later than step {replan} at {hz:g} Hz.",
+                f"Either its loop runs slower than {hz:g} Hz, or it counts its steps from elsewhere than its act's "
+                f"send.",
+                f"Count action_chunk_replan_at steps from when each act goes out, a step every {1000.0 / hz:.0f} ms.")
+        else:
+            said = (f"; asking for the next one at step {ask} or earlier (action_chunk_replan_at={ask} on @seq.policy) "
+                    f"leaves {(valid_len - ask) / hz * 1000.0:.0f} ms, enough for {for_} ({_split(*slowest)})")
     if helped == late or worst is None:
         return lead + said
     before, ms, worker_ms = worst
@@ -92,6 +144,12 @@ def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int]
         return (f"{lead}: a robot has one act on its way at a time, so an answer and the one before it have to come "
                 f"within those {whole:.0f} ms together - the slowest two took {before + ms:.0f} ms ({before:.0f} ms, "
                 f"then {_split(ms, worker_ms)}): asking earlier does not help; {_REST}")
+    if said.startswith(".\n"):
+
+        return lead + said + "\n" + lines(
+            f"The other {late - helped} came with the answer before them past those {whole:.0f} ms together, the "
+            f"slowest two {before + ms:.0f} ms.",
+            f"A robot has one act on its way at a time, so no step makes room for them; {_REST}.")
     return (f"{lead}{said}; the other {late - helped} came with the answer before them past those {whole:.0f} ms "
             f"together, the slowest two {before + ms:.0f} ms, and as a robot has one act on its way at a time no step "
             f"makes room for them: {_REST}")
@@ -105,20 +163,45 @@ def wait_words(late: int, acts: int, wait_ms: float, slowest: tuple) -> str:
             "longer, and a longer max_wait_for_batch keeps more of them seated")
 
 
+def slow_words(late: int, acts: int, asks: Asks, *, whole: bool = True) -> str:
+    """What is said of a robot whose own loop asked later than the declared numbers have it while its answers came late
+    (pace.py): how many came late by those numbers, when it asked against where they have it and what that left each
+    answer, the two things it can be and how to ask on time - never a step to ask at, nor a rate. `whole` False: the
+    loop's warning was said already (pace.explain_once), so this, for the log, says the count and its numbers alone.
+
+    """
+    runs = asks.valid / asks.hz
+    lead = (f"{late} of {acts} answers came after this robot played the one before ({asks.valid} valid steps, "
+            f"{millis(runs)} at {asks.hz:g} Hz from when it asked).")
+    if not whole:
+        return lines(lead, cap(asks.short()))
+    left = (f"That left each answer {millis(runs - asks.interval_s)}, where "
+            f"{millis((asks.valid - asks.replan) / asks.hz)} were planned." if asks.interval_s < runs else "")
+    return lines(lead, cap(asks.measured()), left, held_up(asks.hz, asks.valid, asks.replan),
+                 link("(said once a process)"))
+
+
 class LateAnswers:
     """One Policy's answers, each held to what was left of the one before as it asked (see the module); `on_run` takes
-    each run's row as it ends."""
+    each run's row as it ends; `pace` (pace.py) when its robot asks, said in place of a step to ask at where its own
+    loop asked later than the declared numbers have it while its answers came late - never what an answer is held to."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic,
-                 on_run: Optional[Callable[[dict], None]] = None) -> None:
+                 on_run: Optional[Callable[[dict], None]] = None, pace: Optional[Pace] = None) -> None:
         self._clock = clock
         self._on_run = on_run
+        self._pace = pace
         self._lock = threading.Lock()
         self.acts = 0
         self.late = 0
         self.helped = 0
+        self._judged = 0
+        self._held = 0
+        self._before_ahead = False
         self._ask: Optional[int] = None
         self._slowest: Optional[tuple] = None
+        self._slow: Optional[Asks] = None
+        self._replan: Optional[int] = None
         self._worst: Optional[tuple] = None
         self._before_ms: Optional[float] = None
         self._first_late: Optional[float] = None
@@ -137,6 +220,10 @@ class LateAnswers:
             return
         now = self._clock()
         before_ms, self._before_ms = self._before_ms, float(total_ms)
+
+
+        before_ahead, self._before_ahead = self._before_ahead, (isinstance(left_ms, (int, float))
+                                                                and not isinstance(left_ms, bool) and left_ms > 0)
         plays = plays if isinstance(plays, dict) else {}
         hz, valid_len, wait = plays.get("hz"), plays.get("action_chunk_valid_len"), plays.get(WAIT)
         wait_ms = (float(wait) * 1000.0 if isinstance(wait, (int, float)) and not isinstance(wait, bool) and wait > 0
@@ -150,6 +237,10 @@ class LateAnswers:
             held = (counted and before_ms is not None and isinstance(left_ms, (int, float)) and left_ms > 0
                     and bool(wait_steps(valid_len, plays.get("action_chunk_replan_at"))) and rate)
         rows = []
+
+
+
+        asks = self._pace.late() if self._pace is not None and held else None
         with self._lock:
             if not held:
                 rows.append(self._end_run("paused"))
@@ -174,11 +265,19 @@ class LateAnswers:
                                   and not isinstance(worker_ms, bool) else None)
                         self._count_wait(float(total_ms), worker, wait_ms)
                 elif total_ms > left_ms:
+
+
+
+
                     run["underruns"] += 1
                     run["underrun_s"] += (total_ms - left_ms) / 1000.0
                     worker = (float(worker_ms) if isinstance(worker_ms, (int, float))
                               and not isinstance(worker_ms, bool) else None)
-                    self._count(float(total_ms), worker, before_ms, float(hz), valid_len)
+                    self._count(float(total_ms), worker, before_ms, float(hz), valid_len,
+                                plays.get("action_chunk_replan_at"), left_ms=float(left_ms),
+                                before_ahead=before_ahead)
+                    if asks is not None:
+                        self._slow = asks
                 if now - run["began"] >= RUN_REPORT_S:
                     rows.append(self._end_run("segment"))
             due = self._first_late is not None and self._clock() - self._first_late >= SAY_AFTER_S
@@ -196,16 +295,28 @@ class LateAnswers:
         if self._slowest is None or ms > self._slowest[0]:
             self._slowest = (ms, worker_ms)
 
-    def _count(self, ms: float, worker_ms: Optional[float], before_ms: float, hz: float, valid_len: int) -> None:
+    def _count(self, ms: float, worker_ms: Optional[float], before_ms: float, hz: float, valid_len: int,
+               replan: Any = None, *, left_ms: Optional[float] = None, before_ahead: bool = False) -> None:
         """A late answer of `ms`, after one of `before_ms` (under the lock): asked for at step k it comes in time when
-        max(k/hz, before) + ms <= valid_len/hz - room a step makes only while the two together fit."""
+        max(k/hz, before) + ms <= valid_len/hz - room a step makes only while the two together fit. `replan` the step
+        its policy asks at, as connect said it: what a step to say is held to (words). `left_ms` what was left of the
+        answer before as it was asked for - its valid steps at hz less the time since its own act: the two acts' time
+        apart, for whether the answer before held this ask back (pace.held_back), where `before_ahead`: the act before
+        was asked with an answer playing, so the robot counted its steps from that act's send."""
         self.late += 1
         self._plays = (hz, valid_len)
+
+        self._replan = replan if isinstance(replan, int) and not isinstance(replan, bool) and replan > 0 else None
         if self._first_late is None:
             self._first_late = self._clock()
         ask = valid_len - math.ceil(ms / 1000.0 * hz - 1e-9)
         if before_ms + ms <= valid_len / hz * 1000.0 and ask >= 1:
             self.helped += 1
+            if self._replan is not None and left_ms is not None and before_ahead:
+                self._judged += 1
+                apart_s = (valid_len / hz * 1000.0 - left_ms) / 1000.0
+                if held_back(apart_s, before_ms / 1000.0, hz, self._replan):
+                    self._held += 1
             self._ask = ask if self._ask is None else min(self._ask, ask)
             if self._slowest is None or ms > self._slowest[0]:
                 self._slowest = (ms, worker_ms)
@@ -243,15 +354,44 @@ class LateAnswers:
             self._say()
 
     def _say(self) -> None:
+        """The late answers said, once a process: two late at least, or one past a max_wait_for_batch. One late answer
+        alone is one stall - of the link, or of the worker - that its numbers say nothing more of: the step it would
+        name moves every ask of the robot's for one sample, so it is not said.
+
+
+
+        Late answers of a robot whose own loop asks later than the declared numbers (its pace late, or asked_later) are
+        that loop's: said in the one warning of it where pace.py or stale.py did not say it first (pace.explain_once),
+        else on the log at INFO alone.
+ """
+        if self.late < 2 and self._wait_ms is None:
+            return
         with _LOCK:
             if _SAID.is_set():
                 return
             _SAID.set()
+
+
+        now = self._pace.late() if self._pace is not None else None
         with self._lock:
+            slow = self._slow or now
+
             if self._wait_ms is not None:
-                said = wait_words(self.late, self.acts, self._wait_ms, self._slowest)
+
+                said, first = wait_words(self.late, self.acts, self._wait_ms, self._slowest), True
+            elif slow is not None:
+
+                first = explain_once()
+                said = slow_words(self.late, self.acts, slow, whole=first)
             else:
                 hz, valid_len = self._plays
                 said = words(self.late, self.acts, hz, valid_len, ask=self._ask, slowest=self._slowest,
-                             helped=self.helped, worst=self._worst)
-        warn(said)
+                             helped=self.helped, worst=self._worst, replan=self._replan, held=self._held,
+                             judged=self._judged)
+
+                first = explain_once() if asked_later(self._ask, self._slowest, self._replan, self._held,
+                                                      self._judged) else True
+        if first:
+            warn(said, line=False)
+        else:
+            _log.info(said)

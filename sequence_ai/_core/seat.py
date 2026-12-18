@@ -43,20 +43,52 @@ class _SeatHold:
         self.sent = False
 
 
-def _give_back(hold: _SeatHold) -> None:
+
+
+
+
+
+
+
+
+
+RELEASE_S = 5.0
+RELEASE_TRY_S = 3.0
+_RELEASE_AGAIN_S = (0.2, 0.5, 1.0, 1.5, 2.0)
+
+
+def _give_back(hold: _SeatHold, within_s: float = RELEASE_S) -> None:
     """Give `hold`'s seat back now (POST /v1/act/release) - or its place in line - instead of when it runs out, so the
     next robot in line starts at once. Called by close() and the end of a `with`, and - through weakref.finalize -
     when the connection is collected or the process exits without either: a robot whose program ends, or raises out,
     without close() no longer holds its seat until it runs out. Once at most (the finalizer runs once); never in a
-    process forked from the one that connected; best effort, never raises.
+    process forked from the one that connected; best effort, never raises. One the platform did not answer just now is
+    asked again, within `within_s` of the first ask (RELEASE_S; an act's own, as it reseats, one try's: _reseat); past it
+    the seat runs out on its own.
 
     """
     if not hold.sent or os.getpid() != hold.pid:
         return
-    try:
-        hold.gateway.post("/v1/act/release", {"model": hold.model, "session": hold.session}, timeout_s=3.0)
-    except Exception:
-        pass
+    from ..errors import Unavailable
+
+    deadline = time.monotonic() + within_s
+    for again in (*_RELEASE_AGAIN_S, None):
+        left = deadline - time.monotonic()
+        if left <= 0.05:
+            return
+        try:
+            hold.gateway.post("/v1/act/release", {"model": hold.model, "session": hold.session},
+                              timeout_s=min(RELEASE_TRY_S, left))
+            return
+        except Unavailable as exc:
+
+
+            if again is None:
+                return
+            pause = max(again, exc.retry_after_s or 0.0)
+            time.sleep(max(0.0, min(pause, deadline - time.monotonic() - 0.05)))
+        except Exception:
+            return
 
 
 
@@ -251,7 +283,8 @@ class _KeptSeat:
             self._reseating += 1
             self._given_back += 1
         try:
-            _give_back(self._hold)
+
+            _give_back(self._hold, within_s=RELEASE_TRY_S)
             self._reconnect(worker, backoff_attempt=attempt)
         finally:
             with self._lock:

@@ -126,6 +126,42 @@ def test_a_trial_keeps_the_split_it_times_faster_and_takes_out_one_without_a_tol
                                         "largest difference you accept from eager mode's"]
 
 
+@pytest.mark.parametrize("changed, why", [
+    (lambda out, i: out, None),
+    (lambda out, i: out + 0.05, None),                                  # within the 0.1 accepted
+    (lambda out, i: out + 0.5 * (i == 0), "its max_abs from eager mode's was 0.5 on run 1 of 8, past the 0.1 of the "
+                                          "tolerance"),
+    (lambda out, i: out + 0.5 * (i == 3), "its max_abs from eager mode's was 0.5 on run 4 of 8, past the 0.1 of the "
+                                          "tolerance"),
+    (lambda out, i: out[:, :2], "its outputs were not shaped as eager mode's on run 1 of 8"),
+], ids=["the same", "within it", "the first run's past it", "the fourth run's past it", "another shape"])
+def test_a_trial_takes_out_a_split_whose_answers_are_past_the_tolerance(changed, why):
+    """What robots are answered with: a split that moves any run's answer further than its owner accepts, or answers in
+    another shape, is taken out before it is timed, its reason said; one within it is kept. Every trial above plays the
+    same answers with the split and without. This test also catches a trial that checks only the first run."""
+    model, split = _Toy(), [False]
+
+    def policy(observation):
+        out = model(torch.cat([torch.as_tensor(observation["x"])] * 2)).detach().numpy()
+        return {"out": changed(out, int(observation["x"][0][0])) if split[0] else out}
+
+    toggled: list = []
+
+    def toggle(paths, on):
+        split[0] = on
+        toggled.append(on)
+
+    said: list = []
+    report = cfg_parallel.trial(policy, policy, toggle, [{"x": [[float(i), 1.0, 2.0, 3.0]]} for i in range(4)],
+                                limits={"max_abs": 0.1}, min_speedup=0.0, rounds=1, say=said.append)
+    if why is None:
+        assert report["on"] == ["cfg_parallel"] and toggled[-1] is True, report
+    else:
+        assert report["on"] == [] and said == [f"optimize: cfg_parallel off - {why}"]
+        assert toggled == [True, False]                                 # put in, taken out, never timed
+        assert report["switches"]["cfg_parallel"]["why"] == why
+
+
 SERVER = HERE / "_cfg_parallel_server.py"
 
 

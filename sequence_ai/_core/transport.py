@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 import httpx
 
+from . import proxy as _proxy
 from .rid import HEADER as RID_HEADER
 
 DEFAULT_BASE_URL = "https://api.generalsequences.com"
@@ -129,6 +130,13 @@ def _no_key(robot_of: Optional[str]) -> str:
     return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/"
 
 
+def _waits(timeout_s: float | None) -> httpx.Timeout:
+    """What a call of `timeout_s` waits - the default, where it says none: that long for its answer, and the default at
+    most for its connection, so a network that is down is said as soon of a call whose answer takes minutes."""
+    answer = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s
+    return httpx.Timeout(answer, connect=min(answer, DEFAULT_TIMEOUT_S))
+
+
 def send_through(make: Optional[Callable[..., httpx.BaseTransport]]) -> None:
     """Every Transport made from now on in this process sends through `make()`, a transport of its own each - and one
     whose connections all go out over IPv4 (Transport(ipv4=True)) through `make(local_address=FROM_IPV4)`; None puts
@@ -137,28 +145,25 @@ def send_through(make: Optional[Callable[..., httpx.BaseTransport]]) -> None:
     _THROUGH = make
 
 
-def _through(ipv4: bool, local_address: str | None = None, interface: str | None = None) -> httpx.BaseTransport:
+def _through(ipv4: bool, local_address: str | None = None, interface: str | None = None,
+             limits: httpx.Limits | None = None) -> httpx.BaseTransport:
     """The transport a Transport's client is given: this process's (send_through), made to connect from `local_address`,
-    or from FROM_IPV4 where `ipv4`; where the process has none - asked for one of those alone -, httpx's own, connecting
-    from it. With `interface`, each connection bound to that network interface before it connects (network.bind): one
-    of a robot's uplinks, which it goes out by whatever the default route."""
+    or from FROM_IPV4 where `ipv4`; where the process has none, one that finds each request's way through a proxy or
+    directly by the package's one rule (proxy.transport), connecting from it, with `limits` where given. With
+    `interface`, each connection - to the platform, or to the proxy that carries it - bound to that network interface
+    before it connects (network.bind): one of a robot's uplinks, which it goes out by whatever the default route.
+    WHY a transport always, never httpx's own default: a client given none reads the proxy variables by httpx's rules,
+    a client given one never does - so before, a robot's REST went through a proxy and its stream and every command did
+    not (proxy.py's docstring)."""
     src = local_address or (FROM_IPV4 if ipv4 else None)
+    options = {**({"local_address": src} if src else {}), **({"limits": limits} if limits is not None else {})}
     if interface is not None:
         from sequence_ai.network import bind
 
-        return bind.transport(httpx, interface, **({"local_address": src} if src else {}))
+        return _proxy.transport(make=lambda **made: bind.transport(httpx, interface, **made), **options)
     if _THROUGH is not None:
         return _THROUGH(local_address=src) if src else _THROUGH()
-    return httpx.HTTPTransport(local_address=src)
-
-
-def form_body(fields: dict[str, Any], files: dict[str, tuple[str, bytes, str]]) -> tuple[bytes, str]:
-    """A multipart form as it is sent (Transport.post_form): its bytes and its Content-Type, its boundary in it.
-    `fields` are text values - a list sends its field once for each, None none -, `files` each (its name, its bytes,
-    its media type)."""
-    sent = {k: v for k, v in fields.items() if v is not None}
-    request = httpx.Request("POST", "http://form.invalid/", data=sent, files=files)
-    return request.read(), request.headers["content-type"]
+    return _proxy.transport(**options)
 
 
 class Transport:
@@ -208,7 +213,7 @@ class Transport:
 
 
 
-            timeout=DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s,
+            timeout=_waits(timeout_s),
             headers={
 
 
@@ -223,15 +228,24 @@ class Transport:
             },
 
 
-            limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300.0),
 
 
 
 
+            transport=(_through(ipv4, local_address, interface)
+                       if ipv4 or local_address or interface or _THROUGH is not None
 
-            **({"transport": _through(ipv4, local_address, interface)}
-               if ipv4 or local_address or interface or _THROUGH is not None else {}),
+
+                       else _proxy.transport(limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300.0))),
         )
+
+    def _timed_out(self, exc: httpx.TimeoutException, timeout_s: float | None) -> Unavailable:
+        """What a call of `timeout_s` that timed out raises: which of the two did not come, its connection or its
+        answer."""
+        waits = self._client.timeout if timeout_s is None else _waits(timeout_s)
+        if isinstance(exc, httpx.ConnectTimeout):
+            return Unavailable(f"could not reach {self._base}: no connection in {waits.connect:g} s")
+        return Unavailable(f"request timed out after {waits.read}s")
 
     def post(self, path: str, payload: dict[str, Any],
              timeout_s: float | None = None, *,
@@ -261,10 +275,10 @@ class Transport:
             if timeout_s is None:
                 r = self._past_strangers(lambda: self._client.post(path, json=payload, headers=headers))
             else:
-                r = self._past_strangers(lambda: self._client.post(path, json=payload, timeout=timeout_s,
+                r = self._past_strangers(lambda: self._client.post(path, json=payload, timeout=_waits(timeout_s),
                                                                    headers=headers))
         except httpx.TimeoutException as exc:
-            raise Unavailable(f"request timed out after {self._client.timeout.read}s") from exc
+            raise self._timed_out(exc, timeout_s) from exc
         except httpx.TransportError as exc:
 
 
@@ -275,38 +289,6 @@ class Transport:
 
             metrics.rtt_ms = (time.monotonic() - t0) * 1000.0
             metrics.rid_echo = r.headers.get(RID_HEADER)
-        return self._answer(r)
-
-    def post_raw(self, path: str, payload: dict[str, Any], timeout_s: float | None = None) -> httpx.Response:
-        """POST for an answer that is not JSON - POST /v1/audio/speech's audio, its facts in its headers: the 2xx
-        response as it came, its bytes and its headers; any other answer the typed error `post()` raises for it
-        (`_answer`), the same exception whichever call meets it.
-"""
-        kwargs: dict[str, Any] = {} if timeout_s is None else {"timeout": timeout_s}
-        try:
-            r = self._past_strangers(lambda: self._client.post(path, json=payload, **kwargs))
-        except httpx.TimeoutException as exc:
-            raise Unavailable(f"request timed out after {timeout_s or self._client.timeout.read}s") from exc
-        except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
-        if r.status_code >= 300 or _a_strangers(r):
-            self._answer(r)
-        self.answered = True
-        return r
-
-    def post_form(self, path: str, body: bytes, content_type: str, timeout_s: float | None = None) -> dict[str, Any]:
-        """POST a form `form_body` made - POST /v1/audio/transcriptions' audio: its JSON, or the typed error `post()`
-        raises for the answer (`_answer`). Sent as it was made, so what the caller held to a size is what goes; and
-        under its own Content-Type, the client's (application/json) standing over it otherwise, so that no form is
-        read."""
-        kwargs: dict[str, Any] = {} if timeout_s is None else {"timeout": timeout_s}
-        headers = {"Content-Type": content_type}
-        try:
-            r = self._past_strangers(lambda: self._client.post(path, content=body, headers=headers, **kwargs))
-        except httpx.TimeoutException as exc:
-            raise Unavailable(f"request timed out after {timeout_s or self._client.timeout.read}s") from exc
-        except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
         return self._answer(r)
 
     def get(self, path: str) -> dict[str, Any]:
@@ -355,10 +337,10 @@ class Transport:
         """
         try:
             cm = (self._client.stream("POST", path, json=payload) if timeout_s is None
-                  else self._client.stream("POST", path, json=payload, timeout=timeout_s))
+                  else self._client.stream("POST", path, json=payload, timeout=_waits(timeout_s)))
             r = cm.__enter__()
         except httpx.TimeoutException as exc:
-            raise Unavailable(f"request timed out after {self._client.timeout.read}s") from exc
+            raise self._timed_out(exc, timeout_s) from exc
         except httpx.TransportError as exc:
             raise Unavailable(f"could not reach {self._base}: {exc}") from exc
         if r.status_code >= 300:

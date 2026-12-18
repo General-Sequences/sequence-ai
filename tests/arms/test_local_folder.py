@@ -178,7 +178,7 @@ def test_connect_takes_a_folder_on_a_server_of_its_own_and_hands_the_platform_it
                                                                                           monkeypatch):
     write_arm(tmp_path / "my_pi05_user" / "arm", "my-pi05-user")
     monkeypatch.setattr(sequence_ai, "_pinged", lambda url, token, timeout_s, fingerprint=None: None)
-    with sequence_ai.connect("http://127.0.0.1:9", arm="./my_pi05_user/arm") as policy_user:
+    with sequence_ai.connect("http://127.0.0.1:9", arm="./my_pi05_user/arm", wait=False) as policy_user:
         assert policy_user.arm.said == _local(policy_user.arm)
     for bad in ("./nowhere", 42):
         with pytest.raises(InvalidRequest, match="arm"):

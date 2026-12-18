@@ -52,7 +52,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import socket
 import statistics
 import sys
 import threading
@@ -123,14 +122,18 @@ def _observation_from(path: str) -> Any:
 
 def _tcp_connect_s(url: str, n: int = 3) -> Optional[float]:
     """The median time of `n` TCP connects to the server's host and port: one network round trip, with nothing of
-    the server's in it. None when it cannot connect."""
+    the server's in it - or, where the robot's stream goes through a proxy, of `n` connections opened through it
+    (to the proxy, and its CONNECT answered: the proxy's round trip and its own connect to the server), as the stream's
+    are (proxy.connect). None when it cannot connect."""
+    from ._core import proxy
+
     parts = urlsplit(url)
     port = parts.port or (443 if parts.scheme == "https" else 80)
     took = []
     for _ in range(n):
         began = time.perf_counter()
         try:
-            with socket.create_connection((parts.hostname, port), timeout=5):
+            with proxy.connect(parts.hostname or "", port, 5.0, scheme=parts.scheme or "https"):
                 took.append(time.perf_counter() - began)
         except OSError:
             return None
@@ -191,10 +194,11 @@ def _pings_in_inference(url: str, headers: dict, ping_path: str, act: Any, idle_
     server on this machine is not kept busy answering them. Returns the row and each act's (time, server's time).
     `verify`: how the server's certificate is checked (a deployment's worker: the fingerprint the platform pinned);
     `totals_said`: False for a deployment, whose act's whole time holds the network's and is said in no number."""
-    import httpx
+    from ._core import proxy
 
     slowest, held, during, totals = [], 0, [], []
-    with httpx.Client(base_url=url, headers=headers, timeout=30.0, verify=verify) as probe:
+
+    with proxy.client(base_url=url, headers=headers, timeout=30.0, verify=verify) as probe:
         probe.get(ping_path)
         for _ in range(acts):
             finished, box = threading.Event(), {}
@@ -245,8 +249,11 @@ def _ping_status(url: str, headers: dict, verify: Any = True) -> int | None:
     wait says."""
     import httpx
 
+    from ._core import proxy
+
     try:
-        return httpx.get(url.rstrip("/") + PING, headers=headers, timeout=5.0, verify=verify).status_code
+        with proxy.client(timeout=5.0, verify=verify) as asking:
+            return asking.get(url.rstrip("/") + PING, headers=headers).status_code
     except httpx.HTTPError:
         return None
 
@@ -297,6 +304,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     import httpx
 
     from . import _SCHEMELESS, connect
+    from ._core import proxy
     from ._core.server_token import token_of
     from ._core.worker_stream import FORMAT as STREAM_FORMAT
     from ._core.worker_transport import FORMATS_HEADER
@@ -321,12 +329,13 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     rows: List[Row] = []
     if name is None:
         try:
-            policy = connect(target, token=token, fingerprint=fingerprint)
+
+            policy = connect(target, token=token, fingerprint=fingerprint, wait=False)
         except (InvalidRequest, CertPinError) as e:
             return [Row("no", "server", str(e))], 2
     else:
         try:
-            policy = connect(name, api_key=api_key)
+            policy = connect(name, api_key=api_key, wait=False)
         except SequencesError as e:
             return [Row("no", "server", str(e))], 2
     try:
@@ -354,9 +363,10 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
             if url is None:
                 return [Row("no", "server", f"{name} is ready, and its connection holds no worker")], 2
 
+
+
         with httpx.Client(base_url=url, headers=headers, timeout=10.0,
-                          transport=httpx.HTTPTransport(verify=verify,
-                                                        socket_options=window.socket_options())) as client:
+                          transport=proxy.transport(verify=verify, socket_options=window.socket_options())) as client:
             answered = []
             for _ in range(max(1, pings)):
                 began = time.perf_counter()
@@ -390,6 +400,10 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         tcp = _tcp_connect_s(url)
         rows.append(Row("ok", "round trip", f"{len(answered)} pings answered on a kept connection"
                                             + (", and a TCP connect" if tcp is not None else "")))
+
+
+
+        rows.append(Row("ok", "route", f"the robot's stream goes {_unsaid(proxy.route(url), url)}"))
         rows += _window_rows()
         rows.append(_wifi_row())
         rows.append(Row("ok", "pings when idle", f"connect() pings after each {_ms(0.1)} of idle time, and the server "
@@ -404,7 +418,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         source = "--observation"
         if observation is None and name is None:
             try:
-                with httpx.Client(base_url=url, headers=headers, timeout=10.0, verify=verify) as client:
+                with proxy.client(base_url=url, headers=headers, timeout=10.0, verify=verify) as client:
                     response = client.get("/example")
                 if response.status_code == 200:
                     observation, source = msgpack_io.unpack(response.content), "GET /example"

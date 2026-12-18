@@ -10,10 +10,12 @@ Each page here answers one question, starts with the answer and its code, and ca
 
 - [What is open source, and what does General Sequences host?](what-is-open-source-and-what-is-hosted.md).
   What runs on your machines and what General Sequences runs, and how versions change.
-- [Quickstart: a policy and a robot](quickstart.md). A policy as a class, `sequence serve`, and the robot's own loop,
-  every step's output.
+- [Quickstart: a policy and a robot](quickstart.md). A policy as a class, `sequence serve`, four lines that get its
+  first action, and the robot's own loop, every step's output.
 - [What is on by default, and how do I turn each part off?](what-is-on-by-default.md). Both sides, every part, and the
   command that says which are on.
+- [What does sequence-ai do on its own, and what does it never do?](what-does-sequence-ai-do-on-its-own.md). Each thing
+  it does for your robot unasked, its limit, and what happens at the limit.
 - [Parts for a server you already run](parts-for-a-server-you-already-run.md). `cuda_graphs`, batching, `slack` and
   replicas, a file each.
 - [Quickstart: batching and replicas](quickstart-inference.md). Two commands, one short file, every step's output.
@@ -26,7 +28,7 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 | You have | Read | Runnable example |
 |---|---|---|
 | A model of your own, or any PyTorch policy | [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md), then [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md) | [`quickstart_policy/policy.py`](../examples/quickstart_policy/policy.py), [`quickstart_robot.py`](../examples/quickstart_robot.py), [`pytorch_policy/policy.py`](../examples/pytorch_policy/policy.py) |
-| openpi (π0, π0.5) | [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) | [`serve_openpi_batched.py`](../examples/serve_openpi_batched.py) |
+| openpi (π0, π0.5) | [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) | [`openpi_fast.py`](../examples/openpi_fast.py), beside your policy; [`serve_openpi_batched.py`](../examples/serve_openpi_batched.py) |
 | GR00T, or another PyTorch policy | [How do I make a PyTorch robot policy faster without changing its outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md) | [`graph_a_module.py`](../examples/graph_a_module.py) |
 | Octo, or another JAX policy | [How do I serve my own model?](how-do-i-serve-my-own-model.md) | its code, on that page |
 | No GPU near the robot | [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md) | the same files, with that GPU's address |
@@ -65,11 +67,6 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 
 - [How do I find an object in a picture or a video?](how-do-i-find-an-object-in-a-picture-or-a-video.md): `cv.run()` and
   `cv.subscribe()` with the vision models General Sequences serves, and how a picture or a video is given to them
-
-## Voice: `sequence_ai.voice`
-
-- [How do I build a voice agent?](how-do-i-build-a-voice-agent.md): `voice.Session` hears a person, calls a language
-  model with your tools and speaks its answer; two hooks tell a robot that someone began to speak, and what they said
 
 ## A GPU near the robot
 

@@ -5,7 +5,8 @@ it is the object's mask, from SAM 3.1.
 
 ```bash
 pip install sequence-ai
-export SEQUENCES_API_KEY=...            # your key
+# your key
+export SEQUENCES_API_KEY=...
 ```
 
 ```python

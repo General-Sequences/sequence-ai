@@ -11,9 +11,9 @@ Upstream trigger  - a caller, once per request (unlike act, there is no loop her
 Downstream effect - POST `<server>/chat/completions`; sequence-cloud's chat (POST /v1/chat) for a model of the
                     platform's, or MissingPackage saying what this machine lacks for it; or a local InvalidRequest
 
-WHY a model of the platform's goes to sequence-cloud: a name of the platform's - connect("name"), models(), speech(),
-transcribe() - is sequence-cloud's, an address of your own the open package's, and chat() with a model of the
-platform's goes as speech() and transcribe() go, sequence-cloud carrying it and sequence_ai saying it.
+WHY a model of the platform's goes to sequence-cloud: a name of the platform's - connect("name"), models(), cv - is
+sequence-cloud's, an address of your own the open package's, and chat() with a model of the platform's goes as they go,
+sequence-cloud carrying it and sequence_ai saying it.
 
 
 
@@ -76,8 +76,10 @@ def chat(
     takes images, use a content block list and build the image block with `sequence_ai.image(...)`
     (a file path, bytes, a PIL image or numpy array): `content=[{"type": "text", "text": "..."},
     sequence_ai.image("frame.jpg")]`. That produces the `{"type": "image_url", ...}` block with an
-    inline data URI — the only image form the gateway accepts (it never fetches URLs). Which models
-    accept images is the provider's business, so the SDK does not gate it.
+    inline data URI. A file link of the platform's - `cv.upload_file()`'s, or a picture a vision model's
+    output links to - goes in the block as it is (`sequence_ai.image(link)`): the platform reads it and
+    sends the model the picture. Any other URL is not fetched, and is refused. Which models accept
+    images is the provider's business, so the SDK does not gate it.
 
     - `tools` / `tool_choice` — functions the model may call; `tool_choice` is "auto" | "none" |
       "required" or `{"type": "function", "function": {"name": ...}}` to force one. The model
@@ -99,6 +101,8 @@ def chat(
       or use `{"effort": "minimal"}`; "none" works only on a model that lets reasoning be turned off
       (most reasoning models refuse it). Not set: the model's own default. The reply's
       `.reasoning` / `.reasoning_details` carry what it thought; a Conversation sends them back.
+    - `timeout_s` — how long to wait for the answer, or with `stream=True` for its next piece: 400 s when not
+      given, past the 330 s the platform gives a call, so that it says when one is over; 120 s with `server`.
     - The other model parameters — `include_reasoning`, `reasoning_effort`,
       `max_completion_tokens`, `seed`, `stop`, `top_p`, `top_k`, `min_p`, `top_a`, `frequency_penalty`,
       `presence_penalty`, `repetition_penalty`, `logit_bias`, `logprobs` (returned on

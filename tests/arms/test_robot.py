@@ -19,7 +19,7 @@ import pytest
 
 from sequence_ai.arms import robot
 from sequence_ai.arms.package import pack
-from sequence_ai.errors import AuthError, InternalError, InvalidRequest, MissingPackage, NotFound
+from sequence_ai.errors import AuthError, InternalError, InvalidRequest, MissingPackage, NotFound, SequencesError
 from tests.arms.robots import write_arm
 
 # an arm runs its own code, which imports seq: Python 3.10 or later. On 3.9 robot.load refuses before anything is
@@ -80,12 +80,20 @@ class _Platform:
         self.key = self.api.key
         parts = urlsplit(path)
         version = parse_qs(parts.query).get("version", [None])[0]
-        segments = parts.path.split("/")                         # "", "v1", "arms", name[, "package"]
+        segments = parts.path.split("/")                         # "", "v1", "arms"[, name[, "package"]]
+        if len(segments) == 3:
+            # GET /v1/arms: with no key the platform's own arms alone, with one its own too, as the platform lists
+            # them
+            names = sorted(self.official if not self.key else set(self.versions) | self.official)
+            return 200, {"content-type": "application/json"}, json.dumps(
+                {"arms": [{"name": n} for n in names], "total": len(names)}).encode()
         name = segments[3]
         if not self.key and name not in self.official:
+            # as the platform says it: 401, reason arm_needs_key
             return 401, {"content-type": "application/json"}, json.dumps(
-                {"code": "unauthenticated", "detail": "the platform's own arms are read with no key; any other arm "
-                 "with its account's key"}).encode()
+                {"code": "unauthenticated", "detail": f"arm {name!r} is no arm of the platform's: with no key the "
+                 f"platform's own arms are read alone ({', '.join(sorted(self.official)) or 'none yet'}), and an "
+                 "account's arm with its key", "details": {"reason": "arm_needs_key", "field": "arm"}}).encode()
         if name not in self.versions:
             return 404, {"content-type": "application/json"}, json.dumps(
                 {"code": "not_found", "detail": f"no arm {name}", "details": {"reason": "unknown_arm"}}).encode()
@@ -178,8 +186,6 @@ def test_a_package_elsewhere_is_followed_without_the_key(tmp_path, platform):
 
 
 def test_a_package_path_goes_under_the_platforms_address_as_its_requests_do(monkeypatch):
-    import httpx
-
     sent = []
 
     class Answer:
@@ -194,7 +200,8 @@ def test_a_package_path_goes_under_the_platforms_address_as_its_requests_do(monk
         def iter_bytes(self):
             return iter([b"abc"])
 
-    monkeypatch.setattr(httpx, "stream", lambda method, url, **kw: sent.append((url, kw["headers"])) or Answer())
+    # what answers each GET (robot._ask, which asks through the proxy rule): no test here reaches the network
+    monkeypatch.setattr(robot, "_ask", lambda url, headers, timeout: sent.append((url, headers)) or Answer())
     assert robot._download("https://gs.example/api/", "sk-test", "/v1/arms/a-user/package?version=1", 3, None) == b"abc"
     assert robot._download("https://gs.example", None, "https://files.example/a.tar.gz", 3, None) == b"abc"
     assert [url for url, _ in sent] == ["https://gs.example/api/v1/arms/a-user/package?version=1",
@@ -203,8 +210,6 @@ def test_a_package_path_goes_under_the_platforms_address_as_its_requests_do(monk
 
 
 def test_a_redirect_down_from_https_or_off_http_is_not_followed(monkeypatch):
-    import httpx
-
     sent = []
 
     class Answer:
@@ -218,8 +223,7 @@ def test_a_redirect_down_from_https_or_off_http_is_not_followed(monkeypatch):
             return False
 
     for location in ("http://files.example/a.tar.gz", "ftp://files.example/a.tar.gz", "file:///etc/passwd"):
-        monkeypatch.setattr(httpx, "stream",
-                            lambda method, url, to=location, **kw: sent.append(url) or Answer(to))
+        monkeypatch.setattr(robot, "_ask", lambda url, headers, timeout, to=location: sent.append(url) or Answer(to))
         with pytest.raises(InternalError, match="was redirected from https:// to .*: not followed"):
             robot._download("https://api.example", "sk-test", "/v1/arms/a-user/package?version=1", 10, None)
     assert sent == ["https://api.example/v1/arms/a-user/package?version=1"] * 3
@@ -286,14 +290,120 @@ def test_a_robot_with_no_key_is_told_why_an_arm_of_its_own_needs_one_and_how_to_
     robots run it with no key and no network."""
     platform.push("s1-user", write_arm(tmp_path / "s1"))
     monkeypatch.delenv("SEQUENCES_API_KEY")
-    with pytest.raises(AuthError) as refused:
+    with pytest.raises(NotFound) as refused:
         robot.load("s1-user", base_url=platform.url)
     said = str(refused.value)
-    assert said.startswith("arm='s1-user': with no key the platform hands a robot its own arms alone, and it did not "
-                           "hand this one (the platform's own arms are read with no key"), said
+    # what is wrong with the name first - none of the platform's, where they are listed - then the key
+    # (a mistyped name was told of the key first, the name's being none of the platform's in parentheses after it)
+    assert said.startswith("arm='s1-user' is not one of the platform's arms (`sequence init --list` lists them). "
+                           "With no key a robot is handed the platform's own arms alone, and an arm of your account's "
+                           "is read with its key"), said
     assert "set SEQUENCES_API_KEY (or pass api_key=) for its first download: this machine keeps it then" in said, said
     assert "@v" not in said and "version" not in said and "pin" not in said, said
     assert {key for _, key in platform.api.asked} == {None}
+
+
+def test_a_mistyped_arm_with_no_key_is_told_the_platform_arm_it_was_likely_meant_to_be(tmp_path, monkeypatch, platform):
+    """A platform arm's name mistyped, with no key: a NotFound, as with a key, saying first that the name is none of the
+    platform's arms and the closest of theirs - as a mistyped command is told - read off GET /v1/arms with no key, so
+    no account's arm is ever named; then the key."""
+    # what is wrong with the name comes before the key, and only the platform's own arms are ever named - never an
+    # account's, which a request with no key is never answered
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.push("my-secret-panda-user", write_arm(tmp_path / "secret", name="my-secret-panda-user"))
+    platform.official = {"franka-panda", "ur5e"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    with pytest.raises(NotFound) as refused:
+        robot.load("franka-pandaa", base_url=platform.url)
+    said = str(refused.value)
+    assert said.startswith("arm='franka-pandaa' is not one of the platform's arms - did you mean "
+                           "arm='franka-panda'?"), said
+    assert "my-secret-panda-user" not in said, said
+    assert refused.value.hint == "if you meant arm='franka-panda', connect with that name"
+    assert refused.value.details.get("reason") == "arm_needs_key"
+    # the list was read with no key, after the platform refused the name - every request without one
+    assert ("/v1/arms", None) in platform.api.asked
+    assert {key for _, key in platform.api.asked} == {None}
+
+
+def test_connect_with_a_mistyped_arm_and_no_key_raises_not_found_in_the_same_words(tmp_path, monkeypatch, platform):
+    """connect(arm=) to a server of your own, the arm's name mistyped and no key: the platform answers 401, reason
+    arm_needs_key - the name is none of its arms - and the robot is told so as a NotFound, as the same name with a key
+    is, never as an AuthError: what is wrong is the name, not a key. The words are the ones it always had."""
+    import sequence_ai
+
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.official = {"franka-panda", "ur5e"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    with pytest.raises(SequencesError) as refused:
+        sequence_ai.connect("http://127.0.0.1:9", token="t", arm="franka-pandaa", base_url=platform.url, wait=False)
+    # the words first: the same sentence, hint and all, whatever the class
+    assert str(refused.value) == (
+        "arm='franka-pandaa' is not one of the platform's arms - did you mean arm='franka-panda'? With no key a robot "
+        "is handed the platform's own arms alone, and an arm of your account's is read with its key: set "
+        "SEQUENCES_API_KEY (or pass api_key=) for its first download: this machine keeps it then, and its robots run "
+        "it with no key and no network (hint: if you meant arm='franka-panda', connect with that name)")
+    assert isinstance(refused.value, NotFound), type(refused.value)
+    assert not isinstance(refused.value, AuthError), type(refused.value).__mro__
+    # what the platform answered goes with it as it said it
+    assert (refused.value.status, refused.value.details.get("reason")) == (401, "arm_needs_key")
+
+
+def test_a_mistyped_arm_with_a_key_is_told_the_closest_of_the_arms_its_key_reads(tmp_path, platform):
+    """A mistyped name with a key: NotFound still, the closest first - the account's own arms as well as the
+    platform's -, where the platform's answer lists every one of them and names none as closest."""
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.push("my-panda-user", write_arm(tmp_path / "mine", name="my-panda-user"))
+    platform.official = {"franka-panda", "ur5e"}
+    with pytest.raises(NotFound) as refused:
+        robot.load("franka-pands", base_url=platform.url)
+    said = str(refused.value)
+    assert said.startswith("arm='franka-pands' is none of your account's arms or the platform's - did you mean "
+                           "arm='franka-panda'?"), said
+    assert refused.value.details.get("reason") == "unknown_arm" and refused.value.status == 404
+    with pytest.raises(NotFound, match="did you mean arm='my-panda-user'"):
+        robot.load("my-panda-usr", base_url=platform.url)
+    with pytest.raises(NotFound, match="no arm something-else"):       # none close: the platform's own words
+        robot.load("something-else", base_url=platform.url)
+
+
+def test_the_platforms_arm_names_are_read_only_once_it_refused_one_never_to_refuse_a_name(tmp_path, monkeypatch,
+                                                                                         platform):
+    """A platform arm this SDK never heard of loads as any: the names are read for a suggestion after a refusal, never
+    before one - an arm the platform adds later is never refused by an older SDK."""
+    platform.push("arm-added-later", write_arm(tmp_path / "later", name="arm-added-later"))
+    platform.official = {"arm-added-later"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    loaded = robot.load("arm-added-later", base_url=platform.url)
+    assert loaded.name == "arm-added-later"
+    assert ("/v1/arms", None) not in platform.api.asked
+
+
+def test_a_refusal_whose_names_cannot_be_read_is_said_without_a_suggestion(tmp_path, monkeypatch, platform):
+    """GET /v1/arms not answered: the refusal is said all the same, no name suggested."""
+    platform.official = {"franka-panda"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    monkeypatch.setattr(robot, "_platform_arms", lambda transport: [])
+    with pytest.raises(NotFound) as refused:
+        robot.load("franka-pandaa", base_url=platform.url)
+    said = str(refused.value)
+    assert said.startswith("arm='franka-pandaa' is not one of the platform's arms (`sequence init --list` lists "
+                           "them)"), said
+    assert "did you mean" not in said, said
+
+
+def test_a_pull_of_a_mistyped_arm_with_no_key_is_told_the_same(tmp_path, monkeypatch, platform):
+    """`sequence arm pull` with no key: the same name first, and the key to pull it."""
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.official = {"franka-panda"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    with pytest.raises(NotFound) as refused:
+        robot.pull("franka-pandaa", base_url=platform.url)
+    said = str(refused.value)
+    assert said.startswith("arm='franka-pandaa' is not one of the platform's arms - did you mean "
+                           "arm='franka-panda'?"), said
+    assert said.rstrip().endswith("is read with its key: set SEQUENCES_API_KEY (or pass api_key=) to pull it (hint: "
+                                  "if you meant arm='franka-panda', pull that name)"), said
 
 
 def test_one_of_the_platforms_own_arms_is_read_and_downloaded_with_no_key(tmp_path, monkeypatch, platform):

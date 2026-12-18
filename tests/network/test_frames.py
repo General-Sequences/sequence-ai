@@ -30,6 +30,7 @@ from sequence_ai.network.frames import (  # noqa: E402
     image_size,
     resize_image,
 )
+from tests.network import _pictures as pictures  # noqa: E402
 
 
 def _decoded(data: str):
@@ -185,3 +186,31 @@ def test_decode_opens_no_format_but_jpeg_and_png():
     for bad in ("aGVsbG8gd29ybGQ=", "", b"", jpeg[: len(jpeg) // 2], "%%% not base64 %%%", "data:image/jpeg;base64"):
         with pytest.raises(ValueError):
             decode(bad)
+
+
+def test_decode_reads_an_mpo_as_its_first_picture_whatever_its_label_says(monkeypatch):
+    """A JPEG whose MPF segment counts two pictures - an MPO, as stereo cameras and phones write - is read as the
+    JPEG of its first picture, the pixels decode gave before, and Pillow's MPO reader is never entered: the segment
+    is taken out before Pillow is given the picture, as every application segment but JFIF and Adobe is. What the
+    bytes are decides, not a data: URI's label - a TIFF labelled image/jpeg is refused."""
+    raw = pictures.mpo()
+    first = np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+    entered = pictures.tripwires(monkeypatch)
+    for picture in (raw, "data:image/jpeg;base64," + base64.b64encode(raw).decode()):
+        assert np.array_equal(decode(picture), first)
+    tiff = pictures.saved(pictures.gradient(), "TIFF")
+    with pytest.raises(ValueError, match="not a JPEG or PNG image"):
+        decode("data:image/jpeg;base64," + base64.b64encode(tiff).decode())
+    assert entered == []
+
+
+def test_decode_refuses_more_pixels_than_pillows_limit_before_reading_them(monkeypatch):
+    """A picture whose header declares more pixels than Pillow's MAX_IMAGE_PIXELS is refused before it is decoded, with
+    ValueError as every picture decode does not take - Pillow alone only warns below twice the limit. The limit is
+    read when the picture comes: a server that set it to None turned it off."""
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000)
+    assert decode(pictures.black_png(100, 100)).shape == (100, 100, 3)
+    with pytest.raises(ValueError, match="pixels"):
+        decode(pictures.black_png(101, 100))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
+    assert decode(pictures.black_png(101, 100)).shape == (100, 101, 3)

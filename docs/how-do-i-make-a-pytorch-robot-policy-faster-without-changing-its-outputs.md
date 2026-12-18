@@ -8,7 +8,8 @@ decoder beside it, and acts went from 149.9 ms to 117.5 ms (1.28 times faster) w
 kernels.
 
 ```bash
-sequence serve my_policy_user     # its warm-up prints a line for each switch it tries: on or off, the modules, why
+# its warm-up prints a line for each switch it tries: on or off, the modules, why
+sequence serve my_policy_user
 ```
 
 Nothing else in your code changes. Each graphed module stays where it is in your model, the same object of the same

@@ -1070,6 +1070,48 @@ def test_no_request_is_dispatched_separately_from_a_batch_with_an_untimed_robot_
     assert untimed.split(["N1", "F", "N2"], 0.0, [1, 2, 3], free=False) is None   # a policy with no playback
 
 
+def test_a_robots_first_request_in_the_batch_is_due_by_its_own_deadline_and_the_far_one_still_goes_first():
+    """F, with an RTT of 330 ms, may be answered by 0.137: alone beside N1 it is dispatched first. B, seated, sends its
+    first request at 0 (no chunk of it executing yet) into the same batch: a batch of three, out at 0.14, would answer F
+    3.3 ms late. B's request is due by its own deadline, as any request is (its buffer less its RTT: 0.427), so F still
+    goes first, alone, out at 0.1, and N1 and B as a batch of two, out at 0.22. A first request is never put past its
+    own deadline and margin for it: B 200 ms away (due 0.267, out at 0.22 behind F's batch, short of the margin) keeps
+    the whole batch, as N2 does where a far robot is dispatched separately only if the requests after it stay in time.
+    The numbers are those of sequence-ai issue 4 on GitHub, where the batch of three went as one."""
+    al = _open_at_0({"N1": 40.0, "F": 330.0})
+    assert al.split(["N1", "F"], 0.0, [1, 2, 3], free=False) == [1]
+    al.arrived("B", 0.0, outside_ms=40.0)                                          # its first request: no dry_at
+    assert al.split(["N1", "F", "B"], 0.0, [1, 2, 3], free=False) == [1]
+    assert al.split(["N1", "B"], 0.0, [1, 2, 3], free=False) is None              # their time leaves the whole batch
+    tight = _open_at_0({"N1": 40.0, "F": 330.0})
+    tight.arrived("B", 0.0, outside_ms=200.0)
+    assert tight.split(["N1", "F", "B"], 0.0, [1, 2, 3], free=False) is None
+
+
+def test_an_ended_episodes_late_answer_holds_the_next_episodes_first_request_no_later_than_its_own_deadline():
+    """At 20 Hz (350 ms left as a robot asks; batches of 1 and 2 in 50 and 80 ms), r1 and r2 ask every 400 ms, 200 ms
+    apart. r1's act at 1.2 is still in the server when its episode ends (serve() forgets its timing: left) and its next
+    episode's first act arrives, at 1.25; the act of the episode that ended is answered only then, at 1.26, and is
+    recorded on the new episode's robot, as though its actions ran out 750 ms on. The first act is then held as any
+    request is - for r2, due by 1.4 - and never past its own deadline: out by 1.58 (1.25 + 350 ms less its 20 ms RTT),
+    with a batch of two and the margin."""
+    al = slack.Aligner(_timed({1: 50.0, 2: 80.0}), AT_20, seated=lambda: ["r1", "r2"])
+    for i in range(3):
+        al.arrived("r1", 0.4 * i, outside_ms=20.0)
+        al.answered(["r1"], 0.4 * i + 0.05)
+        al.arrived("r2", 0.2 + 0.4 * i, outside_ms=20.0)
+        al.answered(["r2"], 0.2 + 0.4 * i + 0.05)
+    al.arrived("r1", 1.2, outside_ms=20.0)                  # its episode's last act, in the server
+    al.left("r1")                                           # the episode ends meanwhile
+    al.arrived("r1", 1.25, outside_ms=20.0)                 # the next episode's first act
+    assert al.hold_s(["r1"], 1.25) == 0.0                   # a first request, with no wait set: at once
+    al.answered(["r1"], 1.26)                               # the ended episode's act answered only now
+    hold = al.hold_s(["r1"], 1.26)
+    assert 0.0 < hold                                       # held for r2's request, due before it must go
+    assert 1.26 + hold + (80.0 + slack.MARGIN_MS) / 1000.0 <= al.due("r1") + 1e-9
+    assert abs(al.due("r1") - 1.58) < 1e-9
+
+
 def test_a_batch_waits_for_no_robot_its_own_time_keeps_out_of_it():
     """N1's request at 0 may wait until 0.257 (its response out by 0.427, less a batch of two and the margin). F's next
     request may arrive from 0.167, but F, with an RTT of 300 ms, has 167 ms of its own, short of a batch of two and the
@@ -1149,6 +1191,43 @@ def test_no_wait_for_a_robot_that_could_not_share_the_batch():
     now = 2 * EVERY - 0.013
     al.arrived("far", now, outside_ms=TRIPS["far"])
     assert al.hold_s(["far"], now) == 0.0
+
+
+def _n1_then_f(n1_ms: float = 40.0, f_after: float = 0.03) -> slack.Aligner:
+    """N1 and F (330 ms away) each heard from twice, every EVERY, F's requests reaching the server `f_after` s after
+    N1's, each answered 100 ms after it arrived; then N1's request at 0, with F's next due at `f_after`."""
+    al = slack.Aligner(_timed(BATCH_MS), AT_15, seated=lambda: ["N1", "F"])
+    for t in (-2 * EVERY, -EVERY):
+        al.arrived("N1", t, outside_ms=n1_ms)
+        al.answered(["N1"], t + 0.1)
+        al.arrived("F", t + f_after, outside_ms=330.0)
+        al.answered(["F"], t + f_after + 0.1)
+    al.arrived("N1", 0.0, outside_ms=n1_ms)
+    return al
+
+
+def test_a_near_batch_waits_for_a_far_request_due_that_would_be_late_behind_it_and_lets_it_go_first():
+    """N1's request at 0 (out by 0.427) and F's, due at 0.03 (out by 0.167: 137 ms of its own, a batch of one 100 ms).
+    Dispatched at once, N1's batch runs until 0.1: F's request waits for it, runs alone and is out at 0.2, 33 ms late,
+    as 2,016 of F's 6,748 responses were in a simulated hour of the two and a third robot. N1's batch waits for it, past
+    when it is due by at most F's tolerance and never more than one control step; F then goes first (split), out at
+    0.13, and N1 after it, out at 0.23, still with the margin before its own deadline. No wait for a far request that
+    comes after N1's batch is out (F 200 ms behind N1), nor where N1 could not go after F and keep its own deadline
+    (230 ms away); and asked again before F comes, the batch waits no more than a control step each time, and never
+    past when F is due and its tolerance (half a step here)."""
+    al = _n1_then_f()
+    hold = al.hold_s(["N1"], 0.0)
+    assert 0.03 <= hold <= AT_15["step_s"] + 1e-9, hold
+    al.arrived("F", 0.03, outside_ms=330.0)
+    assert al.hold_s(["N1", "F"], 0.03) == 0.0
+    assert al.split(["N1", "F"], 0.03, [1, 2, 3], free=False) == [1]                 # F first, alone
+    assert 0.03 + BATCH_MS[1] / 1000.0 <= al.due("F") + 1e-9                         # F in time
+    assert 0.03 + 2 * BATCH_MS[1] / 1000.0 + MARGIN <= al.due("N1") + 1e-9           # N1 after it, with its margin
+    assert _n1_then_f(f_after=0.2).hold_s(["N1"], 0.0) == 0.0
+    assert _n1_then_f(n1_ms=230.0).hold_s(["N1"], 0.0) == 0.0
+    late = _n1_then_f(f_after=0.06)                       # F due 60 ms on: within a step, its tolerance past it
+    assert 0.0 < late.hold_s(["N1"], 0.0) <= AT_15["step_s"] + 1e-9
+    assert 0.05 + late.hold_s(["N1"], 0.05) <= 0.06 + AT_15["step_s"] / 2 + 1e-9
 
 
 # ── where a policy sets a wait ───────────────────────────────────────────────────────────────────────────────────────
@@ -1373,6 +1452,24 @@ def test_a_first_request_with_no_robot_to_come_or_no_wait_set_is_dispatched_at_o
     to wait for. With no wait set, nothing says how long a robot with no chunk executing can wait, and its first is
     dispatched at once."""
     assert _first_held(wait_s, seated, seats=seats)[1] == 0.0
+
+
+def test_a_seated_robot_between_episodes_does_not_hold_another_robots_first_act():
+    """A's episode ends while its seat remains. B's first act goes immediately; A can join once it sends again.
+    The prior scheduler held B for 180 ms on this clock."""
+    al = slack.Aligner(_timed({1: 40.0, 2: 50.0}), slack.playback(15.0, 15, 8, 0.300),
+                       seated=lambda: ["a", "b"], seats=lambda: 2)
+    al.arrived("a", 8.0, outside_ms=20.0)
+    al.answered(["a"], 8.05)
+    # On the baseline an episode end called left(), leaving a seated robot indistinguishable from a new arrival.
+    getattr(al, "pause", al.left)("a")
+    al.arrived("b", 10.0, outside_ms=20.0)
+    held = al.hold_s(["b"], 10.0)
+    print(f"B first act held {held * 1000:.1f} ms")
+    assert held == 0.0
+    al.arrived("a", 10.01, outside_ms=20.0)
+    assert al._robots["a"].dry_at is None
+    assert al.hold_s(["b", "a"], 10.01) == 0.0
 
 
 def test_a_batch_of_first_requests_as_large_as_the_largest_size_timed_is_dispatched_at_once():

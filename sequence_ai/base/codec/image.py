@@ -73,13 +73,34 @@ def decode(data: str) -> "Any":
     This is what turns `ImageFrame.data` back into pixels for the model. Send JPEG q95: 16x smaller
     than a JSON int array, ~0.5% action delta.
 
-    Returns a numpy array; numpy comes with sequence-ai alongside Pillow.
+    It takes a JPEG or a PNG, by what its bytes are, read from its header before Pillow is given it and then opened
+    with Pillow's JPEG and PNG readers alone:
+      - a JPEG's application segments before its image data are taken out but APP0 (JFIF) and APP14 (Adobe): Exif,
+        XMP, ICC profiles, MPF, which Pillow parses as it opens a picture and its decoding never reads. The pixels
+        are the same; a JPEG of several pictures (MPO, as stereo cameras and phones write) gives its first.
+      - a picture whose header declares more pixels than PIL.Image.MAX_IMAGE_PIXELS, as it is at the call, raises
+        PIL.Image.DecompressionBombError before any is decoded (Pillow alone only warns below twice the limit); a
+        policy that set the limit to None turned this off.
+      - anything else - another format Pillow opens (TIFF, BMP, GIF, WebP, ...), bytes that are no picture, a header
+        Pillow could not read - raises PIL.UnidentifiedImageError; a picture Pillow opens and cannot decode (cut off in
+        its image data, a marker libjpeg does not take) raises the OSError Pillow raises (UnidentifiedImageError is one
+        too).
+
+    Returns a read-only numpy array; numpy comes with sequence-ai alongside Pillow.
     """
     import numpy as np
-    from PIL import Image
+    from PIL import Image, UnidentifiedImageError
 
     raw = base64.b64decode(data, validate=False)
-    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"), dtype=np.uint8)
+
+    try:
+        raw = _screened(raw, ("JPEG", "PNG"), Image.MAX_IMAGE_PIXELS)
+    except _TooManyPixels as e:
+        raise Image.DecompressionBombError(str(e)) from e
+    except ValueError as e:
+        raise UnidentifiedImageError(str(e)) from e
+    with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as img:
+        return np.asarray(img.convert("RGB"), dtype=np.uint8)
 
 
 
@@ -180,6 +201,119 @@ def image_size(data: str) -> tuple[int, int]:
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+class _TooManyPixels(ValueError):
+    """A picture whose header declares more pixels than the limit it is read under."""
+
+
+def _screened(raw: bytes, formats: tuple[str, ...], max_pixels: int | None) -> bytes:
+    """
+    `raw`, a picture from the network, as Pillow may be given it - read from its header alone, without Pillow: a PNG
+    as it is; a JPEG rebuilt from the segments read before its image data, every application segment but APP0 (JFIF)
+    and APP14 (Adobe) left out - libjpeg reads those two for what the channels hold - and the bytes Pillow skips
+    between segments left out too. Exif, XMP, ICC profiles, MPF and the rest are parsed by Pillow as it opens a
+    picture and read by neither its decoding nor convert("RGB"): the pixels do not change, and a JPEG of several
+    pictures (MPO) is the JPEG of its first.
+
+    Raises ValueError for anything that is not a JPEG or PNG named in `formats`, or whose header Pillow could not read
+    (it ends before its image data, a marker Pillow has no entry for, a length under 2, no frame header, a PNG whose
+    first chunk is not a whole IHDR), and _TooManyPixels (a ValueError) when any width x height its header declares is
+    over `max_pixels` (None: no limit). Nothing else is refused: what Pillow opens and libjpeg will not decode is left
+    to them, as before.
+
+    The header is walked as Pillow's JPEG reader walks it, marker by marker as its MARKER table has them: JPG, RST0-7,
+    SOI, EOI and JPG0-13 carry no length, the rest of C0-FE do, bytes between segments and FF 00 are skipped, FF FF is
+    a fill byte. Every frame header is read - SOF0-15 but DHT, JPG and DAC, and DHP, which Pillow reads as one - and
+    every IHDR before a PNG's image data, since Pillow keeps the size of the last; what is handed on is only what was
+    read, so no byte Pillow reads differently reaches it.
+    """
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        kind = "PNG"
+    elif raw[:3] == b"\xff\xd8\xff":
+        kind = "JPEG"
+    else:
+        raise ValueError("not a JPEG or PNG image")
+    if kind not in formats:
+        raise ValueError(f"a {kind} image, where only {' or '.join(formats)} is taken")
+    sizes = []
+    if kind == "PNG":
+        i = 8
+        while True:
+            if i + 8 > len(raw):
+                raise ValueError("a PNG that ends before its image data")
+            length, chunk = int.from_bytes(raw[i:i + 4], "big"), raw[i + 4:i + 8]
+            if i == 8 and chunk != b"IHDR":
+                raise ValueError("a PNG whose first chunk is not its IHDR")
+            if chunk in (b"IDAT", b"fdAT", b"IEND"):
+                break
+            if chunk == b"IHDR":
+                if length < 13 or i + 16 > len(raw):
+                    raise ValueError("a PNG whose IHDR is cut short")
+                sizes.append(struct.unpack(">II", raw[i + 8:i + 16]))
+            i += 12 + length
+        kept = raw
+    else:
+        pieces, i = [raw[:2]], 2
+        while True:
+            i = raw.find(b"\xff", i)
+            if i < 0 or i + 1 >= len(raw):
+                raise ValueError("a JPEG that ends before its image data")
+            marker = raw[i + 1]
+            if marker == 0xFF:
+                i += 1
+                continue
+            if marker == 0x00:
+                i += 2
+                continue
+            if marker < 0xC0:
+                raise ValueError(f"a JPEG with marker {marker:02X} before its image data")
+            if marker == 0xC8 or 0xD0 <= marker <= 0xD9 or 0xF0 <= marker <= 0xFD:
+                pieces.append(raw[i:i + 2])
+                i += 2
+                continue
+            if i + 4 > len(raw):
+                raise ValueError("a JPEG that ends before its image data")
+            length = int.from_bytes(raw[i + 2:i + 4], "big")
+            end = i + 2 + length
+            if length < 2:
+                raise ValueError("a JPEG whose segments do not line up")
+            if end > len(raw):
+                raise ValueError("a JPEG that ends before its image data")
+            if marker == 0xDA:
+                pieces.append(raw[i:])
+                break
+            if (0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC)) or marker == 0xDE:
+                if length < 7:
+                    raise ValueError("a JPEG whose frame header is cut short")
+                height, width = struct.unpack(">HH", raw[i + 5:i + 9])
+                sizes.append((width, height))
+            if not 0xE1 <= marker <= 0xEF or marker == 0xEE:
+                pieces.append(raw[i:end])
+            i = end
+        if not sizes:
+            raise ValueError("a JPEG with no frame header")
+        kept = b"".join(pieces)
+    for width, height in sizes:
+        if max_pixels is not None and width * height > max_pixels:
+            raise _TooManyPixels(f"a picture of {width} x {height} pixels, over the limit of {max_pixels} "
+                                 f"(PIL.Image.MAX_IMAGE_PIXELS)")
+    return kept
+
+
+
 _DEPTH_UNITS = {"m": 1000.0, "mm": 1.0}
 
 
@@ -205,9 +339,31 @@ def encode_depth(depth: Any, *, unit: str = "m") -> str:
 
 
 def decode_depth(data: str) -> "Any":
-    """A depth frame's data -> HxW uint16 millimetres (0: no reading) — the worker's inverse of `encode_depth`."""
+    """A depth frame's data -> HxW uint16 millimetres (0: no reading) — the worker's inverse of `encode_depth`.
+
+    A depth frame is a 16-bit PNG, and a PNG is all it takes, read from its header before Pillow is given it and opened
+    with Pillow's PNG reader alone: a picture whose header declares more pixels than PIL.Image.MAX_IMAGE_PIXELS raises
+    PIL.Image.DecompressionBombError before any is decoded, anything that is not a PNG - a JPEG included - or whose
+    header Pillow could not read PIL.UnidentifiedImageError, and a PNG Pillow cannot decode (cut off in its image
+    data) the OSError Pillow raises. Read-only."""
     import numpy as np
-    from PIL import Image
+    from PIL import Image, UnidentifiedImageError
 
     raw = base64.b64decode(data, validate=False)
-    return np.asarray(Image.open(io.BytesIO(raw)), dtype=np.uint16)
+
+
+
+
+    try:
+        raw = _screened(raw, ("PNG",), Image.MAX_IMAGE_PIXELS)
+    except _TooManyPixels as e:
+        raise Image.DecompressionBombError(str(e)) from e
+    except ValueError as e:
+        raise UnidentifiedImageError(str(e)) from e
+    with Image.open(io.BytesIO(raw), formats=("PNG",)) as img:
+
+
+
+
+        img.load()
+        return np.asarray(img, dtype=np.uint16)

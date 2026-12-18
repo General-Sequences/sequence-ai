@@ -4,10 +4,13 @@ Everything on this page is on as soon as the GPU runs `sequence serve` and the r
 nothing needs to be added. The last column of each table is how to change a part.
 
 ```bash
-sequence serve                                             # on the GPU, in the policy's folder
+# on the GPU, in your policy folder
+sequence serve
 ```
 
 ```python
+import sequence_ai
+
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the robot
 ```
 
@@ -40,8 +43,9 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Part | What it does by default | To change it |
 |---|---|---|
 | The stream | Every observation and act on one WebSocket to the server, kept open: each observation sent as it is made, each act naming how many came before it | always on |
-| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can ([how](#why-each-part-is-on)) | always on |
-| Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as a video keyframe of its own, lossy, decoded alone; where the connection cannot carry it, compressed harder until it fits | `pictures="exact"`: every byte as it is |
+| Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 for every size ([how](#why-each-part-is-on)) | `pictures="auto"` uses the same crf 23 for a marked Video |
+| Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as it is: the policy is handed the very bytes `observe()` was, compressed losslessly on the way (zstd level 1). Nothing compresses it harder: where the connection cannot carry it, you are told once ([how](#why-each-part-is-on)) | `pictures="auto"`: as they are where the connection carries them, else a video keyframe of its own at QP 17, 23 or 28, never coarser. `pictures="keyframes"`: a video keyframe of its own, lossy, at the QP its size sets, whatever the connection |
+| A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@seq.observe` is sent every one, none left out: where what waits would take over 5 s to go up, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
 | Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
@@ -66,15 +70,16 @@ Against the [Quickstart](quickstart.md)'s server on a Mac, it printed:
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.71.2, pid 32800, up 9 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  round trip          10 pings answered on a kept connection, and a TCP connect
+  ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
   --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en1), and a wired connection takes the question away
   ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
-  ok  server time         the server says it took 0.4 ms of a 2.6 ms act; the rest was outside it, on the network and in this machine
-  ok  first act           5.9 ms, the next ones 2.6 ms (observation from GET /example)
+  ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
+  ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
 ```
 
 A `no` line says what is off and why. It sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes
@@ -82,19 +87,28 @@ A `no` line says what is off and why. It sends the server's token, `--token` or 
 
 ## Why each part is on
 
-- **Video, and a keyframe for a picture.** A camera's frames sent as video carry what changed: on our test scene, a
-  640×480 camera with a textured background and three moving discs, about 2.5 KB a frame against 921,600 bytes as an
-  array. A picture you did not mark goes as a keyframe of its own, about 24 KB a frame there, decoded with nothing
-  before it, so a policy asked once a frame, whatever the gaps between frames, reads each as it was sent. Only H×W×3
-  uint8 arrays are sent this way: a depth map or a mask goes as it is. A policy that needs its pictures' exact values
-  is reached with `pictures="exact"`.
-- **Video on a slow connection.** Where the robot's cameras make more than its connection carries, its `Video` items,
-  `Tactile` images and the pictures it did not mark are compressed harder within a second or two, all cameras alike, and
-  at full quality again once the connection carries it; `policy.stats()["gauges"]["video_crf"]` says how hard (23 is
-  full quality, 33 the most). A
-  policy with no `@seq.observe` reads each act's newest observation, so while the connection is behind only the newest
-  one goes and an act does not wait for those before it. One with `@seq.observe` is sent every observation. `Depth` stays
-  lossless.
+- **Pictures as they are.** A picture you did not mark reaches the policy as it was handed to `observe()`, byte for
+  byte, so a policy reads what it was trained on. That costs upload: measured on a SO-101's real cameras, a 224×224
+  picture comes to 111-132 KB losslessly (150,528 bytes as an array) and a 640×480 one to 492-662 KB (921,600), where
+  sequence-ai 0.72 sent each as a lossy keyframe of about 4 KB and 15 KB; two DROID cameras at 224×224 come to 162-166
+  KB an observation (301,056 as arrays). How much of a connection that takes is how often your loop observes: those
+  two DROID cameras need about 20 Mbit/s observed 15 times a second, and about 4 Mbit/s observed 3 times a second (estimates). Lossy pictures are your choice: `pictures="keyframes"` sends each as a video
+  keyframe of its own, decoded with nothing before it, at a quality its size sets - QP 17 for one of 100,000 pixels or
+  fewer, such as a policy's 224×224, 8-12 KB on LIBERO's, DROID's and a SO-101's cameras; QP 28 from 640×480 on, 6-19 KB
+  there - so the same picture always reaches the policy as the same pixels. `pictures="auto"` sends them as they are
+  while the connection carries that, else as keyframes at QP 17, 23 or 28 as it asks for - never coarser than QP 28, as
+  coarse as 0.72 sent a picture - and back to as they are only as an episode begins. Marked `Video` items stay at CRF 23. `policy.stats()["gauges"]["picture_qp"]` says the QP, none while they go as they are, and `["video_crf"]` a
+  `Video`'s. Only H×W×3 uint8 arrays are pictures: a depth map or a mask goes as it is. `Depth` stays lossless, and a
+  `Video` is lossy as you marked it.
+- **A slow connection.** Where the robot's cameras make more than its connection carries, nothing is compressed harder
+  unless you chose `pictures="auto"`: you are told once, after the connection has not kept up for a few seconds, what
+  each picture comes to, how many a second, what the connection carried, how long each observation takes to go up -
+  which each act waits for its newest and its policy reads them that much older - and which of auto's levels would keep
+  up, as an estimate. A policy with no `@seq.observe` reads each act's newest observation, so while the connection is
+  behind one observation is on its way at a time and the newest waits, those before it left out: an act never waits
+  behind pictures it will not read. One with `@seq.observe` is sent every observation, none left out behind its back:
+  where what waits to go would take over 5 s at what the connection carried, `observe()` raises `Unavailable`, saying
+  so, rather than queue what no act could be answered from.
 - **Pings.** Linux restarts an idle connection's window, and the next upload then takes extra round trips:
   [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md)
   A ping on the stream is a WebSocket control frame: the server's WebSocket answers it on its own, and an act never

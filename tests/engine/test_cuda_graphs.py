@@ -18,6 +18,8 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
   a capture that fails leaves the stream the process was on and torch's allocator as they were;
   nothing that runs on the CPU is graphed: a module or a method that computes nothing on the GPU is no candidate, a call
   given a tensor on the CPU is not captured, a capture that records nothing is not kept;
+  an input expand() made is captured with its own strides over one slice of storage, which alone is copied, and
+  answered as eager mode answers - a module that reads its strides too - where a dense one of its size is as before;
 
     python -m pytest -q tests/engine/test_cuda_graphs.py
 """
@@ -902,3 +904,110 @@ def test_a_model_left_on_the_cpu_of_a_machine_with_a_gpu_is_told_so(monkeypatch)
            "alone")
     assert said == [f"optimize: cuda_graphs off - {why}", f"optimize: whole_graph off - {why}"]
     assert fast.report["on"] == []
+
+
+# ── an input expand() made (sequence-ai issue 5 on GitHub) ────────────────────────────────────────────────────────────
+# Its strides are 0 along each expanded axis, its elements there one memory location: a graph's buffer for it keeps
+# those strides over one slice of storage, which alone each replay copies. Before, the buffer took those strides over
+# storage of its full size, and the copy into it failed - the issue's report printed "(0, 1) 0 failed", in either way
+# of capturing.
+
+def _replays_on_cpu(inner, args, kwargs, pool):
+    """_Graph itself on the CPU (cuda_names), its replay doing what a CUDA graph's does: its call's kernels run again
+    on its own buffers, the output written where the capture's was. Its replays are counted."""
+    graph = cuda_graphs._Graph(inner, args, kwargs, pool)
+    graph.replays = 0
+
+    def replay() -> None:
+        graph.replays += 1
+        graph.out.copy_(inner(*graph.args, **graph.kwargs))
+    graph.graph.replay = replay
+    return graph
+
+
+class _AddOne(torch.nn.Module):
+    """The issue's module."""
+
+    def forward(self, mask):
+        return mask + 1
+
+
+class _ReadsStrides(torch.nn.Module):
+    """The issue's module that reads its input's strides: times 1 where its first axis is expanded, else times 2."""
+
+    def forward(self, x):
+        return x * (1 if x.stride(0) == 0 else 2)
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_an_expanded_input_is_captured_with_its_strides_and_replayed_as_eager_mode_answers(cuda_names, whole):
+    """The issue's input, (1, 4) expanded to (3, 4): captured - its buffer the input's strides, (0, 1), over one slice
+    of storage, 4 values - and each later call replayed, answering as eager mode does, byte for byte, in either way of
+    capturing. [fails before: its capture failed - "more than one element of the written-to tensor refers to a single
+    memory location" - and its shape ran in eager mode for good]"""
+    said: list = []
+    graphed = cuda_graphs.Graphed(_AddOne(), "step", say=said.append, capture=_replays_on_cpu, bound=whole)
+    with torch.inference_mode():
+        for value in (0.0, 5.0, -3.5):
+            mask = torch.full((1, 4), value).expand(3, 4)
+            assert cuda_graphs.same(graphed(mask), mask + 1)
+    report = graphed.report()
+    assert report["shapes"] == 1 and report["eager"] == [], (report, said)
+    (graph,) = graphed.graphs.values()
+    (buffer,) = graph.args
+    assert buffer.shape == (3, 4) and buffer.stride() == (0, 1) and buffer.untyped_storage().nbytes() == 4 * 4
+    assert graph.replays == 3                                # its check against eager mode, then the two calls after
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_module_that_reads_its_inputs_strides_answers_on_replay_as_in_eager_mode(cuda_names, whole):
+    """The issue's module that reads its input's strides, captured on expanded zeros and replayed on expanded ones:
+    ones, as eager mode answers, in either way of capturing - it was captured on the strides eager mode reads. A dense
+    copy of the input (clone) captures it reading other strides: zeros alike, so kept, then twos. [fails before: its
+    capture failed; fails with a dense copy: 2 instead of 1]"""
+    graphed = cuda_graphs.Graphed(_ReadsStrides(), "step", say=lambda line: None, capture=_replays_on_cpu, bound=whole)
+    zeros, ones = (torch.full((1, 4), value).expand(3, 4) for value in (0.0, 1.0))
+    with torch.inference_mode():
+        assert torch.equal(graphed(zeros), zeros)            # in eager mode, then captured on it
+        replayed = graphed(ones)
+    assert graphed.report()["shapes"] == 1 and torch.equal(replayed, torch.ones(3, 4)), replayed
+
+
+def test_a_dense_input_of_an_expanded_ones_size_is_a_shape_of_its_own_as_before(cuda_names):
+    """A dense input the size of the expanded one: a shape of its own, as before (its key holds its strides), its buffer
+    its own strides over storage of its own size, and each answered as eager mode answers. [fails before: the expanded
+    one's capture failed, so one shape]"""
+    graphed = cuda_graphs.Graphed(_AddOne(), "step", say=lambda line: None, capture=_replays_on_cpu)
+    with torch.inference_mode():
+        for value in (0.0, 5.0):
+            dense, expanded = torch.full((3, 4), value), torch.full((1, 4), value).expand(3, 4)
+            assert cuda_graphs.same(graphed(dense), dense + 1)
+            assert cuda_graphs.same(graphed(expanded), expanded + 1)
+    assert graphed.report()["shapes"] == 2 and graphed.report()["eager"] == []
+    buffers = sorted((graph.args[0] for graph in graphed.graphs.values()), key=lambda b: b.stride())
+    assert [(b.stride(), b.untyped_storage().nbytes()) for b in buffers] == [((0, 1), 16), ((4, 1), 48)]
+
+
+@pytest.mark.parametrize("make, axes", [
+    (lambda add: (torch.arange(4.0) + add).expand(2, 3, 4), (0, 1)),                 # along two leading axes
+    (lambda add: (torch.arange(8.0).reshape(2, 1, 4) + add).expand(2, 3, 4), (1,)),  # along a middle one
+    (lambda add: torch.arange(12.0).reshape(3, 4) + add, ()),                        # dense
+    (lambda add: (torch.arange(12.0).reshape(3, 4) + add).t(), ()),                  # transposed
+    (lambda add: (torch.arange(4.0) + add).expand(1, 4), ()),                        # stride 0 on an axis of one
+], ids=["leading", "middle", "dense", "transposed", "size-one"])
+def test_a_buffer_keeps_its_inputs_strides_and_copies_what_it_holds(make, axes):
+    """A graph's buffer (_static) has its input's shape and strides: along each expanded axis (`axes`) one slice of
+    storage, and otherwise storage of its own size, as before; a replay's input of the same key, the same strides, is
+    copied into it (_copy_into) whole. [fails before: the leading and the middle one - the copy into the buffer refused;
+    the dense, the transposed and the size-one pass before as after]"""
+    value = make(0.0)
+    buffer = cuda_graphs._static(value)
+    assert buffer.shape == value.shape and buffer.stride() == value.stride() and torch.equal(buffer, value)
+    one = 1
+    for d, n in enumerate(value.shape):
+        one *= 1 if d in axes else n
+    assert buffer.untyped_storage().nbytes() == one * value.element_size()
+    later = make(7.0)
+    assert later.stride() == value.stride()
+    cuda_graphs._copy_into(buffer, later)
+    assert torch.equal(buffer, later)

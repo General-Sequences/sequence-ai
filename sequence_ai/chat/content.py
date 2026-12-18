@@ -20,6 +20,7 @@ import base64
 import binascii
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..errors import InvalidRequest
 
@@ -52,12 +53,14 @@ def image(source: Any, *, detail: str | None = None) -> dict[str, Any]:
       - the raw bytes of such an image,
       - a PIL image or a numpy array — scaled down to 640 px on its long edge when larger (CHAT_MAX_EDGE: a
         language model has its own size limits), then encoded to JPEG,
-      - an existing base64 string or `data:image/...;base64,` URI — passed through.
+      - an existing base64 string or `data:image/...;base64,` URI — passed through,
+      - a file link of General Sequences, `https://<api>/v1/files/...` — what `cv.upload_file()` returns, and
+        the pictures a vision model's output links to — passed through as it is: the platform reads it and
+        sends the model the picture, so it is not downloaded here first.
 
-    Why a data URI and never a URL: the gateway does not fetch URLs, and a model that receives an
-    image it cannot read drops it silently — so only an inline image reliably arrives, and the
-    gateway refuses anything else up front. `detail` ("low" / "high" / "auto") is forwarded for the
-    models that support it.
+    Any other URL raises InvalidRequest: the platform does not fetch addresses, and a model that receives
+    an image it cannot read drops it silently, so only an inline image or a link of the platform's own
+    reliably arrives. `detail` ("low" / "high" / "auto") is forwarded for the models that support it.
     """
     url = _data_uri(source)
     block: dict[str, Any] = {"type": "image_url", "image_url": {"url": url}}
@@ -66,9 +69,29 @@ def image(source: Any, *, detail: str | None = None) -> dict[str, Any]:
     return block
 
 
+
+
+
+
+FILE_LINK_PATH = "/v1/files/"
+
+
 def _data_uri(source: Any) -> str:
+    """What an image block's url is for `source` (image()'s list): a data URI, or a file link of the platform's as it
+    came; InvalidRequest for any other URL, and for what is no PNG, JPEG, WebP or GIF."""
     if isinstance(source, str) and source.startswith("data:image/"):
         return source
+
+
+
+    if isinstance(source, str) and _web_address(source):
+        if _path(source).startswith(FILE_LINK_PATH):
+            return source
+        raise InvalidRequest(
+            f"image(): {source[:200]!r} is a web address, which is not fetched. Pass the picture itself - a file path, "
+            "bytes, a PIL image or a numpy array - or a file link of General Sequences (cv.upload_file()'s, or a "
+            "picture a vision model's output links to); to send a picture from elsewhere, download it first, or "
+            "upload it with cv.upload_file()")
     if isinstance(source, (str, os.PathLike)) and os.path.isfile(source):
         with open(source, "rb") as f:
             raw = f.read()
@@ -96,6 +119,23 @@ def _data_uri(source: Any) -> str:
 
         img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
     return f"data:image/jpeg;base64,{encode(img)}"
+
+
+def _web_address(source: str) -> bool:
+    """Whether `source` is an http(s) address, its scheme in any case (a Windows path's "C:" is no scheme of the
+    web)."""
+    try:
+        return urlsplit(source).scheme.lower() in ("http", "https")
+    except ValueError:
+        return source[:8].lower().startswith(("http://", "https://"))
+
+
+def _path(address: str) -> str:
+    """An address's path, "" for one that cannot be read - which is then no link of the platform's either."""
+    try:
+        return urlsplit(address).path
+    except ValueError:
+        return ""
 
 
 

@@ -48,6 +48,15 @@ def normalize_fingerprint(fingerprint: Optional[str]) -> str:
     return cleaned
 
 
+
+
+
+
+
+MISMATCH = ("worker certificate does not match the pinned fingerprint: a proxy or firewall on the way that inspects "
+            "TLS shows a certificate of its own - ask your network admin to leave this connection uninspected")
+
+
 class _PinnedSSLObject(ssl.SSLObject):
     """
     The pin, for a connection opened inside another TLS connection - through an HTTPS proxy, which httpcore wraps with
@@ -62,7 +71,7 @@ class _PinnedSSLObject(ssl.SSLObject):
         if not der:
             raise CertPinError("worker presented no certificate; refusing to connect")
         if not hmac.compare_digest(_sha256_hex(der), self.context._pinned_fp):
-            raise CertPinError("worker certificate does not match the pinned fingerprint")
+            raise CertPinError(MISMATCH)
 
 
 class _PinnedSSLContext(ssl.SSLContext):
@@ -97,7 +106,7 @@ class _PinnedSSLContext(ssl.SSLContext):
             ssl_sock.close()
 
 
-            raise CertPinError("worker certificate does not match the pinned fingerprint")
+            raise CertPinError(MISMATCH)
         return ssl_sock
 
 

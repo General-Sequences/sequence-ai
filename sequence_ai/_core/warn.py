@@ -36,8 +36,14 @@ _OWN = (*(os.path.join(os.path.dirname(_HERE), name) + os.sep for name in ("sequ
 _CLOUD = "sequence_cloud"
 
 
-def warn(message: str, category: type[Warning] = UserWarning) -> None:
-    """Warn with `message`, as said at the first line of the caller's own code (outside this SDK) on the stack."""
+def warn(message: str, category: type[Warning] = UserWarning, *, line: bool = True) -> None:
+    """Warn with `message`, as said at the first line of the caller's own code (outside this SDK) on the stack. With
+    `line` False, at no line: what is said of a robot's pace is of its loop as a whole, where the line on the stack is
+    whatever its program sends an act from - a future's result set on a thread of its own - which Python
+    prints under the warning, as if that line were wrong."""
+    if not line:
+        warnings.warn_explicit(message, category, "sequence-ai", 0)
+        return
     level, frame = 2, sys._getframe(1)
     while frame is not None and _ours(frame):
         frame, level = frame.f_back, level + 1

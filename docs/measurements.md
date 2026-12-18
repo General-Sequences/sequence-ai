@@ -159,8 +159,10 @@ On the client side (Linux, as root for the first three lines):
 
 ```bash
 sysctl -w net.ipv4.tcp_no_metrics_save=1 && ip tcp_metrics flush all
-tc qdisc replace dev IF root netem delay 30ms                 # a longer RTT: the delay to add; `loss 1%` too
-modprobe tcp_bbr                                              # lets a socket request BBR; the default stays CUBIC
+# a longer RTT: the delay to add, and loss 1% if you like
+tc qdisc replace dev IF root netem delay 30ms
+# lets a socket request BBR, and the default stays CUBIC
+modprobe tcp_bbr
 
 python3 bench/client.py --host HOST --sizes 24k --idle-ms 530 --samples 40 --modes idle,ping,keepwarm --warm 1m
 python3 bench/client.py --host HOST --sizes 24k --idle-ms 530 --samples 40 --modes idle --warm 1m --bbr
@@ -168,10 +170,14 @@ python3 bench/client.py --host HOST --sizes 100k,500k,1m --idle-ms 500 --samples
     --modes idle,ping,keepwarm,continuous
 python3 bench/client.py --host HOST --modes stream --stream 30x50k,10x100k --seconds 10
 
-python3 bench/ws_bench.py client HOST 9101 plain              # as it is
-python3 bench/ws_bench.py client HOST 9102 plain              # the server pings
-python3 bench/ws_bench.py client HOST 9101 bbr                # BBR alone
-python3 bench/zenoh_bench.py client HOST 7447                 # as it is
+# as it is
+python3 bench/ws_bench.py client HOST 9101 plain
+# the server pings
+python3 bench/ws_bench.py client HOST 9102 plain
+# BBR alone
+python3 bench/ws_bench.py client HOST 9101 bbr
+# as it is
+python3 bench/zenoh_bench.py client HOST 7447
 ```
 
 The kernel option's column is the first command again after `sysctl -w net.ipv4.tcp_slow_start_after_idle=0`.

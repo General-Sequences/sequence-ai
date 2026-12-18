@@ -19,8 +19,10 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
 Or change one setting on the robot, as root, and keep your own client:
 
 ```bash
-sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0     # the kernel stops restarting the window
-sudo modprobe tcp_bbr                                    # or: load BBR, which window.socket_options() then uses
+# the kernel stops restarting the window
+sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0
+# or load BBR, which window.socket_options then uses
+sudo modprobe tcp_bbr
 ```
 
 To see whether your robot's machine does this at all:
@@ -107,7 +109,8 @@ apart measured the same. The components ping every 100 ms.
 ## See it on your own link
 
 ```bash
-python3 bench/server.py --port 9000                                                      # where the GPU is
+# where the GPU is
+python3 bench/server.py --port 9000
 python3 bench/client.py --host GPU_ADDRESS --sizes 24k --idle-ms 530 --samples 40 --modes idle,ping,keepwarm --warm 1m
 python3 bench/client.py --host GPU_ADDRESS --sizes 24k --idle-ms 530 --samples 40 --modes idle --warm 1m --bbr
 ```

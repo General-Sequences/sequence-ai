@@ -195,13 +195,42 @@ def _mapping(value, items: dict):
     return out
 
 
+def _expanded(value) -> tuple:
+    """The axes along which a tensor is expanded - stride 0, more than one element - each of whose elements is one and
+    the same memory: what expand() and broadcasting make."""
+    return tuple(d for d in range(value.dim()) if value.stride(d) == 0 and value.size(d) > 1)
+
+
+def _one_slice(value, axes: tuple):
+    """`value` narrowed to its first element along each of `axes`: all of it there is, where they are expanded - what a
+    copy into a buffer of an expanded input writes, and reads of the input."""
+    for d in axes:
+        value = value.narrow(d, 0, 1)
+    return value
+
+
 def _static(value):
-    """A separate buffer for `value`, with its strides: a graph's inputs, into which each replay's inputs are copied."""
+    """A separate buffer for `value`, with its strides: a graph's inputs, into which each replay's inputs are copied
+    (_copy_into). An expanded tensor's (_expanded) keeps its zero strides over storage of one slice along each such
+    axis, and that slice alone is copied: the module reads the buffer as it reads the input in eager mode, of the same
+    shape and strides. Any other tensor's buffer is storage of its own size, as before.
+    WHY one slice: over storage of its full size, the copy into it wrote many elements to one location, which torch
+    refuses ("more than one element of the written-to tensor refers to a single memory location") - every expanded
+    input's capture failed, and its shape ran in eager mode for good. WHY its own strides, never a dense copy (clone):
+    a module that reads its input's strides would be captured on others than eager mode's, and answer differently on
+    replay - one that multiplied by 1 where stride(0) is 0 and by 2 otherwise, captured on expanded zeros, returned 2
+    for expanded ones, where eager mode returns 1 (sequence-ai issue 5 on GitHub). Held by
+    tests/engine/test_cuda_graphs.py."""
     import torch
 
     if isinstance(value, torch.Tensor):
-        out = torch.empty_strided(value.size(), value.stride(), dtype=value.dtype, device=value.device)
-        out.copy_(value)
+        axes = _expanded(value)
+        # one slice along each expanded axis, the input's other strides as they are
+        size = [1 if d in axes else n for d, n in enumerate(value.size())]
+        out = torch.empty_strided(size, value.stride(), dtype=value.dtype, device=value.device)
+        if axes:
+            out = out.as_strided(value.size(), value.stride())     # the input's own shape and strides over it
+        _one_slice(out, axes).copy_(_one_slice(value, axes))       # all it holds: one slice along each expanded axis
         return out
     if isinstance(value, (tuple, list)):
         return type(value)(_static(v) for v in value)
@@ -211,10 +240,13 @@ def _static(value):
 
 
 def _copy_into(static, value) -> None:
+    """A replay's inputs copied into its graph's buffers (_static): of an expanded one, the one slice along each
+    expanded axis, which is all it holds - an input of the same key has the same strides, so the same axes expanded."""
     import torch
 
     if isinstance(static, torch.Tensor):
-        static.copy_(value)
+        axes = _expanded(static)
+        _one_slice(static, axes).copy_(_one_slice(value, axes))
     elif isinstance(static, (tuple, list)):
         for s, v in zip(static, value):
             _copy_into(s, v)
@@ -455,8 +487,28 @@ def _shown(path: str) -> str:
     return best
 
 
-def _error(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:120]}"
+def _error(exc: BaseException, most: int = 120) -> str:
+    """What was raised, as a reason says it: its class, and its message on one line of at most `most` characters
+    (_one_line) - a capture's here, a policy's own in optimize's reasons (160 there).
+    WHY one line: a reason is one line of a policy's status ("CUDA graphs: off - ..."), of its build's log and of its
+    own log, and torch's CUDA errors run to several lines - cut at a fixed length as they were, a status said the rest
+    on a line of its own, its last word cut short with nothing to say so."""
+    return f"{type(exc).__name__}: {_one_line(str(exc), most)}"
+
+
+def _one_line(text: str, most: int) -> str:
+    """`text` on one line of at most `most` characters: each run of whitespace, its line breaks among them, one space;
+    past `most`, cut after its last word that fits, "…" in place of the rest - mid-word only where no word ends in the
+    latter half of it (a long path, a URL), so a reason never shrinks to its first word."""
+    flat = " ".join(text.split())
+    if len(flat) <= most:
+        return flat
+    head = flat[:most - 1]                       # one character kept for the "…"
+    if flat[most - 1] != " ":                    # the cut falls in a word: back to where the word before it ends
+        end = head.rfind(" ")
+        if end >= most // 2:
+            head = head[:end]
+    return head.rstrip(",;:") + "…"              # "…" says the rest, no comma or colon left before it
 
 
 def _drop_bound(say) -> None:

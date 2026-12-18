@@ -769,7 +769,12 @@ def test_a_steps_values_come_in_the_order_a_plain_dicts_do(lib):
 
 @pytest.mark.parametrize("lib", ["jax", "torch"])
 def test_two_steps_are_stacked_by_a_tree_map_over_both_and_one_with_a_plain_dict_is_refused(lib):
-    tree_map, first, second = _trees()[lib], read(_step()), read(_step())
+    tree_map = _trees()[lib]
+    # Putting a step after importing the libraries registers the reader types for both tree maps.
+    steps = Steps()
+    steps.put(0, _step())
+    steps.put(1, _step())
+    first, second = steps[0], steps[1]
     got = tree_map(lambda *a: np.stack(a), first, second)
     assert got["l"][1].shape == (2, *BIG) and type(got) is dict
     with pytest.raises(Exception, match=r"(?i)node|type|mismatch|expected"):      # never a part of it passed over

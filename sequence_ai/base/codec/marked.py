@@ -13,7 +13,12 @@ The three kinds:
 - video - an RGB camera frame, HxWx3 uint8: H.264 for low latency - no B-frames, no lookahead, every frame out of the
   encoder as it goes in - with a keyframe every second (KEYFRAME_S) and whenever the robot asks for one (force_keyframe:
   after a reconnect, or after frames it dropped). Lossy (crf VIDEO_CRF), and compressed harder at each level past 0
-  (LEVELS), which a robot whose connection cannot carry its video asks for (level()).
+  (LEVELS), which a robot that chose connect(pictures="auto") asks for where its connection cannot carry its video
+  (level()). A camera picture the robot did not mark goes as a video item too where it chose lossy pictures -
+  connect(pictures="keyframes"), or "auto" where its line asks for it -, each one a keyframe of its own at x264's
+  constant QP, set by its size alone (picture_qp) or by auto's tier (at()), never a frame another is decoded from. By
+  default (connect(pictures="exact")) such a picture is no video item at all: it goes losslessly, a compressed item
+  (codec/compressed.py).
 - depth - a depth map of any integer or float dtype, in the robot's own unit: lossless. Each frame on its own, every
   value predicted from its left neighbour (an integer's difference, a float's bits XORed) and the bytes zstd-compressed.
   640x480 sensor depth comes to about 2.3-2.5 times smaller in about a millisecond each way, as small as anything else
@@ -51,7 +56,8 @@ from fractions import Fraction
 from typing import Any, Callable
 
 __all__ = ["KINDS", "MARK", "VERSION", "Decoder", "Encoder", "MarkedError", "NeedsKeyframe", "Streams", "decode",
-           "decode_one", "encoder", "is_marked", "is_picture", "levels", "picture"]
+           "decode_one", "encoder", "floor_levels", "is_marked", "is_picture", "levels", "picture", "picture_qp",
+           "stream_crf"]
 
 MARK = "__seq__"
 VERSION = 1
@@ -81,6 +87,23 @@ _PRESET = "ultrafast"
 _ZSTD_LEVEL = 1
 
 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+PICTURE_QP, PICTURE_LARGE_QP, PICTURE_LARGE_PIXELS = 17, 28, 640 * 480
+
+
 class MarkedError(ValueError):
     """A value a marker cannot carry (encoding), or a map that is not one this reads (decoding)."""
 
@@ -105,6 +128,8 @@ class Encoder:
     frame a keyframe."""
 
     kind = ""
+    picture = False
+    qp: "int | None" = None
 
     def encode(self, value: Any) -> dict:
         raise NotImplementedError
@@ -130,8 +155,51 @@ def levels(kind: str, value: Any) -> tuple:
     return SMALL_LEVELS if kind == "video" and h * w < SMALL_PIXELS else LEVELS
 
 
-def encoder(kind: str, *, clock: Callable[[], float] = time.monotonic) -> Encoder:
-    """A new stream's encoder for `kind` ("video", "depth" or "tactile")."""
+def stream_crf(kind: str, h: int, w: int, level: int = 0) -> int:
+    """The CRF of a stream at this level, with smaller Video frames capped at 28."""
+    more = _LEVELS[level][0]
+    if kind == "tactile":
+        return TACTILE_CRF + more
+    return VIDEO_CRF + (min(more, _SMALL_CRF) if h * w < SMALL_PIXELS else more)
+
+
+def picture_qp(h: int, w: int) -> int:
+    """The QP a camera picture not marked, h x w, goes at with connect(pictures="keyframes") (PICTURE_QP and the rest
+    above): PICTURE_QP up to SMALL_PIXELS, PICTURE_LARGE_QP from PICTURE_LARGE_PIXELS on, rounded in step with the log
+    of its pixels between - 424x240 17, 384x384 21, 640x360 25.
+    WHY in step between: a camera just past SMALL_PIXELS, RealSense's 424x240, would otherwise go from 17 to 28 at once.
+    """
+    import math
+
+    span = math.log2(PICTURE_LARGE_PIXELS / SMALL_PIXELS)
+
+    up = min(max(math.log2(max(h * w, 1) / SMALL_PIXELS) / span, 0.0), 1.0)
+    return round(PICTURE_QP + (PICTURE_LARGE_QP - PICTURE_QP) * up)
+
+
+def floor_levels(kind: str, value: Any) -> tuple:
+    """The levels connect(pictures="auto") takes a "video" or "tactile" stream like `value` through (levels()), from its
+    full quality to its floor: those at the crf sequence-ai 0.72 sent the kind at or finer - VIDEO_CRF for a Video of
+    any size, TACTILE_CRF for a Tactile image. Both stay at full quality, with a keyframe every second.
+    WHY the floor: auto goes no coarser than the first version sent - crf 23 for every Video then, 12 for a Tactile.
+    
+
+"""
+    import numpy as np
+
+    h, w = np.asarray(value).shape[:2]
+    floor = TACTILE_CRF if kind == "tactile" else VIDEO_CRF
+
+    return tuple(lv for lv in levels(kind, value) if lv[2] == 1.0 and stream_crf(kind, h, w, lv[0]) <= floor)
+
+
+def encoder(kind: str, *, clock: Callable[[], float] = time.monotonic, picture: bool = False) -> Encoder:
+    """A new stream's encoder for `kind` ("video", "depth" or "tactile"); `picture`: one for a camera picture not
+    marked, each one a keyframe of its own at its own QP (_PictureEncoder), a "video" item."""
+    if picture:
+        if kind != "video":
+            raise MarkedError(f"a camera picture not marked goes as a video item, not {kind!r}")
+        return _PictureEncoder()
     if kind == "video":
         return _VideoEncoder(clock)
     if kind == "depth":
@@ -183,49 +251,102 @@ class _H264:
 
     def encode(self, frame: Any) -> dict:
         import av
-        import numpy as np
 
         a = picture(frame, self._kind)
         h, w = int(a.shape[0]), int(a.shape[1])
         now = self._clock()
-        more, every = _LEVELS[self._level]
-        if self._kind == "tactile":
-            crf = TACTILE_CRF + more
-        else:
-            crf = VIDEO_CRF + (more if h * w >= SMALL_PIXELS else min(more, _SMALL_CRF))
+        every = _LEVELS[self._level][1]
+        crf = stream_crf(self._kind, h, w, self._level)
         key = (self._force or self._key_at is None or now - self._key_at >= every * KEYFRAME_S
                or (h, w) != self._size or crf > (self.crf or 0))
         if (h, w) != self._size or (key and crf != self.crf):
-            self._open(av, h, w, crf)
-        if h % 2 or w % 2:
-            a = np.pad(a, ((0, h % 2), (0, w % 2), (0, 0)), mode="edge")
-        vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24").reformat(format="yuv420p")
-        vf.pts = self._n
-        if key:
-            vf.pict_type = av.video.frame.PictureType.I
-        packets = self._ctx.encode(vf)
-        if len(packets) != 1:
-            raise MarkedError(f"the H.264 encoder answered {len(packets)} packets for one frame")
-        data = bytes(packets[0])
-        kf = bool(packets[0].is_keyframe)
+            self._ctx, self._size, self.crf = _context(av, h, w, {"crf": str(crf)}), (h, w), crf
+        data, kf = _one_frame(av, self._ctx, a, self._n, key)
         if kf:
             self._key_at, self._force = now, False
         n, self._n = self._n, self._n + 1
         return _wire(self._kind, codec="h264", w=w, h=h, n=n, kf=kf, data=data)
 
-    def _open(self, av, h: int, w: int, crf: int) -> None:
-        ctx = av.CodecContext.create("libx264", "w")
-        ctx.width, ctx.height, ctx.pix_fmt = w + w % 2, h + h % 2, "yuv420p"
-        ctx.time_base = Fraction(1, 30)
+
+def _context(av, h: int, w: int, rate: dict) -> Any:
+    """A libx264 context for frames of h x w (an odd side padded to even), its rate control `rate` - {"crf": ...} for a
+    stream, {"qp": ...} for a picture of its own (_PictureEncoder) - opened. PyAV sets no option on an open one."""
+    ctx = av.CodecContext.create("libx264", "w")
+    ctx.width, ctx.height, ctx.pix_fmt = w + w % 2, h + h % 2, "yuv420p"
+    ctx.time_base = Fraction(1, 30)
 
 
 
 
-        ctx.options = {"preset": _PRESET, "tune": "zerolatency", "crf": str(crf), "forced-idr": "1",
-                       "x264-params": "keyint=1000000:min-keyint=1:scenecut=0:bframes=0:stitchable=1"}
-        ctx.thread_count = 1
-        ctx.open()
-        self._ctx, self._size, self.crf = ctx, (h, w), crf
+    params = "keyint=1000000:min-keyint=1:scenecut=0:bframes=0:stitchable=1"
+
+
+
+
+    ctx.options = {"preset": _PRESET, "tune": "zerolatency", "forced-idr": "1", **rate,
+                   "x264-params": params + (":ipratio=1" if "qp" in rate else "")}
+    ctx.thread_count = 1
+    ctx.open()
+    return ctx
+
+
+def _one_frame(av, ctx: Any, a: Any, n: int, key: bool) -> "tuple[bytes, bool]":
+    """`a` (HxWx3 uint8) encoded by `ctx` as frame `n`, an IDR where `key`: its access unit, and whether it is a
+    keyframe."""
+    import numpy as np
+
+    h, w = a.shape[:2]
+    if h % 2 or w % 2:
+        a = np.pad(a, ((0, h % 2), (0, w % 2), (0, 0)), mode="edge")
+    vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24").reformat(format="yuv420p")
+    vf.pts = n
+    if key:
+        vf.pict_type = av.video.frame.PictureType.I
+    packets = ctx.encode(vf)
+    if len(packets) != 1:
+        raise MarkedError(f"the H.264 encoder answered {len(packets)} packets for one frame")
+    return bytes(packets[0]), bool(packets[0].is_keyframe)
+
+
+class _PictureEncoder(Encoder):
+    """A camera picture not marked, sent lossy (connect(pictures="keyframes"), or "auto" past lossless:
+    marked_observe._Picture): each one a keyframe of its own at x264's constant QP - picture_qp(), or the one at()
+    fixed. It has no rate control to carry from one picture to the next, so the same picture reaches the worker as the
+    same pixels whatever was sent before it - only its bytes differ where it is its camera's first (x264's SEI goes with
+    it) or its IDR's number, 0 and 1 in turn, is the other. One context a camera, opened anew for another size or QP
+    alone.
+    """
+
+    kind = "video"
+    picture = True
+
+    def __init__(self) -> None:
+        self._ctx, self._size, self._n = None, None, 0
+        self._fixed: "int | None" = None
+
+    def at(self, qp: "int | None") -> None:
+        """Its pictures from the next on at x264's constant QP `qp`, whatever their size - one of auto's tiers past
+        lossless (sequence_ai._core.marked_observe.AUTO_QPS), which its robot's line chose - or, None, at picture_qp()
+        again. A line never changes it otherwise (Encoder.level does nothing here).
+        WHY a QP of the tier's own, not picture_qp's: auto goes no coarser than QP 28 for a picture of any size, as
+        coarse as sequence-ai 0.72 sent one (crf 23: QP 28-29 after a connection's first, and 4.0 KB at 224x224 on a
+        SO-101's cameras against QP 28's 5.3 KB).
+        
+"""
+        self._fixed = qp
+
+    def encode(self, value: Any) -> dict:
+        import av
+
+        a = picture(value, self.kind)
+        h, w = int(a.shape[0]), int(a.shape[1])
+
+        qp = self._fixed if self._fixed is not None else picture_qp(h, w)
+        if (h, w) != self._size or qp != self.qp:
+            self._ctx, self._size, self.qp = _context(av, h, w, {"qp": str(qp)}), (h, w), qp
+        data, kf = _one_frame(av, self._ctx, a, self._n, True)
+        n, self._n = self._n, self._n + 1
+        return _wire(self.kind, codec="h264", w=w, h=h, n=n, kf=kf, data=data)
 
 
 class _VideoEncoder(Encoder):

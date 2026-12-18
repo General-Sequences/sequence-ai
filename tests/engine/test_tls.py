@@ -172,8 +172,9 @@ def test_serve_with_tls_prints_its_fingerprint_with_the_token_it_made(started, c
     certificate, url = started(tls=True)
     pin = tls.fingerprint(certificate[0])
     assert url.startswith("https://") and certificate == tls.files(True)
-    line = capsys.readouterr().out.strip().splitlines()[-1]
-    assert line.startswith('a robot connects with sequence_ai.connect("https://<this machine>:')
+    # the connect line, the address a robot on this machine reaches in it; the line after it a robot's elsewhere
+    line = next(said for said in capsys.readouterr().out.strip().splitlines() if said.startswith("a robot on this"))
+    assert line.startswith('a robot on this machine connects with sequence_ai.connect("https://127.0.0.1:')
     assert line.endswith(f'", fingerprint="{pin}")') and ', token="' in line
 
 

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import keyword
+import warnings
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -142,7 +143,15 @@ def find(files: list[tuple[Path, str]]) -> tuple[list[Found], int]:
         if "seq" not in text:
             continue
         try:
-            tree = ast.parse(text, filename=rel)
+
+
+
+
+
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                tree = ast.parse(text, filename=rel)
         except SyntaxError:
             continue
         modules, kinds = _names_of_seq(tree)
@@ -227,11 +236,112 @@ def table(found: list[Found]) -> str:
     return "\n".join(f"  {f.kind:9}  {f.name:{width}}  {f.ref}" for f in found)
 
 
-def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb: str = "deploy") -> Found:
+
+_SHOWN = 3
+
+
+def _listed(names: list[str]) -> str:
+    """`names` as a message says them: the first _SHOWN, and how many more."""
+    more = len(names) - _SHOWN
+    return ", ".join(names[:_SHOWN]) + (f" and {more} more" if more > 0 else "")
+
+
+def _holds_py(folder: Path) -> bool:
+    """Whether `folder` holds a .py anywhere below it - asked only of a folder the user's own .seqignore leaves out,
+    never of a virtualenv or a cache."""
+
+    return next(folder.rglob("*.py"), None) is not None
+
+
+def _not_parsed(path: Path, rel: str) -> str | None:
+    """Python's own word of what is wrong with a file that names seq and does not parse, and the line; None of any
+    other."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "seq" in text:
+            ast.parse(text, filename=rel)
+    except SyntaxError as e:
+        return f"{rel} does not parse, so no class in it is read (line {e.lineno}: {e.msg})"
+    except OSError:
+        pass
+    return None
+
+
+def _none_found(folder: str, read: int, verb: str, root: Path | None, files: list[tuple[Path, str]] | None) -> str:
+    """What `sequence deploy` (`verb` "deploy") or `sequence serve` ("serve") says of a folder with no class to take:
+    what it read, in which folder - its whole path, so one pointed at the wrong folder sees where it looked -, and what
+    to do about it, by why there was none:
+    - a .py file that does not parse, so no class in it was read: which, its line and what is wrong there;
+    - .py files read, none with @seq.policy on a class: put it on the class the robot calls;
+    - no .py read, those of the folder left out of what it takes by a rule (its .seqignore, a symbolic link): which,
+      and by what rule;
+    - no .py read, other files there: is it the folder the policy is in;
+    - nothing there at all: put the policy's files there, or `sequence init <template> <folder>` writes one into it,
+      which it does into an empty folder alone (seq/template_fetch.py) - so a folder that holds files is never told
+      to init into it.
+    `root` the folder's whole path (None: a file was named, not a folder), `files` what was read, as discover.find
+    took them.
+    WHY: it said "read 0 .py files it uploads" - what it found, and nothing of what to do.
+
+    """
+    head = f"{folder} holds no class decorated @seq.policy"
+
+    takes = "uploads" if verb == "deploy" else "read"
+    broken = [said for path, rel in files or [] if rel.endswith(".py") and (said := _not_parsed(path, rel))]
+    if broken:
+
+        its = "it" if len(broken) == 1 else "them"
+        return f"{head}: {'; '.join(broken)} - correct {its}, then run sequence {verb} {folder} again"
+    if read:
+
+        py = [rel for _, rel in (files or []) if rel.endswith(".py")]
+        named = f" ({_listed(py)})" if py else ""
+        return (f"{head}: none of the {read} .py file{'' if read == 1 else 's'} it {takes}{named} has a class with "
+                f"@seq.policy on it. Put @seq.policy(hz=..., action_chunk_valid_len=..., action_chunk_replan_at=...) "
+                f"on the class your robot calls, `import seq` at the top of its file - the template `sequence init "
+                f"toy-policy my_policy` writes is one to start from")
+    if root is None:
+
+        return f"{head}: {folder} is no .py file - name the .py that holds your policy, or the folder it is in"
+    from seq import project_files, source
+
+
+    kept, left = project_files._folder_files(root, {s.place for s in source.read_sources(root)})
+
+    py_left = [f"{rel} ({why})" for rel, why in left if rel.endswith(".py")]
+    py_left += [f"{rel} ({why})" for rel, why in left
+                if rel.endswith("/") and project_files.IGNORE_FILE in why and _holds_py(root / rel)]
+    if py_left:
+
+        one = len(py_left) == 1
+        whys = " ".join(py_left)
+        fixes = ([f"take the {project_files.IGNORE_FILE} line that matches {'it' if one else 'them'} out, or narrow it"]
+                 if project_files.IGNORE_FILE in whys else [])
+        if "symbolic link" in whys:
+            fixes.append("copy a linked file in as a file of its own (a symbolic link is never taken)")
+        fixes = fixes or [f"move {'it' if one else 'them'} where no rule leaves {'it' if one else 'them'} out"]
+        return (f"{head}: {root} holds {'a .py file' if one else '.py files'}, left out of what it {takes} - "
+                f"{_listed(py_left)}. To have {'it' if one else 'them'} read, {'; '.join(fixes)}, then run "
+                f"sequence {verb} {folder} again")
+    if kept:
+
+        return (f"{head}: {root} holds {len(kept)} file{'' if len(kept) == 1 else 's'} and not one .py "
+                f"({_listed([rel for _, rel in kept])}). Is it the folder your policy is in? Run sequence {verb} "
+                f"<the folder of its .py files>, or start a policy in a folder of its own: sequence init toy-policy "
+                f"my_policy")
+
+    return (f"{head}: {root} is empty. Put your policy's .py files there - a class with @seq.policy on it -, run "
+            f"sequence {verb} <the folder that holds them>, or have a template written into this one: sequence init "
+            f"toy-policy {folder}")
+
+
+def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb: str = "deploy",
+           root: Path | None = None, files: list[tuple[Path, str]] | None = None) -> Found:
     """The class the folder deploys: the one `name` names (name= or the class name), else its only policy.
     Raises SeqAuthoringError, listing them, when there is none or no telling which. `verb` "serve": the class
-    `sequence serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload."""
-    files = f"read {read} .py file{'' if read == 1 else 's'}"
+    `sequence serve` serves - its policies alone, said in words of serving it here, nothing of a deploy or an upload.
+    `root` (the folder's whole path; None for a file named alone) and `files` (what discover.find read) say, where
+    there is none, why and what to do (_none_found)."""
     arms, found = [f for f in found if f.kind == "arm"], [f for f in found if f.kind != "arm"]
     if arms and not found:
 
@@ -242,11 +352,11 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
     if verb == "deploy":
         _one_kind_a_file(found)
     if verb == "serve":
+
         found = [f for f in found if f.kind == "policy"]
-        if not found:
-            raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files})")
     if not found:
-        raise SeqAuthoringError(f"{folder} holds no class decorated @seq.policy ({files} it uploads)")
+
+        raise SeqAuthoringError(_none_found(folder, read, verb, root, files))
     if name is not None:
         named = [f for f in found if f.name == name] or [f for f in found if f.qualname == name]
         if len(named) == 1:

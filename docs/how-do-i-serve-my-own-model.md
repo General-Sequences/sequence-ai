@@ -6,7 +6,8 @@ README alone.
 
 ## On the GPU
 
-Install Octo as its README says, and `pip install sequence-ai` beside it. Then, as `policy.py` in a folder of its own:
+Install Octo as its README says - JAX comes with it - and `pip install sequence-ai` beside it. Then, as `policy.py`
+in a folder of its own:
 
 ```python
 import jax
@@ -41,7 +42,8 @@ class Octo_user:
 ```
 
 ```bash
-sequence serve               # in the policy's folder
+# in your policy folder
+sequence serve
 ```
 
 `@seq.sample` is played before the server answers its first robot, so JAX compiles the model then, not on a robot's

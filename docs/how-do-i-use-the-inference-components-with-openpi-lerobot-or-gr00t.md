@@ -32,20 +32,21 @@ openpi's policy server calls the model once for each request, with no batching a
 policy server holds one robot session (both verified in their source code:
 [the comparison page](comparison.md)). To
 serve several robots in one forward pass, the requests must reach the model as a batch. With `sequence serve` that is
-one decorator, `@seq.concurrent`, and for an openpi policy `batched(policy)` of
-[`examples/serve_openpi_batched.py`](../examples/serve_openpi_batched.py) is the batched call:
+one decorator, `@seq.concurrent`. For an openpi policy, copy [`openpi_fast.py`](../examples/openpi_fast.py) beside your
+policy and use its `infer_batch(policy, observations)` in openpi's environment with sequence-ai installed beside
+openpi (`pip install sequence-ai`):
 
 ```python
 from openpi.policies import droid_policy
 
 import seq
-from serve_openpi_batched import batched     # the example's file, copied beside your policy
+from openpi_fast import create_trained_policy, infer_batch     # openpi_fast.py, beside your policy
 
 
 @seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class Pi05DroidBatched_user:
     def __init__(self):
-        self.batched_user = batched(load_policy_user())            # openpi's infer() for a list of observations
+        self.policy_user = create_trained_policy(config_user, checkpoint_dir_user)   # openpi's arguments
 
     @seq.sample
     def sample_user(self):
@@ -54,12 +55,12 @@ class Pi05DroidBatched_user:
     @seq.concurrent(sizes=[1, 2, 4], collate=False)
     @seq.infer
     def infer_user(self, observations_user):                        # the acts that run together, as a list
-        return self.batched_user(observations_user)                 # one sampling call, an answer for each
+        return infer_batch(self.policy_user, observations_user, sizes=(1, 2, 4))   # an answer for each
 ```
 
-`load_policy_user()` makes openpi's trained policy from its downloaded checkpoint, as
-[How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md)
-shows.
+`config_user` and `checkpoint_dir_user` are openpi's config and its downloaded checkpoint, as
+[How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) shows;
+[`examples/serve_openpi_batched.py`](../examples/serve_openpi_batched.py) is this class with them.
 
 In a server of your own, a handler around the model's batched call does the same:
 
@@ -68,13 +69,20 @@ from sequence_ai.engine.batcher import Batcher
 
 # infer_a_batch_user(observations: list) -> list
 batcher_user = Batcher(infer_a_batch_user, sizes=[1, 2, 4], wait_ms=2.0)
-output_user = await batcher_user(observation_user)  # in each connection's handler
+
+
+async def handle_user(observation_user):  # each connection's handler
+    return await batcher_user(observation_user)
 ```
 
 `infer_a_batch_user` stacks the observations, calls the model once, and splits the output. For an openpi policy that is
-each observation through the policy's input transform, the results stacked, one call of the model's `sample_actions`,
-and each row through the output transform: the example's `batched(policy)` does exactly that. Under JAX each batch size
-compiles on its first call: a policy compiled on its first inference can take tens of seconds, so `@seq.sample` runs it
+`infer_batch(policy, observations)`: each observation through the policy's input transform, the results stacked, one
+call of the model's `sample_actions`, and each row through the output transform, the dict `infer()` returns for it. It
+also leaves out of the batch what no token attends to - an image masked out in every observation, and the prompts'
+padding where several run together - and pads the batch to the smallest listed size that holds it. Each action draws
+its own noise, or takes the one you pass for it (`noises=`, as `infer(observation, noise=...)` takes it). The
+[FAQ's output comparison](faq.md#does-any-of-this-change-my-policys-outputs) gives measured differences by batch size.
+Under JAX each batch size compiles on its first call. Compilation can take tens of seconds, so `@seq.sample` runs it
 before the server says it is ready.
 
 A server that holds a batch by each robot's slack runs its own loop with `slack` in place of `Batcher`:
@@ -86,7 +94,10 @@ A server that holds a batch by each robot's slack runs its own loop with `slack`
 from sequence_ai.engine.replicas import ReplicaPool
 
 pool_user = ReplicaPool(load_user, replicas=1)                     # load_user() builds the policy in its own process
-output_user = await pool_user.run(observation_user)
+
+
+async def handle_user(observation_user):                           # each request's handler
+    return await pool_user.run(observation_user)
 ```
 
 Run one replica per GPU: one copy of the model answers all its robots in one pass.

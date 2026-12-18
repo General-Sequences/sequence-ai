@@ -441,7 +441,18 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
 
 
 def _raised(exc: Exception) -> str:
-    return f"the policy raised on an observation with nothing turned on: {type(exc).__name__}: {str(exc)[:160]}"
+    """Why nothing is tried on a policy that raised on an observation with nothing turned on, and what (_said)."""
+    return f"the policy raised on an observation with nothing turned on: {_said(exc)}"
+
+
+def _said(exc: BaseException, most: int = 160) -> str:
+    """What was raised, as a reason of a switch says it: its class and its message on one line, cut where a word ends at
+    `most` characters (cuda_graphs._error) - the policy's own code here, in cfg_parallel's and pipeline_parallel's
+    trials, and what put a switch in place; the status of a policy whose CUDA graphs are off says it, as it says a
+    capture's, and its log's line of each switch."""
+    from .cuda_graphs import _error
+
+    return _error(exc, most)
 
 
 def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, report: dict, off_all,
@@ -696,7 +707,7 @@ class _Trial:
                 try:
                     got = self.play(run)[0]
                 except Exception as exc:  # noqa: BLE001 (its own code refused the switch: the switch is taken out)
-                    return f"the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}", None
+                    return f"the policy raised with it on: {_said(exc)}", None
                 where = f"on run {i + 1} of {len(self.runs)}"
                 if exact:
                     if not _same(got, want, self.skip):
@@ -882,7 +893,7 @@ class _Trial:
             else:
                 found = self._compiled()
         except Exception as exc:  # noqa: BLE001 (a switch that cannot be put in place is off, said why)
-            return self._off(name, f"it could not be put in place: {type(exc).__name__}: {str(exc)[:200]}")
+            return self._off(name, f"it could not be put in place: {_said(exc, 200)}")
         if isinstance(found, str):
             return self._off(name, found)
         self.captured = True                      # its change made - compiled, built, copied -, kept or taken out after
@@ -957,7 +968,7 @@ class _Trial:
             try:
                 engine = compiled.tensorrt(runs.module, args, kwargs, say=self.say)
             except Exception as exc:  # noqa: BLE001 (a module TensorRT cannot build is left as it runs)
-                whys.append(f"{path}: {type(exc).__name__}: {str(exc)[:160]}")
+                whys.append(f"{path}: {_said(exc)}")
                 continue
             after[path] = runs.but(engine=engine)
         if not after:
@@ -1123,7 +1134,7 @@ class _Trial:
             try:
                 self.play(self.runs[0])                   # its first shape captured, or why not
             except Exception as exc:  # noqa: BLE001 (its own code refused it: the next call is tried)
-                whys.append(f"{path}: the policy raised with it on: {type(exc).__name__}: {str(exc)[:160]}")
+                whys.append(f"{path}: the policy raised with it on: {_said(exc)}")
                 graphs.uninstall(names, [path])
                 continue
             finally:

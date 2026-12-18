@@ -111,6 +111,9 @@ def _pil_as_array(obj: Any) -> Any:
     except ImportError as missing:  # pragma: no cover - depends on the install
         raise MsgpackError("a PIL image is sent as its numpy array, and numpy is not installed: pip install numpy") \
             from missing
+    # decoded here, where Pillow raises for a picture it cannot read: numpy before 1.23 ignored an error raised in
+    # __array_interface__ and returned an object array (numpy 1.21.5, the one ROS 2 Humble's Ubuntu has)
+    obj.load()
     return np.asarray(obj)
 
 

@@ -132,7 +132,9 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
 
 
         raise takes_a_folder
-    chosen = discover.choose(found, name, str(folder), read, verb=verb)
+
+
+    chosen = discover.choose(found, name, str(folder), read, verb=verb, root=None if alone else root, files=files)
     top = chosen.module.split(".", 1)[0]
     held = sys.modules.get(top)
     held_at = getattr(held, "__file__", None) or next(iter(getattr(held, "__path__", []) or []), None)

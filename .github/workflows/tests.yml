@@ -63,6 +63,30 @@ jobs:
       - name: Test
         run: python -m pytest -q
 
+  numpy-floor:
+    # the oldest numpy the package takes, pyproject.toml's numpy>=1.21.5: the one ROS 2 Humble's Ubuntu 22.04 has, which
+    # its rclpy, cv_bridge and cv2 are built for. The wheel is installed as a user installs it, with numpy held there by
+    # a constraint, so a release whose own metadata or a dependency leaves 1.21.5 out fails here; the dev extra comes
+    # with it but jax, which needs numpy 1.22 or later (an override whose marker is never true).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.10"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip uv
+          uv build --wheel --out-dir dist .
+          echo "numpy==1.21.5" > numpy-floor.txt
+          echo "jax; sys_platform == 'never'" > no-jax.txt
+          uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --system -c numpy-floor.txt --override no-jax.txt "$(ls dist/*.whl)[dev]"
+          uv pip check --system
+          python -c "import numpy; assert numpy.__version__ == '1.21.5', numpy.__version__"
+      - name: Test
+        run: python -m pytest -q
+
   signed-off:
     # every commit of a pull request carries Signed-off-by (git commit -s): CONTRIBUTING.md
     if: github.event_name == 'pull_request'

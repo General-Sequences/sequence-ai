@@ -141,9 +141,17 @@ DEPLOY_KWARGS = {"gpu": "--gpu", "cpu": "--cpu", "memory": "--memory", "max_gpus
 
 
 def _deploy_kwargs_dropped(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """`kwargs` without the deploy's items (DEPLOY_KWARGS) where they may be written still: on the platform, whose
-    deployment request holds them, said in one line on stderr (its worker's log). Anywhere else a policy naming one is
-    refused, told the flags they became."""
+    """`kwargs` without the deploy's items (DEPLOY_KWARGS), each dropped wherever the policy is imported, said in one line
+    on stderr: on the platform, whose deployment request holds them (its worker's log), and on this machine - `sequence
+    serve`, which needs none, and `sequence deploy`, whose command names its card (it is refused without --gpu:
+    sequence-cloud's deploy_items NEEDS_GPU) and which says the card's price once it is ready.
+
+    Before: anywhere but the platform a policy naming one was refused, so a policy of 0.64's that ran on the platform
+    as it was would not `sequence serve` here, nor import in a test, until its author deleted them - a change asked of
+    them for nothing that changes what it does.
+
+ 
+"""
     moved = [k for k in kwargs if k in DEPLOY_KWARGS]
     if not moved:
         return kwargs
@@ -151,16 +159,19 @@ def _deploy_kwargs_dropped(kwargs: dict[str, Any]) -> dict[str, Any]:
 
     flags = " ".join(f"{DEPLOY_KWARGS[k]} {kwargs[k]}" for k in moved)
     them = "it" if len(moved) == 1 else "them"
+    name = f" {kwargs['name']}" if kwargs.get("name") else ""
     if _on_platform():
 
 
-        name = f" {kwargs['name']}" if kwargs.get("name") else ""
         print(f"@seq.policy{name} no longer takes {', '.join(moved)}: ignored here, as its deployment sets {them} "
               f"(sequence deploy <folder> {flags}).", file=sys.stderr)
-        return {k: v for k, v in kwargs.items() if k not in DEPLOY_KWARGS}
+    else:
 
-    raise PolicyDefinitionError(f"@seq.policy no longer takes {', '.join(moved)}. Delete {them}: sequence serve needs none, "
-                                f"and the platform takes {them} on the deploy command (sequence deploy <folder> {flags}).")
+
+
+        print(f"@seq.policy{name} no longer takes {', '.join(moved)}: ignored - sequence serve needs none, and a "
+              f"deployment takes {them} on the deploy command (sequence deploy <folder> {flags}).", file=sys.stderr)
+    return {k: v for k, v in kwargs.items() if k not in DEPLOY_KWARGS}
 
 
 
@@ -338,8 +349,36 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
 
         if bad is not None:
             return refused(cls, _REG_ATTR, bad)
+        handle = _handle_as_base(cls)
+        if handle is not None:
+
+            if keeping():
+                return refused(cls, _REG_ATTR, handle)
+            raise handle
 
 
         return build_registration(cls, kwargs, applied=applied_by(sys._getframe(1)))
 
     return decorator
+
+
+def _handle_as_base(cls: Any) -> PolicyDefinitionError | None:
+    """The refusal of a policy class built on sequence_ai.Policy - the handle sequence_ai.connect() returns to a robot,
+    not a base for a policy - else None.
+
+    WHY: `class P(sequence_ai.Policy)` under @seq.policy read as a policy whose constructor wants a transport and a
+    model, and was refused with "init={"transport": ..., "model": ...}" - a way on to a policy that cannot work. Once
+    code says `import sequence_ai` alone, `seq.Policy` written as `sequence_ai.Policy` is the slip to expect.
+    
+
+
+
+    The handle is read from the modules imported already, never imported for this: a class cannot be built on it
+    unless it was."""
+    module = sys.modules.get("sequence_ai.act.policy")
+    handle = getattr(module, "Policy", None)
+    if not (isinstance(handle, type) and isinstance(cls, type) and issubclass(cls, handle)):
+        return None
+    return PolicyDefinitionError(
+        f"{cls.__name__} is built on sequence_ai.Policy, which is what sequence_ai.connect() returns to a robot, not a "
+        f"base for a policy: a policy needs none - write `class {cls.__name__}:` under @seq.policy(...)")

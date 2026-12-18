@@ -51,6 +51,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from . import msgpack_io as _msgpack
+from . import proxy as _proxy
 
 PATH = "/stream"
 
@@ -65,7 +66,9 @@ AFTER = "seq.after"
 
 
 
-AHEAD_BYTES = 256 * 1024
+
+
+AHEAD_BYTES = 0
 _GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -197,7 +200,8 @@ def open_websocket(base_url: str, context: Optional[ssl.SSLContext], headers: di
     came after them. Raised as open_stream says, within `timeout_s` in all. `context` None: a plain TCP connection (port
     80 unless the URL names one) - a policy server of the robot's own at an http:// address. `bind`: the network
     interface its connection leaves by, whatever this machine's default route (network.bind) - one of a robot's uplinks
-    (lines_stream)."""
+    (lines_stream). Its TCP connection goes through the proxy the address has where one does (proxy.connect), which
+    raises proxy.ProxyFailed, in words that say why, where that proxy does not make it."""
     def told(event: str) -> None:
         if trace is not None:
             trace(event, {})
@@ -206,8 +210,11 @@ def open_websocket(base_url: str, context: Optional[ssl.SSLContext], headers: di
     host, port = parts.hostname or "", parts.port or (443 if context is not None else 80)
     deadline = time.monotonic() + timeout_s
     told("connection.connect_tcp.started")
-    raw = socket.create_connection((host, port), timeout=timeout_s) if bind is None else \
-        _connect_by(bind, host, port, timeout_s)
+
+
+
+
+    raw = _proxy.connect(host, port, timeout_s, scheme="https" if context is not None else "http", bind=bind)
     told("connection.connect_tcp.complete")
     try:
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -705,7 +712,8 @@ class WorkerStream:
 
     def _control_ready(self) -> bool:
         """Whether the first act waiting may go now (under self._lock): what it follows (AFTER) is placed for writing,
-        or what is left to write of it and of what is queued before it is AHEAD_BYTES at most."""
+        or what is left to write of it and of what is queued before it is AHEAD_BYTES at most - none: it is written
+        whole first."""
         if not self._control:
             return False
         after = self._control[0][4]

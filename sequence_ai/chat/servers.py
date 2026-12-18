@@ -169,8 +169,12 @@ def post(address: str, body: dict[str, Any], api_key: str | None, timeout_s: flo
     """One turn, not streamed: the ChatResult of the reply's first choice."""
     import httpx
 
+    from .._core import proxy
+
     try:
-        response = httpx.post(url(address), json=body, headers=headers(api_key), timeout=timeout_s or 120.0)
+
+        with proxy.client(timeout=timeout_s or 120.0) as asking:
+            response = asking.post(url(address), json=body, headers=headers(api_key))
     except httpx.HTTPError as exc:
         raise Unavailable(f"no answer from {url(address)}: {exc}") from exc
     _raise_for(response, url(address))
@@ -194,7 +198,9 @@ def stream(address: str, body: dict[str, Any], api_key: str | None, timeout_s: f
     their pieces."""
     import httpx
 
-    client = httpx.Client(timeout=timeout_s or 120.0)
+    from .._core import proxy
+
+    client = proxy.client(timeout=timeout_s or 120.0)
     try:
         request = client.build_request("POST", url(address), json={**body, "stream": True}, headers=headers(api_key))
         response = client.send(request, stream=True)

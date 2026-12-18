@@ -21,7 +21,7 @@ GPU is.
 
 | Your robot uses | The line that changes |
 |---|---|
-| `sequence_ai.connect()` | `sequence_ai.connect("http://ADDRESS:8000")` |
+| `sequence_ai.connect()` | `sequence_ai.connect("http://ADDRESS:8000", token="...")` |
 | The quickstart's robot | `python quickstart_robot.py http://ADDRESS:8000` |
 | openpi's client | `WebsocketClientPolicy(host="ADDRESS", port=8000)` |
 | LeRobot's remote inference | its `endpoint`, `tcp/ADDRESS:PORT` |
@@ -30,7 +30,8 @@ The inference components need no change on a new GPU:
 
 ```bash
 pip install sequence-ai
-python examples/check_on_a_gpu.py        # the capture, checked against eager mode on that GPU
+# the capture, checked against eager mode on that GPU
+python examples/check_on_a_gpu.py
 ```
 
 ## Before the robot connects
@@ -51,7 +52,7 @@ The measuring tool's server listens on port 9000 by default, so open that port t
 ## Tested
 
 The client side was tested against a server at another address of the same machine:
-`python quickstart_robot.py http://ADDRESS:8017` printed its first answer and played 45 steps at 15 a second.
+`python quickstart_robot.py http://ADDRESS:8017` played 45 steps at 15 a second.
 
 ## See also
 

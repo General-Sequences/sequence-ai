@@ -30,6 +30,7 @@ changes a calibration number in it and runs it with no push between.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ from ..errors import (
     InternalError,
     InvalidRequest,
     MissingPackage,
+    NotFound,
     PermissionDenied,
     SequencesError,
     from_response,
@@ -274,18 +276,69 @@ def _whole(folder: Path, sha: str) -> bool:
         return False
 
 
-def _no_key(ref: str, exc: Exception, pulled: bool = False) -> AuthError:
-    """What a robot with no key is told of an arm the platform does not hand it: an arm of the account's is downloaded
-    with its key, once - kept on this machine then, its robots run it with no key and no network; `pulled`, what a
-    pull with no key is told: the key pulls it."""
+# The reason the platform gives an arm it does not hand a request with no key (its details' "reason"): the name is
+# none of the platform's own arms.
+_NOT_THE_PLATFORMS = "arm_needs_key"
+
+
+def _platform_arms(transport: Any) -> list:
+    """The names of the arms a robot may be handed (GET /v1/arms): with no key the platform's own alone, the list
+    `sequence init --list` shows anyone, and with a key its account's beside them - for a "did you mean" only, never to
+    refuse a name: an arm the platform adds after this SDK is one it hands all the same. Empty when they cannot be
+    read: no suggestion then."""
+    try:
+        said = transport.get("/v1/arms")
+    except Exception:  # noqa: BLE001 - a suggestion that cannot be had is no error of the robot's
+        return []
+    arms = said.get("arms") if isinstance(said, dict) else None
+    # each listed arm by its name, as GET /v1/arms says it
+    return [a["name"] for a in arms or [] if isinstance(a, dict) and isinstance(a.get("name"), str)]
+
+
+def _no_key(ref: str, exc: Exception, pulled: bool = False, name: Optional[str] = None,
+            platform: Optional[list] = None) -> SequencesError:
+    """What a robot with no key is told of an arm the platform does not hand it. First what is wrong with the name:
+    where the platform said it is none of its own arms, that, and the closest of its arms' names (`platform`, `name`
+    the one asked for) as "did you mean" - a typo is the likelier cause - else where they are listed; then the key: an
+    arm of the account's is downloaded with its key, once - kept on this machine then, its robots run it with no key
+    and no network; `pulled`, what a pull with no key is told: the key pulls it. The platform's status, request id and
+    reason go with it.
+    A NotFound where the platform said the name is none of its arms, as the same name asked with a key is; an
+    AuthError for any other refusal.
+    WHY: a mistyped name was told "with no key the platform hands a robot its own arms alone" first, the name's being
+    none of them in parentheses after it, and no "did you mean", which a mistyped command gets. And it was an
+    AuthError, so code that caught one took a mistyped name for a missing key, while the same name asked with a key
+    was a NotFound: the platform found no arm by that name, and no key makes one."""
+    import difflib
+
     said = getattr(exc, "message", None) or str(exc)
+    details = getattr(exc, "details", None) or {}
+    # how the key fixes it, in the words it always had: code and docs that quote them still find them
     then = ("to pull it" if pulled else
             "for its first download: this machine keeps it then, and its robots run it with no key and no network")
-    return AuthError(f"arm={ref!r}: with no key the platform hands a robot its own arms alone, and it did not hand "
-                     f"this one ({said}) - set SEQUENCES_API_KEY (or pass api_key=) {then}",
-                     status=getattr(exc, "status", None), code=getattr(exc, "code", None), retryable=False,
-                     hint="set SEQUENCES_API_KEY, then pull it again" if pulled else
-                     "set SEQUENCES_API_KEY once, connect, and connect after it with no key")
+    # the closest names among the platform's arms, as a mistyped command's are found (seq/cli_parser.py _meant)
+    meant = difflib.get_close_matches(name or ref, platform or [], n=2, cutoff=0.6)
+    none = details.get("reason") == _NOT_THE_PLATFORMS
+    if none:
+        # the platform said the name is none of its arms: that first, then what to try
+        lead = f"arm={ref!r} is not one of the platform's arms"
+        lead += (f" - did you mean {' or '.join(f'arm={m!r}' for m in meant)}?" if meant else
+                 " (`sequence init --list` lists them)")
+    else:
+        # another refusal: the platform's own words, and a name close to one of its arms all the same
+        lead = f"arm={ref!r}: the platform did not hand this arm to a robot with no key ({said})"
+        lead += f" - did you mean {' or '.join(f'arm={m!r}' for m in meant)}?" if meant else ""
+    # a question ends its own sentence; anything else is ended here
+    lead += " " if lead.endswith("?") else ". "
+    # a name that is none of the platform's arms is a NotFound, as it is asked with a key, whatever status it came with
+    said_as = NotFound if none else AuthError
+    return said_as(f"{lead}With no key a robot is handed the platform's own arms alone, and an arm of your "
+                   f"account's is read with its key: set SEQUENCES_API_KEY (or pass api_key=) {then}",
+                   status=getattr(exc, "status", None), code=getattr(exc, "code", None), retryable=False,
+                   request_id=getattr(exc, "request_id", None), details=details,
+                   hint=(f"if you meant arm={meant[0]!r}, {'pull' if pulled else 'connect with'} that name"
+                         if meant else "set SEQUENCES_API_KEY, then pull it again" if pulled else
+                         "set SEQUENCES_API_KEY once, connect, and connect after it with no key"))
 
 
 class RobotArm:
@@ -322,6 +375,22 @@ class RobotArm:
         observation the robot last handed its episode (None where it handed none)."""
         return self.instance.action(native, state)
 
+    @property
+    def guarded(self) -> bool:
+        """Whether its arm.py lists guards: rules each step is held to (urdf_arm.py's UrdfArm.guards)."""
+        return bool(getattr(self.instance, "guards", None))
+
+    @property
+    def checks(self) -> bool:
+        """Whether its class holds a step to its guards as the robot sends it: checked(step, state, episode=...), which
+        urdf_arm.py's UrdfArm has from sequence-ai 0.73.0."""
+        return callable(getattr(self.instance, "checked", None))
+
+    def checked(self, step: Any, state: Any, episode: Any = None) -> Any:
+        """One step as the robot sends it, `step`: the arm's checked(step, state, episode=episode), `state` the raw
+        observation the robot last handed `episode` - its guards from the step it sent before in that episode."""
+        return self.instance.checked(step, state, episode=episode)
+
     def __repr__(self) -> str:
         where = f", local='{self.local}'" if self.local is not None else ""
         return f"RobotArm('{self.name}', sha256='{self.sha256[:12]}'{where})"
@@ -344,6 +413,18 @@ def _key(api_key: Optional[str]) -> Optional[str]:
     return api_key or os.environ.get("SEQUENCES_API_KEY") or None
 
 
+@contextlib.contextmanager
+def _ask(at: str, headers: dict, timeout: Any) -> Any:
+    """GET `at`, its answer streamed, not followed where it redirects (_download follows each itself): through the proxy
+    its address has, by the package's one rule (proxy.client) - each redirect's address finding its own way. Before,
+    httpx.stream, which reads the proxy variables by httpx's rules alone. {dev loop #70}"""
+    from .._core import proxy
+
+    with proxy.client(timeout=timeout, follow_redirects=False) as asking, \
+            asking.stream("GET", at, headers=headers) as answer:
+        yield answer
+
+
 def _download(base: str, key: Optional[str], url: str, size: Optional[int], timeout_s: Optional[float]) -> bytes:
     """The package at `url` - a path on the platform's address `base`, or an address of its own - read whole: at most
     `size` bytes (the version's size as the platform says it), the download stopped past it. Redirects followed -
@@ -364,7 +445,7 @@ def _download(base: str, key: Optional[str], url: str, size: Optional[int], time
         if key and urlsplit(at).netloc == host:
             headers["Authorization"] = f"Bearer {key}"
         try:
-            with httpx.stream("GET", at, headers=headers, timeout=timeout, follow_redirects=False) as r:
+            with _ask(at, headers, timeout) as r:
                 if r.is_redirect and r.headers.get("location"):
                     to = urljoin(at, r.headers["location"])
                     # never down from https, nor to anything but http(s): the bytes are checked by their sha256, and
@@ -448,7 +529,22 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
         except (AuthError, PermissionDenied) as exc:
             if key:
                 raise
-            raise _no_key(ref, exc, pulled) from exc
+            # the name none of the platform's arms: their names, asked the same way with no key, for a "did you mean"
+            mine = (getattr(exc, "details", None) or {}).get("reason") == _NOT_THE_PLATFORMS
+            raise _no_key(ref, exc, pulled, name, _platform_arms(transport) if mine else []) from exc
+        except NotFound as exc:
+            # a name of none of the key's account's arms or the platform's: the closest of them first, as a mistyped
+            # command is told, where the platform's answer lists every one
+            import difflib
+
+            meant = difflib.get_close_matches(name, _platform_arms(transport), n=2, cutoff=0.6)
+            if not meant:
+                raise
+            raise NotFound(f"arm={ref!r} is none of your account's arms or the platform's - did you mean "
+                           f"{' or '.join(f'arm={m!r}' for m in meant)}?", status=exc.status, code=exc.code,
+                           request_id=exc.request_id, details=exc.details,
+                           hint=f"if you meant arm={meant[0]!r}, {'pull' if pulled else 'connect with'} that name; "
+                                f"`sequence init --list` lists the platform's") from exc
         sha, url, size, scope, owner = _said_of(said, name)
         # none said, a gateway of before: the platform's own, else the key's account as the platform said it to this
         # machine before, else the key's mark
@@ -476,8 +572,9 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
     with no arguments. Called once a connect().
     Raises InvalidRequest for a name that is no arm's before anything is asked, and where this machine keeps the arm
     for more than one account and no key says whose; MissingPackage on Python 3.9, where an arm's arm.py cannot import
-    seq; AuthError where the platform hands a robot with no key none of it (an arm of an account's, its first
-    download); the platform's other errors (NotFound for an arm it does not have); ValueError where the package is not
+    seq; NotFound for an arm the platform does not have - with no key, any name that is none of the platform's own
+    arms, an account's arm before its first download with its key among them; AuthError where the platform refuses a
+    robot with no key otherwise; the platform's other errors; ValueError where the package is not
     the bytes its sha256 says; SeqAuthoringError where its arm.py does not import or names another arm; and whatever its
     class raises as it is made.
     A folder of this machine, written as a path (folder_of), is run as it is at this connect (_local): InvalidRequest
