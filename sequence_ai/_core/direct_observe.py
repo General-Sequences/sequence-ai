@@ -483,6 +483,13 @@ class _ObservationStream:
                 carried, carried_blocks = self._stream.carry(), self._stream.carry_blocks()
                 carried_sizes, carried_handed = self._stream.carry_sizes(), self._stream.carry_handed()
                 self._stream.close()
+
+
+
+
+
+                if getattr(self._stream_to, "frames_first", None) is not None:
+                    self._stream_to.frames_first = None
             self._tables.clear()
             squeeze = _compress.of(self)
             self._stream, self._stream_to = _observe.ObserveStream(

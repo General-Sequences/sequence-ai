@@ -374,7 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
                                     "~/.cache/sequence-ai/weights/<template>/<version> or --dir, each file checked by "
                                     "its sha256. Files already there are kept, so a run again downloads what is missing "
                                     "alone. Prints the folder.")
-    p.add_argument("template", help="a template `sequence init --list` names (pi05-libero)")
+    p.add_argument("template", help="a template `sequence init --list` names (pi05-droid)")
     p.add_argument("--dir", default=None, help="the folder to download into")
 
     dsub = _group(ap, sub, "data", "A robot's recordings on this machine as a dataset.")

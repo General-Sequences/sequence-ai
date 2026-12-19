@@ -27,9 +27,12 @@ from sequence_ai.engine.serve import App  # noqa: E402
 EXAMPLE = {"x": 1}
 
 
-def _warmed(policy) -> App:
-    """`policy` warmed up on EXAMPLE as the server warms it up, until its warm-up returns."""
+def _warmed(policy, stopped: list | None = None) -> App:
+    """`policy` warmed up on EXAMPLE as the server warms it up, until its warm-up returns; `stopped` is told each time
+    the warm-up stops the server (App.on_failure, which serve() sets to stop it)."""
     app = App(policy, example=EXAMPLE)
+    if stopped is not None:
+        app.on_failure = lambda: stopped.append(True)
     try:
         asyncio.run(app._warm_up())
     finally:
@@ -59,10 +62,14 @@ def test_a_warm_up_its_thread_no_longer_takes_stops_and_says_so(stopped, monkeyp
         app_user.append(self)
 
     monkeypatch.setattr(App, "__init__", kept)
+    stopped: list = []
     with caplog.at_level(logging.INFO, logger="sequence_ai.serve"):
-        app = _warmed(policy_user)
+        app = _warmed(policy_user, stopped)
     said = [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
     assert app.failure is None and app._state != "failed", said
+    # the server stops with it: serve() on a thread of its own returns, and a program whose main thread ended ends
+    # [fails before: a serve() thread that is no daemon still served, warming up, 20 s after the program's main left]
+    assert stopped == [True], said
     assert not any("failed on the example" in s for s in said), said
     assert any(s.startswith("warm-up stopped: this server's threads take no more calls (cannot schedule new futures "
                             "after ") and s.endswith("as a Ctrl+C makes it") for s in said), said
@@ -77,3 +84,28 @@ def test_what_the_policy_raises_on_the_example_is_still_the_policys(caplog):
         app = _warmed(policy_user)
     assert app._state == "failed" and isinstance(app.failure, RuntimeError)
     assert any("failed on the example" in r.getMessage() for r in caplog.records), caplog.text
+
+
+def test_a_thread_its_executor_could_not_start_is_no_stopped_warm_up(monkeypatch, caplog):
+    """A submit refused for anything but a shut-down executor - a thread it could not start, as a container's pids limit
+    makes it - fails the warm-up as any error does, and stops its server: never taken for Python exiting, which left
+    the server warming up for good. [fails before: state 'starting', no failure, the server never stopped]"""
+    apps: list[App] = []
+    original = App.__init__
+
+    def kept(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        apps.append(self)
+
+    monkeypatch.setattr(App, "__init__", kept)
+
+    def policy_user(observation_user):
+        def no_thread(*args, **kwargs):
+            raise RuntimeError("can't start new thread")
+        monkeypatch.setattr(apps[0]._thread, "submit", no_thread)
+        return 0
+
+    stopped: list = []
+    with caplog.at_level(logging.INFO, logger="sequence_ai.serve"):
+        app = _warmed(policy_user, stopped)
+    assert app._state == "failed" and "can't start new thread" in str(app.failure) and stopped == [True], caplog.text

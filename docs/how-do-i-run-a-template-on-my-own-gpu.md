@@ -8,7 +8,7 @@ the deployment's name.
 pip install sequence-ai
 # your key: it downloads the weights of the template
 export SEQUENCES_API_KEY=...
-sequence init pi05-libero my_pi05_user
+sequence init pi05-droid my_pi05_user
 cd my_pi05_user
 # on port 8000, until Ctrl-C
 sequence serve
@@ -60,12 +60,13 @@ change the outputs.
 ## Install what the image installs
 
 The template's `policy.py` names its image: a base, the packages `requirements-policy.lock` pins, and the steps after
-them. Install the same on your machine before `sequence serve`. For pi05-libero, on a Linux machine with an NVIDIA GPU:
+them. Install the same on your machine before `sequence serve`. For pi05-droid, which deploys on an L4 and holds about
+17 GiB of memory while it loads, on a Linux machine with an NVIDIA GPU:
 
 ```bash
 uv venv --python 3.11 && . .venv/bin/activate
 uv pip install sequence-ai "uv>=0.12.22"
-sequence init pi05-libero my_pi05_user && cd my_pi05_user
+sequence init pi05-droid my_pi05_user && cd my_pi05_user
 # as its image does: opencv-python is its cv2
 echo opencv-python-headless > left_out_user.txt
 uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
@@ -73,11 +74,13 @@ uv pip install --no-deps -e third_party/openpi/packages/openpi-client -e third_p
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
 # the check its frozen.toml names
 python -c "import openpi.policies.policy_config, openpi_client, lerobot, cv2"
+# your key: it downloads the weights of the template
+export SEQUENCES_API_KEY=...
 sequence serve
 ```
 
-On an L4 the packages installed in under a minute and the 12.4 GB of weights downloaded in about a minute. The server
-is ready when `GET /ping` answers 200.
+The first `sequence serve` downloads the weights; the template's README says how large they are, under Weights. The
+server is ready when `GET /ping` answers 200.
 
 ## Try it on a CPU
 
@@ -94,7 +97,7 @@ import sequence_ai
 
 policy_user = sequence_ai.connect("http://127.0.0.1:8000", token="...")
 policy_user.observe({"state": [0.0], "target": [0.5]})
-print(policy_user.act())                                       # {'delta': [0.1]}
+print(policy_user.act())                                       # {'actions': [[0.1]]}
 ```
 
 ## Your own weights

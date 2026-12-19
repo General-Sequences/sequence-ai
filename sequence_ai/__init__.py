@@ -61,6 +61,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import sys
 import types
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Iterator
@@ -121,6 +122,48 @@ if TYPE_CHECKING:
 
 
 
+
+
+
+
+    if sys.version_info >= (3, 10):
+        from seq import Camera as Camera
+        from seq import DeploymentAccepted as DeploymentAccepted
+        from seq import DeploymentRequest as DeploymentRequest
+        from seq import DeploymentState as DeploymentState
+        from seq import DeploymentStatusResponse as DeploymentStatusResponse
+        from seq import Episode as Episode
+        from seq import Image as Image
+        from seq import OneOf as OneOf
+        from seq import PolicyDefinitionError as PolicyDefinitionError
+        from seq import PolicyRegistration as PolicyRegistration
+        from seq import PolicySpec as PolicySpec
+        from seq import Range as Range
+        from seq import Secret as Secret
+        from seq import SeqAuthoringError as SeqAuthoringError
+        from seq import SeqFlags as SeqFlags
+        from seq import Volume as Volume
+        from seq import Weights as Weights
+        from seq import arm as arm
+        from seq import concurrent as concurrent
+        from seq import config as config
+        from seq import container_policy as container_policy
+        from seq import infer as infer
+        from seq import observe as observe
+        from seq import on_episode as on_episode
+        from seq import plan as plan
+        from seq import policy as policy
+        from seq import registration as registration
+        from seq import reset as reset
+        from seq import robot_description as robot_description
+        from seq import safety as safety
+        from seq import sample as sample
+        from seq import shutdown as shutdown
+
+
+
+
+
 _LAZY = {
     **dict.fromkeys(("Policy", "Interrupted", "Ready"), ".act"),
     "DirectConnection": "._core.direct",
@@ -174,6 +217,33 @@ _CLOUD_NAMES = frozenset((
         "cv",
         "GpuBadRequest", "GpuOverLimit", "GpuNoCard", "DEFAULT_BASE_URL", "Transport",
 ))
+
+
+
+
+
+
+
+
+
+_SEQ_NAMES = frozenset((
+    "PolicyDefinitionError", "SeqAuthoringError", "safety", "Camera", "Episode", "policy", "container_policy",
+    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "arm", "robot_description",
+    "Image", "Volume", "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted",
+    "DeploymentState", "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
+))
+
+
+_SEQ_CLOUD_NAMES = frozenset((
+    "DeploymentHandle", "audit", "deploy", "deployment_request", "gpu_add", "gpu_allow", "gpu_history", "gpu_list",
+    "gpu_places", "gpu_remove", "gpu_save", "gpu_saved", "gpu_saved_remove", "gpu_ssh", "gpu_usage", "policy_fork",
+    "policy_list", "policy_logs", "policy_metrics", "policy_rm", "policy_set", "policy_settings", "policy_source",
+    "policy_start", "policy_status", "policy_stop", "storage", "volume_files", "volume_get", "volume_list", "volume_rm",
+    "volume_show",
+))
+
+
+_SEQ_NEEDS = ("pydantic", "pydantic_core")
 
 _ASK_S = 3.0
 
@@ -691,7 +761,9 @@ def __getattr__(name: str) -> Any:
 
     The names re-exported flat that this file does not import itself (_LAZY: Policy, Video, encode, ...) are read from
     their modules here, the first time each is asked for, and bound in the module, so the package imports none of the
-    robot's client with it: what reads the contract alone (sequence_ai.base) loads pydantic and no httpx."""
+    robot's client with it: what reads the contract alone (sequence_ai.base) loads pydantic and no httpx.
+    And the names a policy is written with (_SEQ_NAMES, _SEQ_CLOUD_NAMES: policy, infer, Image, deploy, ...) are seq's,
+    read from seq as each is asked for (_from_seq), so seq is imported by the first of them and never by a robot."""
 
     if name in _SPEECH_REMOVED:
         raise AttributeError(f"sequence_ai.{name} was removed in sequence-ai 0.74.0: speech (text to speech and speech "
@@ -716,6 +788,10 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(needs_cloud(f"sequence_ai.{name}"))
 
 
+    if name in _SEQ_NAMES or name in _SEQ_CLOUD_NAMES:
+        return _from_seq(name)
+
+
 
     spec = None if name.startswith("__") else importlib.util.find_spec(f"{__name__}.{name}")
     if name.startswith("__") or (spec is not None and spec.origin is not None):
@@ -726,10 +802,63 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _from_seq(name: str) -> Any:
+    """seq's `name`, a name a policy is written with (_SEQ_NAMES, _SEQ_CLOUD_NAMES), read from seq as it is asked for:
+    the same object, so `@sequence_ai.policy` is `@seq.policy`.
+
+    Where seq cannot load, one sentence says why and what works, as seq_launch says it for the command line, never a
+    traceback out of seq's imports: Python 3.9 - a robot's, where the client works - or an environment without pydantic,
+    which `pip install sequence-ai` installs on 3.10 or later. An ImportError, not an AttributeError: `from sequence_ai
+    import policy` would turn an AttributeError into "cannot import name 'policy'", its sentence lost. With seq loaded,
+    a name of sequence-cloud's it lacks says where it is by the name it was asked by, as this package's own platform
+    names say it (needs_cloud).
+    
+
+"""
+    asked = f"sequence_ai.{name} is for writing a policy"
+    if sys.version_info < (3, 10):
+
+        raise ImportError(f"{asked}, which needs Python 3.10+ (this is {sys.version_info[0]}.{sys.version_info[1]}). "
+                          "The robot client works here: sequence_ai.connect(...). To write a policy, use a Python "
+                          "3.10+ environment and pip install sequence-ai there.", name="seq")
+    try:
+        import seq
+    except ModuleNotFoundError as exc:
+
+        missing = (exc.name or "").split(".")[0]
+        if missing not in _SEQ_NEEDS:
+            raise
+        raise ImportError(f"{asked}, which imports {missing}: pip install sequence-ai installs it on Python 3.10+, and "
+                          "it cannot be imported here. Reinstall it: pip install --force-reinstall sequence-ai",
+                          name=missing) from None
+    try:
+        return getattr(seq, name)
+    except AttributeError:
+
+        if name in _SEQ_CLOUD_NAMES:
+            raise AttributeError(needs_cloud(f"sequence_ai.{name}")) from None
+        raise
+
+
+def _seq_loads() -> bool:
+    """Whether seq can be imported here, found without importing it (dir() imports nothing): Python 3.10 or later, and
+    pydantic installed with pydantic_core, the one version 2 imports - found by their specs alone: none where an
+    environment has one blocked, and no pydantic_core beside a pydantic 1 or what an uninstall left of one, where help()
+    and inspect.getmembers() would meet the ImportError of each name listed.
+    """
+    try:
+        return sys.version_info >= (3, 10) and all(importlib.util.find_spec(n) is not None for n in _SEQ_NEEDS)
+    except ValueError:
+        return True
+
+
 def __dir__() -> list[str]:
-    """What `dir(sequence_ai)` lists: the names it exports and its subpackages - with sequence-cloud installed, the
-    platform's names it adds."""
+    """What `dir(sequence_ai)` lists - what a shell completes after `sequence_ai.`: the names it exports and its
+    subpackages; with sequence-cloud installed, the platform's names it adds; and, where this Python can load seq
+    (_seq_loads), the names a policy is written with (_SEQ_NAMES), with sequence-cloud's on seq beside its own."""
     api = first("sequence_ai.api")
     modules = {n for n, v in globals().items() if isinstance(v, types.ModuleType) and not n.startswith("_")}
     added = set(getattr(api, "__all__", ())) if api is not None else set()
-    return sorted(set(__all__) | modules | {"__version__"} | added)
+
+    seqs = (_SEQ_NAMES | (_SEQ_CLOUD_NAMES if api is not None else frozenset())) if _seq_loads() else frozenset()
+    return sorted(set(__all__) | modules | {"__version__"} | added | seqs)

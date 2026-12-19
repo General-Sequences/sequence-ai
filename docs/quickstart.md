@@ -139,41 +139,47 @@ def move_user(command_user):
 
 
 def hold_user():
-    """Keep the arm still while your loop waits to try again. The pretend arm holds its last position."""
+    """Keep the arm still while your loop waits to try again, and as it ends. The pretend arm stays where it is."""
+    print("hold")
 
 
 # Acts in a row that may reach their wait limit before the loop stops.
 tries_user = 10
 
 with sequence_ai.connect(url_user, observe=read_obs_user) as policy_user:
-    played_user, again_user, failed_user = 0, False, 0
-    while played_user < 45:
-        asked_user = time.monotonic()
-        try:
-            rows_user = policy_user.act()
-        except Unavailable as error_user:
-            # Put your robot into its hold state before deciding whether to try another act.
-            hold_user()
-            failed_user += 1
-            if failed_user >= tries_user:
-                raise
-            print(error_user, file=sys.stderr)
-            time.sleep(1 / policy_user.hz)
-            continue
-        failed_user = 0
-        # An answer that took as long as its rows play is for moments gone by: hold, and play
-        # the answer to a fresh observation instead, however long that one takes.
-        if not again_user and time.monotonic() - asked_user >= len(rows_user) / policy_user.hz:
-            hold_user()
-            again_user = True
-            continue
-        again_user = False
-        # This loop chooses how many rows to use before asking again and when to send them.
-        count_user = min(policy_user.action_chunk_replan_at, len(rows_user), 45 - played_user)
-        for command_user in rows_user[:count_user]:
-            move_user(command_user)
-            time.sleep(1 / policy_user.hz)
-        played_user += count_user
+    try:
+        played_user, again_user, failed_user = 0, False, 0
+        while played_user < 45:
+            asked_user = time.monotonic()
+            try:
+                rows_user = policy_user.act()
+            except Unavailable as error_user:
+                # Put your robot into its hold state before deciding whether to try another act.
+                hold_user()
+                failed_user += 1
+                if failed_user >= tries_user:
+                    raise
+                print(error_user, file=sys.stderr)
+                time.sleep(1 / policy_user.hz)
+                continue
+            failed_user = 0
+            # An answer that took as long as its rows play is for moments gone by: hold, and play
+            # the answer to a fresh observation instead, however long that one takes.
+            if not again_user and time.monotonic() - asked_user >= len(rows_user) / policy_user.hz:
+                hold_user()
+                again_user = True
+                continue
+            again_user = False
+            # This loop chooses how many rows to use before asking again and when to send them.
+            count_user = min(policy_user.action_chunk_replan_at, len(rows_user), 45 - played_user)
+            for command_user in rows_user[:count_user]:
+                move_user(command_user)
+                time.sleep(1 / policy_user.hz)
+            played_user += count_user
+    finally:
+        # Ctrl+C, an error, or the 45 rows played: whatever ends the loop, the arm holds first.
+        hold_user()
+    # The 45 rows played and the arm holding: the episode ends. Ctrl+C or an error has left the loop already.
     policy_user.end_episode()
 ```
 
@@ -183,9 +189,10 @@ export SEQ_SERVE_TOKEN=...
 python quickstart_robot.py
 ```
 
-The pretend arm prints its seven joint targets from 0.01 through 0.45. On your robot, supply the camera and joints in
-`read_obs_user()`, send each row in `move_user()`, and put your robot into its hold state in `hold_user()`. An arm
-driven by velocities or torques needs a stop command or its own watchdog.
+The pretend arm prints its seven joint targets from 0.01 through 0.45, then `hold`. On your robot, supply the camera and
+joints in `read_obs_user()`, send each row in `move_user()`, and put your robot into its hold state in `hold_user()`.
+Whatever ends the loop - its 45 rows played, Ctrl+C, an error - it holds the arm first. An arm driven by velocities or
+torques needs a stop command or its own watchdog.
 
 The pretend camera's white line moves a pixel each frame because a real camera's frames are never the same twice, byte
 for byte: when `read_obs_user()` hands `act()` the same picture twice in a row, `act()` warns, once, of a camera that is

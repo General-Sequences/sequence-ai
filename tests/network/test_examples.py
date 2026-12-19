@@ -125,7 +125,7 @@ class ToyPolicy(seq.Policy):
     @seq.infer
     def infer(self, obs, *, seed=None):
         step = obs["target"][0] - obs["state"][0]
-        return {"delta": [max(-0.1, min(0.1, step))]}
+        return {"actions": [[max(-0.1, min(0.1, step))]]}
 """
 
 

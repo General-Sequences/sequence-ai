@@ -593,7 +593,11 @@ async def _taken(executor: concurrent.futures.Executor, call: Callable[..., Any]
     executor does not take raises _Closed."""
     try:
         pending = asyncio.get_running_loop().run_in_executor(executor, call, *args)
-    except RuntimeError as e:                            # its submit refused it: no call ran
+    except RuntimeError as e:
+        # its submit refused it for being shut down, the executor's own words: no call ran. Any other RuntimeError of
+        # its submit - a thread it could not start - is what it is.
+        if not str(e).startswith("cannot schedule new futures after"):
+            raise
         raise _Closed() from e
     return await pending
 
@@ -970,6 +974,10 @@ class App:
     def _fail(self, e: BaseException) -> None:
         if isinstance(e, _Closed):                       # not the policy's: the warm-up stops, and says why
             log.info("warm-up stopped: %s", e)
+            # and the server with it, as on a failure - serve() returns once it stops, a thread running it ending - with
+            # no failure of the policy's to raise
+            if self.on_failure is not None:
+                self.on_failure()
             return
         self.failure = e
         self._state = "failed"

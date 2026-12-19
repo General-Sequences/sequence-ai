@@ -506,6 +506,16 @@ class _WorkerTransport(StreamLink):
             ct.opened(tcp_ms=getattr(metrics, "tcp_ms", None), tls_ms=getattr(metrics, "tls_ms", None))
         ct.served((time.monotonic() - began) * 1000.0)
 
+    def _behind_frames(self, episode: Optional[str], timeout_s: float) -> None:
+        """Wait, `timeout_s` at most, until `episode`'s observations handed over are queued on the stream
+        (frames_first: observe_stream.picked), so the act goes behind them. frames_first is read once - a stream switch
+        on another thread sets it to None (direct_observe._stream_for) between a read that checks it and one that calls
+        it - and held in this frame alone, which ends before the act is sent: held in the act's own, it went with
+        every exception the act raised, and kept the old stream and its pictures alive."""
+        frames_first = self.frames_first
+        if frames_first is not None:
+            frames_first(episode, timeout_s)
+
     def _post_act(self, payload: dict, timeout_s: Optional[float], *,
                   rid: Optional[str] = None, metrics: Any = None, answer_s: Optional[float] = None,
                   again: bool = False) -> dict:
@@ -551,10 +561,8 @@ class _WorkerTransport(StreamLink):
                 with self._sends:
                     self._act_starts.append(sent_at)
             self._used_at = time.monotonic()
-            if self.frames_first is not None:
 
-
-                self.frames_first(payload.get("episode_id"), min(timeout_s or self._timeout_s, _OBSERVE_STALL_S))
+            self._behind_frames(payload.get("episode_id"), min(timeout_s or self._timeout_s, _OBSERVE_STALL_S))
 
             network_started = time.monotonic()
             with self._on_its_way():

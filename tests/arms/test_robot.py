@@ -349,6 +349,20 @@ def test_connect_with_a_mistyped_arm_and_no_key_raises_not_found_in_the_same_wor
     assert (refused.value.status, refused.value.details.get("reason")) == (401, "arm_needs_key")
 
 
+def test_a_mistyped_arm_and_no_key_is_not_founds_code_and_exit_code_as_with_a_key(tmp_path, monkeypatch, platform):
+    """Its code is not_found - so `sequence`'s exit code is 4, as for the same name with a key - never the platform's
+    unauthenticated, which made it 3 and its --json code another."""
+    import sequence_ai
+    from seq.cli import _report
+
+    platform.push("franka-panda", write_arm(tmp_path / "panda", name="franka-panda"))
+    platform.official = {"franka-panda", "ur5e"}
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    with pytest.raises(NotFound) as refused:
+        sequence_ai.connect("http://127.0.0.1:9", token="t", arm="franka-pandaa", base_url=platform.url, wait=False)
+    assert (refused.value.code, _report(refused.value)) == ("not_found", 4)
+
+
 def test_a_mistyped_arm_with_a_key_is_told_the_closest_of_the_arms_its_key_reads(tmp_path, platform):
     """A mistyped name with a key: NotFound still, the closest first - the account's own arms as well as the
     platform's -, where the platform's answer lists every one of them and names none as closest."""

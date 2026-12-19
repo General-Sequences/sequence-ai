@@ -70,17 +70,34 @@ _ENV_WHY = "a .env file: secrets go through `sequence secret`; a .seqignore line
 
 def is_arm_package(folder: Path) -> bool:
     """Whether `folder` is an arm package: its arm.py declares a class @seq.arm(...) decorates - read with ast, never
-    run, so nothing of a robot's code runs where a policy is deployed or served. A file that does not parse is none."""
+    run, so nothing of a robot's code runs where a policy is deployed or served. A file that does not parse is none.
+
+    The same decorator by the robot's package's name (sequence_ai.__getattr__) is read however sequence_ai is imported
+    - @sequence_ai.arm, `import sequence_ai as sa` and @sa.arm, `from sequence_ai import arm` and @arm - as the policy
+    finder reads it (seq.discover): no folder of today is written so, and a form read later would change what a folder
+    uploads and its tree's sha256 under its user. seq's stays the one form read before, @seq.arm, for that reason.
+
+    """
     try:
         tree = ast.parse((Path(folder) / "arm.py").read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError):
         return False
+
+
+    modules, alone = {"seq"}, set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname or a.name for a in node.names if a.name == "sequence_ai"}
+        elif isinstance(node, ast.ImportFrom) and node.module == "sequence_ai" and node.level == 0:
+            alone |= {a.asname or a.name for a in node.names if a.name == "arm"}
     for node in ast.walk(tree):
         for mark in getattr(node, "decorator_list", ()) if isinstance(node, ast.ClassDef) else ():
             call = mark.func if isinstance(mark, ast.Call) else mark
 
             if isinstance(call, ast.Attribute) and call.attr == "arm" and isinstance(call.value, ast.Name) \
-                    and call.value.id == "seq":
+                    and call.value.id in modules:
+                return True
+            if isinstance(call, ast.Name) and call.id in alone:
                 return True
     return False
 

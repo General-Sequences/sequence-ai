@@ -26,7 +26,7 @@ about 0.5 GB/s, against the way each model reads its checkpoint now:
 
 | Checkpoint | Now | Packed |
 |---|---|---|
-| π0.5 LIBERO, orbax (12.4 GB in float32, packed in bfloat16), into JAX | 25.0 s | 16.0 s |
+| π0.5, orbax (12.4 GB in float32, packed in bfloat16), into JAX | 25.0 s | 16.0 s |
 | GR00T N1.7 DROID, safetensors (6.9 GB) | 23.1 s | 13.3 s |
 | Cosmos-Reason2-2B, safetensors (4.9 GB) | 16.3 s | 9.5 s |
 | Wan2.2 VAE, .pth (2.8 GB) | 10.4 s | 5.6 s |

@@ -16,8 +16,6 @@ own transport, which says the bare name (sequence_ai/_core/transport.py); the ga
 """
 from __future__ import annotations
 
-import os
-
 from sequence_ai._core.transport import _version
 
 
@@ -42,10 +40,11 @@ def credential(api_key: str | None = None) -> str:
     with it the platform it was kept for (the base_url this took) and the calls that took the sign-in alone (person=).
     
 """
+    from sequence_ai._core.transport import account_key
     from seq.errors import no_api_key
 
 
-    key = api_key or os.environ.get("SEQUENCES_API_KEY")
+    key = account_key(api_key)
     if not key:
         raise no_api_key()
     return key

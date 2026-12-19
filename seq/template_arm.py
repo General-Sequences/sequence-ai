@@ -155,7 +155,8 @@ def _named_after(dest: Path, entry: Path, name: str) -> Optional[str]:
     nothing uses."""
     mine = arm_name(dest.resolve().name)
     text = entry.read_text(encoding="utf-8")
-    named = re.compile(r'(@seq\.arm\(\s*name\s*=\s*)(["\'])' + re.escape(name) + r"\2")
+
+    named = re.compile(r'(@(?:seq|sequence_ai)\.arm\(\s*name\s*=\s*)(["\'])' + re.escape(name) + r"\2")
     if mine is None or mine == name or not named.search(text):
         return None
     entry.write_text(named.sub(lambda m: f"{m.group(1)}{m.group(2)}{mine}{m.group(2)}", text, count=1), encoding="utf-8")

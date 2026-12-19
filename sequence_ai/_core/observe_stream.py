@@ -855,11 +855,24 @@ class ObserveStream:
 
         if not self._lost and time.monotonic() - self._landed_at <= waits.FRESH_S:
             return
-        if self._video is not None and self._video(episode):
-            return
         handed, flying = self._handed.get(episode, {}), self._flying.get(episode, set())
         unreadable = self._unreadable.get(episode, set())
         framed = [s for s, f in self._pending.get(episode, ()) if f is not None and s not in flying]
+        if self._video is not None and self._video(episode):
+
+
+
+
+
+
+
+            if not framed or self._worker_keeps(episode):
+                return
+            gone = set(framed)
+            self._drop(episode, gone)
+            if self._on_left_out is not None:
+                self._on_left_out(episode, gone)
+            return
         if len(framed) < 2:
             return
         newest_alone = self._latest is not None and self._latest()
@@ -868,16 +881,19 @@ class ObserveStream:
         at = handed.get(framed[-1], 0.0)
         stale = {s for s in framed[:-1] if s not in unreadable
                  and (newest_alone or at - handed.get(s, at) > waits.FRESH_S)}
-        if not stale:
-            return
+        if stale:
+            self._drop(episode, stale)
+
+    def _drop(self, episode: str, numbers: set[int]) -> None:
+        """Frames `numbers` of `episode`, waiting here, left out and their bytes let go (under self._cv, _trim)."""
         kept, infos, sizes = self._kept.get(episode, {}), self._infos.get(episode, {}), self._sizes.get(episode, {})
-        for s in stale:
+        for s in numbers:
             if s in kept:
                 kept[s] = None
             infos.pop(s, None)
             sizes.pop(s, None)
-        self._pending[episode] = [(s, None if s in stale else f) for s, f in self._pending[episode]]
-        self.dropped += len(stale)
+        self._pending[episode] = [(s, None if s in numbers else f) for s, f in self._pending[episode]]
+        self.dropped += len(numbers)
 
     def lost(self) -> bool:
         """Whether the last of its posts that ended did not land - its worker not reached, its server gone - and none
@@ -887,10 +903,13 @@ class ObserveStream:
 
     def _worker_keeps(self, episode: str) -> bool:
         """Whether the frames of `episode` here - waiting, or on their way - with those its worker took that its policy
-        has not read (_unread) fit what a worker keeps of an episode, KEPT_FRAMES and KEPT_BYTES (under self._cv)."""
-        sizes, kept = self._sizes.get(episode, {}), self._kept.get(episode, {})
-        here = [s for s, f in self._pending.get(episode, ()) if f is not None]
-        size = sum(sizes.get(s) or len(kept.get(s) or b"") for s in here)
+        has not read (_unread) fit what a worker keeps of an episode, KEPT_FRAMES and KEPT_BYTES (under self._cv): each
+        frame as its worker counts it, the blocks that go with it too (_weigh).
+        WHY the blocks: a large array - a float32 depth picture, a point cloud, cameras stacked as (N, H, W, 3) - goes as
+        blocks beside its frame, a few bytes; counted by the frame alone, KEPT_BYTES held nothing of it, and 953 frames
+        of 240x320 float32 depth (293 MB) waited where FRESH_S kept 151 (46 MB)."""
+        here = [(s, f) for s, f in self._pending.get(episode, ()) if f is not None]
+        size = sum(self._weigh(episode, here).values())
         return (len(self._unread.get(episode, ())) + len(here) <= KEPT_FRAMES
                 and self._unread_bytes.get(episode, 0) + size <= KEPT_BYTES)
 

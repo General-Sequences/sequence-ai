@@ -97,7 +97,7 @@ import sequence_ai
 with sequence_ai.connect("http://127.0.0.1:8000",
                          token="...") as policy_user:
     policy_user.observe({"state": [0.0], "target": [0.5]})
-    # {'delta': [0.1]}: one step toward the target
+    # {'actions': [[0.1]]}: one step toward the target
     print(policy_user.act())
 ```
 
@@ -158,7 +158,7 @@ slow to batch within those steps can set `max_wait_for_batch`: how long, in seco
 its request shares a batch. [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names ending in
 `_user` are yours to change.
 
-- **An official template**: `sequence init pi05-libero my_pi05_user`, then `sequence serve` in that folder
+- **An official template**: `sequence init pi05-droid my_pi05_user`, then `sequence serve` in that folder
   ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)).
 - **Both halves on one machine**: in a clone of this repository, `export SEQ_SERVE_TOKEN=my-token_user`, then `sequence serve examples/quickstart_policy & python examples/quickstart_robot.py`.
 - **Across the internet**: `sequence serve --tls` serves HTTPS and prints its certificate's fingerprint; connect with `sequence_ai.connect("https://YOUR_GPU:8000", token="...", fingerprint="...")`, and everything between the robot and the GPU is encrypted.

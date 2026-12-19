@@ -130,6 +130,29 @@ def _no_key(robot_of: Optional[str]) -> str:
     return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/"
 
 
+def account_key(api_key: Optional[str] = None) -> Optional[str]:
+    """The account's API key a call is sent with: the one given, else $SEQUENCES_API_KEY, without the spaces and line
+    breaks a copied key carries around it; None where there is neither. A key that still holds a character no key has
+    is refused here, said by where it came from and what is wrong with it - never by the key itself.
+    WHY: a key set with its line break went out as a header httpx refuses ("Illegal header value b'Bearer <the whole
+    key> '"), which a call said as "could not reach the platform" with the whole key in it, and connect() said again
+    each round for ten minutes. Spaces around a key are never part of it, so they go without a word; a curly quote a
+    page copied with it, or a space inside, is said."""
+    raw = api_key or os.environ.get("SEQUENCES_API_KEY")
+    key = raw.strip() if raw else ""
+    if not key:
+        return None
+    for at, char in enumerate(key, start=1):
+        if not "!" <= char <= "~":
+            import unicodedata
+
+            what = "a space" if char.isspace() else f"{unicodedata.name(char, 'a character')} ({char})"
+            raise AuthError(f"the API key in {'api_key=' if api_key else 'SEQUENCES_API_KEY'} has {what} at character "
+                            f"{at} of {len(key)}, which no key has: copy the key again from your Keys page "
+                            "(https://app.generalsequences.com/keys/) and set it with nothing around it")
+    return key
+
+
 def _waits(timeout_s: float | None) -> httpx.Timeout:
     """What a call of `timeout_s` waits - the default, where it says none: that long for its answer, and the default at
     most for its connection, so a network that is down is said as soon of a call whose answer takes minutes."""
@@ -193,7 +216,7 @@ class Transport:
 
 
 
-        key = api_key or os.environ.get("SEQUENCES_API_KEY")
+        key = account_key(api_key)
 
 
 

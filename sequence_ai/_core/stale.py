@@ -100,6 +100,7 @@ class StaleWatch:
                  wall: Callable[[], datetime] = lambda: datetime.now(timezone.utc), thread: bool = True,
                  pace: Optional[Pace] = None) -> None:
         self._pace = pace
+
         self._pending: Optional[tuple] = None
         self._said_lock = threading.Lock()
         self._on_stale = on_stale
@@ -210,10 +211,10 @@ class StaleWatch:
 
     def _due(self) -> Optional[tuple]:
         """Under the lock: the stretch that begins now, the answer the robot plays having run out with none after it -
-        (it, what its robot's asks were as it ran out, _facts) - or None. "late" only where an act was on its way as it
-        ran out: one asked after that came too late to be. Both read before on_stale is called, which may end the
-        episode they are of.
-        """
+        (it, what its robot's asks were as it ran out, whether they had made no pair yet: _facts) - or None. "late" only
+        where an act was on its way as it ran out: one asked after that came too late to be. All read before on_stale
+        is called, which may end the episode they are of.
+ """
         if self._closed or self._ends is None or self._now is not None:
             return None
         now = self._clock()
@@ -225,33 +226,40 @@ class StaleWatch:
         self._now = Stale(reason, at, self._episode, self._rid if reason == LATE else None)
         self._since, self._ends = self._ends, None
         self._events += 1
-        return self._now, self._facts(reason, self._since)
+        facts, unpaired = self._facts(reason, self._since)
+        return self._now, facts, unpaired
 
-    def _facts(self, reason: str, ran_out: float) -> Optional[tuple]:
+    def _facts(self, reason: str, ran_out: float) -> tuple:
         """Under the lock: what the robot's asks were as the answer it played ran out at `ran_out`, where they show its
         own loop asked later than the declared numbers have it - (the time from that answer's act to the next ask, or to
-        `ran_out` where none was asked; whether one was; (hz, valid, replan)) - or None. Its own loop: never an ask the
-        answer before held back (pace.held_back) - that is the answer's time, late.py's.
+        `ran_out` where none was asked; whether one was; (hz, valid, replan)) - or None; and whether its asks had
+        made no pair yet (pace.py has no two of them, or not that act's answer, to read), read in the same breath. Its
+        own loop: never an ask the answer before held back (pace.held_back) - that is the answer's time, late.py's. A
+        stretch whose last act raised is that act's, never its loop's: no facts and no missing pair, as nothing of the
+        loop's was to be read for it - so _flush never takes it for a slow loop's first asks and drops its warning.
         
+
+
 
 """
         if self._pace is None or reason == FAILED:
-            return None
+            return None, False
         if reason == LATE:
             pair = self._pace.seen()
             if pair is None:
-                return None
+                return None, True
             gap, waited, plays = pair
             ran = plays[1] / plays[0]
         else:
             last = self._pace.last_ask()
             if last is None or last[1] is None:
-                return None
+                return None, True
             sent, waited, plays = last
             gap = ran = ran_out - sent
         hz, valid, replan = plays
         own = not held_back(gap, waited, hz, replan)
-        return (gap, reason == LATE, plays, ran) if own and late_ask(gap, hz, valid, replan) else None
+
+        return ((gap, reason == LATE, plays, ran) if own and late_ask(gap, hz, valid, replan) else None), False
 
     def _end(self) -> Optional[Stale]:
         """Under the lock: the stretch under way ended, its time counted; None when there was none."""
@@ -263,7 +271,7 @@ class StaleWatch:
         self._now = self._since = None
         return done
 
-    def _say(self, began: Stale, facts: Optional[tuple] = None) -> None:
+    def _say(self, began: Stale, facts: Optional[tuple] = None, unpaired: bool = False) -> None:
         """A stretch begins: on_stale called first - the robot's hold before anything is written - then logged, however
         on_stale returns; with no on_stale set, the first kept to be said once a process, once its robot's asks are
         known (_flush); with one set, the first whose robot's own loop asked later than the declared numbers have it
@@ -284,7 +292,8 @@ class StaleWatch:
             if not _SAID.is_set():
                 with self._said_lock:
                     if self._pending is None:
-                        self._pending = (began, self._clock(), facts)
+
+                        self._pending = (began, self._clock(), facts, unpaired)
                 self._flush()
             return
         if facts is None:
@@ -310,7 +319,11 @@ class StaleWatch:
         or `force` (the Policy closes): once a process, with those asks where they look slower than hz (_tell). One with
         none of them whose robot's loop pace.py finds later than the declared numbers - its first asks, before they made
         a pair - is that loop's, which pace.py told: its log line all there is of it, no warning of what on_stale is for
-        beside the loop's.
+        beside the loop's. That one alone: any other with none of them - an act that raised, asks that kept to the
+        numbers or that the answer before held back - is no loop's, and its warning is said whatever pace.py found.
+
+
+        
 """
         with self._said_lock:
             pending = self._pending
@@ -324,10 +337,11 @@ class StaleWatch:
             if _SAID.is_set():
                 return
             _SAID.set()
-        began, _, facts = pending
+        began, _, facts, unpaired = pending
         if facts is not None:
             self._tell(began, facts, called=False)
-        elif self._pace is None or self._pace.late() is None:
+        elif not unpaired or self._pace.late() is None:
+
             warn(self._words(began, None, called=False), line=False)
 
 

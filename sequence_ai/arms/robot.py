@@ -334,7 +334,10 @@ def _no_key(ref: str, exc: Exception, pulled: bool = False, name: Optional[str] 
     said_as = NotFound if none else AuthError
     return said_as(f"{lead}With no key a robot is handed the platform's own arms alone, and an arm of your "
                    f"account's is read with its key: set SEQUENCES_API_KEY (or pass api_key=) {then}",
-                   status=getattr(exc, "status", None), code=getattr(exc, "code", None), retryable=False,
+                   # a NotFound's own code too (not_found): `sequence`'s exit code is the code's row, 4 as with a key,
+                   # where the platform's unauthenticated made it 3 - the status stays the platform's
+                   status=getattr(exc, "status", None), code=None if none else getattr(exc, "code", None),
+                   retryable=False,
                    request_id=getattr(exc, "request_id", None), details=details,
                    hint=(f"if you meant arm={meant[0]!r}, {'pull' if pulled else 'connect with'} that name"
                          if meant else "set SEQUENCES_API_KEY, then pull it again" if pulled else
@@ -409,8 +412,10 @@ class Kept:
 
 def _key(api_key: Optional[str]) -> Optional[str]:
     """The account's key a robot's arm is read with: the one given, else $SEQUENCES_API_KEY - never a sign-in, as a
-    robot's calls never are (sequence_ai._core.transport.Transport)."""
-    return api_key or os.environ.get("SEQUENCES_API_KEY") or None
+    robot's calls never are (sequence_ai._core.transport.Transport) - and read as they read it (account_key)."""
+    from .._core.transport import account_key
+
+    return account_key(api_key)
 
 
 @contextlib.contextmanager

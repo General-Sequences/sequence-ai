@@ -4,7 +4,8 @@ The class a folder deploys: found by reading the folder's files, never by runnin
 In one sentence: `sequence deploy [folder]` reads each .py the folder's upload holds (seq.code_bundle's rules: what a
 .seqignore leaves out is not looked at) and parses it with `ast` - only a file that names `seq` at all - → a class whose
 decorator is @seq.policy, however `seq` was imported (`import seq`, `import seq as s`,
-`from seq import policy as p`) - or to which its module applies one by hand (`Model = seq.policy(...)(Model)`), a class
+`from seq import policy as p`), or `sequence_ai`, which hands seq's decorators on (_MODULES) - or to which its module
+applies one by hand (`Model = seq.policy(...)(Model)`), a class
 of its own or one it imports by name (`from awomo.policy import Awomo` → `seq.policy(...)(Awomo)`: the one file that
 declares a class left as it is) - is a candidate, named by its decorator's name= when that is a plain string and by
 the name the file holds the class by else, and imported by the path in the folder of the file that applies it
@@ -31,6 +32,12 @@ from pathlib import Path, PurePosixPath
 from seq.errors import SeqAuthoringError
 
 KINDS = ("policy", "arm", "container")
+
+
+
+
+
+_MODULES = ("seq", "sequence_ai")
 
 _DEPLOYS_AS = {"policy": "policy", "arm": "arm"}
 
@@ -87,13 +94,13 @@ def shown(root: str | Path, path: str) -> str:
 
 
 def _names_of_seq(tree: ast.Module) -> tuple[set[str], dict[str, str]]:
-    """The names `seq` is bound to in a module, and the decorators - and container_policy - imported from it by name
-    ({local name: its name in seq})."""
+    """The names `seq` or `sequence_ai` (_MODULES) is bound to in a module, and the decorators - and container_policy -
+    imported from either by name ({local name: its name in seq})."""
     modules, kinds = set(), {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            modules |= {a.asname or a.name for a in node.names if a.name == "seq"}
-        elif isinstance(node, ast.ImportFrom) and node.module == "seq" and node.level == 0:
+            modules |= {a.asname or a.name for a in node.names if a.name in _MODULES}
+        elif isinstance(node, ast.ImportFrom) and node.module in _MODULES and node.level == 0:
             kinds |= {a.asname or a.name: a.name for a in node.names if a.name in _DEPLOYS_AS or a.name == _CONTAINER}
     return modules, kinds
 
@@ -162,7 +169,8 @@ def find(files: list[tuple[Path, str]]) -> tuple[list[Found], int]:
 
 
         imported = {a.asname or a.name for node in tree.body
-                    if isinstance(node, ast.ImportFrom) and node.module != "seq" for a in node.names if a.name != "*"}
+                    if isinstance(node, ast.ImportFrom) and node.module not in _MODULES for a in node.names
+                    if a.name != "*"}
         seen: set[str] = set()
         for node in tree.body:
             if isinstance(node, ast.ClassDef):

@@ -3,6 +3,20 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.74.3 — 2026-12-18
+
+While no server answers, a robot's memory stays bounded for depth maps, video and every reconnect, and Ctrl+C stops `serve()` on a thread of its own.
+
+### Fixed
+
+- While no server answers, depth maps, point clouds, video and each reconnect no longer pile up in a robot's memory.
+- Ctrl+C during a warm-up stops `serve()` running on a thread of its own, so the program exits.
+- An API key with a space or a line break around it no longer fails as though the server were unreachable, except in `cv.AsyncClient`.
+
+### Upgrading
+
+`pip install -U sequence-ai` installs 0.74.3, `sequence-cloud` 0.74.3 with it. From 0.74.2, it brings the changes above. 0.71.13 to 0.74.1 were never released on PyPI, so from 0.71.12, 0.74.3 also brings the changes listed under them and under 0.74.2.
+
 ## 0.74.2 — 2026-12-17
 
 `sequence serve` tells robots exactly what a policy declares, a mistyped arm name raises `NotFound`, and Ctrl+C during a warm-up no longer blames the policy.
@@ -15,7 +29,7 @@ https://generalsequences.com/docs/changelog/.
 
 ### Upgrading from 0.71.12
 
-0.71.13 to 0.74.1 were never released on PyPI, so 0.74.2 also brings the changes listed under them. `pip install -U sequence-ai` installs it, `sequence-cloud` 0.74.2 with it.
+0.71.13 to 0.74.1 were never released on PyPI, so 0.74.2 also brings the changes listed under them.
 
 ## 0.74.1 — 2026-12-16
 
@@ -29,7 +43,7 @@ An act never answers from a picture its own wait made old, and pictures waiting 
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
 
 ## 0.74.0 — 2026-12-16
 
@@ -43,7 +57,7 @@ Speech is removed from the platform: text to speech, speech to text and the voic
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
 
 ## 0.73.0 — 2026-12-12
 
@@ -63,7 +77,7 @@ Speech is removed from the platform: text to speech, speech to text and the voic
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
 
 ## 0.71.13 — 2026-12-09
 
@@ -80,7 +94,7 @@ Why a speed-up is off is said on one line, and `sequence account` names your two
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.2, which includes this release's changes.
+`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
 
 ## 0.71.12 — 2026-12-09
 

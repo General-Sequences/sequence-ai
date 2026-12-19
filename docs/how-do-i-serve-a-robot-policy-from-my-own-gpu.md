@@ -56,7 +56,7 @@ joints 0.01 0.01 0.01 0.01 0.01 0.01 0.01
 joints 0.02 0.02 0.02 0.02 0.02 0.02 0.02
 ...
 joints 0.45 0.45 0.45 0.45 0.45 0.45 0.45
-45 steps played at 15.0 a second, the policy's 15; 9 answers, the slowest in 9.4 ms
+hold
 ```
 
 ## Your model, in a class
