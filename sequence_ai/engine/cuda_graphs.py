@@ -50,7 +50,11 @@ capture that failed would leave the generator unusable. The first capture finds 
 no risk; the second, of a call that just captured, is the one kept. Should it fail all the same, the generator is given
 a clone of its state, and every whole graph drawing from the old one is dropped.
 WHY a call inside another graph's capture runs in eager mode: a whole call's capture records the kernels of the modules
-it calls, and a module graph replayed inside it would be a graph within a graph.
+it calls, and a module graph replayed inside it would be a graph within a graph. So does a call made while the policy
+captures a graph of its own on the current stream (torch.cuda.graph, the first time it sees a shape), which no Graphed
+began and so is asked of torch: its kernels are the policy's graph's, a graph replayed there would be one within it, and
+a capture begun there would first synchronize the device (torch.cuda.graph does), which CUDA refuses while a capture is
+under way.
 WHY a capture keeps autocast from caching its casts: under torch.autocast, a float32 weight that requires gradients is
 cast once and the copy kept until the outermost autocast exits, which frees it, also under torch.no_grad (and, before
 torch 2.11, under torch.inference_mode). A graph that read those copies would later read memory that holds something
@@ -86,6 +90,7 @@ from __future__ import annotations
 
 import copy
 import os
+import re
 import sys
 import threading
 import time
@@ -126,6 +131,14 @@ _BOUND: "weakref.WeakSet" = weakref.WeakSet()
 
 def _capturing() -> bool:
     return getattr(_LOCAL, "depth", 0) > 0
+
+
+def _stream_capturing() -> bool:
+    """Whether a capture is under way on the current stream, whoever began it - a Graphed, or the policy itself. Asked
+    only with a CUDA GPU (Graphed's and Census' `_cuda`): torch built without CUDA raises when asked."""
+    import torch
+
+    return torch.cuda.is_current_stream_capturing()
 
 
 
@@ -489,11 +502,69 @@ def _shown(path: str) -> str:
 
 def _error(exc: BaseException, most: int = 120) -> str:
     """What was raised, as a reason says it: its class, and its message on one line of at most `most` characters
-    (_one_line) - a capture's here, a policy's own in optimize's reasons (160 there).
+    (_one_line), without the help torch adds after every CUDA error (_TORCH_HELP) - a capture's here, a policy's own in
+    optimize's reasons (160 there).
     WHY one line: a reason is one line of a policy's status ("CUDA graphs: off - ..."), of its build's log and of its
     own log, and torch's CUDA errors run to several lines - cut at a fixed length as they were, a status said the rest
-    on a line of its own, its last word cut short with nothing to say so."""
-    return f"{type(exc).__name__}: {_one_line(str(exc), most)}"
+    on a line of its own, its last word cut short with nothing to say so.
+    WHY without torch's help: it is the same after every CUDA error, and it filled the line - a reason cut at 160
+    characters said "CUDA error: invalid argument", then where to look the error's name up, and was cut there."""
+    return f"{type(exc).__name__}: {_one_line(_without_help(str(exc)), most)}"
+
+
+# What torch adds after a CUDA error's own words, the same after every one: where to look the error's name up (the name
+# kept, in brackets after the words), that a kernel's error may be reported at a later call, and how to debug one.
+# Each is matched on the message as one line (_one_line's spaces), a full stop after it or none.
+_TORCH_HELP = ((re.compile(r" ?Search for `(cudaError\w+)' in \S+ for more information\.?"), r" (\1)"),
+               (re.compile(r" ?CUDA kernel errors might be asynchronously reported at some other API call, so the "
+                           r"stacktrace below might be incorrect\.?"), ""),
+               (re.compile(r" ?For debugging consider passing CUDA_LAUNCH_BLOCKING=1\.?"), ""),
+               (re.compile(r" ?Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions\.?"), ""))
+
+
+def _without_help(text: str) -> str:
+    """An error's message on one line without what torch adds after every CUDA error (_TORCH_HELP): "CUDA error:
+    invalid argument (cudaErrorInvalidValue)". Any other message is as it was, on one line."""
+    flat = " ".join(text.split())
+    for help_, kept in _TORCH_HELP:
+        flat = help_.sub(kept, flat)
+    return flat.strip()
+
+
+def _raised_at(exc: BaseException) -> Optional[str]:
+    """Where `exc` was raised, as "file:line" (the file by its path from where Python imports it: _shown): the
+    innermost frame of the policy's own code in its traceback - in no file of sequence_ai's, seq's or sequence_cloud's
+    (the packages that serve it), torch's, Python's own or an installed package's -, else in those of the errors it was
+    raised from or while handling; else its innermost frame of all. None for an error with no frame.
+    WHY the policy's own first: torch's error at a model given what it was not made for is raised in torch's own code
+    (a linear layer's), and the line its author changes is the policy's call that led there.
+    WHY seq and sequence_cloud by name: a platform's worker may hold them in a folder of their own, no installed
+    package's, and the line said would be theirs where no frame of the policy's is in the traceback."""
+    import sysconfig
+    import traceback
+
+    theirs = {os.path.dirname(module.__file__)
+              for module in (sys.modules.get(name) for name in ("sequence_ai", "seq", "sequence_cloud", "torch"))
+              if module is not None and getattr(module, "__file__", None)}
+    theirs |= {sysconfig.get_paths()[name] for name in ("stdlib", "platstdlib")}
+    theirs_ = tuple(os.path.join(path, "") for path in theirs)
+
+    def own(filename: str) -> bool:
+        parts = filename.replace("\\", "/").split("/")
+        return not (filename.startswith("<") or filename.startswith(theirs_) or "site-packages" in parts
+                    or "dist-packages" in parts)
+
+    chain, seen, one = [], set(), exc
+    while one is not None and id(one) not in seen:
+        seen.add(id(one))
+        chain.append(one)
+        one = one.__cause__ or (None if one.__suppress_context__ else one.__context__)
+    for one in chain:
+        for frame in reversed(traceback.extract_tb(one.__traceback__)):
+            if own(frame.filename):
+                return f"{_shown(frame.filename)}:{frame.lineno}"
+    frames = [frame for frame in traceback.extract_tb(exc.__traceback__) if not frame.filename.startswith("<")]
+    return f"{_shown(frames[-1].filename)}:{frames[-1].lineno}" if frames else None
 
 
 def _one_line(text: str, most: int) -> str:
@@ -627,6 +698,8 @@ class Graphed:
     kwargs, pool) -> an object with replay(args, kwargs); it takes every call, unless it has a `refuses` (_Graph's)."""
 
     def __init__(self, inner, path: str, *, say=print, capture=None, bound: bool = False) -> None:
+        import torch
+
         self.inner, self.path, self.say, self.bound = inner, path, say, bound
         self.on = True                             # False: every call runs in eager mode, as with ACTIVE False
         self.graphs: dict = {}
@@ -638,15 +711,18 @@ class Graphed:
         self._spoiled: set = set()                 # the pools a capture failed in, which none is captured into again
         self._lock = threading.Lock()
         self._running = threading.local()          # .on while this thread runs its inner, eagerly or under capture
+        self._cuda = torch.cuda.is_available()     # asked once: whether a capture of the policy's own can be under way
         if bound:
             _BOUND.add(self)
 
     def __call__(self, *args, **kwargs):
         if getattr(self._running, "on", False) or _capturing():
             # its module's forward calling its own forward again (on its submodules, for example), or a call made within
-            # another graph's capture: the original forward, within that call's eager run or its capture
+            # another Graphed's capture: the original forward, within that call's eager run or its capture
             return self.inner(*args, **kwargs)
-        if not (ACTIVE and self.on):
+        if not (ACTIVE and self.on) or (self._cuda and _stream_capturing()):
+            # off; or a call made while the policy captures a graph of its own (module notes): the original forward, its
+            # kernels that capture's
             return self.inner(*args, **kwargs)
         key = signature(args, kwargs)
         if key is None:
@@ -939,10 +1015,18 @@ class Census:
     """Each module's calls per run of the model (an "act"), counted while the model runs a few times: how many, whether
     their shapes stay the same, whether they compute anything on the GPU (_computes), and the time they take (CUDA
     events; the wall clock on a machine with no GPU). Hooks on every module under `roots` ({its path: a module}, as
-    modules_of returns them), removed by close(); end_act() ends each run. `gpu`: as _gpu_counted takes it.
+    modules_of returns them), removed by close(); end_act() ends each run. `gpu`: as _gpu_counted takes it. `raised`:
+    the first error one of its own CUDA calls raised - an event's record, the device's synchronize, an elapsed time -,
+    raised as it was; None while none has. Each module's `untimed` in a run: its calls there inside a capture, counted
+    and not timed.
 
     WHY what it computes is read from its outputs, beside its time: the time between two CUDA events holds the GPU's
-    idle time too, so a module that works on the CPU alone takes as long by them as it keeps the GPU waiting."""
+    idle time too, so a module that works on the CPU alone takes as long by them as it keeps the GPU waiting.
+    WHY no event while a capture is under way on the current stream: a policy may capture CUDA graphs of its own
+    (torch.cuda.graph, the first time it sees a shape), its modules called inside that capture as they are counted. An
+    event recorded there is part of the graph being captured, which CUDA neither runs then nor lets a program time, and
+    the time between two such events is no time the act took. Those calls are counted, their time is not: the capture
+    is the policy's, and counting it leaves it as it would be."""
 
     def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None) -> None:
         import torch
@@ -950,9 +1034,10 @@ class Census:
         self._cuda = torch.cuda.is_available()
         self._gpu = _gpu_counted(gpu)
         self.acts: list[dict] = []
-        self._act: dict = defaultdict(lambda: {"calls": 0, "keys": set(), "spans": [], "gpu": False})
+        self._act: dict = defaultdict(lambda: {"calls": 0, "keys": set(), "spans": [], "untimed": 0, "gpu": False})
         self._open: dict[int, list] = defaultdict(list)
         self._hooks = []
+        self.raised: Optional[BaseException] = None
         for root, module in roots.items():
             for name, sub in module.named_modules():
                 path = f"{root}.{name}" if root and name else name or root
@@ -960,13 +1045,28 @@ class Census:
                 self._hooks.append(sub.register_forward_hook(self._post(path), with_kwargs=True))
 
     def _mark(self):
+        """Now, as a span of a call begins or ends: a CUDA event recorded on the current stream (the wall clock with no
+        GPU) - None while a capture is under way on it (the class's notes), a span with it untimed."""
         import torch
 
-        if self._cuda:
+        if not self._cuda:
+            return time.perf_counter()
+        with self._own():
+            if _stream_capturing():
+                return None
             e = torch.cuda.Event(enable_timing=True)
             e.record()
-            return e
-        return time.perf_counter()
+        return e
+
+    @contextmanager
+    def _own(self) -> Iterator[None]:
+        """One of the census's own CUDA calls: the first error one raises kept (`raised`), and raised as it was."""
+        try:
+            yield
+        except Exception as exc:
+            if self.raised is None:
+                self.raised = exc
+            raise
 
     def _pre(self, path: str):
         def hook(module, args, kwargs):
@@ -980,7 +1080,11 @@ class Census:
         def hook(module, args, kwargs, output):
             opened, row = self._open[id(module)], self._act[path]
             if opened:
-                row["spans"].append((opened.pop(), self._mark()))
+                began, ended = opened.pop(), self._mark()
+                if began is not None and ended is not None:         # neither inside a capture: a span it took
+                    row["spans"].append((began, ended))
+                else:
+                    row["untimed"] += 1
             row["gpu"] = row["gpu"] or not self._gpu or _computes((args, kwargs), output, self._gpu)
         return hook
 
@@ -988,13 +1092,16 @@ class Census:
         """End one run: record each module's calls, shapes and time in it."""
         import torch
 
-        if self._cuda:
-            torch.cuda.synchronize()
         done = {}
+        with self._own():
+            if self._cuda:
+                torch.cuda.synchronize()
+            times = {path: sum(a.elapsed_time(b) if self._cuda else (b - a) * 1e3 for a, b in row["spans"])
+                     for path, row in self._act.items()}
         for path, row in self._act.items():
-            ms = sum(a.elapsed_time(b) if self._cuda else (b - a) * 1e3 for a, b in row["spans"])
+            ms = times[path]
             done[path] = {"calls": row["calls"], "one_shape": len(row["keys"]) == 1 and None not in row["keys"],
-                          "ms": ms, "gpu": row["gpu"]}
+                          "ms": ms, "untimed": row["untimed"], "gpu": row["gpu"]}
         self.acts.append(done)
         self._act.clear()
 

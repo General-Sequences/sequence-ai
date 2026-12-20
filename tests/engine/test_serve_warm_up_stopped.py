@@ -17,12 +17,16 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures.thread
 import logging
+import subprocess
+import sys
+import textwrap
+import time
 
 import pytest
 
 pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
 
-from sequence_ai.engine.serve import App  # noqa: E402
+from sequence_ai.engine.serve import FAILED_SAID_S, App  # noqa: E402
 
 EXAMPLE = {"x": 1}
 
@@ -109,3 +113,87 @@ def test_a_thread_its_executor_could_not_start_is_no_stopped_warm_up(monkeypatch
     with caplog.at_level(logging.INFO, logger="sequence_ai.serve"):
         app = _warmed(policy_user, stopped)
     assert app._state == "failed" and "can't start new thread" in str(app.failure) and stopped == [True], caplog.text
+
+
+async def _get(app: App, path: str) -> tuple:
+    """One GET through the ASGI app, as a robot sends it: (status, body)."""
+    sent: list = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    await app({"type": "http", "method": "GET", "path": path, "query_string": b"", "headers": []}, receive, send)
+    return sent[0]["status"], b"".join(m.get("body", b"") for m in sent[1:]).decode()
+
+
+def test_a_policy_thread_the_system_would_not_start_is_said_as_that_not_as_the_policys(monkeypatch, caplog):
+    """The thread the policy runs on, refused by the system before the policy ever ran - a container's pids limit -
+    is said as that and how to give it one, in the log and on /ping; the policy is not said to have failed, and the
+    server stops. [fails before: "the policy failed on the example (RuntimeError: can't start new thread)"]"""
+    def refused(self):   # what ThreadPoolExecutor.submit hits where the system starts no thread: Thread.start raises
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(concurrent.futures.thread.ThreadPoolExecutor, "_adjust_thread_count", refused)
+    ran: list = []
+    stopped: list = []
+
+    async def go():
+        app = App(lambda observation_user: ran.append(observation_user) or 0, example=EXAMPLE)
+        app.on_failure = lambda: stopped.append(True)
+        try:
+            await _get(app, "/ping")              # no lifespan: the first request starts the warm-up
+            for _ in range(200):
+                if app.failure is not None:
+                    break
+                await asyncio.sleep(0.01)
+            return app, await _get(app, "/ping")
+        finally:
+            app.close()
+
+    with caplog.at_level(logging.INFO, logger="sequence_ai.serve"):
+        app, (status, body) = asyncio.run(go())
+    said = [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
+    assert ran == [] and app._state == "failed" and stopped == [True], said
+    assert isinstance(app.failure, RuntimeError), app.failure      # serve() raises it once the server stops
+    why = ("this server could not start a thread of its own (can't start new thread): the system starts no more "
+           "threads for this process")
+    assert str(app.failure).startswith(why), str(app.failure)
+    assert "--pids-limit" in str(app.failure) and "ulimit -u" in str(app.failure), str(app.failure)
+    assert not any("failed on the example" in s for s in said), said
+    assert any(s.startswith(why) and s.endswith(": stopping") for s in said), said
+    assert status == 500 and body.startswith(why) and "failed on the example" not in body, body
+    refused = app._not_ready()                     # and an act a robot sends while the server stops
+    assert refused.code.name == "UNAVAILABLE" and str(refused).startswith(why), (refused.code, str(refused))
+
+
+def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start():
+    """A server whose process the system starts no thread for once it serves - every Thread.start refused, as in a
+    container whose pids limit it reached - stops FAILED_SAID_S after its warm-up failed, and serve() raises why: its
+    stop needs no thread of its own. [fails before: its stop was a threading.Timer, refused in turn ("Task exception
+    was never retrieved"), and the server served on until killed - 75 s in docker run --pids-limit 5]"""
+    script = textwrap.dedent("""
+        import threading
+        from sequence_ai.engine.serve import serve
+
+        def refused(self):
+            raise RuntimeError("can't start new thread")
+
+        threading.Thread.start = refused     # every thread from here on, as a container's pids limit refuses one
+        serve(lambda observation: 0, host="127.0.0.1", port=0, example={"x": 1})
+    """)
+    began = time.monotonic()
+    try:
+        done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30,
+                              check=False)
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"serve() still served 30 s after its warm-up failed: {(e.stderr or b'')[-2000:]!r}")
+    took = time.monotonic() - began
+    assert done.returncode == 1, done.stderr[-3000:]
+    assert FAILED_SAID_S <= took < FAILED_SAID_S + 15, (took, done.stderr[-3000:])
+    last = done.stderr.strip().splitlines()[-1]
+    assert "this server could not start a thread of its own (can't start new thread)" in last, last
+    assert "Task exception was never retrieved" not in done.stderr, done.stderr[-3000:]
+    assert "failed on the example" not in done.stderr, done.stderr[-3000:]

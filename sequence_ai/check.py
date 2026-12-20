@@ -306,6 +306,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
     from . import _SCHEMELESS, connect
     from ._core import proxy
     from ._core.server_token import token_of
+    from ._core.transport import error_text
     from ._core.worker_stream import FORMAT as STREAM_FORMAT
     from ._core.worker_transport import FORMATS_HEADER
     from .errors import AuthError, CertPinError, InvalidRequest, PermissionDenied, SequencesError, Unavailable
@@ -479,7 +480,8 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                 rows.append(Row("--", "first act", "its worker says nothing of its time, and an act's whole time "
                                                    "holds the network's"))
     except httpx.HTTPError as e:
-        rows.append(Row("no", "server", _unsaid(f"{type(e).__name__}: {e}", url if name is not None else None)))
+        rows.append(Row("no", "server", _unsaid(f"{type(e).__name__}: {error_text(e)}",
+                                                url if name is not None else None)))
         return rows, 2
     finally:
         policy.close()

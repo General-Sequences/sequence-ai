@@ -6,8 +6,11 @@ share as many blocks as its GPU runs in the time the others run theirs; the run 
 blocks one after another, each on the one before's output; in two processes as torchrun starts them, over gloo, a toy
 diffusion transformer's actions in parts of its batch as one process's, in patches of its tokens near them - and the
 same input's patches as one process's - its blocks' own forwards back after, a block called out of turn said, and a
-stage that raises raised in both processes; a trial keeps the fastest form within the tolerance; a server of two
-processes keeps the split and answers near one process's.
+stage that raises raised in both processes - each process's times and errors said to the others by sends alone, no
+collective, so each ends as its script ends; in three processes each one's value in rank order in every process, a
+timing that raises on two raised alike in all, and a value that is no JSON raised alike, none left waiting; the device
+the values go through chosen as torch's own object collectives choose it; a trial keeps the fastest form within the
+tolerance; a server of two processes keeps the split and answers near one process's.
 
     python -m pytest -q tests/engine/test_pipeline_parallel.py
 """
@@ -30,6 +33,7 @@ from .test_cfg_parallel import _answers, _free_port, _Servers  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = HERE / "_pipeline_parallel_rank.py"
+THREE = HERE / "_pipeline_parallel_three.py"
 SERVER = HERE / "_pipeline_parallel_server.py"
 
 
@@ -103,21 +107,7 @@ def test_two_processes_pipeline_a_diffusion_transformers_blocks_in_parts_and_in_
     act's first call whole and its others in patches, and a call of the input the patches' keys and values were kept
     for is one process's within a hundred-thousandth; uninstall puts the blocks' own forwards back; a block called out
     of turn is said, and a stage that raises on rank 1 is raised on both. [fails before pipeline_parallel.py]"""
-    port = _free_port()
-    base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
-    procs = [subprocess.Popen([sys.executable, str(RANK), str(tmp_path)],
-                              env={**base, "WORLD_SIZE": "2", "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
-                                   "MASTER_PORT": str(port), "OMP_NUM_THREADS": "1"},
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-             for rank in range(2)]
-    try:
-        outs = [p.communicate(timeout=180)[0] for p in procs]
-    finally:
-        for p in procs:
-            if p.poll() is None:
-                p.kill()
-    assert [p.returncode for p in procs] == [0, 0], outs
-    got = [json.loads((tmp_path / f"{rank}.json").read_text()) for rank in range(2)]
+    got = _ranks(tmp_path)
     first = got[0]
     assert first["layers_max_abs"] <= 1e-5, got
     assert 0.0 < first["patches_max_abs"] <= 0.2, got
@@ -132,6 +122,106 @@ def test_two_processes_pipeline_a_diffusion_transformers_blocks_in_parts_and_in_
         assert one["failed"] == ("pipeline_parallel: rank 1's stage of model.blocks raised: ValueError: this block "
                                  "fails on purpose")
     assert got[0]["stages"] == got[1]["stages"]
+
+
+def test_each_process_says_its_times_and_errors_by_sends_alone_and_ends_as_its_script_ends(tmp_path):
+    """What each process's stage timed and raised reaches the others by sends and receives through rank 0, not by a
+    collective of torch.distributed's: gloo frees a collective's tensors on a thread of its own after the call has
+    returned, and a process whose Python was ending by then was aborted, its results written ("terminate called
+    without an active exception", exit -6, on Python 3.12 and before: https://github.com/pytorch/pytorch/issues/179238).
+    The two ranks above, each collective counted by its caller as it goes through to torch's own: pipeline_parallel
+    calls none - in passes timed, split, and raising - (torch's own pipelining may, as a schedule starts, before the
+    pass's sends) and both still time the same shares and raise rank 1's error; each exits 0 as its script ends.
+    [fails before the processes said them by sends alone]"""
+    got = _ranks(tmp_path)
+    ours = [{key: n for key, n in one["collectives"].items() if key.startswith(f"{pipeline_parallel.__name__} ")}
+            for one in got]
+    assert ours == [{}, {}], got
+    assert got[0]["stages"] == got[1]["stages"] and sum(got[0]["stages"]) == 4, got
+    assert got[0]["failed"] == got[1]["failed"] == ("pipeline_parallel: rank 1's stage of model.blocks raised: "
+                                                    "ValueError: this block fails on purpose"), got
+
+
+@pytest.fixture(scope="module")
+def three(tmp_path_factory) -> list:
+    """tests/engine/_pipeline_parallel_three.py run once as three processes: what each wrote."""
+    return _ranks(tmp_path_factory.mktemp("three"), THREE, 3)
+
+
+def test_three_processes_each_get_every_processs_value_in_rank_order(three):
+    """Each process's value - none, text, numbers, a long list, a value some ranks have - reaches all three as the list
+    of every process's in rank order, as JSON gives it back, the same in each; and a model's blocks timed and split in
+    three have the same shares in each, its output one process's within a hundred-thousandth. (With two processes
+    rank 0 takes one other's value only, in whatever order it takes them.) [fails where rank 0 takes them out of
+    order]"""
+    for kind in ("none", "text", "numbers", "long", "some"):
+        for rank, one in enumerate(three):
+            got, want = one["said"][kind]
+            assert got == want, (kind, rank, got, want)
+    assert three[0]["stages"] == three[1]["stages"] == three[2]["stages"], three
+    assert sum(three[0]["stages"]) == 6 and min(three[0]["stages"]) >= 1, three
+    assert three[0]["max_abs"] <= 1e-5, three
+
+
+def test_three_processes_raise_alike_the_first_rank_whose_timing_raised(three):
+    """A split's first call, where timing its blocks raises on ranks 1 and 2: rank 0's times beside two Nones are told
+    to all, then each one's error, one after the other, and all three raise rank 1's. [fails where rank 0 takes them
+    out of order]"""
+    assert [one["timed"] for one in three] == [
+        "pipeline_parallel: rank 1's stage of model.blocks raised: ValueError: timing fails on rank 1"] * 3, three
+
+
+def test_a_value_that_is_no_json_is_raised_alike_in_every_process_none_left_waiting(three):
+    """A value JSON cannot write - rank 1's numpy number - is said to the others and raised alike in all three, where
+    rank 1 alone raised it before sending anything and left the others waiting for it until the group's timeout; and
+    each process's value is what JSON gives back in every process, rank 0's own too: a tuple a list in each. [fails
+    before each value was written before anything was sent]"""
+    assert [one["no_json"] for one in three] == [
+        "RuntimeError: pipeline_parallel: rank 1's value for the others is no JSON: TypeError: Object of type float32 "
+        "is not JSON serializable"] * 3, three
+    for rank, one in enumerate(three):
+        got, want = one["said"]["tuple"]
+        assert got == want, (rank, got, want)
+
+
+def test_the_values_go_through_the_device_torchs_own_object_collectives_choose(monkeypatch):
+    """What the processes tell each other goes through the device torch.distributed's object collectives choose for
+    the group: the one device its backends are for, the CPU where it is one of several or there are none, else the
+    first - read from the group's device types, or, where a torch gives none, from its backend's name: "cuda:nccl" a
+    GPU's alone, as "nccl" is, and "cpu:gloo,cuda:nccl" the CPU's. [fails where only "nccl" itself was a GPU's]"""
+    import torch.distributed as dist
+
+    class Group:                                     # a group as torch gives its device types
+        def __init__(self, *types: str) -> None:
+            self._device_types = [torch.device(t) for t in types]
+
+    chosen = [pipeline_parallel._object_device(Group(*types)).type
+              for types in (["cuda"], ["cpu", "cuda"], ["cpu"], [], ["cuda", "xpu"])]
+    assert chosen == ["cuda", "cpu", "cpu", "cpu", "cuda"]
+    for name, want in (("cuda:nccl", "cuda"), ("cpu:gloo,cuda:nccl", "cpu"), ("nccl", "cuda"), ("gloo", "cpu"),
+                       ("cpu:gloo", "cpu")):
+        monkeypatch.setattr(dist, "get_backend", lambda grp, name=name: name)
+        assert pipeline_parallel._object_device(object()).type == want, name
+
+
+def _ranks(out: pathlib.Path, script: pathlib.Path = RANK, size: int = 2) -> list:
+    """`script` as `size` processes, as torchrun starts each, all exiting 0 as their script ends: what each wrote to
+    `out`."""
+    port = _free_port()
+    base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
+    procs = [subprocess.Popen([sys.executable, str(script), str(out)],
+                              env={**base, "WORLD_SIZE": str(size), "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
+                                   "MASTER_PORT": str(port), "OMP_NUM_THREADS": "1"},
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+             for rank in range(size)]
+    try:
+        outs = [p.communicate(timeout=180)[0] for p in procs]
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+    assert [p.returncode for p in procs] == [0] * size, outs
+    return [json.loads((out / f"{rank}.json").read_text()) for rank in range(size)]
 
 
 def test_a_group_of_one_is_refused_saying_how_to_start_it(monkeypatch):

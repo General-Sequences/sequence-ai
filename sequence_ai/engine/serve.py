@@ -133,7 +133,6 @@ import os
 import secrets
 import socket
 import sys
-import threading
 import time
 import urllib.parse
 from typing import Any, Callable, Iterable, Optional
@@ -588,17 +587,35 @@ class _Closed(Exception):
                 "a Ctrl+C makes it")
 
 
-async def _taken(executor: concurrent.futures.Executor, call: Callable[..., Any], *args: Any) -> Any:
-    """`call(*args)` run on `executor` and awaited, what it raises raised, as loop.run_in_executor runs it - but one the
-    executor does not take raises _Closed."""
+class _NoThread(RuntimeError):
+    """A call an executor of this server's took but could not start a thread for - the policy's, the seats' count's or
+    the event loop's own: its submit raised Thread.start's "can't start new thread", the system starting no more
+    threads for this process. Nothing the policy did, and nothing that passes: the warm-up fails on it, saying so, its
+    server stops (App._fail) and serve() raises it.
+    WHY: in a container run with --pids-limit 5, `sequence serve` said "the policy failed on the example (RuntimeError:
+    can't start new thread)" - the policy blamed for the container's limit - and never stopped."""
+
+    def __str__(self) -> str:
+        return (f"this server could not start a thread of its own ({self.__cause__}): the system starts no more "
+                "threads for this process - a container's --pids-limit, ulimit -u or its memory limits them; raise "
+                "that limit")
+
+
+async def _taken(executor: Optional[concurrent.futures.Executor], call: Callable[..., Any], *args: Any) -> Any:
+    """`call(*args)` run on `executor` (None: the event loop's own) and awaited, what it raises raised, as
+    loop.run_in_executor runs it - but one the executor does not take raises _Closed, and one it could not start a
+    thread for _NoThread."""
     try:
         pending = asyncio.get_running_loop().run_in_executor(executor, call, *args)
     except RuntimeError as e:
-        # its submit refused it for being shut down, the executor's own words: no call ran. Any other RuntimeError of
-        # its submit - a thread it could not start - is what it is.
-        if not str(e).startswith("cannot schedule new futures after"):
-            raise
-        raise _Closed() from e
+        # its submit refused it for being shut down, the executor's own words: no call ran; or the thread it started for
+        # it was refused, Thread.start's words (ThreadPoolExecutor._adjust_thread_count). Any other RuntimeError of its
+        # submit is what it is.
+        if str(e).startswith("cannot schedule new futures after"):
+            raise _Closed() from e
+        if str(e).startswith("can't start new thread"):
+            raise _NoThread() from e
+        raise
     return await pending
 
 
@@ -756,7 +773,8 @@ class App:
         # "starting" until the server starts, "warming" while the policy runs on the example, then "ready" or "failed"
         self._state = "starting"
         self._warming: Optional[asyncio.Future] = None
-        self.failure: Optional[BaseException] = None      # what the policy raised on the example, if it did
+        # what the policy raised on the example, if it did - or the thread the system would not start (_NoThread)
+        self.failure: Optional[BaseException] = None
         self.on_failure: Optional[Callable[[], None]] = None
 
     @property
@@ -826,11 +844,10 @@ class App:
         """Every rank of a group joined first, where this is rank 0 of one; then the policy on the example, twice at
         each batch size: the first call compiles what it compiles, the second shows the time it settles at. The example
         reaches it as a robot's observation does: read back from msgpack."""
-        loop = asyncio.get_running_loop()
         if self._group is not None:
             try:
-                await loop.run_in_executor(None, self._group.wait_joined)
-            except _ranks.GroupHalted as e:
+                await _taken(None, self._group.wait_joined)
+            except (_ranks.GroupHalted, _Closed, _NoThread) as e:
                 self._fail(e)
                 return
             log.info("every rank joined: %d of %d", self._group.joined(), self._group.size)
@@ -983,10 +1000,19 @@ class App:
         self._state = "failed"
         if isinstance(e, _ranks.GroupHalted):
             log.error("the ranks of this server did not come together (%s): stopping", e)
+        elif isinstance(e, _NoThread):
+            log.error("%s: stopping", e)
         else:
             log.error("the policy failed on the example (%s): stopping", _said(e))
         if self.on_failure is not None:
             self.on_failure()
+
+    def _failed_said(self) -> str:
+        """Why the warm-up failed, as /ping and a robot's act are told it while the server stops: what the policy raised
+        on the example - or a thread of the server's the system would not start (_NoThread), no error of the policy."""
+        if isinstance(self.failure, _NoThread):
+            return str(self.failure)
+        return f"the policy failed on the example: {_said(self.failure)}"
 
     def close(self) -> None:
         """Stop the warm-up and the policy's thread; a call in progress finishes on it."""
@@ -1117,7 +1143,7 @@ class App:
                 said["act"] = self._act_said(asked)
             await self._respond(send, 200, json.dumps(said).encode(), content_type=b"application/json")
         elif self._state == "failed":
-            await self._respond(send, 500, f"the policy failed on the example: {_said(self.failure)}".encode())
+            await self._respond(send, 500, self._failed_said().encode())
         elif self._group is not None and self._group.joined() < self._group.size:
             await self._respond(send, 503, f"waiting for its ranks: {self._group.joined()} of {self._group.size} "
                                            f"joined".encode(), extra=[(b"retry-after", str(RETRY_AFTER_S).encode())])
@@ -1278,8 +1304,7 @@ class App:
         so and asks again after RETRY_AFTER_S, as while a platform's worker starts (warming) - or it failed, and this
         server stops."""
         if self._state == "failed":
-            return _Refused("UNAVAILABLE", f"the policy failed on the example: {_said(self.failure)}",
-                            details={"reason": "crashed"})
+            return _Refused("UNAVAILABLE", self._failed_said(), details={"reason": "crashed"})
         return _Refused("WARMING", "warming up: the policy is running on the example",
                         details={"stage": "warming up"}, retry_after_s=RETRY_AFTER_S)
 
@@ -1569,7 +1594,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                how long a robot waits for an answer at most, in seconds from when it sent its act: its acts are held and
                its robots seated by that instead of what is left of the answer it plays (its actions may run out)
 
-    Raises what the policy raised on the example, once the server has stopped; OSError when the port is taken;
+    Raises what the policy raised on the example, once the server has stopped - a RuntimeError that says so where the
+    system would not start a thread of the server's; OSError when the port is taken;
     ImportError on Python 3.9, where the contract sequence_ai.base is not, or where tls=True has neither the
     cryptography package nor the openssl command to make its certificate with; ValueError for hz,
     action_chunk_valid_len, action_chunk_replan_at or max_wait_for_batch that do not say how a robot plays an answer,
@@ -1601,8 +1627,11 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     server = _uvicorn(app, log_level, limit=limit, certificate=certificate)
     sockets = _listen(host, port)
     # the policy failed on the example: /ping says so with why for FAILED_SAID_S - a robot waiting on it hears the
-    # reason, where a server gone at once left it waiting out its whole bound - then the server stops
-    app.on_failure = lambda: threading.Timer(FAILED_SAID_S, lambda: setattr(server, "should_exit", True)).start()
+    # reason, where a server gone at once left it waiting out its whole bound - then the server stops. Timed on the
+    # server's own event loop, which the warm-up fails on (App._fail): stopping it starts no thread.
+    # WHY: a threading.Timer stopped it, and where the failure was the system starting no more threads (a container's
+    # --pids-limit), the Timer's own thread was refused too - the server never stopped.
+    app.on_failure = lambda: asyncio.get_running_loop().call_later(FAILED_SAID_S, setattr, server, "should_exit", True)
     _log_with(log_level)
 
     where = " and ".join(_url(sock, tls=pin is not None) for sock in sockets)

@@ -34,16 +34,22 @@ _EXPLICIT_CACHE_VENDORS = frozenset({"anthropic", "qwen", "google"})
 _BREAKPOINT = {"type": "ephemeral"}
 _DETAIL_TEXT = ("text", "summary", "data")
 
+_AGAIN = "copy the key again from where you made it"
+
 
 def target(server: str, api_key: str | None) -> tuple[str, str | None]:
     """(the API's address, the key sent to it) for `server` - an address, or a name of NAMED - and the key chat() was
     given: a named server's key from its environment variable when none was given, and AuthError when there is none;
-    an address's key only as given."""
+    an address's key only as given. Either is read as the package reads every key it sends (clean_key): without what a
+    copy leaves around it, and one with a character no key has refused before anything is sent, never said."""
+    from .._core.transport import clean_key
+
     named = NAMED.get(server.strip().lower())
     if named is None:
-        return server, api_key
+        return server, clean_key(api_key, "api_key=", _AGAIN)
     address, variable = named
-    key = api_key or os.environ.get(variable)
+    given = api_key.strip() if api_key else ""
+    key = clean_key(given or os.environ.get(variable), "api_key=" if given else variable, _AGAIN)
     if not key:
         raise AuthError(f'chat(server="{server.strip().lower()}") needs your own key: set {variable}, or pass api_key=')
     return address, key
@@ -170,13 +176,14 @@ def post(address: str, body: dict[str, Any], api_key: str | None, timeout_s: flo
     import httpx
 
     from .._core import proxy
+    from .._core.transport import error_text
 
     try:
 
         with proxy.client(timeout=timeout_s or 120.0) as asking:
             response = asking.post(url(address), json=body, headers=headers(api_key))
     except httpx.HTTPError as exc:
-        raise Unavailable(f"no answer from {url(address)}: {exc}") from exc
+        raise Unavailable(f"no answer from {url(address)}: {error_text(exc)}") from exc
     _raise_for(response, url(address))
     try:
         said = response.json()
@@ -199,6 +206,7 @@ def stream(address: str, body: dict[str, Any], api_key: str | None, timeout_s: f
     import httpx
 
     from .._core import proxy
+    from .._core.transport import error_text
 
     client = proxy.client(timeout=timeout_s or 120.0)
     try:
@@ -206,7 +214,7 @@ def stream(address: str, body: dict[str, Any], api_key: str | None, timeout_s: f
         response = client.send(request, stream=True)
     except httpx.HTTPError as exc:
         client.close()
-        raise Unavailable(f"no answer from {url(address)}: {exc}") from exc
+        raise Unavailable(f"no answer from {url(address)}: {error_text(exc)}") from exc
     if response.status_code >= 400:
         response.read()
         response.close()
@@ -224,10 +232,12 @@ def _lines(response: Any, where: str) -> Iterator[str]:
     """The response's lines; a connection that fails mid-reply as Unavailable, the SDK's error rather than httpx's."""
     import httpx
 
+    from .._core.transport import error_text
+
     try:
         yield from response.iter_lines()
     except httpx.HTTPError as exc:
-        raise Unavailable(f"{where} stopped mid-reply: {exc}") from exc
+        raise Unavailable(f"{where} stopped mid-reply: {error_text(exc)}") from exc
 
 
 def merge_details(held: list[dict[str, Any]], blocks: list[Any]) -> None:

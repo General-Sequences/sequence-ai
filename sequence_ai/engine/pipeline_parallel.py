@@ -284,20 +284,16 @@ class Split:
             return given.new_zeros(given.shape)
 
     def _raise_any(self) -> None:
-        """What any process's stage raised this pass, raised in every process."""
-        import torch.distributed as dist
-
-        said: list = [None] * self.size
-        dist.all_gather_object(said, self._error, group=self.grp)
+        """What any process's stage raised this pass, raised in every process: each one's error, or None, told to all
+        by sends alone (_everyones), and the first in rank order raised."""
+        said = _everyones(self._error, self.grp, self.rank, self.size)
         for rank, error in enumerate(said):
             if error is not None:
                 raise RuntimeError(f"pipeline_parallel: rank {rank}'s stage of {self.path} raised: {error}")
 
     def _measure(self, hidden: Any) -> list:
         """Each block timed on this process's GPU - the pass run whole, twice, the faster kept - and the shares
-        stages_for() gives every process's times."""
-        import torch.distributed as dist
-
+        stages_for() gives every process's times, told to all by sends alone (_everyones)."""
         mine: Optional[list] = None
         try:
             best = [float("inf")] * len(self.blocks)
@@ -313,8 +309,7 @@ class Split:
             mine = best
         except Exception as e:  # noqa: BLE001 - every process's word gathered first, then raised in all
             self._error = f"{type(e).__name__}: {str(e)[:300]}"
-        every: list = [None] * self.size
-        dist.all_gather_object(every, mine, group=self.grp)
+        every = _everyones(mine, self.grp, self.rank, self.size)    # each process's times, or None where it raised
         if any(times is None for times in every):
             self._raise_any()
         return stages_for(every)
@@ -712,6 +707,84 @@ def _stage_module(split: Split) -> Any:
 
         _STAGE.append(_Stage)
     return _STAGE[0](split)
+
+
+def _everyones(value: Any, grp: Any, rank: int, size: int) -> list:
+    """`value` - None, a string, or a list of numbers - of every process in the group, in rank order, the same list in
+    each, as JSON gives it back (rank 0's own too): every other process sends its own to rank 0, which sends them all
+    back. A value JSON cannot write is said to all in its place, and raised alike in every process.
+    WHY sends and receives, and no collective (all_gather_object was here): gloo runs a collective on a thread of its
+    own, which lets go of the call's tensors only after the call has returned - and so, after a process's last pass,
+    at times while its Python is already ending. That thread then needs the GIL to free them, and Python 3.12 and
+    before end such a thread where it stands, inside C++ that may not be left that way: the process is aborted
+    ("terminate called without an active exception", exit -6) though its work is done and its results are written.
+    A send or a receive is made, waited on and let go of in the calling thread. See
+    https://github.com/pytorch/pytorch/issues/179238.
+    WHY JSON: the values are numbers, strings and None; a peer's bytes are read as data, never run.
+    WHY each value written before anything is sent: a process that raised writing its own would send nothing, and the
+    others would wait for it until the group's timeout."""
+    import json
+
+    import torch
+    import torch.distributed as dist
+
+    device = _object_device(grp)
+
+    def send(text: str, dst: int) -> None:
+        # a tensor of its own memory: none borrowed from a Python object, which only the GIL could let go of
+        data = torch.tensor(list(text.encode()), dtype=torch.uint8, device=device)
+        dist.send(torch.tensor([data.numel()], dtype=torch.int64, device=device), dst=dst, group=grp)  # its length
+        dist.send(data, dst=dst, group=grp)
+
+    def recv(src: int) -> str:
+        n = torch.empty(1, dtype=torch.int64, device=device)
+        dist.recv(n, src=src, group=grp)
+        data = torch.empty(int(n.item()), dtype=torch.uint8, device=device)
+        dist.recv(data, src=src, group=grp)
+        return bytes(data.cpu().tolist()).decode()
+
+    try:
+        mine = json.dumps({"value": value})
+    except Exception as e:  # noqa: BLE001 - sent in its place, then raised in every process: none waits for this one
+        mine = json.dumps({"error": f"{type(e).__name__}: {e}"})
+    if rank == 0:
+        # each process's, in rank order, written once: the text every process reads its list from, rank 0 too
+        text = json.dumps([json.loads(mine)] + [json.loads(recv(r)) for r in range(1, size)])
+        for r in range(1, size):
+            send(text, r)
+    else:
+        send(mine, 0)
+        text = recv(0)
+    every = json.loads(text)
+    for r, said in enumerate(every):
+        if "error" in said:
+            raise RuntimeError(f"pipeline_parallel: rank {r}'s value for the others is no JSON: {said['error']}")
+    return [said["value"] for said in every]
+
+
+def _object_device(grp: Any) -> Any:
+    """Where the group's values go through, as torch.distributed's own object collectives choose it (its
+    _get_object_coll_device): the one device the group's backends are for, the CPU where it is one of several or there
+    are none, else the first of them - a GPU this process's own. The devices are the group's device types, or, where a
+    torch gives none, its backend's name read: "cpu:gloo,cuda:nccl" the devices it names, "gloo" or "nccl" the ones
+    that backend is for."""
+    import torch
+    import torch.distributed as dist
+
+    types = getattr(grp, "_device_types", None)
+    if types is not None:
+        kinds = [t.type for t in types]
+    else:
+        name = str(dist.get_backend(grp))
+        if ":" in name:                                  # "device:backend" pairs
+            kinds = [pair.split(":")[0].strip() for pair in name.split(",")]
+        else:
+            kinds = list(getattr(dist.Backend, "backend_capability", {}).get(name, ["cpu"]))
+    if len(kinds) == 1:
+        return torch.device(kinds[0])
+    if not kinds or "cpu" in kinds:
+        return torch.device("cpu")
+    return torch.device(kinds[0])
 
 
 def _divisor(n: int, most: int) -> int:

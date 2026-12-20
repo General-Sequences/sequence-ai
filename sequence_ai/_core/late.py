@@ -17,7 +17,8 @@ round trip does. Its answers are timed by the declared numbers whatever the robo
 asked later than those numbers have it while they came late (pace.py), that is said in place of all of it - when it
 asked, what that left each answer, the two things it can be - and never a step to ask at, which would only ask later.
 That, and its asks found later than its policy's step at hz (asked_later), is the loop's: told in one warning a process
-with what pace.py and stale.py have of it - by whichever saw it first (pace.explain_once) - else on the log at INFO.
+with what pace.py and stale.py have of it - by whichever saw it first (pace.explain_once) - else on the log at INFO;
+the answers that came too late for any step beside it are their own time, warned of their own (rest_words).
 
 
 Not held to anything: the first act on a new connection (it also opens it, and nothing was left to say), one that waited
@@ -153,6 +154,22 @@ def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int]
     return (f"{lead}{said}; the other {late - helped} came with the answer before them past those {whole:.0f} ms "
             f"together, the slowest two {before + ms:.0f} ms, and as a robot has one act on its way at a time no step "
             f"makes room for them: {_REST}")
+
+
+def rest_words(rest: int, acts: int, hz: float, valid_len: int, worst: tuple) -> str:
+    """What is said of the `rest` of the late answers no step makes room for, beside what is said of a loop that asked
+    later than declared - warned, or on the log where the loop's one warning was said before: asked at step 1, or as
+    the answer before came, each would still have come past the answer's valid steps at hz (_count) - `worst` the
+    slowest such pair (the answer before's ms, the answer's ms, its worker's ms). A loop on time would have waited for
+    them too: their own time, not the loop's, so warned whatever is said of the loop.
+"""
+    before, ms, worker_ms = worst
+    return lines(
+        f"{rest} of {acts} answers came past the {valid_len / hz * 1000.0:.0f} ms an answer plays ({valid_len} valid "
+        f"steps at {hz:g} Hz), however early they were asked.",
+        f"The slowest two: {before:.0f} ms, then {_split(ms, worker_ms)}.",
+        "A robot has one act on its way at a time: it asks once the answer before came, at step 1 at the earliest.",
+        "So no step makes room for them; a longer action_chunk_valid_len or a shorter round trip does.")
 
 
 def wait_words(late: int, acts: int, wait_ms: float, slowest: tuple) -> str:
@@ -363,7 +380,8 @@ class LateAnswers:
         Late answers of a robot whose own loop asks later than the declared numbers (its pace late, or asked_later) are
         that loop's: said in the one warning of it where pace.py or stale.py did not say it first (pace.explain_once),
         else on the log at INFO alone.
- """
+ Those of them no step
+        makes room for are not the loop's, and are warned of their own beside it (rest_words)."""
         if self.late < 2 and self._wait_ms is None:
             return
         with _LOCK:
@@ -373,16 +391,23 @@ class LateAnswers:
 
 
         now = self._pace.late() if self._pace is not None else None
+        rest = None
         with self._lock:
             slow = self._slow or now
+
+
+            alone = (rest_words(self.late - self.helped, self.acts, *self._plays, self._worst)
+                     if self._worst is not None and self.late > self.helped else None)
 
             if self._wait_ms is not None:
 
                 said, first = wait_words(self.late, self.acts, self._wait_ms, self._slowest), True
             elif slow is not None:
 
+
                 first = explain_once()
                 said = slow_words(self.late, self.acts, slow, whole=first)
+                rest = alone
             else:
                 hz, valid_len = self._plays
                 said = words(self.late, self.acts, hz, valid_len, ask=self._ask, slowest=self._slowest,
@@ -391,7 +416,11 @@ class LateAnswers:
 
                 first = explain_once() if asked_later(self._ask, self._slowest, self._replan, self._held,
                                                       self._judged) else True
+
+                rest = None if first else alone
         if first:
             warn(said, line=False)
         else:
             _log.info(said)
+        if rest is not None:
+            warn(rest, line=False)

@@ -3,6 +3,20 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.74.4 — 2026-12-19
+
+`sequence init` works on every Python 3.10 and 3.11 release, `cv.AsyncClient` takes a key with a space around it, and pipeline-parallel programs exit cleanly.
+
+### Fixed
+
+- `sequence init` unpacks its template on Python 3.10.0 to 3.10.11 and 3.11.0 to 3.11.3, where it stopped with an error.
+- An API key with a space or a line break around it works in `cv.AsyncClient` too, and no error message shows the key.
+- A program that splits a policy across GPUs with pipeline parallelism exits cleanly on Python 3.12 and older, where it aborted.
+
+### Upgrading
+
+`pip install -U sequence-ai` installs 0.74.4, `sequence-cloud` 0.74.4 with it. From 0.74.3, it brings the changes above. A script that reads the exit code of `sequence arm show` with no key and a mistyped arm name now gets 4, not found, as with a key, where it got 3.
+
 ## 0.74.3 — 2026-12-18
 
 While no server answers, a robot's memory stays bounded for depth maps, video and every reconnect, and Ctrl+C stops `serve()` on a thread of its own.

@@ -12,6 +12,8 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
   shapes that change;
   a module is graphed in place: the same object of the same class, its state_dict, parameters and other methods its
   own, its hooks run on each call; a forward that calls itself runs those calls within its own;
+  a module called while the policy captures a graph of its own on the current stream runs its original forward there,
+  neither captured nor replayed, and its shape is captured once that capture is over;
   a graph captured inside torch.autocast reads the weights themselves, never autocast's copies of them, which are freed
   as the autocast exits, and one captured for fp16 never answers for bf16;
   a graph shares the memory of its module's kept graphs alone, never that of one that is gone, which torch refuses;
@@ -704,6 +706,63 @@ def test_a_module_called_inside_another_graphs_capture_runs_in_eager_mode():
     cuda_graphs.uninstall(model, ["sample"])
     model.sample(torch.ones(1, 8))
     assert inner.report()["shapes"] == 1                       # alone again, the module captured on its own
+
+
+class _PolicysCapture:
+    """A capture of the policy's own (torch.cuda.graph, the first time it sees a shape), on a machine with no GPU: what
+    torch.cuda says of it - a GPU (is_available), and a capture under way on the current stream
+    (is_current_stream_capturing) while `under()` runs. The graphed module itself runs as it is."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.on = False
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: self.on)
+
+    @contextlib.contextmanager
+    def under(self):
+        self.on = True
+        try:
+            yield
+        finally:
+            self.on = False
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_shape_first_called_inside_the_policys_own_capture_runs_its_forward_and_is_captured_after(monkeypatch,
+                                                                                                     whole):
+    """A shape a graphed module is first called with while the policy captures a graph of its own: its original forward
+    runs once, its kernels that capture's own, answering as the module with nothing graphed does; nothing is captured
+    or judged there, and the shape is captured as ever once that capture is over.
+    [fails before: a graph of its own was captured inside the policy's capture]"""
+    policy, said = _PolicysCapture(monkeypatch), []
+    _Fake.made = []
+    g = cuda_graphs.Graphed(_Double(), "head", say=said.append, capture=_fake, bound=whole)
+    x = torch.ones(3)
+    with policy.under():
+        got = g(x)
+    assert said == [] and not _Fake.made and not g.graphs and not g.eager      # nothing captured, nothing judged
+    assert torch.equal(got, _Double()(x)) and g.inner.calls == 1
+    g(x)                                                                       # that capture over: captured as ever
+    assert len(g.graphs) == 1 and said == ["cuda graphs: captured head for a new shape in 0.0 s"]
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_kept_graph_is_never_replayed_inside_the_policys_own_capture(monkeypatch, whole):
+    """A shape whose graph is kept, called while the policy captures a graph of its own: its original forward runs, and
+    its graph is not replayed there; outside that capture it is replayed as ever.
+    [fails before: its graph was replayed inside the policy's capture]"""
+    policy = _PolicysCapture(monkeypatch)
+    _Fake.made = []
+    g = cuda_graphs.Graphed(_Double(), "head", say=lambda line: None, capture=_fake, bound=whole)
+    x = torch.ones(3)
+    g(x)
+    kept = _Fake.made[-1]                                                      # the graph kept for this shape
+    replays, calls = kept.replays, g.inner.calls
+    with policy.under():
+        got = g(x)
+    assert kept.replays == replays                                             # not replayed inside that capture
+    assert torch.equal(got, _Double()(x)) and g.inner.calls == calls + 1       # its forward, once
+    assert torch.equal(g(x), x * 2) and kept.replays == replays + 1            # outside it: replayed
 
 
 class _Features(dict):

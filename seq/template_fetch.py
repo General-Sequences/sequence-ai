@@ -31,6 +31,7 @@ from pathlib import Path
 import httpx
 
 from sequence_ai._core.transport import DEFAULT_BASE_URL
+from seq import untar
 from seq.errors import raise_for, unreachable
 from sequence_ai._core.mock_gate import is_mock
 from sequence_ai._core.names import segment
@@ -225,19 +226,19 @@ def refuse_occupied(dest: Path) -> None:
 
 
 def unpack(archive: bytes, dest: Path, *, template: str, deploy_name: str) -> list[Path]:
-    """Unpack into `dest` (which must not exist or be empty) and name the deployment in policy.py. Refuses any member that
-    would land outside `dest`."""
+    """Unpack into `dest` (which must not exist or be empty) and name the deployment in policy.py. Refuses, before
+    anything is written, any member that is no file or folder or would land outside `dest` (untar.extract), on every
+    Python the CLI runs on: 3.10.9's tarfile has no "data" filter, and `sequence init` ended here in a TypeError.
+    """
     refuse_occupied(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
-        for member in tf.getmembers():
-            target = (dest / member.name).resolve()
-            if not str(target).startswith(str(dest.resolve())) or member.issym() or member.islnk():
+        try:
+            members = untar.extract(tf, dest)
+        except untar.Refused as exc:
 
-                raise InternalError(f"refusing archive member {member.name!r}: it would land outside {dest}")
-        tf.extractall(dest, filter="data")
-        written = [dest / m.name for m in tf.getmembers() if m.isfile()]
+            raise InternalError(f"refusing archive member {exc}") from None
+    written = [dest / m.name for m in members if m.isfile()]
     policy = dest / "policy.py"
     if policy.exists():
         text = policy.read_text()

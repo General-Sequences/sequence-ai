@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from seq import safe_path
+from seq import safe_path, untar
 
 
 SKIP_DIRS = frozenset({".git", ".hg", ".svn", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
@@ -206,11 +206,15 @@ def fetch_sources(folder: Path, *, template: str, version: str, get,
                                     f"{h.hexdigest()[:12]} - SOURCES.json says {s.size}, {s.package_sha256[:12]}")
             with tarfile.open(pkg, mode="r:gz") as tf:
                 for member in tf.getmembers():
-                    if not (member.name == s.name or member.name.startswith(s.name + "/")) or member.issym() \
-                            or member.islnk():
+                    if not (member.name == s.name or member.name.startswith(s.name + "/")):
                         raise SourceMismatch(f"{template} {version}: the package of {s.name} holds {member.name!r}, "
                                             f"which is not under {s.name}/")
-                tf.extractall(tmp, filter="data")
+
+
+                try:
+                    untar.extract(tf, Path(tmp))
+                except untar.Refused as exc:
+                    raise SourceMismatch(f"{template} {version}: the package of {s.name} holds {exc}") from None
             unpacked = Path(tmp) / s.name
             if tree_sha256(unpacked) != s.tree_sha256:
                 raise SourceMismatch(f"{template} {version}: {s.name} unpacks to a tree other than SOURCES.json names")

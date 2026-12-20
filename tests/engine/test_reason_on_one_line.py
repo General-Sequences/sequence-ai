@@ -38,9 +38,10 @@ CAPTURE_ERROR = ("CUDA error: operation failed due to a previous error during ca
                  "CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below "
                  "might be incorrect.\n"
                  "For debugging consider passing CUDA_LAUNCH_BLOCKING=1\n")
-# The same error on one line and cut where a word ends, as the status says it now
-CAPTURE_SAID = ("AcceleratorError: CUDA error: operation failed due to a previous error during capture Search for "
-                "`cudaErrorStreamCaptureInvalidated' in…")
+# The same error on one line, as the status says it now: without the help torch adds after every CUDA error, the
+# error's name kept (cuda_graphs._without_help)
+CAPTURE_SAID = ("AcceleratorError: CUDA error: operation failed due to a previous error during capture "
+                "(cudaErrorStreamCaptureInvalidated)")
 # A policy's own error of several lines, as torch's load_state_dict raises one at a state dict that misses keys and has
 # others (torch/nn/modules/module.py): past 200 characters on one line
 KEYS = [f"action_{side}_proj.{part}" for side in ("in", "out") for part in ("weight", "bias")]
@@ -88,11 +89,13 @@ def test_a_text_is_said_on_one_line_and_cut_where_a_word_ends(text, most, said):
     assert len(said) <= most and "\n" not in said
 
 
-def test_a_capture_error_of_several_lines_is_said_on_one_line_cut_where_a_word_ends():
+def test_a_capture_error_of_several_lines_is_said_on_one_line_without_torch_s_help():
     """Red, then green. A capture that failed with torch's CUDA error - several lines, past 120 characters - is said in
     the report's capture_failed (the build log's line of why its policy is loaded again), in cuda_graphs' reason (the
-    status's "CUDA graphs: off - ...") and in the check's line, on one line each, cut after the last word that fits, "…"
-    after it. (Red before: "...during capture\\nSearch for `cudaErrorStreamCaptureInvalidated' in ht)".)"""
+    status's "CUDA graphs: off - ...") and in the check's line, on one line each, without the help torch adds after
+    every CUDA error: the error's name kept, nothing left to cut. (Red before: "...during capture\\nSearch for
+    `cudaErrorStreamCaptureInvalidated' in ht)"; then cut after the last word that fits, "in…", the help filling the
+    line.)"""
     said: list = []
     fast = optimize(_Policy(_Denoiser()), _examples(), capture=_Broken, whole_graph=False, say=said.append)
     assert fast.on == []
@@ -120,17 +123,19 @@ def test_a_served_module_s_capture_error_is_said_on_one_line_in_its_log():
 
 def test_a_policy_s_own_error_of_several_lines_is_said_on_one_line_with_nothing_turned_on():
     """Red, then green. A policy that raises on an observation with nothing turned on - torch's error of a state dict
-    that misses keys, two lines - is not tried, and says why on one line, cut where a word ends. (Red before: its line
-    break kept, cut at 160 characters in the middle of a key.)"""
+    that misses keys, two lines - is not tried, and says why on one line, cut where a word ends, the line of the
+    policy's own code it was raised at after it. (Red before: its line break kept, cut at 160 characters in the middle
+    of a key.)"""
     model, said = _Flow().eval(), []
 
     def policy(observation):
         if observation["state"][0] > 0.15:
-            raise RuntimeError(POLICY_ERROR)
+            raise RuntimeError(POLICY_ERROR)                  # where the policy raised
         return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
 
     fast = optimize(policy, _states(), capture=_Replay, say=said.append)
-    why = f"the policy raised on an observation with nothing turned on: {POLICY_SAID}"
+    at = f"{cuda_graphs._shown(__file__)}:{_line_of('# where the policy' + ' raised')}"
+    why = f"the policy raised on an observation with nothing turned on: {POLICY_SAID} at {at}"
     assert fast.report["tried"] is False and fast.report["switches"]["cuda_graphs"]["why"] == why
     assert said == [f"optimize: not tried - {why}"]
 
@@ -151,6 +156,12 @@ def test_a_policy_s_own_error_of_several_lines_with_a_graph_in_place_is_said_on_
     why = fast.report["switches"]["cuda_graphs"]["why"]
     assert fast.on == [] and f"the policy raised with it on: {POLICY_SAID}" in why, why
     assert "\n" not in why and [line for line in said if "\n" in line] == []
+
+
+def _line_of(mark: str) -> int:
+    """The line of this file that holds `mark`."""
+    with open(__file__, encoding="utf-8") as f:
+        return next(n for n, line in enumerate(f, 1) if mark in line)
 
 
 def _said_at(most: int) -> str:

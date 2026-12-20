@@ -606,7 +606,8 @@ def test_a_policy_that_raises_with_nothing_turned_on_is_not_tried():
     want = torch.rand(2)
     torch.manual_seed(3)
     fast = optimize(policy, _examples(), capture=_Replay, say=said.append)
-    why = "the policy raised on an observation with nothing turned on: KeyError: 'wrist'"
+    at = f"{cuda_graphs._shown(__file__)}:{policy.__code__.co_firstlineno + 2}"      # its raise, the policy's own line
+    why = f"the policy raised on an observation with nothing turned on: KeyError: 'wrist' at {at}"
     assert fast.on == [] and fast.report["tried"] is False and fast.report["switches"]["cuda_graphs"]["why"] == why
     assert said == [f"optimize: not tried - {why}"] and "forward" not in vars(model.dit)
     assert torch.equal(torch.rand(2), want)

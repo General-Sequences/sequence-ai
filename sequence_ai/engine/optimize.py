@@ -93,7 +93,15 @@ to what its check found at that place, the first that is not ending its timing w
 changes the outputs has each arm play the round's episode whole in turn. The budget is read at a round's end alone,
 after three rounds at the least. A sample of 8 acts that ran no switch was checked on 75 acts before this, 18 since.
 WHY a policy that raises with nothing turned on is reported as not tried (`report["tried"]` False, and why): its answers
-cannot be compared, and nothing was captured or changed, so it runs as it did.
+cannot be compared, and nothing was captured or changed, so it runs as it did. The reason says the error on one line and
+the file and line it was raised at (cuda_graphs._raised_at), and the report keeps its whole traceback
+(`report["traceback"]`).
+WHY the acts of a first pass that raised are played again with nothing of the check's on (_Trial.baseline): that pass
+times the policy's modules with hooks of its own, and an error raised there may be the check's - its own timing's, or
+the policy's own code refusing the hooks. Acts that raise again are the policy's, said by what they raised then. Acts
+that pass are the check's where one of its timing's own CUDA calls raised; else they are played once more with its
+timing on: raising again, the policy raises only while the check times it; answering, the error was the policy's own on
+its first try alone (a lazy set-up that failed once), and is said as the policy's - never the check's.
 
 Standard library only at import; torch, where the policy uses it, is imported when the checks run.
 """
@@ -128,6 +136,15 @@ BUDGET_S = 30.0       # no timed act - no round, where a sample's acts are timed
 # whole TIMED turns, as before: one whose act takes 1.1 s times its 12 turns in 26 s, one of 1.5 s ten of them.
 FEW = 32              # fewer examples than this, and the report says the check was a small one
 WHOLE_TRIES = 4       # the calls tried as a whole graph, at the most, the outermost first
+# Why nothing is tried where the acts a first pass raised on, played again with nothing of the check's on, passed
+# (_Trial._whose): the check's own timing raised (TIMING_RAISED); else, played once more with its timing on, they raised
+# again - the policy raises only while the check times it (TIMED_RAISED) - or answered: the policy's own error, on its
+# first try alone (FIRST_RAISED). The error, and where it was raised, follow each.
+TIMING_RAISED = ("the check's own timing of the policy's modules raised, and the policy answered the same acts "
+                 "without it")
+TIMED_RAISED = "the policy raised only while the check timed its modules, and answered the same acts without that"
+FIRST_RAISED = ("the policy raised the first time it played these acts, with nothing turned on, and answered them each "
+                "time after")
 # Why neither graph switch is tried on a model that computes nothing on the GPU (cuda_graphs.Census.idle): its user left
 # it on the CPU of a machine with a GPU, and reads it here
 ON_CPU = ("the policy's modules compute nothing on the GPU: they run on the CPU, and a graph replays the GPU's work "
@@ -314,8 +331,15 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
             # a capture that is not torch's own (a test's) takes calls wherever they run: every one is counted
             trial.baseline(roots, graphs, None if capture is None else "")
         except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
-            report["acts"] = trial.acts                    # what it played before it raised
+            # the acts it played: its first pass's up to the one that raised, and those played again to tell whose
+            # error it was (_Trial._whose)
+            report["acts"] = trial.acts
+            report["traceback"] = _traceback(exc)
             return off_all(_raised(exc), "not tried")
+        untimed = sum(row["untimed"] for act in trial.census.acts for row in act.values())
+        if untimed:
+            # the calls its census counted inside captures of the policy's own and did not time (cuda_graphs.Census)
+            report["untimed"] = untimed
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
         if on["cuda_graphs"] and gpu and trial.exact_why is None:
@@ -441,8 +465,40 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
 
 
 def _raised(exc: Exception) -> str:
-    """Why nothing is tried on a policy that raised on an observation with nothing turned on, and what (_said)."""
-    return f"the policy raised on an observation with nothing turned on: {_said(exc)}"
+    """Why nothing is tried where the first pass raised, with nothing turned on: the policy raised on an observation,
+    or - its acts answered when played again with nothing of the check's on (_Whose) - the check's timing did
+    (TIMING_RAISED), the policy did only while it was timed (TIMED_RAISED) or on its first try alone (FIRST_RAISED);
+    then what was raised (_said) and where (cuda_graphs._raised_at)."""
+    from .cuda_graphs import _raised_at
+
+    if isinstance(exc, _Whose):
+        why, exc = _WHOSE[exc.kind], exc.raised
+    else:
+        why = "the policy raised on an observation with nothing turned on"
+    at = _raised_at(exc)
+    return f"{why}: {_said(exc)}" + (f" at {at}" if at else "")
+
+
+def _traceback(exc: BaseException) -> str:
+    """The whole traceback of what the first pass raised (`exc`, or the error a _Whose holds), as Python prints it."""
+    import traceback
+
+    exc = exc.raised if isinstance(exc, _Whose) else exc
+    return "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+
+
+# Each _Whose's kind, as its reason says it (_raised)
+_WHOSE = {"timing": TIMING_RAISED, "timed": TIMED_RAISED, "first": FIRST_RAISED}
+
+
+class _Whose(Exception):
+    """What a first pass raised (`raised`) where its acts, played again with nothing of the check's on, passed - and
+    whose it was (`kind`, _Trial._whose): "timing", the check's own timing's (cuda_graphs.Census.raised); "timed", the
+    policy's only while it is timed; "first", the policy's on its first try alone."""
+
+    def __init__(self, raised: BaseException, kind: str) -> None:
+        super().__init__(str(raised))
+        self.raised, self.kind = raised, kind
 
 
 def _said(exc: BaseException, most: int = 160) -> str:
@@ -507,7 +563,8 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
         try:
             trial.baseline(None, None)
         except Exception as exc:  # noqa: BLE001 (the policy's own error, with nothing turned on: nothing was tried)
-            report["acts"] = trial.acts                    # what it played before it raised
+            report["acts"] = trial.acts                    # what it played, up to the act that raised
+            report["traceback"] = _traceback(exc)
             return off_all(_raised(exc), "not tried")
         if trial.skip:
             report["not_compared"] = sorted(trial.skip)
@@ -636,12 +693,18 @@ class _Trial:
                 self.eager = [self.play(run)[0] for run in self.runs]
         else:
             self.census, self.calls = graphs.Census(roots, gpu=gpu), graphs.Calls(roots, gpu=gpu)
+            played, failed = 0, None
             try:
                 with self.passing():
                     for run in self.runs:
+                        played += 1
                         self.eager.append(self.play(run, self.census.act)[0])
+            except Exception as exc:  # noqa: BLE001 (whose it is, the policy's or the check's: _whose)
+                failed = exc
             finally:
                 self.census.close()
+            if failed is not None:
+                raise self._whose(failed, self.runs[:played], roots, graphs, gpu)
             self._model_runs()
             with self.passing():                     # its first two runs: the sample's first acts, in their order
                 for run in self.runs[:2]:
@@ -656,6 +719,32 @@ class _Trial:
             leaf = arrays[0].split(":", 1)[1] or "its output"
             self.exact_why = (f"its outputs ({leaf}) differ from one eager run to the next with the same random state, "
                               "so no switch can be shown to keep them exactly")
+
+    def _whose(self, exc: Exception, runs: list, roots: dict, graphs, gpu: Optional[str]) -> Exception:
+        """Whose error the first pass raised (`exc`, as it played `runs` with the policy's modules timed; `roots`,
+        `graphs` and `gpu` as baseline takes them): the policy's where those runs, played again with nothing of the
+        check's on, raise again - what they raise then. Where they pass (_Whose): the check's own timing's where one of
+        the census's own CUDA calls raised; else they are played once more, timed by a census of their own - raising
+        again, the policy's only while it is timed; answering, the policy's on its first try alone (the module's
+        notes)."""
+        try:
+            with self.passing():
+                for run in runs:
+                    self.play(run)
+        except Exception as again:  # noqa: BLE001 (the policy's own error: it raised with nothing of the check's on)
+            return again
+        if self.census.raised is not None:
+            return _Whose(exc, "timing")
+        census = graphs.Census(roots, gpu=gpu)
+        try:
+            with self.passing():
+                for run in runs:
+                    self.play(run, census.act)
+        except Exception:  # noqa: BLE001 (raised again with the check's timing on: the check's part in it)
+            return _Whose(exc, "timing" if census.raised is not None else "timed")
+        finally:
+            census.close()
+        return _Whose(exc, "first")
 
     def _model_runs(self) -> None:
         """The runs whose act called no module of the model - answered from what an earlier act of its episode left,

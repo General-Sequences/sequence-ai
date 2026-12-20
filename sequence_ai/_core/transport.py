@@ -13,6 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any, Optional
@@ -131,14 +132,25 @@ def _no_key(robot_of: Optional[str]) -> str:
 
 
 def account_key(api_key: Optional[str] = None) -> Optional[str]:
-    """The account's API key a call is sent with: the one given, else $SEQUENCES_API_KEY, without the spaces and line
-    breaks a copied key carries around it; None where there is neither. A key that still holds a character no key has
-    is refused here, said by where it came from and what is wrong with it - never by the key itself.
+    """The account's API key a call is sent with: the one given, else $SEQUENCES_API_KEY, read as clean_key reads a key;
+    None where there is neither.
     WHY: a key set with its line break went out as a header httpx refuses ("Illegal header value b'Bearer <the whole
     key> '"), which a call said as "could not reach the platform" with the whole key in it, and connect() said again
     each round for ten minutes. Spaces around a key are never part of it, so they go without a word; a curly quote a
     page copied with it, or a space inside, is said."""
-    raw = api_key or os.environ.get("SEQUENCES_API_KEY")
+    given = api_key.strip() if api_key else ""
+    return clean_key(given or os.environ.get("SEQUENCES_API_KEY"), "api_key=" if given else "SEQUENCES_API_KEY",
+                     "copy the key again from your Keys page (https://app.generalsequences.com/keys/)")
+
+
+def clean_key(raw: Optional[str], where: str, again: str) -> Optional[str]:
+    """A key as it is sent: `raw` without the spaces and line breaks a copied key carries around it; None where nothing
+    is left. A key that still holds a character no key has is refused here, before anything is sent - said by `where`
+    it was set, the character and its place, and what to do (`again`) - never by the key itself. Two keys are read
+    through here: the account's (account_key, which every call to the platform sends) and a chat server's own
+    (chat(server=...)). Others are sent as they were given - a policy server's token (connect(token=), SEQ_SERVE_TOKEN)
+    and any header a caller passes itself - and a value of theirs that cannot be sent is said without it (error_text).
+    """
     key = raw.strip() if raw else ""
     if not key:
         return None
@@ -147,10 +159,36 @@ def account_key(api_key: Optional[str] = None) -> Optional[str]:
             import unicodedata
 
             what = "a space" if char.isspace() else f"{unicodedata.name(char, 'a character')} ({char})"
-            raise AuthError(f"the API key in {'api_key=' if api_key else 'SEQUENCES_API_KEY'} has {what} at character "
-                            f"{at} of {len(key)}, which no key has: copy the key again from your Keys page "
-                            "(https://app.generalsequences.com/keys/) and set it with nothing around it")
+            raise AuthError(f"the API key in {where} has {what} at character {at} of {len(key)}, which no key has: "
+                            f"{again} and set it with nothing around it")
     return key
+
+
+
+
+
+_VALUE_QUOTED = re.compile(r"header value", re.IGNORECASE)
+_HEADER_UNSENT = ("a request header has a character no header may have - a space or a line break around a key or "
+                  "token set with it? - so nothing was sent")
+
+
+def error_text(exc: BaseException) -> str:
+    """The words an HTTP client's error is said in: its own, but where they quote a header value that could not be sent,
+    _HEADER_UNSENT - and the quote is taken out of each error it was raised from as well, as a traceback prints those.
+    A header name that could not be sent is said in the error's own words. The messages this package makes of a
+    transport's error read it through here; httpcore's own debug log, where a program turns it on, writes the error
+    as it was raised, before this sees it.
+    WHY: the quoted value is the whole key or token it carried - a key set with a line break after it raised
+    "Illegal header value b'Bearer <the whole key>\\n'", and each call put that in what it raised."""
+    if not _VALUE_QUOTED.search(str(exc)):
+        return str(exc)
+    seen, done = exc, set()
+    while seen is not None and id(seen) not in done:
+        done.add(id(seen))
+        if _VALUE_QUOTED.search(str(seen)):
+            seen.args = (_HEADER_UNSENT,)
+        seen = seen.__cause__ or seen.__context__
+    return _HEADER_UNSENT
 
 
 def _waits(timeout_s: float | None) -> httpx.Timeout:
@@ -306,7 +344,7 @@ class Transport:
 
 
 
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
         if metrics is not None:
 
 
@@ -323,7 +361,7 @@ class Transport:
             try:
                 r = self._past_strangers(lambda: self._client.get(path))
             except httpx.TransportError as exc:
-                raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+                raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
             wait = read_again_wait(r) if _THROUGH is None and n < BUSY_TRIES else None
             if wait is None:
                 return self._answer(r)
@@ -335,7 +373,7 @@ class Transport:
         try:
             r = self._past_strangers(lambda: self._client.put(path, json=payload))
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
         return self._answer(r)
 
     def delete(self, path: str) -> dict[str, Any]:
@@ -343,7 +381,7 @@ class Transport:
         try:
             r = self._past_strangers(lambda: self._client.delete(path))
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
         return self._answer(r)
 
     def post_sse(self, path: str, payload: dict[str, Any],
@@ -365,7 +403,7 @@ class Transport:
         except httpx.TimeoutException as exc:
             raise self._timed_out(exc, timeout_s) from exc
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {exc}") from exc
+            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
         if r.status_code >= 300:
 
             try:
@@ -389,7 +427,7 @@ class Transport:
         except httpx.TimeoutException as exc:
             raise Unavailable(f"the stream stalled for more than {self._client.timeout.read}s") from exc
         except httpx.TransportError as exc:
-            raise Unavailable(f"the stream from {self._base} broke: {exc}") from exc
+            raise Unavailable(f"the stream from {self._base} broke: {error_text(exc)}") from exc
         finally:
             cm.__exit__(None, None, None)
 

@@ -437,7 +437,7 @@ def _download(base: str, key: Optional[str], url: str, size: Optional[int], time
     platform's refusal is its typed error."""
     import httpx
 
-    from .._core.transport import _version
+    from .._core.transport import _version, error_text
 
     most = size if isinstance(size, int) and not isinstance(size, bool) and size >= 0 else _MOST_BYTES
     host = urlsplit(base).netloc
@@ -477,7 +477,7 @@ def _download(base: str, key: Optional[str], url: str, size: Optional[int], time
                                             "the platform said it is: not read on")
                 return bytes(got)
         except httpx.TransportError as exc:
-            raise InternalError(f"the arm package could not be downloaded: {exc}") from exc
+            raise InternalError(f"the arm package could not be downloaded: {error_text(exc)}") from exc
     raise InternalError(f"the arm package was redirected more than {_REDIRECTS} times: not read on")
 
 

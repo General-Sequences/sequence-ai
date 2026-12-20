@@ -4,7 +4,8 @@
 One of the two processes tests/engine/test_pipeline_parallel.py starts, as torchrun starts each (RANK, WORLD_SIZE,
 MASTER_ADDR, MASTER_PORT): a toy diffusion transformer's sampler run whole, then with its blocks split by
 pipeline_parallel in each form - each run's actions, the calls run whole and in parts, the shares timed - and the
-blocks' own forwards after, written to <out>/<rank>.json.
+blocks' own forwards after, with each call of torch.distributed's collectives meanwhile counted by who called it, as
+it goes through, written to <out>/<rank>.json; then the process ends as a script ends.
 
     RANK=0 WORLD_SIZE=2 MASTER_ADDR=127.0.0.1 MASTER_PORT=29511 python tests/engine/_pipeline_parallel_rank.py <out>
 """
@@ -70,8 +71,39 @@ def sample(model: DiT, noise, cond, *, steps: int = 4):
     return x
 
 
+COLLECTIVES = ("all_gather_object", "all_gather", "all_gather_into_tensor", "all_reduce", "broadcast",
+               "broadcast_object_list", "barrier", "gather", "gather_object", "reduce", "reduce_scatter", "scatter",
+               "scatter_object_list", "all_to_all", "all_to_all_single")
+
+
+def counted() -> dict:
+    """Each of torch.distributed's collectives this torch has, still called through, its calls counted from now on by
+    the module that called it and its name ("sequence_ai.engine.pipeline_parallel all_gather_object"): gloo runs a
+    collective on a thread of its own, which may free the call's tensors after this process's Python has begun to
+    end. torch's own pipelining may call some as a schedule starts (torch 2.16: all_reduce), counted under its
+    module."""
+    import torch.distributed as dist
+
+    calls: dict = {}
+
+    def through(name, own):
+        def call(*args, **kwargs):
+            key = f"{sys._getframe(1).f_globals.get('__name__')} {name}"
+            calls[key] = calls.get(key, 0) + 1
+            return own(*args, **kwargs)
+
+        return call
+
+    for name in COLLECTIVES:
+        own = getattr(dist, name, None)
+        if own is not None:
+            setattr(dist, name, through(name, own))
+    return calls
+
+
 def main(out: pathlib.Path) -> None:
     rank = int(os.environ["RANK"])
+    calls = counted()
     torch.manual_seed(0)
     model = DiT().eval()
     noise, cond = torch.randn(4, TOKENS, 8), torch.randn(4, 4)
@@ -130,16 +162,9 @@ def main(out: pathlib.Path) -> None:
         found["once_max_abs"] = float((once - want).abs().max())
     found["restored"] = restored
     found["after_same"] = bool(torch.equal(after, alone))
+    found["collectives"] = dict(calls)
     (out / f"{rank}.json").write_text(json.dumps(found))
 
 
 if __name__ == "__main__":
     main(pathlib.Path(sys.argv[1]))
-    # A workaround, not a fix: on torch 2.16.0+cpu a rank whose results are written is at times aborted by native code
-    # as its process ends ("terminate called without an active exception", exit -6), which fails the test though every
-    # result is right. os._exit ends the process before that teardown runs. Why torch aborts is still being found:
-    # ending the process group first (a barrier, then destroy_process_group) did not stop it, and the CI does not hold
-    # torch below 2.16 for it.
-    sys.stdout.flush()
-    sys.stderr.flush()
-    os._exit(0)

@@ -70,8 +70,12 @@ def _masked(v: Any, values: list[str]) -> Any:
 
 def unreachable(base: str, why: object) -> Unavailable:
     """A request that never got an answer (`why`: the transport's error, or its text - a read asked again on every
-    try, seq._http's sentence). Retryable, like every 5xx: nothing was done, so nothing was billed."""
-    return Unavailable(f"could not reach the platform at {base}: {why}")
+    try, seq._http's sentence) - an error said as error_text says it. Retryable, like every 5xx: nothing was done, so
+    nothing was billed."""
+    from sequence_ai._core.transport import error_text
+
+    said = error_text(why) if isinstance(why, BaseException) else why
+    return Unavailable(f"could not reach the platform at {base}: {said}")
 
 
 def transport_said(exc: Exception) -> str:
@@ -79,6 +83,8 @@ def transport_said(exc: Exception) -> str:
     reset by peer", "Server disconnected without sending a response", "The read operation timed out"): seq._http says
     each retry and its last failure so."""
     import httpx
+
+    from sequence_ai._core.transport import error_text
 
     if getattr(exc, "through", None) is not None:
 
@@ -89,7 +95,7 @@ def transport_said(exc: Exception) -> str:
         return "no answer within the time allowed"
     if isinstance(exc, httpx.RemoteProtocolError):
         return "the connection closed before the answer came"
-    text = str(exc)
+    text = error_text(exc)
     if "reset" in text.lower():
         return "the connection was reset"
     if isinstance(exc, httpx.ReadError):

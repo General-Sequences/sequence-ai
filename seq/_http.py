@@ -24,7 +24,7 @@ import time
 import httpx
 
 from seq.errors import transport_said
-from sequence_ai._core.transport import read_again_wait
+from sequence_ai._core.transport import error_text, read_again_wait
 
 TRIES = 3
 PAUSES_S = (0.5, 1.5)
@@ -117,8 +117,8 @@ class RetryReads(httpx.BaseTransport):
             raise ReadFailed(f"reading {what}: {TRIES} tries over {time.monotonic() - started:.1f} s failed, the last: "
                              f"{last}; nothing was changed", request=request) from last
         raise ReadFailed(f"reading {what}: {TRIES} tries over {time.monotonic() - started:.1f} s failed, the last: "
-                         f"{transport_said(last)} ({last}) - the network between this machine and the platform is "
-                         "failing; nothing was changed, run the command again", request=request) from last
+                         f"{transport_said(last)} ({error_text(last)}) - the network between this machine and the "
+                         "platform is failing; nothing was changed, run the command again", request=request) from last
 
     def close(self) -> None:
         if self._first is not None:

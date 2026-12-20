@@ -34,6 +34,7 @@ from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, Seq
 from . import proxy as _proxy
 from .pinned_tls import build_pinned_ssl_context
 from .server_token import asked_for
+from .transport import error_text
 
 
 _LEASE_S = 10 * 365 * 24 * 3600.0
@@ -328,7 +329,7 @@ def _failed(exc: BaseException) -> str:
         return "refused"
     if isinstance(exc, httpx.TimeoutException):
         return "no answer"
-    return str(exc) or type(exc).__name__
+    return error_text(exc) or type(exc).__name__
 
 
 def _refused(exc: BaseException) -> bool:
