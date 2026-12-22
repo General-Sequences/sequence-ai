@@ -339,6 +339,9 @@ tools/           writes llms-full.txt
   - [What do the network components save, measured with the tools in this repository?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md)
   - [How do the components compare with openpi's remote inference and LeRobot's?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/comparison.md)
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
+- Perception: depth, masks, boxes and words
+  - [How do I run a depth, segmentation or detection model as a policy?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-depth-segmentation-or-detection-as-a-policy.md)
+  - [How is a perception answer laid out, byte for byte?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/perception-answer-format.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 - Computer vision
@@ -866,7 +869,10 @@ every request.
 - **A ping while idle.** On a long link, 162 KB uploads 3 s apart took over a round trip to arrive without the
   pings, and under 1 ms with them.
 
-A ping cannot keep a window that the pings do not fill; BBR, or `tcp_slow_start_after_idle=0`, keeps that one.
+A ping keeps the whole window, however little of it the pings use, as long as each is acknowledged within the
+retransmission timeout: Linux shrinks an unused window only a timeout after its last acknowledgment of new data. What a
+ping cannot keep is a connection that goes silent while the ping waits for its answer, as `Warm`'s does while a server
+answers nothing; BBR, or `tcp_slow_start_after_idle=0`, keeps the window through that too.
 
 `window.check()` issues a warning once per process, with both ways to keep the window, and changes nothing on the
 machine.
@@ -990,7 +996,7 @@ uvicorn.run(app_user, **ping.uvicorn_options())                                 
 A WebSocket library answers a ping with a pong by itself. A server that pings therefore makes the robot send a few
 bytes each interval, and the robot's kernel never counts the connection idle. Nothing changes on the robot.
 
-**Measured.** Between machines of one cloud provider, on an RTT of 11.7 ms and on a longer one, an upload after 500 ms
+**Measured.** On an RTT of 11.7 ms and on a longer one, an upload after 500 ms
 of silence took 3.0 round trips; with the server pinging every 100 ms it took 1.1 (100 KB and 500 KB) and 1.25 (1 MB).
 
 A server that answers one HTTP request with one response cannot send anything unsolicited. There the ping comes from the
@@ -1424,12 +1430,13 @@ Only over a WebSocket. A server that answers one HTTP request with one response 
 
 ### `UserWarning: this machine restarts a connection's send window after each pause`
 
-Do one of the two things it names, once, on the robot. Both need root. `warnings.filterwarnings("ignore", "this machine restarts")`
+A connection pinged while it is idle (`window.Warm`, or `connect()`'s own pings) keeps its window without either. Otherwise
+do one of the two things it names, once, on the robot. Both need root. `warnings.filterwarnings("ignore", "this machine restarts")`
 silences the warning without changing anything. The text below is the package's own, printed on a Mac with the Linux state
 simulated; it is issued on Linux only.
 
 ```text
-UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several round trips. `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
+UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several round trips, unless the connection is pinged while idle (window.Warm). `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
 ```
 
 [Why does my robot's upload get slow after a pause?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/why-does-my-robots-upload-get-slow-after-a-pause.md) explains it.
@@ -1585,7 +1592,8 @@ In order of likelihood:
 
 1. **The model was not launch-bound.** A model whose GPU is already busy nearly all the time has no launch overhead
    to remove: π0.5 under JAX was 98% GPU-busy.
-2. **Every call has a new shape.** Each new shape is captured once; a run of new shapes is a run of captures.
+2. **Every call has a new shape.** Each new shape is captured once, up to 8 a call; a run of new shapes is a run of
+   captures.
 3. **The sample episode was not the robot's.** Make the `@seq.sample` episode's observations as your robot sends them,
    so the shapes checked are the shapes served.
 
@@ -1998,12 +2006,14 @@ round trips), and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms 
 
 | Link | Upload | Without the ping | With it |
 |---|---|---|---|
-| Machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB after 500 ms of silence | 3.0 round trips | 1.1 |
+| Machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB after 500 ms of silence | 3.0 round trips | 1.1 |
 | the same | 500 KB | 3.0 | 1.1 |
 | the same | 1 MB | 3.0 | 1.25 |
 | Two cloud machines, RTTs of 11, 21 and 41 ms and a longer one, 40 uploads per cell, over a WebSocket whose server has `ping.websockets_options()` | 100 KB, 0.53 s after each response | 3.3, 2.1, 2.0 and 2.0 round trips | 1.2, 1.1, 1.0 and 1.0 |
 
-A window that the pings do not fill still shrinks. BBR on the robot keeps that one: `window.keep(sock)`, or
+The pings keep the whole window, however little of it they use: each answer is acknowledged within the timeout, and
+Linux shrinks a window it is not using only a timeout after its last acknowledgment of new data. A link that loses
+packets shrinks the window on each loss all the same. BBR on the robot keeps it there: `window.keep(sock)`, or
 `connect()`. With 1% loss, BBR kept the window: none of 40 uploads took an extra round trip
 ([Measurements](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md#with-1-packet-loss)).
 
@@ -2304,7 +2314,7 @@ answers without running the model, from a queue an earlier act filled, is neithe
 
 After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only
 if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported
-once.
+once. A call takes 8 shapes at the most, graphed or not: each new shape after that runs in eager mode, reported once.
 
 ## Which modules it graphs
 
@@ -2363,7 +2373,7 @@ call. On an L4, its small flow-style model went from 12.09 ms to 1.22 ms per run
   π0.5 under JAX at 98% GPU-busy, has no launch overhead to remove.
 - **A module called many times per run.** A module called once has one launch sequence to save.
 - **Shapes that repeat.** Each new shape is captured and checked once, so a module gains from a shape's second call
-  on. A prompt of a new length is a new shape, captured the first time it occurs.
+  on. A prompt of a new length is a new shape, captured the first time it occurs, up to 8 shapes a call.
 - **A CUDA GPU.** Without one, nothing is graphed, the report says so, and the model runs as before.
 - **torch 2.4 or later,** which lets a capture swap the GPU's random generator; with an earlier torch, nothing is
   captured.
@@ -2488,7 +2498,7 @@ sudo tc qdisc del dev eth0 root
 
 | Link | Upload | After 500 ms of silence | Server pinging every 100 ms | One after another |
 |---|---|---|---|---|
-| Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 round trips | 1.1 | 1.05 |
+| Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 round trips | 1.1 | 1.05 |
 | the same | 500 KB | 3.0 | 1.1 | 1.1 |
 | the same | 1 MB | 3.0 | 1.25 | 1.3 |
 
@@ -2624,6 +2634,222 @@ policy whose weights come in named parts takes `--weights <part>=<folder>` for e
 
 `sequence serve` serves a policy whose `@seq.infer` takes the observation, and one that keeps each episode's state
 (`@seq.observe`) as a deployment does, handing it each robot's episode.
+
+---
+
+Source: https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-depth-segmentation-or-detection-as-a-policy.md
+
+# How do I run a depth, segmentation or detection model as a policy?
+
+Declare the policy a perception policy, and return what its model saw with `sequence_ai.perception`. The robot keeps
+calling `observe()` and `act()`, and `act()` returns a `PerceptionResult`: the depth map, masks or boxes as numpy
+arrays, the frame they came from, and how old that frame is.
+
+```python
+import numpy as np
+import seq
+from sequence_ai import perception
+
+
+@seq.policy(perception=True, hz=10)
+class DepthUser:
+    def __init__(self):
+        self.model_user = load_depth_model_user()           # your model: a picture in, metres out
+
+    @seq.infer
+    def act(self, observation):
+        depth_m_user = self.model_user(observation["image"])  # HxW float32, metres
+        return perception.answer(observation, depth=perception.depth(depth_m_user))
+```
+
+```python
+import sequence_ai
+
+with sequence_ai.connect("my_depth_user") as policy_user:
+    for frame_user in camera_user.frames():
+        policy_user.observe({"image": frame_user})
+        result_user = policy_user.act(max_age_s=0.2)
+        if result_user is None:                    # an answer to a frame older than one already returned
+            continue
+        depth_user = result_user["depth"]          # HxW float32 metres: NaN no reading, inf beyond the range
+        print(result_user.frame, result_user.age_s, result_user.late)
+```
+
+`perception.answer(observation, ...)` takes the observation the act function was handed. The platform writes the
+frame's number into it, and the answer carries that number back, so `result.frame` is the frame the model really read.
+It is the number `observe()` returned for that frame. An act function that takes its inputs by name, such as
+`def act(self, image, prompt)`, is handed no frame number: return `perception.answer(depth=...)`, and the platform
+writes in the number of the frame it handed that act, with the `captured_at` the robot sent it with. A frame you name
+yourself, with `answer(frame=n)`, is kept.
+
+## What a result holds
+
+| | |
+|---|---|
+| `result["depth"]` and every other item | by the name the policy gave it, read when first used |
+| `result.frame` | the number `observe()` gave the frame the answer is of |
+| `result.observed_at` | when that frame was handed to `observe()`, by `time.monotonic()` on the robot |
+| `result.age_s` | how old that frame is now, in seconds; it grows, so read it when you use the result |
+| `result.late` | whether the frame was older than `act(max_age_s=...)` when `act()` returned; `None` without `max_age_s` |
+| `result.captured_at` | your own stamp of the frame, passed as `observe(x, captured_at=t)`, back as you gave it |
+| `result.region(name)` | the part of your picture a smaller or cropped map covers; `None` for a map at the picture's size |
+| `result.raw` | the answer as it came |
+
+Ages are measured on the robot's clock alone. Nothing depends on the server's clock.
+
+## When an answer comes late
+
+A late result is still returned, with `late` set: it is the newest picture the robot has, and a planner that knows the
+frame's pose can still use it. How old is too old is yours to say, with `act(max_age_s=0.2)`; to skip a late result,
+check `result.late`.
+
+`act()` also returns `None` for a result of a frame older than one it already returned, such as a retry's answer that
+arrived late, so the robot never steps back to an older picture.
+
+## What each item is
+
+| Item | The policy writes | The robot reads |
+|---|---|---|
+| `perception.depth(d)` | HxW metres; NaN, 0 and below are no reading, inf is past the range | float32 metres: NaN no reading, `inf` beyond 65.534 m (with the default `scale=0.001`) |
+| `perception.depth(d, scale=0.0001)` | a wrist camera's map, a tenth of a millimetre a step | float32 metres, up to 6.5534 m |
+| `perception.depth(d, unit="inverse")` | relative inverse depth, larger is nearer (what Depth Anything V2's relative models give) | float32 in the model's own scale, NaN none; never infinite |
+| `perception.labels(ids, names=[...])` | an HxW map of class indices, 0 to 65535 | `{"ids": HxW uint8 or uint16, "names": [...]}` |
+| `perception.masks(m, label=, confidence=, instance_id=, box_index=)` | (n, H, W), any number of each class | a `Masks`: `len()`, `.label`, `.confidence`, `.instance_id`, `.box_index`, `.mask(i)` one HxW bool mask, `.dense()` all of them |
+| `perception.boxes(xyxy, confidence=, label=, size=(w, h))` | (n, 4) pixels of the picture: x0, y0, x1, y1 from its top-left corner | `{"xyxy": (n, 4) float32, "confidence", "label", "size"}` |
+| any other value, such as a VLM's words | as it is | as it is |
+
+Depth and class maps are lossless, apart from depth's step. Masks are sent as run lengths and are read back exactly.
+
+A `label` comes back as the policy gave it, with boxes or with none. Names come back as a list of strings, `[]` when
+there are none. Class indices, as whole numbers or a numpy or torch integer array, come back as an int32 array, of
+length 0 when there are none. An empty list has no kind and comes back as `[]`: to get an int32 array of length 0, give
+class indices as an integer array. A `label` of floats is refused with an error that says so: give class indices as
+whole numbers (`cls.long()` or `.astype(int)`) and names as strings.
+
+Every array may be a torch tensor as the model gave it: on its GPU, of any dtype (bfloat16 too), still holding its
+grad. It is copied to the host once, and sends the same bytes as the same values given as numpy.
+
+## Smaller answers
+
+A depth map is the largest part of an answer. On a cellular link, send it smaller or send only the part you need:
+
+```python
+from sequence_ai import perception
+
+item_user = perception.depth(depth_m_user, size=(320, 240))              # a quarter of the pixels
+part_user = perception.depth(depth_m_user, region=(160, 240, 480, 480))  # x0, y0, x1, y1 of the picture
+```
+
+Each pixel of a smaller map is the nearest pixel of the full one, so it never blends near and far points.
+`result.region("depth")` says which pixels of the picture the map covers.
+
+| 640x480 depth map | Bytes | Encode | Decode |
+|---|---|---|---|
+| A model's metric depth | 51.1 KB | 2.2 ms | 2.3 ms |
+| The same at `size=(320, 240)` | 18.6 KB | 0.6 ms | 0.5 ms |
+| Relative inverse depth | 91.2 KB | 2.1 ms | 2.5 ms |
+| The same at `size=(320, 240)` | 40.7 KB | 0.7 ms | 0.4 ms |
+| A depth sensor's noisy map | 195.0 KB | 1.6 ms | 1.8 ms |
+| A model's metric depth as a 16-bit PNG (`codec="png"`) | 43.1 KB | 8.0 ms | 2.7 ms |
+
+Encode is `perception.answer()` from a float32 map to the packed bytes; decode is reading those bytes back to float32
+metres. The times are the median CPU time of 30 runs on one core of an Apple M4, on synthetic scenes; a cloud GPU host's
+CPU is slower. At 1280x720 a model's metric depth is 114.9 KB, and 43.1 KB at half size. At 640x480 a mask takes 1 to
+2 KB and about 0.2 ms to encode or decode, and 20 boxes take 684 bytes. `tools/perception_bench.py` measures all of them
+on any machine.
+
+`codec="png"` writes a 16-bit PNG that any image library opens, for a robot that reads answers without this SDK. The
+default codec takes about as many bytes - 51.1 KB to the PNG's 43.1 KB for a model's metric depth above - and is
+several times faster to write; its bytes are specified in [How is a perception answer laid out,
+byte for byte?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/perception-answer-format.md).
+
+## On a slow line
+
+Nothing about a perception policy's pictures or answers changes by itself: every observation goes up as you hand it
+over. When most of each act's round trip is spent on the line, `act()` says so once, as a warning and on the
+`sequence_ai` log, with what it measured. In a trial on a simulated cellular line (2 Mbps up, 80 ms more round trip, 1%
+of packets lost), a robot whose 640x480 pictures went up as about 38 KB each, compressed, read:
+
+```text
+perception: this robot's acts spent 62% of their round trip on the line - 166 ms of 345 ms beyond a ping's 80 ms, the
+median of its last 10 acts (38 KB up an observation, 67 KB down an answer) - so it gets about 2.9 answers a second
+where its policy runs at 15. Fewer bytes go faster: ...
+```
+
+It says this when, over the last 10 acts:
+- the line takes half or more of the round trip;
+- the line takes 50 ms or more;
+- the robot gets fewer answers a second than the policy's `hz`.
+
+The line's time is the round trip less what the server spent on the act - the policy's own time, its wait for a batch
+or for a free GPU - and less a ping's round trip. A busy GPU, or a far line that is still fast, is never blamed on the
+bytes.
+
+To go faster, send fewer bytes each way:
+
+- **A smaller picture**, made on the robot before `observe()`. The policy then answers in the smaller picture's pixels,
+  so scale what it answers back to yours. Where it can, the warning names a size and the answers a second it would give,
+  as an estimate.
+- **Only the part of the picture the policy needs.** Crop it on the robot, and add the crop's corner to what comes
+  back.
+- **A smaller answer**, with the policy's `perception.depth(..., size=...)` or `region=` (Smaller answers, above).
+
+```python
+import numpy as np
+import sequence_ai
+
+small_user = np.asarray(sequence_ai.resize_image(frame_user, 320, 240, mode="stretch", filter="bilinear"))
+policy_user.observe({"image": small_user})
+result_user = policy_user.act()
+xyxy_user = result_user["cars"]["xyxy"] * [640 / 320, 480 / 240, 640 / 320, 480 / 240]   # back to 640x480
+```
+
+## A batch of robots
+
+With `@seq.concurrent`, one call of the policy holds several robots' frames. Return `perception.answers(...)`: one
+answer for each robot, each with its own frame. Check the frames first with `perception.check_frames`, so a frame of the
+wrong size fails its own robot and not the batch:
+
+```python
+import numpy as np
+import seq
+from sequence_ai import perception
+
+
+@seq.policy(perception=True, hz=10, max_wait_for_batch=0.004)
+class BatchedDepthUser:
+    def __init__(self):
+        self.model_user = load_depth_model_user()
+
+    @seq.infer
+    @seq.concurrent(sizes=[1, 2, 4, 8], collate=False)
+    def act(self, observation):
+        frames_user = perception.check_frames([o["image"] for o in observation], channels=3, max_pixels=1280 * 720)
+        good_user = [f for f in frames_user if not isinstance(f, Exception)]
+        depths_user = iter(self.model_user.batch(good_user) if good_user else [])
+        maps_user = [f if isinstance(f, Exception) else next(depths_user) for f in frames_user]
+        return perception.answers(observation, depth=perception.depth(maps_user))
+```
+
+A robot whose frame failed gets a `PolicyError` with the policy's words; the other robots get their results from the
+same call. `max_wait_for_batch` is how long the first act of a batch waits for others, counted from when it arrives; keep
+it to a few milliseconds.
+
+For a small VLM in a batch, cap `max_new_tokens`: a short answer otherwise waits for the longest one in its batch.
+
+## What it declares, and what it does not
+
+A perception policy declares `hz`, the frames a second its robots send, and, to batch robots, `max_wait_for_batch`. It
+declares no `action_chunk_valid_len` or `action_chunk_replan_at`: it answers a frame, not an action chunk.
+
+A robot has one `act()` in flight at a time, so it gets at most one result per round trip.
+
+## Robots on an older sequence-ai
+
+A robot needs a sequence-ai that reads perception answers. An older one is refused when it connects, with the version to
+install. `perception.decode(answer)` reads an answer that reached you another way, such as from another process.
+
+Policies that do not declare `perception=True` are unchanged: `act()` returns what they return.
 
 ---
 
@@ -2814,7 +3040,7 @@ policy_user = sequence_ai.connect(url_user, token="...",
 
 A deployed policy is reached at the address the platform gives, so for one reached by its name, `lines=` is a list.
 
-A cellular or satellite line's public IPv4 address is usually shared by many of its provider's customers
+A cellular or satellite line's public IPv4 address is usually shared by many customers of its internet provider
 (carrier-grade NAT): a port opened to it is open to them all. Where the GPU has an IPv6 address, connect to that, and
 keep the token `sequence serve` asks for either way.
 
@@ -3436,7 +3662,7 @@ on one night. **It is not a promise for your link:**
 
 ## The setup
 
-- **Two machines** of one cloud provider, in two regions 11 to 12 ms apart by `ping`, each with 2 shared vCPUs and
+- **Two machines**, 11 to 12 ms apart by `ping`, each with 2 shared vCPUs and
   2 GB of memory. Ubuntu 24.04, Linux 7.0, CUBIC as the default congestion control, and
   `net.ipv4.tcp_slow_start_after_idle=1`, the kernel's default.
 - **One is the server and one the client.** There is no GPU and no model: the far end responds with a few bytes, so
@@ -3673,6 +3899,164 @@ window.
 
 [`examples/components/`](https://github.com/General-Sequences/sequence-ai/tree/main/examples/components) has a runnable file for each component, and
 [Components](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md) describes what each one does, what it needs and what was measured.
+
+---
+
+Source: https://github.com/General-Sequences/sequence-ai/blob/main/docs/perception-answer-format.md
+
+# How is a perception answer laid out, byte for byte?
+
+A perception policy's answer is one msgpack map, version 1. A robot that uses sequence-ai never reads it by hand:
+`act()` returns a `PerceptionResult`. This page is for a robot that reads answers in another language or in ROS: with it,
+a reader decodes every value bit for bit as sequence-ai does.
+
+## The envelope
+
+```text
+{"__seq__": "perception", "v": 1, "frame": <int or nil>, "captured_at": <as the robot gave it, optional>,
+ "items": {<name>: <item, or any other value>}}
+```
+
+- `frame` is always present: the number `observe()` gave the frame the answer is of, or nil where the policy's worker
+  did not say it. Where the policy names no frame, its worker writes in the frame it handed the act, and with it the
+  robot's own `captured_at` of that frame.
+- An answer for one robot of a batch whose frame was not answered has no `items` and holds
+  `"error": {"code": <a word>, "message": <words>}` instead. Its `frame`, as any answer's, is the frame its worker
+  handed the act, or nil where none was said.
+- An item is a map whose `"__seq__"` is `"depth"`, with `"v": 2`, or `"labels"`, `"masks"` or `"boxes"`, with
+  `"v": 1`. Any other value, such as a VLM's words, is the policy's own. A reader passes on a map whose `"__seq__"` it
+  does not know, as it came.
+- `"actions"` is reserved for a later version and is never an item's name.
+- An envelope whose `"v"` is not 1 is a later version: a reader refuses it, and never reads it as version 1.
+
+Arrays inside items (a box's corners, confidences, class indices) are msgpack maps of their own, the msgpack-numpy
+layout: `{"nd": true, "type": <numpy dtype string, such as "<f4">, "kind": "", "shape": [...], "data": <raw bytes>}`.
+Its keys are msgpack bin, not str (`\xc4\x02nd`), and so is the empty `"kind"`; `"type"` is a str and `"data"` a bin.
+
+## Coordinates
+
+Every coordinate in an answer - a box's corners, a mask's pixels, a depth map's `region` - is in pixels of the picture
+the robot handed to `observe()`. The SDK never resizes a perception policy's pictures, and never compresses them
+harder on a slow line by itself. A robot that makes its picture smaller before `observe()` gets answers in the smaller
+picture's pixels, and scales them back itself.
+
+## Depth
+
+```text
+{"__seq__": "depth", "v": 2, "codec": "zstd-delta" | "png", "unit": "m" | "inverse",
+ "scale": <float, unit m>, "lo": <float, unit inverse>, "hi": <float, unit inverse>,
+ "shape": [h, w], "region": [x0, y0, x1, y1] (optional), "data": <bytes>}
+```
+
+A `"depth"` map with `"v": 1` is something else: a robot's own depth stream, sent with `sequence_ai.Depth`, which
+holds `"dtype"` and `"shape"` and the robot's own unit. Tell the two apart by `"v"` alone, never by which fields a map
+holds.
+
+`data` holds h x w unsigned 16-bit values `q`, row by row.
+
+| unit | q = 0 | q = 65535 | any other q |
+|---|---|---|---|
+| `m` | no reading (NaN) | beyond the range, or infinitely far (+inf) | q x `scale` metres |
+| `inverse` | no value (NaN) | `hi`, the nearest point | `lo` + (q - 1) x (`hi` - `lo`) / 65534 |
+
+`region`, where present, is the part of the robot's picture the map covers, from its top-left corner: the map's pixel
+in row i and column j sits around x0 + (j + 0.5) x (x1 - x0) / w and y0 + (i + 0.5) x (y1 - y0) / h. Without it, the map
+is the picture at the picture's own size.
+
+## zstd-delta
+
+`zstd-delta` writes an h x w map of unsigned integers of b bytes each. Depth has b = 2; a class map has b = 1 when its
+`dtype` is `"|u1"` and b = 2 when it is `"<u2"`. Each map is written on its own, with nothing carried from one frame to
+the next.
+
+1. **Delta, each row on its own.** For each row r: d[r][0] = v[r][0], and d[r][c] = (v[r][c] - v[r][c - 1]) mod 2^(8b).
+2. **Zigzag.** Read each d as a signed b-byte integer s in two's complement, and write z = (s << 1) XOR (s >> (8b - 1)),
+   with an arithmetic shift on the right; z is unsigned.
+3. **Byte planes.** Write every z little-endian in row-major order, then regroup the bytes: first byte 0 of every value
+   (h x w bytes), then byte 1 of every value, and so on for b planes.
+4. **zstd.** Compress the b planes, one after another, as a single zstd frame whose header holds its decompressed size,
+   h x w x b. sequence-ai writes level 1; any level reads the same.
+
+To read, run the steps backwards: decompress, refusing a frame whose header says another size than h x w x b; put the
+bytes of each value back together; undo the zigzag with s = (z >> 1) XOR -(z AND 1); and add up each row from its left,
+modulo 2^(8b).
+
+```python
+import numpy as np
+import zstandard
+
+
+def read_zstd_delta(data, h, w, b):
+    """An h x w map of b-byte unsigned integers, as zstd-delta wrote it."""
+    if zstandard.frame_content_size(data) != h * w * b:
+        raise ValueError("the zstd frame's size is not the map's")
+    raw = zstandard.ZstdDecompressor().decompress(data, max_output_size=h * w * b)
+    planes = np.frombuffer(raw, np.uint8).reshape(b, h * w)
+    z = planes.T.copy().view(f"<u{b}").reshape(h, w)
+    s = ((z >> 1).view(f"<i{b}") ^ -(z.view(f"<i{b}") & 1)).view(f"<u{b}")
+    return np.cumsum(s, axis=1, dtype=f"<u{b}")
+```
+
+## Depth as PNG
+
+With `"codec": "png"`, `data` is a PNG of bit depth 16 and colour type 0 (greyscale), w x h pixels, holding the same q
+values; PNG stores each sample big-endian. A reader checks the bit depth and size in its IHDR before it decodes a pixel.
+
+## Class maps
+
+```text
+{"__seq__": "labels", "v": 1, "codec": "zstd-delta", "dtype": "|u1" | "<u2", "shape": [h, w],
+ "region": [x0, y0, x1, y1] (optional), "names": [<class 0's name>, ...] (optional), "data": <bytes>}
+```
+
+Each value is a pixel's class index.
+
+## Masks
+
+```text
+{"__seq__": "masks", "v": 1, "codec": "rle", "shape": [h, w], "counts": [<bytes, one entry per mask>, ...],
+ "label": [...], "confidence": <float32 array>, "instance_id": <int32 array>, "box_index": <int32 array>}
+```
+
+`label`, `confidence`, `instance_id` and `box_index` are optional, with one value per mask. `label` is a list of names or an
+int32 array of class indices, of the kind the policy gave: with no masks, an empty list or an int32 array of length 0.
+`box_index` is the mask's box in a `boxes` item of the same answer.
+
+Each entry of `counts` is one mask as run lengths, row by row: a run of 0s, then a run of 1s, and so on by turns. The
+first run is of 0s and may be 0 long. Each run is a LEB128 varint: 7 bits a byte, the least significant group first, the
+top bit set on every byte of a run but its last, at most 5 bytes. The runs add up to h x w; a reader checks the sum
+before it allocates the mask.
+
+```python
+import numpy as np
+
+
+def read_runs(data, h, w):
+    """One mask, h x w bools, from its runs."""
+    counts, value, shift = [], 0, 0
+    for byte in data:
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            counts.append(value)
+            value, shift = 0, 0
+    if shift or sum(counts) != h * w:
+        raise ValueError("the runs do not make an h x w mask")
+    values = np.zeros(len(counts), dtype=bool)
+    values[1::2] = True
+    return np.repeat(values, counts).reshape(h, w)
+```
+
+## Boxes
+
+```text
+{"__seq__": "boxes", "v": 1, "xyxy": <float32 array (n, 4)>, "size": [w, h] (optional),
+ "confidence": <float32 array (n,)> (optional), "label": [...] (optional)}
+```
+
+Each row of `xyxy` is x0, y0, x1, y1 in pixels of the robot's picture, from its top-left corner, x to the right and y
+down. `size` is that picture's width and height. `label` is a list of names or an int32 array of class indices, of the
+kind the policy gave: with no boxes, an empty list or an int32 array of length 0.
 
 ---
 
@@ -4178,15 +4562,17 @@ a test named after each line holds it.
 | With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28 and still behind, you are told once that smaller pictures, or fewer a second, would keep up |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
 | A policy with `@seq.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried; nothing is queued behind it, nothing left out |
+| A perception policy's result of a frame older than one `act()` already returned, such as a retry's answer that arrived late | Every such result | `act()` returns `None`, so the robot never steps back to an older picture |
+| With a perception policy, `act()` measures how much of each round trip is spent on the line | Said once a connection, where over its last 10 acts the line takes half the round trip or more and 50 ms or more, and the robot gets fewer answers a second than its policy runs at | A warning and a line on the `sequence_ai` log, with what it measured and what would make it faster; nothing it sends changes |
 | An act reconnects to its worker after a failed try or a lost connection | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
 
 A first act, before the robot has moved, waits out a start as `wait_until_ready()` does: within `startup_timeout_s`,
 else as long as the platform gives the start. A program that has to stop `connect()`'s wait from another thread, where
 Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()` itself: `policy.interrupt()` ends it.
 
-The platform's robot agents take no `connect(observe=)` yet: one thinks a step for up to 30 s, longer than the 5 s a
+The platform's robot-use agents take no `connect(observe=)` yet: one thinks a step for up to 30 s, longer than the 5 s a
 picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Connect to one without `observe=`, as the
-[robot agents page](https://generalsequences.com/docs/robot-agents/) shows; a version to come takes it.
+[robot-use agents page](https://generalsequences.com/docs/robot-agents/) shows; a version to come takes it.
 
 ## What it never does
 
@@ -4296,7 +4682,7 @@ sequence-ai's own tests, each named after what it holds:
 - A step not handed back: `test_page_an_answer_not_handed_back_was_computed_all_the_same`
 - Your robot is yours to stop:
   `test_page_at_its_limit_act_hands_back_nothing_and_an_arm_on_velocities_keeps_its_last_command_till_your_except`
-- Robot agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
+- Robot-use agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
 - Waits once the robot runs: `test_page_once_the_robot_runs_an_act_waits_30_s_at_most`,
   `test_page_an_act_names_the_shorter_startup_timeout_s`,
   `test_page_an_acts_tries_make_its_connection_again_at_most_10_times_in_any_60_s`,
@@ -4380,7 +4766,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
 | Pings when idle | A ping on the stream after each 100 ms of idle time, from the first observation until 60 s after the last observation or act | always on |
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
-| Machine checks | On Linux, one warning when Wi-Fi power saving is on, and one when the machine restarts its window after a pause | always on |
+| Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)) |
@@ -4639,7 +5025,7 @@ next: on its longer link that silence spans one timeout, and half a second after
 
 **Larger uploads.** After 500 ms of silence, uploads of 100 KB, 500 KB and 1 MB each took 3.0 round trips. With the
 server pinging every 100 ms they took 1.1, 1.1 and 1.25; sent one after another with no pause, 1.05, 1.1 and 1.3.
-Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 samples per cell.
+Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell.
 
 ## When it applies
 
@@ -4649,19 +5035,27 @@ Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 sampl
 
 ## Four ways to keep the window, and what each cannot do
 
-| Way | Needs | Keeps a window that the pings do not fill |
+| Way | Needs | Keeps the window through a silence longer than the timeout |
 |---|---|---|
 | BBR on the connection: `window.socket_options()`, `window.keep(sock)` | Linux with the `tcp_bbr` module loaded | yes |
 | `net.ipv4.tcp_slow_start_after_idle=0` | root on the robot | yes |
 | A ping from the robot while idle: `window.Warm`, or `connect()`'s own | nothing | no |
 | A ping from the server: [`ping`](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-keep-a-websocket-policy-servers-connection-warm.md) | a WebSocket server | no |
 
-A ping keeps the connection from counting as idle. It does not stop Linux from shrinking a window that the traffic
-does not fill, which small pings between large uploads do not. BBR and the kernel setting keep that window as well.
-`connect()` requests BBR and pings, so it has both where the machine allows BBR.
+A ping keeps the whole window, not only the part the pings use. Each ping goes within a timeout of the last send, so
+Linux does not restart the window, and each is acknowledged within one, and Linux shrinks a window it is not using only
+a timeout after its last acknowledgment of new data. What a ping cannot keep is a silence: nothing sent on the
+connection for longer than the timeout.
 
-Where the machine has no BBR and the policy takes longer to answer than the timeout, no ping can keep the window: load
-BBR, or set `net.ipv4.tcp_slow_start_after_idle` to 0, as the table above says.
+`connect()`'s pings go on while an act waits for its answer, however long the policy takes, and stop 60 s after the
+robot's last observation or act; the first observation after a longer pause pays one or more extra round trips.
+`window.Warm` waits for each ping's answer, so with a server that answers none while its model runs the connection goes
+silent. BBR and the kernel setting keep the window through any silence.
+
+Measured on 2026-12-19 from robots on Ubuntu 22.04 (kernel 6.8, the program not root, no BBR) 30 ms and 65 ms from
+the server: with `connect()`'s pings a 24 KB observation 3 s after the last answer took 45.9 ms and 79.1 ms, against
+43.7 ms and 77.9 ms right after it; with the pings off, 67.4 ms and 143.9 ms, a round trip more, and a 100 KB one up to
+three more.
 
 The ping interval must be shorter than the timeout. On a link of 11.7 ms, pings 190 ms apart still kept the window
 (1.18 round trips for an upload after a pause) and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms

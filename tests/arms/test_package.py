@@ -12,11 +12,12 @@ import hashlib
 import io
 import os
 import tarfile
+from pathlib import PureWindowsPath
 
 import pytest
 
 from sequence_ai.arms.package import files_of, pack, unpack
-from tests.arms.robots import write_arm
+from tests.arms.robots import listed_apart, write_arm
 
 
 def _members(data: bytes) -> list:
@@ -118,11 +119,13 @@ def test_unpack_writes_nothing_of_bytes_its_sha256_is_not(tmp_path):
 
 
 def _made(*members: tuple) -> bytes:
-    """A .tar.gz made by hand: each (name, type, bytes)."""
+    """A .tar.gz made by hand: each (name, type, bytes), the name in a PAX record, so that any character of it - NUL
+    too, which ends a name in a tar header's own field - is read back as written."""
     raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+    with tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
         for name, kind, data in members:
             info = tarfile.TarInfo(name)
+            info.pax_headers = {"path": name}
             info.type = kind
             info.size = len(data)
             if kind == tarfile.SYMTYPE:
@@ -133,7 +136,7 @@ def _made(*members: tuple) -> bytes:
 
 @pytest.mark.parametrize("member", [("../escape.py", tarfile.REGTYPE, b"x"), ("/abs.py", tarfile.REGTYPE, b"x"),
                                     ("a/../../b.py", tarfile.REGTYPE, b"x"), ("link", tarfile.SYMTYPE, b""),
-                                    ("dir", tarfile.DIRTYPE, b"")])
+                                    ("dir", tarfile.DIRTYPE, b""), ("Icon\r", tarfile.SYMTYPE, b"")])
 def test_a_package_made_by_hand_unpacks_inside_its_folder_with_regular_files_alone(tmp_path, member):
     data = _made(("arm.py", tarfile.REGTYPE, b"# arm"), member)
     sha = hashlib.sha256(data).hexdigest()
@@ -141,3 +144,72 @@ def test_a_package_made_by_hand_unpacks_inside_its_folder_with_regular_files_alo
         unpack(data, sha, tmp_path / "cache" / sha)
     assert not (tmp_path / "escape.py").exists() and not (tmp_path / "cache" / sha).exists()
     assert [p for p in (tmp_path / "cache").iterdir()] == []       # its work folder gone too
+
+
+def _refused(tmp_path, name: str, why: str) -> None:
+    """A package made by hand holding a file named `name` beside its arm.py: refused, saying `why`, with nothing of it
+    written - neither its folder nor the work folder beside it."""
+    data = _made(("arm.py", tarfile.REGTYPE, b"# arm"), (name, tarfile.REGTYPE, b"x"))
+    sha = hashlib.sha256(data).hexdigest()
+    with pytest.raises(ValueError, match=f"arm package holds .*: {why}"):
+        unpack(data, sha, tmp_path / "cache" / sha)
+    assert [p for p in (tmp_path / "cache").iterdir()] == []
+
+
+@pytest.mark.parametrize("name", ["D:x", "C:x", "meshes/D:x"])
+def test_a_name_with_a_drive_is_refused_on_every_system_as_windows_writes_it_outside_the_folder(tmp_path, name):
+    # Windows joins a part with a drive to that drive's own current folder, not to the folder before it, whenever the
+    # package's folder is on another drive: where this file would be written on a robot running Windows
+    folder = PureWindowsPath(r"E:\robot\.cache\arms\work")
+    assert not folder.joinpath(*name.split("/")).is_relative_to(folder)
+    _refused(tmp_path, name, "its name names a drive")
+
+
+@pytest.mark.parametrize("name", ["a\x00b.py", "a\x01b.py", "notes\x1b[2J.txt", "a\nb.py", "a\x7fb.py",
+                                  "Icon\r.png", "meshes/Icon\r/x.stl"])
+def test_a_name_with_a_control_character_is_refused(tmp_path, name):
+    # NUL among them: it ends a name to the system, so the file written would be another than the one named. A folder's
+    # icon on macOS ("Icon\r") is left out by that exact name alone, never by one that only holds it.
+    _refused(tmp_path, name, "its name holds a control character")
+
+
+@pytest.mark.parametrize("name", ["C:x.json", "meshes/D:part.stl", "1:x.json", "notes\x1b[2J.txt",
+                                  "meshes\\chassis.stl"])
+def test_a_file_no_robot_would_write_where_it_is_here_is_refused_before_it_is_packed(tmp_path, name):
+    # what unpack refuses, or writes elsewhere - a "\\" is a separator to Windows and to unpack, a character of the
+    # name here - never goes into a package
+    folder = write_arm(tmp_path / "arm")
+    (folder / name).write_bytes(b"x")
+    with pytest.raises(ValueError, match="no robot would write it where it is here"):
+        pack(folder)
+
+
+def test_a_folders_icon_on_macos_is_left_out_as_its_ds_store_is(tmp_path):
+    # macOS keeps a folder's custom icon in a hidden file named "Icon\r": the folder is packed as though it had none
+    folder = write_arm(tmp_path / "arm")
+    data, sha = pack(folder)
+    for icon in ("Icon\r", "meshes/Icon\r"):
+        (folder / icon).write_bytes(b"")
+    assert pack(folder) == (data, sha)
+
+
+def test_a_package_packed_with_a_folders_icon_before_unpacks_without_it(tmp_path):
+    # an older SDK packs "Icon\r" as any other file: such a package still unpacks, the icon left out
+    data = _made(("Icon\r", tarfile.REGTYPE, b""), ("arm.py", tarfile.REGTYPE, b"# arm"),
+                 ("meshes/Icon\r", tarfile.REGTYPE, b""), ("meshes/chassis.stl", tarfile.REGTYPE, b"solid mesh\n"))
+    sha = hashlib.sha256(data).hexdigest()
+    into = unpack(data, sha, tmp_path / "cache" / sha)
+    assert sorted(p.relative_to(into).as_posix() for p in into.rglob("*") if p.is_file()) == [
+        "arm.py", "meshes/chassis.stl"]
+
+
+@pytest.mark.parametrize("first, second", [("arm.py", "Arm.py"), ("café.txt", "café.txt")])
+def test_two_names_one_file_on_macos_or_windows_are_refused_before_they_are_packed(tmp_path, monkeypatch, first,
+                                                                                    second):
+    # two names that differ by case alone are one file on macOS and on Windows, and two that differ in how an accent
+    # is written alone are one on macOS: one would be lost in the other there
+    folder = write_arm(tmp_path / "arm")
+    listed_apart(monkeypatch, folder, first, second)
+    with pytest.raises(ValueError, match="are one file on macOS") as refused:
+        pack(folder)
+    assert repr(first) in str(refused.value) and repr(second) in str(refused.value)

@@ -3,6 +3,16 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.75.0 — 2026-12-20
+
+Perception policies share a GPU among robots, `seq.robot_description()` takes camera calibration, idle workers try speed-ups that keep answers the same, and platform models are called robot-use agents.
+
+### Added
+
+- Run depth, segmentation, detection and small vision-language models as policies with `@seq.policy(perception=True)`, several robots sharing one GPU.
+- `seq.robot_description()` takes `cameras=`: each camera's picture size, focal lengths and centre, and where it is mounted on the robot.
+- While no robot is connected, an official template's workers, or yours with `speedups.idle=true`, try speed-ups that keep answers the same.
+
 ## 0.74.4 — 2026-12-19
 
 `sequence init` works on every Python 3.10 and 3.11 release, `cv.AsyncClient` takes a key with a space around it, and pipeline-parallel programs exit cleanly.

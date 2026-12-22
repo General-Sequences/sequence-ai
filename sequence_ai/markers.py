@@ -17,8 +17,6 @@ unmarked pictures can move to smaller keyframes while marked Video stays at CRF 
 A wrapped item must be the same kind every step, under the same key: each key has an encoder of its own for the
 episode. Wrapping is plain Python; sending one needs Python 3.10 or later (3.11 or later on Windows on ARM), where
 sequence-ai installs the encoders (sequence_ai.base.codec.marked, PyAV, zstandard). Markers go in observe(), never in act().
-
-
 """
 from __future__ import annotations
 

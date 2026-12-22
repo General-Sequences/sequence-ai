@@ -3,7 +3,6 @@ Observe blocks: an episode's large arrays, bytes and text crossing to its worker
 of one whose content its worker already holds, and what the worker turns back - so a sliding window of frames, or a
 large input sent again with every observation, goes up once.
 
-
 In one sentence: the SDK, packing an observation for its worker, cuts each unmarked numpy array, bytes or str of MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
 MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of its sha256 (block_id) → puts a reference
 in its place (encode) → its post carries the content of each block its worker does not hold (ObserveRequest.blocks), as
@@ -18,7 +17,7 @@ A reference, inside the observation's msgpack (`blocks`: the ids, each ID_BYTES 
 WHY by content, not by key or place: a window's frames change places as it slides, and the user names its own keys;
 only the bytes say a frame was sent before. WHY cut a stacked window by its first axis: as it slides, the stacked array
 is new every time - a slice of it is not. WHY the robot decides what is held, by a rule both count alike: asking the
-worker would add a round trip to every observation, which was ruled out.
+worker would add a round trip to every observation.
 A worker that lacks a block after all - restarted, another one, past what it keeps - answers frames_missing, and the
 robot sends again with every block's content: never a wrong observation, only that once more bytes.
 WHY the observation format's reserved key: marked (codec/marked.py) and compressed (codec/compressed.py) items already
@@ -63,8 +62,7 @@ class MissingBlock(BlocksError):
 def block_id(data: bytes | bytearray | memoryview) -> bytes:
     """A block's name: the first ID_BYTES of its content's sha256 - whose OpenSSL implementation runs on a CPU's SHA
     instructions (Apple M, ARMv8.2 with crypto - Jetson Orin's generation -, x86 with SHA-NI) about three times as
-    fast as blake2b.
- """
+    fast as blake2b."""
     return hashlib.sha256(data).digest()[:ID_BYTES]
 
 

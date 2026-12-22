@@ -2,9 +2,10 @@
 A robot's cameras on its line: where the connection cannot carry its sequence_ai.Video items and its cameras not
 wrapped in one (marked_observe._Picture: as they are by default) as fast as the robot makes them - with
 connect(pictures="auto"), the robot's own choice, they are compressed harder, all its cameras alike, never coarser than
-sequence-ai 0.72 sent them, and at full quality again once it can; otherwise nothing is compressed harder and the robot
-is told, once, what does not keep up and what would (short_words). And, for a policy that reads each act's newest
-observation alone, no act waits behind observations that are of no more use: the newest alone is kept back for it.
+their floor (QP 28 for a picture, crf 23 for a Video), and at full quality again once it can; otherwise nothing is
+compressed harder and the robot is told, once, what does not keep up and what would (short_words). And, for a policy
+that reads each act's newest observation alone, no act waits behind observations that are of no more use: the newest
+alone is kept back for it.
 
 In one sentence: each post of observations is counted as it is queued on the robot's stream (went) and as its worker
 has it (came) → the line is behind once the oldest on its way has been for longer than the line's round trip and
@@ -26,25 +27,18 @@ said once, with what each observation takes to go up and what would keep up (sho
 WHY asked of the worker, not read off the socket: what is written waits on in the machine's send queue, a modem's or a
 proxy's, where it can be left out no more - at 100 KB/s a queue of 500 KB is 5 s of every act - and is written in bursts
 that say nothing of the line.
-
 WHY not asked of a line that keeps up, but for its first post: an act's answer within a round trip of another small one
-waits, in the tunnel in front of a worker, till the robot acknowledged that one. {worker_stream, "WHY no answer to a post
-that went well"}
+waits, in the tunnel in front of a worker, till the robot acknowledged that one (worker_stream).
 WHY a round trip is taken only of a post that found nothing on its way: one behind others measures their queue, and a
 bound widened by its own queue widens again.
 WHY the video is not encoded before it goes: an H.264 frame is decoded from the one before it, so leaving out one that
 was encoded costs a keyframe, 5 to 14 times the bytes of another frame on real cameras - and on a slow line that leaves
 out the next. One its encoder never had costs nothing.
-
-
 WHY nothing is judged while its worker comes up - from a connect that waited out its start (opened's `starting`) until
 the worker answered its first act, and what was asked of it meanwhile is answered: a worker that has just started takes
 what it is sent as it comes up, not as the line brings it - no post measured, no second judged (its first act, the one
-after a connect, is never counted: Policy._note_outside). A robot whose camera goes on meanwhile had its observations
-kept back and left out, and its video compressed harder from its first episode on.
-
-
-
+after a connect, is never counted: Policy._note_outside). Judged then, a robot whose camera goes on meanwhile would have
+its observations kept back and left out, and its video compressed harder from its first episode on.
 """
 from __future__ import annotations
 
@@ -81,8 +75,6 @@ SHARE = 0.8
 
 
 
-
-
 UP_S, BETTER, LASTS_S, UP_MOST_S = (15.0, 5.0), 1.5, 30.0, 120.0
 
 
@@ -94,19 +86,12 @@ SAY_S = 8.0
 
 
 
-
-
 SAY_SHORT_S = 3.0
 
 
 
 
-
-
-
 JUMP = 3.0
-
-
 
 
 
@@ -121,9 +106,8 @@ class VideoLine:
     come to against the first's, full quality, and the seconds between its keyframes (codec.marked.levels).
     `adapts`: whether it moves among them as its line asks (connect(pictures="auto")) - else it stays `at` whatever the
     line, and a line that does not keep up is said (short_words), as is one that does not at the last of them.
-    WHY it moves for auto alone: what is compressed harder is what the policy is handed, which is the robot's to choose.
-    
-"""
+    WHY it moves for auto alone: what is compressed harder is what the policy is handed, which is the robot's to
+    choose."""
 
     def __init__(self, levels: Sequence[tuple], clock: Callable[[], float] = time.monotonic, *, adapts: bool = True,
                  at: int = 0) -> None:
@@ -260,11 +244,9 @@ class VideoLine:
         written was handed over. From then on a question goes behind each post.
         Too much on its way: more than the line was seen to bring in a round trip and LATE_S - until it was seen to
         bring any (_rates), more than an observation's bytes, MOST_BYTES at most.
-        WHY not MOST_BYTES alone: a camera's picture as it is, 61-660 KB, is seconds of a slow line, and 256 KB of them
-        went before the next was kept back - acts on a 60 KB/s line waited 3.1-3.3 s, one 12.4 s, behind pictures
-        already on their way.
-
-        """
+        WHY not MOST_BYTES alone: a camera's picture as it is, 61-660 KB, is seconds of a slow line - with 256 KB of
+        them gone before the next is kept back, an act on a 60 KB/s line waits seconds behind pictures already on
+        their way."""
         now = self._clock()
         with self._cv:
             oldest = next(iter(self._questions.values()), None)
@@ -347,7 +329,6 @@ class VideoLine:
         elif not alone:
 
 
-
             self._short = None
         lowered = self._at > self._top
         if self._try is not None and now - self._tried >= LASTS_S:
@@ -398,10 +379,7 @@ class VideoLine:
         once the one before it came, so it carries more than it was seen to. As it is where the lowest would not save
         LEFT_OUT of what the observations come to: depth maps beside it, or the lowest already. Whether it was lowered.
         WHY not from full quality alone with none spare for one sent every observation: its line is full, what it was
-        seen to carry is what it carries.
-
- 
-"""
+        seen to carry is what it carries."""
         to, last, share = self._at, len(self._levels) - 1, SHARE
         if self._makes(last) > (1 - LEFT_OUT) * self._makes(to):
             return False
@@ -524,13 +502,9 @@ class VideoLine:
         own on a line that keeps up.
         WHY said, never answered by compressing harder: a lossy picture is the robot's choice, and what it chose is
         what its policy is handed; WHY these numbers: what a developer needs to choose.
-
-
-
         WHY judged as the line judges lowering - two late seconds one after another, a stall alone never, nothing while
         its worker comes up - and not said where each goes up within LATE_S: a warning that says what is not so is
-        taken out whole.
- """
+        taken out whole."""
         with self._cv:
             if (self._short_said or self._short is None or self._clock() - self._short < SAY_SHORT_S or not
             self._carries

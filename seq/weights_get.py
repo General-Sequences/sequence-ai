@@ -9,10 +9,8 @@ when its size and sha256 are the listed ones → a file whose URL ran out is ask
 last, so a folder that has it holds every file.
 
 WHY each file as it arrives, and not through seq._http's RetryReads, which reads an answer whole before it hands on its
-first byte: that kept every file of a download in memory, four at a time - MolmoAct2's, of 5 GB each, took 11 GB of a
-16 GB machine, and stopped it; four files of 200 MB took 1,726 MB, and take 85.
-
-
+first byte: that would hold every file of a download in memory, four at a time - a model's files of 5 GB each would
+fill a 16 GB machine.
 WHY by sha256: they are the bytes a deployment of the template reads, so a policy served here answers as it does on the
 platform. WHY kept: pi05-libero's are 12.4 GB, and a second `sequence serve` reads none of them again.
 """
@@ -195,8 +193,7 @@ def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any) -> tuple
     """A file's bytes after its first `n`, which `out` and `digest` hold, read from its URL and written to `out` as they
     arrive: how many it has then - past the listed size, nothing more is read, so a body without end never fills the
     disk - and the sha256 of them all. A link that fails on the way is asked for the rest, from the byte it reached,
-    until TRIES answers in a row bring nothing more.
-    """
+    until TRIES answers in a row bring nothing more."""
     from seq import _http, template_fetch
 
     path, size, stuck, side = f["path"], int(f["size"]), 0, None

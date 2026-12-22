@@ -421,8 +421,7 @@ def _key(api_key: Optional[str]) -> Optional[str]:
 @contextlib.contextmanager
 def _ask(at: str, headers: dict, timeout: Any) -> Any:
     """GET `at`, its answer streamed, not followed where it redirects (_download follows each itself): through the proxy
-    its address has, by the package's one rule (proxy.client) - each redirect's address finding its own way. Before,
-    httpx.stream, which reads the proxy variables by httpx's rules alone. {dev loop #70}"""
+    its address has, by the package's one rule (proxy.client) - each redirect's address finding its own way."""
     from .._core import proxy
 
     with proxy.client(timeout=timeout, follow_redirects=False) as asking, \

@@ -1,12 +1,12 @@
 """
 Client-side observability: one report per logical `act()`, delivered async / batched / best-effort.
 
-── What direct-connect broke, and what this restores ──────────────────
-Before direct-connect every act crossed the gateway, which minted the rid, timed the outer hop, and
-wrote a `request_latency` row. After direct-connect the gateway is off the hot path
-— so those measurements have nowhere to be taken unless the client takes them. This module is the
-client half: `CallMetrics` is the per-act bundle (rid + client timing + worker perf + outcome), and
-`Reporter` ships those bundles to the gateway's ingest endpoint off the control loop.
+── Why the client measures ──────────────────
+An act goes straight to its worker (_core/direct.py), so the gateway, off the hot path, cannot mint
+the rid, time the outer hop or write a `request_latency` row — those measurements have nowhere to be
+taken unless the client takes them. This module is the client half: `CallMetrics` is the per-act
+bundle (rid + client timing + worker perf + outcome), and `Reporter` ships those bundles to the
+gateway's ingest endpoint off the control loop.
 
 Two hard rules, both falsifiable:
   * **Privacy whitelist.** A report carries only timing + worker perf + rid + outcome, and on a failed
@@ -32,10 +32,7 @@ from .error_report import _ERROR_CODE_MAX, _ERROR_TEXT_MAX, _cut, error_of
 
 
 
-
 INGEST_PATH = "/v1/latency"
-
-
 
 
 
@@ -158,8 +155,7 @@ def latency_record(report: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One report as the gateway's /v1/latency intake files it: under the deployment's name (the gateway checks
     it is the caller's), with the outcome, the client's three timings and the worker's perf block. The full
     client block rides along; the intake stores first_after_connect and the connect split (connect_ms, tcp_ms, tls_ms)
-    from it and ignores the rest.
-    """
+    from it and ignores the rest."""
     c = report.get("client") or {}
     return {"rid": report["rid"], "model_id": model, "deployment_id": model, "outcome": report["outcome"],
             "total_ms": c.get("total_ms"), "rtt_ms": c.get("rtt_ms"), "network_ms": c.get("network_ms"),
@@ -174,9 +170,9 @@ def run_record(run: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One stretch of a robot's acts as the gateway's /v1/latency intake files it under `runs` (beside the per-act
     `records`, into run_outcomes): its chunks - the answers held to the one before - how many came after the robot had
     played the one before (underruns) and the time it stood waiting for them (underrun_s), its wall time, why it ended,
-    and how long one answer plays (chunk_s). What `sequence policy status`, `sequence usage --policy` and the console read as its
-    on-time share. No observation, no key: the gateway reads the owner and the robot's key from the request. `run_id`
-    is the idempotency key."""
+    and how long one answer plays (chunk_s). What `sequence policy status`, `sequence usage --policy` and the console
+    read as its on-time share. No observation, no key: the gateway reads the owner and the robot's key from the
+    request. `run_id` is the idempotency key."""
     return {"run_id": run.get("run_id"), "model_id": model, "deployment_id": model, "chunks": run.get("chunks"),
             "underruns": run.get("underruns"), "underrun_s": run.get("underrun_s"), "elapsed_s": run.get("elapsed_s"),
             "reason": run.get("reason"), "chunk_s": run.get("chunk_s")}
@@ -187,8 +183,7 @@ def connect_record(connect: Dict[str, Any], model: str) -> Dict[str, Any]:
     ended, each stage's time and, for one that stopped, the stage and what it was told (connect_trace.ConnectTrace).
     No secret, no key, no worker's address: the gateway reads the owner and the robot's key from the request.
     `connect_id` is the idempotency key. With `arm`, the arm the robot ran (connect(arm=)): {name, sha256}, for finding
-    out later which arm ran - an intake of before it leaves it unread; an arm has no version from 0.71.4 on.
-    """
+    out later which arm ran - an older intake leaves it unread."""
     return {"connect_id": connect.get("connect_id"), "model_id": model, "deployment_id": model,
             "outcome": connect.get("outcome"), "reconnect": connect.get("reconnect"),
             "attempts": connect.get("attempts"), "total_ms": connect.get("total_ms"),

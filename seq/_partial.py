@@ -7,8 +7,6 @@ one method must MERGE into a single object carrying both flag bits, not create t
 
 The flags themselves live in `sequence_ai.base`, imported here — the SDK never redefines them, so the
 bits it writes are byte-identical to the bits the harness reads back.
-
-
 """
 from __future__ import annotations
 
@@ -39,9 +37,8 @@ class _PartialFunction:
         """Merge another decorator's flags/params into this one.
 
         WHY OR the flags: two lifecycle decorators on the SAME method mean that one method serves both
-        lifecycle roles, so the resulting binding must carry both bits (goal 8). Params are merged too so
+        lifecycle roles, so the resulting binding must carry both bits. Params are merged too so
         e.g. `@seq.plan(every_s=..)` stacked with `@seq.infer` keeps the cadence.
-
         """
         self.flags |= flags
         self.params.update(params)
@@ -49,18 +46,14 @@ class _PartialFunction:
 
     def members(self) -> list[SeqFlags]:
         """The single-bit flags set on this method, lowest bit first. Iterating the flag value itself does this only
-        from Python 3.11 on, and `seq` runs on 3.10.
-"""
+        from Python 3.11 on, and `seq` runs on 3.10."""
         return sorted((m for m in SeqFlags if m in self.flags), key=lambda m: m.value)
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Calling a partial directly is always a mistake — it means either a bare module-level function
         was decorated (no `@seq.policy` class to consume it) or the class was never decorated. Fail loud
         here rather than silently doing the wrong thing.
-
         """
-
-
         raise PolicyDefinitionError(
             f"{getattr(self.raw_fn, '__name__', self.raw_fn)!r} is a @seq.* lifecycle stub; it only works "
             "as a method of a class decorated with @seq.policy"
@@ -85,8 +78,8 @@ def refusals_kept() -> Iterator[None]:
 def keeping() -> bool:
     """Whether a refused declaration is kept on its class rather than raised where it is written: while seq imports a
     file (refusals_kept), and on the platform, which imports the user's module to serve or run one class of it.
-    Anywhere else - a test, a notebook, `python file.py` - the decorator raises it at once, as it always has: the
-    readable error where the class is written."""
+    Anywhere else - a test, a notebook, `python file.py` - the decorator raises it at once: the readable error where
+    the class is written."""
     from seq.image import _on_platform
 
     return _KEPT.get() or _on_platform()
@@ -100,9 +93,7 @@ class Refused:
 
     WHY not raise in the decorator there: an error at the decorator stops the import of the whole file, so no other
     class in it could be deployed or dry-run either - a class beside another of the file missing a hook - nor served on
-    the platform, which imports the file. Kept on the class, the error is the class's own.
- 
-"""
+    the platform, which imports the file. Kept on the class, the error is the class's own."""
 
     __slots__ = ("error", "found", "found_every_s")
 
@@ -136,10 +127,9 @@ def hooks_along(cls: type, attr: str, refuse: Callable[[str], Exception],
     Raw functions are restored on `cls` alone - its own decorated methods, and a mixin's it reaches - never on a base,
     which stays as it was for the next class built on it. Two methods of one class tagged with one flag are `refuse`d.
 
-    WHY along the MRO: `class RoboDojoEE(RoboDojo)` had none of RoboDojo's hooks - only the class's own attributes were
-    read, and RoboDojo's decoration had already turned its methods back into plain functions - and `reset =
-    RoboDojo.reset` in its body did not count either.
-    """
+    WHY along the MRO: a registered base's decoration has already turned its methods back into plain functions, so
+    reading the class's own attributes alone would give a subclass none of its base's hooks, nor count `reset =
+    Base.reset` in its body."""
     bindings: dict[SeqFlags, str] = {}
     every_s: float | None = None
     for klass in reversed(cls.__mro__):
@@ -180,7 +170,6 @@ def _as_partial(target: Any, flags: SeqFlags, params: dict[str, Any]) -> _Partia
     WHY the isinstance checks: `@staticmethod`/`@classmethod` objects and non-callables are not valid
     lifecycle entrypoints — the harness calls a bound instance method, so a staticmethod cannot be one.
     Rejecting here (decoration time) is the readable-error contract.
-
     """
 
     if isinstance(target, _PartialFunction):
@@ -216,11 +205,9 @@ on_episode = _lifecycle(SeqFlags.ON_EPISODE)
 
 
 
-
 observe = _lifecycle(SeqFlags.OBSERVE)
 sample = _lifecycle(SeqFlags.SAMPLE)
 shutdown = _lifecycle(SeqFlags.SHUTDOWN)
-
 
 
 
@@ -232,7 +219,6 @@ def _validate_every_s(every_s: Any) -> float:
 
     WHY reject `bool`: `bool` is a subclass of `int`, so `True` would sneak through an `isinstance(_, int)`
     check and become `every_s=1.0` silently — a cadence is never a boolean.
-
     """
     if isinstance(every_s, bool) or not isinstance(every_s, (int, float)):
         raise PolicyDefinitionError(
@@ -255,14 +241,9 @@ def plan(fn: Any = None, *, every_s: Any = None, wake_on: Any = None) -> Callabl
     on beside. The worker reads wake_on off the method, where it is stashed as `__seq_plan_wake_on__`. A class has at
     most one.
 
-
     WHY a separate binding from `@seq.infer`, never used bare: a plan's model call runs at a slow cadence and MUST NOT sit
     on a robot's per-step hot path — a plan call is hundreds of ms to seconds. So `plan` only sets what a policy reads;
     its `infer` remains the sole per-step entrypoint. Requiring `every_s` makes the cadence explicit and un-omittable.
-
-
-
-
     """
 
     if fn is not None:

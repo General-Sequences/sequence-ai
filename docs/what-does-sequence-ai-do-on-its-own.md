@@ -17,15 +17,17 @@ a test named after each line holds it.
 | With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28 and still behind, you are told once that smaller pictures, or fewer a second, would keep up |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
 | A policy with `@seq.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried; nothing is queued behind it, nothing left out |
+| A perception policy's result of a frame older than one `act()` already returned, such as a retry's answer that arrived late | Every such result | `act()` returns `None`, so the robot never steps back to an older picture |
+| With a perception policy, `act()` measures how much of each round trip is spent on the line | Said once a connection, where over its last 10 acts the line takes half the round trip or more and 50 ms or more, and the robot gets fewer answers a second than its policy runs at | A warning and a line on the `sequence_ai` log, with what it measured and what would make it faster; nothing it sends changes |
 | An act reconnects to its worker after a failed try or a lost connection | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
 
 A first act, before the robot has moved, waits out a start as `wait_until_ready()` does: within `startup_timeout_s`,
 else as long as the platform gives the start. A program that has to stop `connect()`'s wait from another thread, where
 Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()` itself: `policy.interrupt()` ends it.
 
-The platform's robot agents take no `connect(observe=)` yet: one thinks a step for up to 30 s, longer than the 5 s a
+The platform's robot-use agents take no `connect(observe=)` yet: one thinks a step for up to 30 s, longer than the 5 s a
 picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Connect to one without `observe=`, as the
-[robot agents page](https://generalsequences.com/docs/robot-agents/) shows; a version to come takes it.
+[robot-use agents page](https://generalsequences.com/docs/robot-agents/) shows; a version to come takes it.
 
 ## What it never does
 
@@ -135,7 +137,7 @@ sequence-ai's own tests, each named after what it holds:
 - A step not handed back: `test_page_an_answer_not_handed_back_was_computed_all_the_same`
 - Your robot is yours to stop:
   `test_page_at_its_limit_act_hands_back_nothing_and_an_arm_on_velocities_keeps_its_last_command_till_your_except`
-- Robot agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
+- Robot-use agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
 - Waits once the robot runs: `test_page_once_the_robot_runs_an_act_waits_30_s_at_most`,
   `test_page_an_act_names_the_shorter_startup_timeout_s`,
   `test_page_an_acts_tries_make_its_connection_again_at_most_10_times_in_any_60_s`,

@@ -3,8 +3,7 @@ The open sequence-ai's few doors for a package that adds to it - sequence-cloud,
 commands on `seq`, its names on `seq.*` and `sequence_ai.*`, and connect() and chat() by a name of the platform's. Each
 door is a group of entry points, read once, the first that loads answering; with none installed the open package is all
 there is, and a name of the platform's says what this machine lacks for it, or how to get it. No door is a sign-in: a
-call is sent with the key alone, `sequence login` gone
-.
+call is sent with the key alone.
 
     seq.commands       a module with register(ap, sub), split(argv), json_ok(args), prepare(args), dispatch(args) and
                        report(exc, command): its `seq` subcommands (seq/cli.py, seq/cli_parser.py)
@@ -13,15 +12,9 @@ call is sent with the key alone, `sequence login` gone
                        by_name(name, *more, **options) for connect() by a name - the connection after it the open
                        Policy - and chat(model, messages, **options) for chat() with a model of the platform's
 
-
-
-
 What a machine lacks for sequence-cloud is read off sequence-ai's own requirement on it - pyproject.toml's line, its
 marker as the installed metadata keeps it - with the marker's own grammar (PEP 508), so the machines named here are the
 ones pip brings sequence-cloud to, and no list of them is kept anywhere else (tests/test_dependency_markers.py).
-
-
-
 """
 from __future__ import annotations
 
@@ -54,9 +47,7 @@ def loaded(group: str) -> tuple[Any, ...]:
 
 def _points(group: str) -> tuple[Any, ...]:
     """The entry points of `group` on every Python the package runs on: 3.10 and later select them by group; 3.9's
-    entry_points() takes no group and answers a dict of every group's, read here by its name.
-    
-"""
+    entry_points() takes no group and answers a dict of every group's, read here by its name."""
     every = _every(metadata.entry_points)
     return tuple(every.select(group=group)) if hasattr(every, "select") else tuple(every.get(group, ()))
 
@@ -64,8 +55,7 @@ def _points(group: str) -> tuple[Any, ...]:
 @functools.lru_cache(maxsize=None)
 def _every(read: Any) -> Any:
     """Every installed distribution's entry points, read once a process by `read` (importlib.metadata.entry_points),
-    where each door read them all again: the same points, by the same reader - a reader put in its place is read anew.
-    """
+    not again for each door: the same points, by the same reader - a reader put in its place is read anew."""
     return read()
 
 

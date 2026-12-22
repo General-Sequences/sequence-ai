@@ -72,7 +72,6 @@ def image(source: Any, *, detail: str | None = None) -> dict[str, Any]:
 
 
 
-
 FILE_LINK_PATH = "/v1/files/"
 
 
@@ -136,7 +135,6 @@ def _path(address: str) -> str:
         return urlsplit(address).path
     except ValueError:
         return ""
-
 
 
 

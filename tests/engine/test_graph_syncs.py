@@ -7,9 +7,6 @@ torch's sync check (torch.cuda.set_sync_debug_mode("error")) raises at such a re
 such check, so these tests stand one in (Syncs: a torch function mode raising as torch does, at a tensor's bool and
 item) and a graph's capture (_Replay).
 
-Before, a module that read the GPU back had its capture fail half-way, and the line said only "its capture failed
-(AcceleratorError: CUDA error: operation failed due to a previous error during capture)" - no line of the policy's.
-
     python -m pytest -q tests/engine/test_graph_syncs.py
 """
 from __future__ import annotations
@@ -91,11 +88,11 @@ def _line_of(mark: str) -> int:
 
 
 def test_a_module_that_reads_the_gpu_back_is_never_captured_and_its_file_line_and_code_are_said(monkeypatch):
-    """Red, then green. Each new shape is run once under torch's sync check before any capture: a read of the GPU back
-    to the CPU stops it there, the shape is never captured - the process keeps a clean CUDA context, where a capture of
-    it failed half-way and left its context failing every call after ("operation failed due to a previous error during
+    """Each new shape is run once under torch's sync check before any capture: a read of the GPU back to the CPU stops
+    it there, the shape is never captured - the process keeps a clean CUDA context, where a capture of it would fail
+    half-way and leave its context failing every call after ("operation failed due to a previous error during
     capture") - and cuda_graphs is off saying the module, the file, the line and the code it reads at, and where the
-    checklist is. (Red before: no sync check, the capture tried and the reason the capture's.)"""
+    checklist is."""
     captured = []
 
     class Counted(_Replay):
@@ -139,8 +136,8 @@ class _Broken(_Replay):
 
 
 def test_a_capture_that_fails_is_said_in_the_report(monkeypatch):
-    """Red, then green. A capture that failed - its process's CUDA context no longer one to serve from - is the report's
-    `capture_failed`: the module and why, the first that failed. None where none did. (Red before: no such field.)"""
+    """A capture that failed - its process's CUDA context no longer one to serve from - is the report's
+    `capture_failed`: the module and why, the first that failed. None where none did."""
     from tests.engine.test_optimize import _Denoiser
 
     fast = optimize(_Policy(_Denoiser()), _examples(), capture=_Broken, whole_graph=False, say=lambda line: None)
@@ -150,10 +147,9 @@ def test_a_capture_that_fails_is_said_in_the_report(monkeypatch):
 
 
 def test_the_sync_check_says_no_warning_of_its_own_on_the_policy_s_log(monkeypatch):
-    """Red, then green. torch 2.15 warns, each time its sync check is turned on, "Synchronization debug mode is a
-    prototype feature and does not detect all synchronizing operations" - a line in the policy's log for every shape
-    checked; the check keeps that warning to itself, and any other warning is said as before. (Red before: the warning
-    reached the caller.)"""
+    """torch 2.15 warns, each time its sync check is turned on, "Synchronization debug mode is a prototype feature and
+    does not detect all synchronizing operations" - a line in the policy's log for every shape checked; the check keeps
+    that warning to itself, and any other warning is said."""
     import warnings
 
     modes: list = []

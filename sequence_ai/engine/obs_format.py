@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The observation format on the copy of a policy that serves an episode: each observed frame's marked items - the robot's
-sequence_ai.Video, Depth and Tactile - turned back into the arrays the robot marked before the policy's observe function
-reads the frame; and each episode's latest observation, which an act of a policy with no observe function of its own is
-handed (an act carries no data: every observation comes by observe). The same code serves a robot on a GPU of your own
-(serve()) and on the hosted platform.
+sequence_ai.Video, Depth and Tactile, and a perception depth item (version 2, float32 metres) under any key - turned
+back into the arrays the robot marked before the policy's observe function reads the frame; and each episode's latest
+observation, which an act of a policy with no observe function of its own is handed (an act carries no data: every
+observation comes by observe). The same code serves a robot on a GPU of your own (serve()) and on the hosted platform.
 
     observed = Observed()
     value = observed.take(episode_id, seq, frame)      # the frame as the robot built it, or DROPPED
@@ -38,6 +38,7 @@ import threading
 from typing import Any, Callable, Optional
 
 from sequence_ai.base.codec import marked
+from sequence_ai.base.contract.dataplane import FRAME_KEY
 
 __all__ = ["DROPPED", "EPISODES_KEPT", "NO_FRAME", "NoObservation", "Observed", "holds_mark", "load_video", "no_frame"]
 
@@ -106,12 +107,16 @@ class NoObservation(LookupError):
 
 class Observed:
     """One copy's episodes: their decoders and their latest observation. `say(line)`: where a gap in an episode's video
-    is told, where it began and where it was whole again (the server's log unless given)."""
+    is told, where it began and where it was whole again (the server's log unless given). `numbered`: a perception
+    policy's copy, each frame it keeps carrying the number observe() gave it under FRAME_KEY ("seq.frame"), which the
+    policy's answer names. Written as the frame is kept, so whatever reads the latest reads the number of the frame it
+    holds: a frame that comes while an act waits would make "the newest frame before the act" another one."""
 
-    def __init__(self, say: Optional[Callable[[str], None]] = None) -> None:
+    def __init__(self, say: Optional[Callable[[str], None]] = None, *, numbered: bool = False) -> None:
         # episode -> [its Streams, its latest, the frames left out since its video was last whole]
         self._episodes: collections.OrderedDict = collections.OrderedDict()
         self._say = say if say is not None else log.info
+        self._numbered = numbered
 
     def take(self, episode_id: Optional[str], step: Optional[int], frame: Any) -> Any:
         """`frame` with its marked items turned back into their arrays - the same objects where nothing is marked -
@@ -140,6 +145,9 @@ class Observed:
                 ep[2] = 0
         else:
             out = frame
+        if self._numbered and step is not None and isinstance(out, dict):
+            # a dict of its own: the robot's frame, which a recorder may hold, is left as it came
+            out = {**out, FRAME_KEY: int(step)}
         ep[1] = out
         return out
 

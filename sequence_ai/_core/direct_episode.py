@@ -2,9 +2,8 @@
 A DirectConnection's episodes, mixed into it (_Episodes): the caller's episode id mapped to the one its worker sees
 (_apply_episode) - a new one when a reconnect moved the robot or the copy that held it stopped (_rotate_episode,
 _lose_episode) - its end told to the worker, where a move the platform asked for happens (end_episode), and the
-session's parameters taking effect at its boundaries. The
-connection, its worker and its lock are DirectConnection's (direct.py), whose move-notice words these read.
-
+session's parameters taking effect at its boundaries. The connection, its worker and its lock are DirectConnection's
+(direct.py), whose move-notice words these read.
 """
 from __future__ import annotations
 
@@ -23,11 +22,8 @@ from .worker_transport import _EPISODE_END_S, _WorkerTransport
 
 
 
-
-
 _COPY_STOPPED = frozenset({"gpu_out_of_memory", "host_out_of_memory", "crashed", "hung"})
 _EPISODE_LOST = "episode_lost"
-
 
 
 
@@ -48,7 +44,6 @@ _ONTO_ANOTHER = "another worker: the one it was on"
 
 
 _CARRY_ASK_S = 3.0
-
 
 
 
@@ -74,13 +69,11 @@ class _Episodes:
     def end_episode(self, episode_id: str) -> Optional[str]:
         """The robot's episode is over: the worker frees its state now (a stateful policy's @seq.on_episode runs
         and its replica returns to the pool) instead of after its TTL with no act. Never raises. Returns the id its
-        worker ended: the one it went on under after a reset (_rotate_episode), its policy's episode.id.
-
- When the platform asked the
-        robot to move (its worker is leaving), this boundary is where it does: the next episode starts on a worker
-        already up - the one started beside the worker it leaves - and nothing is cut. The worker it leaves is told the episode ended while the move's connect goes, not before it;
-        kept on that worker after all, its next episode starts once the worker has been told, as with no move.
-        """
+        worker ended: the one it went on under after a reset (_rotate_episode), its policy's episode.id. When the
+        platform asked the robot to move (its worker is leaving), this boundary is where it does: the next episode
+        starts on a worker already up - the one started beside the worker it leaves - and nothing is cut. The worker
+        it leaves is told the episode ended while the move's connect goes, not before it; kept on that worker after
+        all, its next episode starts once the worker has been told, as with no move."""
         from .notice_words import _ready
         with self._lock:
             worker = None if self._closed else self._worker
@@ -116,7 +109,6 @@ class _Episodes:
 
 
 
-
                     return wid
             if hold is not None and not self._room_within(hold):
                 return wid
@@ -128,8 +120,6 @@ class _Episodes:
                 try:
                     self._connect(renew=False, move=True)
                 except Unavailable:
-
-
 
 
 
@@ -170,8 +160,7 @@ class _Episodes:
         every _MOVE_HOLD_ASK_S, for up to `hold_s`, whether a move would take it off its worker now - True once one would,
         and the move is made then. False when the hold runs out, its seat went or the connection closed: the next
         episode starts on the worker it is on, as with no hold, and it moves at a later boundary. Said once a hold, on
-        stderr, as the move's notice is.
-"""
+        stderr, as the move's notice is."""
         from .notice_words import _ready
         print(f"[sequences] {self._model}: the worker it moves to is coming up; the next episode waits up to "
               f"{hold_s:.0f} s for it", file=sys.stderr, flush=True)
@@ -224,8 +213,7 @@ class _Episodes:
         episode is handed none of the old one's observations and counts its steps from 0 - the act on its way its first
         (Window.restart, post) - as the policy's Episode does; a run's counts go on. Returns the worker-side id it leaves,
         None on a stateless path. `standby`: where its act went when the worker the robot was on failed, and why, in
-        words (_ONTO_STANDBY or _ONTO_ANOTHER, then why), said once a switch, an episode or none.
-"""
+        words (_ONTO_STANDBY or _ONTO_ANOTHER, then why), said once a switch, an episode or none."""
         self._drop_resumed()
         if self._caller_episode is None:
             if standby is not None:
@@ -265,19 +253,18 @@ class _Episodes:
 
     def _resumes_on(self, standby: "_WorkerTransport") -> bool:
         """Whether the robot's episode goes on under its id on `standby`: its worker said, on an answer, that it reads an
-        episode's state back (RESUME_FORMAT, plan 99 U8) - one that has not, or reads none (a policy that takes no
-        stream), starts it anew."""
+        episode's state back (RESUME_FORMAT) - one that has not, or reads none (a policy that takes no stream), starts
+        it anew."""
         return standby.resumes is True and self._caller_episode is not None
 
     def _resume_episode(self, standby: "_WorkerTransport", why: str, onto: str = _ONTO_STANDBY) -> None:
         """The robot's act went to its standby copy (_switch) - or to another worker its reconnect reached (`onto`,
-        _carried_on) - which reads its episode back from its state as saved, at most 2 s before (plan 99 U6, U8): the
-        episode goes on there under the same id. The observations kept go to it again first - a stream to it posts what
-        this one kept - and it takes those after that state. Each post and act of it there says it switched
-        (SWITCHED_HEADER) - read back even from its 0, its every frame kept - until one is answered, and then it is said,
-        once (_resumed_answered): one that read back less than is kept starts the episode anew instead, said so
-        (_rotate_episode) - one word a switch, and a true one. Under _lock.
-        """
+        _carried_on) - which reads its episode back from its state as saved, at most 2 s before: the episode goes on
+        there under the same id. The observations kept go to it again first - a stream to it posts what this one kept -
+        and it takes those after that state. Each post and act of it there says it switched (SWITCHED_HEADER) - read
+        back even from its 0, its every frame kept - until one is answered, and then it is said, once
+        (_resumed_answered): one that read back less than is kept starts the episode anew instead, said so
+        (_rotate_episode) - one word a switch, and a true one. Under _lock."""
         standby.switched = self._worker_episode
         self._resumed = (f"{onto} {why}", standby)
 
@@ -288,11 +275,10 @@ class _Episodes:
         them as they go - and so does `new`, asked again until it says so for _CARRY_WAIT_S (its checkpoint form comes with
         its first log post's answer, a moment after it is up). Its posts and act there then
         say the robot switched (_resume_episode), as on a standby; a worker that has nothing saved of it answers the act
-        episode_lost, and it goes on as a new one then (_lose_episode). Else a new episode at once, as before
-        (_rotate_episode). Under _lock.
+        episode_lost, and it goes on as a new one then (_lose_episode). Else a new episode at once (_rotate_episode).
+        Under _lock.
         WHY: a spot machine its cloud takes back leaves its robots no standby unless the deployment keeps spare workers -
-        the worker each goes on to is one started cold.
-"""
+        the worker each goes on to is one started cold."""
         if why is None or old.resumes is not True or self._caller_episode is None:
             return False
         until = time.monotonic() + _CARRY_WAIT_S
@@ -310,7 +296,7 @@ class _Episodes:
         return True
 
     def _resumed_answered(self) -> None:
-        """An act answered on the worker the robot's episode went on on (_resume_episode): said once, in U8's words."""
+        """An act answered on the worker the robot's episode went on on (_resume_episode): said once."""
         with self._lock:
             went = self._drop_resumed()
         if went is not None:

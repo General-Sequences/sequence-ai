@@ -451,10 +451,6 @@ class _ObservationStream:
                       rest=max(0, len(packed) + sum(len(c) for c in cut_out.values()) - marks.video - marks.stills))
         if worker is not None:
             worker.keep_warm()
-
-
-
-            worker.say_restart(len(packed) + sum(len(c) for c in cut_out.values()))
         if stream is not None:
             _put(stream, wid, held)
             stream.put(wid, n, _observe.frame(n, packed), blocks=cut.last if cut is not None else None, size=size,

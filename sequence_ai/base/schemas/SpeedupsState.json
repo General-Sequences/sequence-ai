@@ -1,0 +1,86 @@
+{
+  "additionalProperties": false,
+  "description": "`GET /speedups` on a worker, and the answer to its POST: its last order - none yet; trying, then tried (its\nverdict, on or off); putting, then kept (its copies run its switches, their sample played) or failed (they did not\nserve on them: back on what ran); or stopped (a robot came, or its limit passed: it serves as it ran) - and what\nits copies graph now. A robot that comes while it tries stops the trial before its first act is served; one that\ncomes while it puts is answered reloading.",
+  "properties": {
+    "kind": {
+      "anyOf": [
+        {
+          "enum": [
+            "try",
+            "put"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Kind"
+    },
+    "on": {
+      "items": {
+        "type": "string"
+      },
+      "title": "On",
+      "type": "array"
+    },
+    "seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Seconds"
+    },
+    "state": {
+      "enum": [
+        "none",
+        "trying",
+        "tried",
+        "putting",
+        "kept",
+        "stopped",
+        "failed"
+      ],
+      "title": "State",
+      "type": "string"
+    },
+    "verdict": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Verdict"
+    },
+    "why": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Why"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "title": "SpeedupsState",
+  "type": "object",
+  "x-contract-version": "0.5.74"
+}

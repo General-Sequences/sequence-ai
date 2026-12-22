@@ -389,7 +389,7 @@
     },
     "SecretRef": {
       "additionalProperties": false,
-      "description": "A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
+      "description": "A by-name reference to a secret (PolicySpec.secrets). Name only — the\nplatform keeps the value and injects it when a worker starts. Never carries a value.",
       "properties": {
         "name": {
           "title": "Name",
@@ -597,6 +597,19 @@
       "title": "Name",
       "type": "string"
     },
+    "perception": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether the policy is a perception policy: its act function answers what it saw in a frame (depth, a class map, masks, boxes, words) with sequence_ai.perception, which its robots' act() reads back - never an action chunk",
+      "title": "Perception"
+    },
     "planner": {
       "anyOf": [
         {
@@ -648,5 +661,5 @@
   ],
   "title": "PolicySpec",
   "type": "object",
-  "x-contract-version": "0.5.72"
+  "x-contract-version": "0.5.74"
 }

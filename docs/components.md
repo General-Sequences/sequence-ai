@@ -45,7 +45,10 @@ every request.
 - **A ping while idle.** On a long link, 162 KB uploads 3 s apart took over a round trip to arrive without the
   pings, and under 1 ms with them.
 
-A ping cannot keep a window that the pings do not fill; BBR, or `tcp_slow_start_after_idle=0`, keeps that one.
+A ping keeps the whole window, however little of it the pings use, as long as each is acknowledged within the
+retransmission timeout: Linux shrinks an unused window only a timeout after its last acknowledgment of new data. What a
+ping cannot keep is a connection that goes silent while the ping waits for its answer, as `Warm`'s does while a server
+answers nothing; BBR, or `tcp_slow_start_after_idle=0`, keeps the window through that too.
 
 `window.check()` issues a warning once per process, with both ways to keep the window, and changes nothing on the
 machine.
@@ -169,7 +172,7 @@ uvicorn.run(app_user, **ping.uvicorn_options())                                 
 A WebSocket library answers a ping with a pong by itself. A server that pings therefore makes the robot send a few
 bytes each interval, and the robot's kernel never counts the connection idle. Nothing changes on the robot.
 
-**Measured.** Between machines of one cloud provider, on an RTT of 11.7 ms and on a longer one, an upload after 500 ms
+**Measured.** On an RTT of 11.7 ms and on a longer one, an upload after 500 ms
 of silence took 3.0 round trips; with the server pinging every 100 ms it took 1.1 (100 KB and 500 KB) and 1.25 (1 MB).
 
 A server that answers one HTTP request with one response cannot send anything unsolicited. There the ping comes from the

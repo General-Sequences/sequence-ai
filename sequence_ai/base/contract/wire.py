@@ -8,11 +8,9 @@ act function → whatever that returns comes back as `outputs`, unchanged. The p
 its build's check) are calls too, on the observations they post first. What the observations and `outputs` hold is
 agreed between the two halves of the user's own code, never by the platform.
 
-
 Alongside the payload the envelope carries only what the platform itself acts on: a seed (determinism), the episode
 (per-episode state and `/act/episode_end`) and the declared inference parameters. Nothing of an arm: a robot's arm runs
 on the robot (connect(arm=)), and its policy is handed the observations that arm made.
-
 """
 from __future__ import annotations
 

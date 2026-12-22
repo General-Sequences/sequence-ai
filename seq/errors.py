@@ -10,12 +10,9 @@ built by its one mapping, `from_response`. So a refusal reads the same from `seq
 `connect()`: switch on `.code`, show `.hint`, quote `.request_id`. The helpers at the bottom are how every `seq` module
 gets there.
 
-WHY a single readable exception class for authoring: every S1 failure mode is a *registration-time* rejection that
+WHY a single readable exception class for authoring: every authoring failure is a *registration-time* rejection that
 must surface a message the robot engineer can act on, not a stack trace that blows up when the harness
-later tries to load the class. The goal asks, again and again, that it be "refused at registration with a
-readable error, never left as a string that blows up when the harness loads it".
-
-
+later tries to load the class.
 """
 from __future__ import annotations
 
@@ -32,10 +29,6 @@ class SeqAuthoringError(Exception):
 
 class PolicyDefinitionError(SeqAuthoringError):
     """A decorated policy class (or a decorator argument) is malformed and cannot be registered."""
-
-
-
-
 
 
 

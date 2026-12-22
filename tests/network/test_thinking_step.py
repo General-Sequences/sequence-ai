@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-A step a policy answers with "thinking": true - one of the platform's robot agents holding the arm still while its
+A step a policy answers with "thinking": true - one of the platform's robot-use agents holding the arm still while its
 model thinks - comes back to the robot's act() as it was answered: the key kept, nothing refused or dropped, as every
 key of an answer is the policy's own.
 

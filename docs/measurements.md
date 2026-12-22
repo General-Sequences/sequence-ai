@@ -11,7 +11,7 @@ on one night. **It is not a promise for your link:**
 
 ## The setup
 
-- **Two machines** of one cloud provider, in two regions 11 to 12 ms apart by `ping`, each with 2 shared vCPUs and
+- **Two machines**, 11 to 12 ms apart by `ping`, each with 2 shared vCPUs and
   2 GB of memory. Ubuntu 24.04, Linux 7.0, CUBIC as the default congestion control, and
   `net.ipv4.tcp_slow_start_after_idle=1`, the kernel's default.
 - **One is the server and one the client.** There is no GPU and no model: the far end responds with a few bytes, so

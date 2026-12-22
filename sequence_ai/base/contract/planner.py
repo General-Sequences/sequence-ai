@@ -2,8 +2,6 @@
 A planner, gone: planning is part of the policy (a @seq.plan method of its @seq.policy class). What is left is what an
 old deploy of a @seq.planner is told (PLANNERS_GONE) and the spec the stored versions of one still hold (PlannerSpec,
 PolicySpec.planner), read back until the gateway refuses them as retired (stored.RETIRED).
-
-
 """
 from __future__ import annotations
 
@@ -14,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MOST_MEMBERS = 64
-
 
 MOST_LAYERS = 3
 

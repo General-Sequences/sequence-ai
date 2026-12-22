@@ -10,7 +10,7 @@ WHY one sentence per reason rather than the status code: the three ways to be sh
 (a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; GPUs not
 available right now are not yours to fix, only to wait out; a deployment's one card type, when it is not available, is
 waited for - a deployment runs on its one card and never switches - for as long as the platform's start wait lets it.
-A caller handed "503" cannot tell which. No provider is named anywhere: the user picks cards, not where they come from.
+A caller handed "503" cannot tell which.
 
 
 Httpx-free and Python 3.9-clean like the rest of the client: it only formats numbers the server sent.
@@ -252,7 +252,7 @@ def queue_phrase(reason: Optional[str], details: Optional[Mapping[str, Any]] = N
 
 
 
-            "platform_full": "this robot agent is at the most machines it may use now"}.get(
+            "platform_full": "this robot-use agent is at the most machines it may use now"}.get(
                 reason or "", "waiting for a free slot")
 
 

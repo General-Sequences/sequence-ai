@@ -26,7 +26,7 @@ from tests.arms.robots import ARM_PY, write_arm
 # the fixture: a robot's machine with its own cache and no key, the platform's arms there to see that none is asked
 from tests.arms.test_local_folder import robot_here  # noqa: F401
 
-# The arm of tests/arms/robots.py, written as the release after this one teaches: one import, the robot's package's name
+# The arm of tests/arms/robots.py, written with one import, the robot's package's name
 WRITTEN = (ARM_PY.replace("import seq\n", "import sequence_ai\n").replace("@seq.arm(", "@sequence_ai.arm(")
            .replace("seq.robot_description(", "sequence_ai.robot_description("))
 

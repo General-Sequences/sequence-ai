@@ -2,8 +2,6 @@
 What `Policy.ready()` answers (Ready).
 
 An act's own answer is what the policy's act function returned, as it returned it: nothing here wraps it.
-
-
 """
 
 from __future__ import annotations
@@ -34,8 +32,6 @@ class Ready(tuple):
     ever down: while its start is getting its GPU it is None, with `eta_unknown` "waiting_for_card", since how long that
     takes is not known in advance; past what its start should take it is None, with `eta_unknown` "past_expected". A
     deployment on CPU does the same, with a machine in place of the GPU.
-
-
     Printed, it says its card's own price alone.
     """
 

@@ -7,9 +7,6 @@ import re
 
 
 
-
-
-
 POLICY_GPUS = ("A100", "A100-40GB", "H100", "L4", "RTX-PRO-6000")
 
 

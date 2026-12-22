@@ -12,6 +12,8 @@ one guarantee, with the CUDA graph replaced by a stand-in (`capture`), so they r
   run - and eager mode's time is still its own; where those graphs do not stay on, the act is timed again as it runs;
   a policy whose eager outputs change from run to run, one with no torch module, one with no observation to check on,
   and a machine with no GPU turn nothing on, each saying why;
+  a model that runs otherwise while anything hooks its modules is held to its outputs with nothing of the check's on,
+  and tried; one whose noise no random state of the check's reaches still turns nothing on, saying so;
   a batch function is checked at each of its sizes;
   the random states after optimize() are what they would have been without it;
   the modules are found in a function's closure and globals, a bound method's object and a partial's arguments.
@@ -25,6 +27,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import json
+import secrets
 import sys
 import threading
 import time
@@ -179,7 +182,7 @@ def test_a_graph_right_only_for_the_inputs_it_was_captured_on_is_taken_out_and_t
 
 def test_a_switch_that_is_no_faster_is_taken_out():
     # a replay that takes as long as eager mode: on the stand-ins' clock exactly as long, so it is "no faster", never a
-    # few percent either way as the wall clock had it
+    # few percent either way as the wall clock would have it
     model = _Flow().eval()
     fast = optimize(_policy_of(model), _examples(2), capture=_Slowly, say=lambda line: None, whole_graph=False)
     why = fast.report["switches"]["cuda_graphs"]["why"]
@@ -204,6 +207,68 @@ def test_a_policy_whose_eager_outputs_change_turns_nothing_on():
 
     fast = optimize(policy, _examples(), capture=_Replay, say=lambda line: None)
     assert fast.on == [] and "differ from one eager run to the next" in fast.report["switches"]["cuda_graphs"]["why"]
+
+
+# The reason of a policy whose outputs change from one run with nothing turned on to the next (optimize._Trial.baseline)
+DIFFER = ("its outputs (actions) differ from one eager run to the next with the same random state, so no switch can be "
+          "shown to keep them exactly")
+
+
+class _Shy(_Denoiser):
+    """A denoiser with a fused path of its own, taken while nothing hooks its calls; while anything does, it falls back
+    to its layers one by one, as a model with fused kernels of its own does, their sums rounded apart - one float32 step
+    from the fused path's outputs. Each path gives the same outputs on every run."""
+
+    def forward(self, x):
+        out = super().forward(x)
+        if self._forward_pre_hooks or self._forward_hooks:          # hooked: its layers one by one, rounded apart
+            out = torch.nextafter(out, torch.full_like(out, float("inf")))
+        return out
+
+
+def _shy_flow() -> _Flow:
+    """_Flow, its denoiser the one above."""
+    model = _Flow().eval()
+    model.dit = _Shy().eval()
+    return model
+
+
+def test_a_model_that_runs_otherwise_while_hooked_is_held_to_its_outputs_with_nothing_on_and_tried():
+    """A model whose denoiser takes another path while anything hooks it - the check's counting of its calls among
+    them -, its outputs a float32 step apart there, and the same on every run with nothing hooked: eager mode's outputs
+    are those of runs with nothing of the check's on, so it is seen to repeat itself, its speed-ups are tried and CUDA
+    graphs kept on its denoiser, its outputs eager mode's bit for bit."""
+    model = _shy_flow()
+    policy, examples = _policy_of(model), _examples()
+    want = _eager(policy, examples, [7, 8, 9, 10])
+    fast = optimize(policy, examples, capture=_Replay, say=lambda line: None)
+    switch = fast.report["switches"]["cuda_graphs"]
+    assert switch["on"], switch["why"]
+    assert switch["modules"] == ["model.dit"] and "tried" not in fast.report
+    assert all(torch.equal(a, b) for a, b in zip(_eager(fast, examples, [7, 8, 9, 10]), want))
+
+
+class _OwnNoise(_Flow):
+    """A flow model that draws its noise from a generator of its own, seeded anew from the operating system on every
+    call - as a policy that gives each episode a seed of its own does: no random state the check fixes reaches it, so
+    its outputs differ on every run."""
+
+    def sample(self, state):
+        own = torch.Generator().manual_seed(secrets.randbits(31))
+        x = torch.randn(state.shape[0], 8, generator=own)
+        c = self.encoder(state)
+        for _ in range(4):
+            x = self.dit(x + c)
+        return x
+
+
+def test_a_model_whose_noise_no_random_state_of_the_check_s_reaches_still_turns_nothing_on():
+    """Eager mode's outputs taken with nothing of the check's on let no policy through whose outputs change from one run
+    to the next: a model whose noise is its own turns nothing on, each graph switch saying its outputs differ from one
+    eager run to the next (DIFFER)."""
+    fast = optimize(_policy_of(_OwnNoise().eval()), _examples(), capture=_Replay, say=lambda line: None)
+    assert fast.on == []
+    assert [fast.report["switches"][name]["why"] for name in ("cuda_graphs", "whole_graph")] == [DIFFER, DIFFER]
 
 
 def test_nothing_is_turned_on_with_no_torch_module_no_observation_or_every_switch_off():
@@ -594,7 +659,7 @@ def test_what_a_policy_has_around_its_act_is_neither_timed_nor_counted():
 
 def test_a_policy_that_raises_with_nothing_turned_on_is_not_tried():
     """Its answers cannot be compared, so nothing is captured or changed, and it is said as not tried, never as a
-    switch that did not help; the random states are put back as after any check. [fails before: optimize() raised]"""
+    switch that did not help; the random states are put back as after any check."""
     model, said = _Flow().eval(), []
 
     def policy(observation):

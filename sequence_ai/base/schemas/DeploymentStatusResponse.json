@@ -1,7 +1,7 @@
 {
   "$defs": {
     "DeploymentState": {
-      "description": "GET status — a restricted enum, not a free string (same discipline as EvalStatus).",
+      "description": "GET status — a restricted enum, not a free string.",
       "enum": [
         "building",
         "ready",
@@ -41,5 +41,5 @@
   ],
   "title": "DeploymentStatusResponse",
   "type": "object",
-  "x-contract-version": "0.5.72"
+  "x-contract-version": "0.5.74"
 }

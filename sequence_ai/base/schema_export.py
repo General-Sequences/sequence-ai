@@ -42,7 +42,7 @@ from sequence_ai.base.contract.deployments import (
     Resources,
 )
 from sequence_ai.base.contract.changes import (DeploymentChange, DeploymentChangeState, LiveFile, LiveState, RebuildState,
-                                            WorkerChange, WorkerOrder)
+                                            SpeedupsOrder, SpeedupsState, WorkerChange, WorkerOrder)
 from sequence_ai.base.contract.settings import SettingsChange, SettingsChanged, SettingsView
 from sequence_ai.base.contract.planner import (
     PlannerSpec,
@@ -142,6 +142,9 @@ WIRE_MODELS: dict[str, type[BaseModel]] = {
     "WorkerChange": WorkerChange,
     "RebuildState": RebuildState,
     "DeploymentChangeState": DeploymentChangeState,
+
+    "SpeedupsOrder": SpeedupsOrder,
+    "SpeedupsState": SpeedupsState,
 
     "SettingsChange": SettingsChange,
     "SettingsView": SettingsView,

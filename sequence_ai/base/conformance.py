@@ -187,8 +187,7 @@ def check_episode_end(server: Server) -> str:
 
 
 def check_episode_label(server: Server) -> str:
-    """Labelling went with recording: a label is answered 410 gone, its sentence saying so.
-"""
+    """Labelling is gone with recording: a label is answered 410 gone, its sentence saying so."""
     response = server.client().post(dataplane.EPISODE_LABEL_PATH, headers=server.guarded(),
                                     json={"episode_id": _new("label"), "success": True})
     body = _refused(response, 410, None)

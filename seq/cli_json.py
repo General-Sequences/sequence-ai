@@ -1,9 +1,7 @@
 """
 `sequence --json`'s half of a command's output: what the command read, as JSON — `_print_json`, and `_jsonable`, which turns
-pydantic models and dataclasses into plain data first. Moved out of seq/cli.py when it reached 1500 lines, so the
-command modules (seq/deploy_cli.py, seq/storage_cli.py) print through it without importing the dispatcher.
-
-
+pydantic models and dataclasses into plain data first. A module of its own, so a command module prints through it
+without importing the dispatcher (seq/cli.py).
 """
 from __future__ import annotations
 

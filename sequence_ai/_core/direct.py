@@ -821,8 +821,8 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
         reconnect does.
 
         `early`: asked as connect(arm=) is called, before the robot's first frame (sequence-cloud's _place_soon), at
-        POST /v1/act/connect/early - which the platform takes for one of its own robot agents alone and refuses for an
-        account's own deployment (not_early), starting and holding nothing, and which a platform from before it does
+        POST /v1/act/connect/early - which the platform takes for one of its own robot-use agents alone and refuses for
+        an account's own deployment (not_early), starting and holding nothing, and which a platform from before it does
         not know (404), starting nothing either: the robot's first act places it then. No connect trace is begun for
         it, so a refusal is no failed connect.
 """
@@ -847,7 +847,11 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
             self._hold.sent = True
             _seat._guard_signals()
-        body = self._gateway.get(path)
+        try:
+            body = self._gateway.get(path)
+        except SequencesError as exc:
+            _say_its_start(exc, self._model)
+            raise
         if placing:
             self._in_line = isinstance(body, dict) and body.get("status") == "queued"
             self._seat_alive(body, ready=True)
@@ -969,7 +973,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         """How far from this robot the worker it now acts on runs, when it runs far, and, where the platform says so
         (where["close_loop"]), that it still closes the robot's loop by the robot's own network ("network") or the
         default round trip ("default"): said once each time its worker changes, on stderr as the seat's other notices
-        are. No region is named, ours or a provider's, whatever a platform
+        are. No region is named, whatever a platform
         sends; nothing of a worker near it, nor from a platform that says nothing.
         
 
@@ -1028,6 +1032,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
                 raise SequencesError("connection was closed during reconnect")
         except Exception as exc:
+            _say_its_start(exc, self._model)
             if isinstance(exc, Unavailable):
                 self._in_line = exc.queued
             if isinstance(exc, NewVersion):
@@ -1137,9 +1142,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         """The body of one POST /v1/act/connect, the session marked as having reached it. Under _lock. `again`: a
         connect, not a renewal, of a robot that was connected before - one whose seat went with a worker that went away
         is then seated by the platform as a robot moving off it (a free seat beside robots first), never as a new one.
-        Every body names the language model the robot asked its robot agent to run on (connect(language_model=)), where
-        it asked for one: the first connect, each renewal, a move, a switch and a place asked early are all built here,
-        and a body that named none would be run and billed on the agent's default from that connect on."""
+        Every body names the language model the robot asked its robot-use agent to run on (connect(language_model=)),
+        where it asked for one: the first connect, each renewal, a move, a switch and a place asked early are all built
+        here, and a body that named none would be run and billed on the agent's default from that connect on."""
         request = {"model": self._model,
                    "session": self._session, "standby": True, **({"move": True} if move else {}),
                    **({"switched": True} if self._switched else {}),
@@ -1446,8 +1451,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         (max_wait_for_batch, contract 0.5.45) - what late.py holds an answer to."""
         if not isinstance(body, dict):
             return
+
         self._plays = {k: body[k] for k in ("hz", "action_chunk_valid_len", "action_chunk_replan_at",
-                                            "max_wait_for_batch") if body.get(k)}
+                                            "max_wait_for_batch", "perception") if body.get(k)}
         self.contract = {}
 
     def _ensure_connected(self, *, acting: bool = False) -> bool:
@@ -1879,6 +1885,26 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         if over is not None:
             raise NewVersion(f"version {over['version']} of {self._model} went live, which ended this robot's connection "
                              f"to version {over['on_version']}: connect() again to use it", status=409, details=over) from None
+
+
+def _say_its_start(exc: BaseException, model: str) -> None:
+    """A stopped deployment's refusal - of a connect or a ready poll of it: 409 conflict, or 402 budget_exhausted where
+    its own monthly budget stopped it, details.state "stopped" (the gateway's stopped error) - handed the
+    command that starts it again as its hint, which str(exc) and `sequence`'s report say. The platform's words name no
+    client's command, so they say "start it again" and no more, and connect(), observe() and act() said no command at
+    all. For the budget's stop its setting comes first: started under it, it would be stopped again. The words are
+    sequence-cloud's CLI's for its own commands, the name in them; a hint the platform gave is kept.
+    
+
+{sequence-cloud seq/cli.py _OWN_FLAGS: "(NONE, "STOPPED"): "SEQUENCE POLICY
+    START <NAME>""}"""
+    if not isinstance(exc, SequencesError) or exc.hint or exc.details.get("state") != "stopped":
+        return
+    name = shlex.quote(model)
+    start = f"sequence policy start {name}"
+
+    budget = f"sequence policy set {name} budget.monthly_usd=<usd> (or budget.monthly_usd= to clear it)"
+    exc.hint = f"{budget}, then {start}" if exc.details.get("reason") == "budget" else start
 
 
 def _refused_in(exc: BaseException) -> str:

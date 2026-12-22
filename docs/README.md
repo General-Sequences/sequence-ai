@@ -57,6 +57,13 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 - [How do the components compare with openpi's remote inference and LeRobot's?](comparison.md)
 - [What does each network component do?](components.md)
 
+## Perception: depth, masks, boxes and words
+
+- [How do I run a depth, segmentation or detection model as a policy?](how-do-i-run-depth-segmentation-or-detection-as-a-policy.md):
+  `@seq.policy(perception=True)`, what `act()` returns, late answers, smaller answers and batches of robots
+- [How is a perception answer laid out, byte for byte?](perception-answer-format.md): for a robot that reads answers in
+  another language or in ROS
+
 ## Language models: `sequence_ai.chat`
 
 - [How do I use an LLM with my own OpenRouter key?](how-do-i-use-an-llm-with-my-own-openrouter-key.md):

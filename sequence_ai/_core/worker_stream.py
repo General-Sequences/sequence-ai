@@ -1,7 +1,7 @@
 """
-A robot's requests to its own worker on one WebSocket (GET /stream): its observations' posts, its
-acts and its episodes' ends, written in the order they were handed over - its acts ahead - and answered on the same
-connection. It is the one way a robot's requests reach its worker: there is no other to fall back on.
+A robot's requests to its own worker on one WebSocket (GET /stream): its observations' posts, its acts and its
+episodes' ends, written in the order they were handed over - its acts ahead - and answered on the same connection. It
+is the one way a robot's requests reach its worker: there is no other to fall back on.
 
 In one sentence: as the robot connects, one TLS connection is opened to its worker and upgraded (GET /stream, the
 robot's secret and session on it), the upgrade's answer saying what the worker takes (X-Seq-Act-Formats) → each request
@@ -14,23 +14,21 @@ observation post that went well, with nothing: every answer names the last it se
 each post up to it taken → an answer is an httpx.Response to its caller (StreamRouted), and a post is done when taken
 or answered (observe_stream, which waits for none).
 
-WHY one way alone:
- and a second way is a second thing to go wrong: a robot whose loop observed before its worker's first answer
-stayed on connections of its own for good, and nothing said so.
-WHY one connection: an act and the observations before it went on connections of their own, and the act often reached
-the worker first and waited - a session's first act about 4.5 round trips, an act waiting 8.6 s for a frame still on
-its way (plan 111 section 2). On one connection what the robot handed over first arrives first.
+WHY one way alone: a second way is a second thing to go wrong - a robot whose loop observed before its worker's first
+answer would stay on connections of its own for good, and nothing would say so.
+WHY one connection: with an act and the observations before it on connections of their own, the act often reaches the
+worker first and waits - a session's first act about 4.5 round trips, an act seconds for a frame still on its way. On
+one connection what the robot handed over first arrives first.
 WHY one thread owns the socket: a TLS connection read on one thread and written on another at once is no use OpenSSL
 promises; one thread reads whatever comes and writes what is queued, by select, and every other thread only queues and
 waits.
 WHY written here: the stream needs binary messages and pings, nothing else of WebSocket - no new dependency of the
 robot's install for that.
-WHY in pieces, an act's first: a camera frame of hundreds of KB on the one connection held every act behind it; in
-pieces, an act waits for one at most.
+WHY in pieces, an act's first: a camera frame of hundreds of KB on the one connection would hold every act behind it;
+in pieces, an act waits for one at most.
 WHY no answer to a post that went well: the tunnel in front of a worker holds a small piece of data back until the robot
-acknowledged the one before it: an act answered within a round trip
-of a post's answer waited for that acknowledgment.
-
+acknowledged the one before it, so an act answered within a round trip of a post's answer would wait for that
+acknowledgment.
 """
 from __future__ import annotations
 
@@ -57,11 +55,7 @@ PATH = "/stream"
 
 
 
-
 AFTER = "seq.after"
-
-
-
 
 
 
@@ -76,7 +70,6 @@ _NOTSENT_LOWAT = getattr(socket, "TCP_NOTSENT_LOWAT", {"darwin": 0x201, "linux":
 _LOWAT_BYTES = 16 * 1024
 
 
-
 _ONE_A_TURN = sys.platform == "darwin"
 
 
@@ -86,7 +79,6 @@ _WRITE_BYTES = 64 * 1024
 
 
 PIECE_BYTES = 16 * 1024
-
 
 
 
@@ -136,9 +128,8 @@ def _masked(data: bytes, mask: bytes) -> bytes:
     """`data` XORed with the 4-byte `mask` (RFC 6455 5.3): four bytes at a time by numpy where the robot's process has it
     imported already (a 16 KB piece in about 5 us), else each fourth byte at once by a translation table (about 50 us).
     Every byte the robot sends its worker goes through it, on the stream's one thread and holding the interpreter: as
-    one integer, as it was, a 16 KB piece took 150 us, a 100 KB camera frame 1 ms, which the act behind it waited for,
-    and every other thread of the robot's with it.
-"""
+    one integer, a 16 KB piece takes 150 us, a 100 KB camera frame 1 ms, which the act behind it waits for, and every
+    other thread of the robot's with it."""
     n = len(data)
     if not n:
         return b""
@@ -210,8 +201,6 @@ def open_websocket(base_url: str, context: Optional[ssl.SSLContext], headers: di
     host, port = parts.hostname or "", parts.port or (443 if context is not None else 80)
     deadline = time.monotonic() + timeout_s
     told("connection.connect_tcp.started")
-
-
 
 
     raw = _proxy.connect(host, port, timeout_s, scheme="https" if context is not None else "http", bind=bind)
@@ -391,7 +380,6 @@ class WorkerStream:
         self._bulk: deque = deque()
         self._last_bulk: dict = {}
         self._out_bytes = 0
-        self.bulk_written = 0
         self._buf = memoryview(b"")
         self._marks: deque = deque()
         self._buf_sent = 0
@@ -642,7 +630,6 @@ class WorkerStream:
         elif opcode == 0x0:
 
 
-
             if not self._parts:
                 self._parts = [payload]
             else:
@@ -686,7 +673,6 @@ class WorkerStream:
         through = int(through) if through is not None and through.strip().lstrip("-").isdigit() else None
         with self._lock:
             pending = self._waiting.pop(number, None)
-
 
 
 
@@ -811,9 +797,8 @@ class WorkerStream:
                 return
             self._buf, self._buf_sent = self._buf[sent:], self._buf_sent + sent
             while self._marks and self._marks[0][0] <= self._buf_sent:
-                _, done, last, bulk = self._marks.popleft()
+                _, done, last, _ = self._marks.popleft()
                 self.last_sent = time.monotonic()
-                self.bulk_written += bulk
                 if done is not None and last:
                     done.sent_at = self.last_sent
                     done._event("complete")

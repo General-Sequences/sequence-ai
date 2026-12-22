@@ -10,8 +10,7 @@ its arrays, to a client without numpy, as the lists their tolist() gives, what t
 
 WHY both array layouts are read: the two ecosystems that send numpy over msgpack write arrays differently -
 msgpack-numpy as {"nd", "type", "kind", "shape", "data"}, openpi as {"__ndarray__", "data", "dtype", "shape"} - and a
-policy's own client may use either. {XPolicyLab 5d0be14 client_server/ws/protocol/codec.py "msgpack_numpy.encode";
-openpi-client msgpack_numpy.py "{b\"__ndarray__\": True, b\"data\": obj.tobytes(), b\"dtype\": obj.dtype.str"}
+policy's own client may use either.
 WHY no array that holds objects: msgpack-numpy writes one with pickle, and reading that back runs code the sender chose;
 a dtype that holds objects, a structured one and every msgpack extension type are refused, so nothing read here runs
 anything.
@@ -108,8 +107,6 @@ def _pil_as_array(obj: Any) -> Any:
     except ImportError as missing:
         raise MsgpackError("a PIL image is sent as its numpy array, and numpy is not installed: pip install numpy") \
             from missing
-
-
 
 
     obj.load()
@@ -362,8 +359,6 @@ def _dtype(descr):
         raise MsgpackError(f"not a numpy dtype: {_text(descr)!r}") from None
     _readable_dtype(dtype)
     return dtype
-
-
 
 
 

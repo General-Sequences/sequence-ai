@@ -169,6 +169,59 @@ def test_a_policy_thread_the_system_would_not_start_is_said_as_that_not_as_the_p
     assert refused.code.name == "UNAVAILABLE" and str(refused).startswith(why), (refused.code, str(refused))
 
 
+@pytest.mark.parametrize("refused", ["no thread", "python exiting"])
+def test_rank_0_whose_wait_for_its_ranks_gets_no_thread_stops_as_a_server_alone_does(refused, monkeypatch, caplog):
+    """Rank 0 of a group of ranks first waits for the others to join, on a thread of the event loop's own, before the
+    policy runs at all. Where the system starts no thread for that wait - a container's pids limit - the warm-up fails
+    saying so, /ping says it, and the server stops, as where the policy's own thread is refused; where Python is
+    exiting, the warm-up stops and says that, and the server with it. The policy is blamed in neither, nor the ranks.
+    Red where that wait's refusals are not caught: the warm-up ended in the error, read by nothing, and /ping said
+    "waiting for its ranks" until the server was killed."""
+    from sequence_ai.engine import ranks
+
+    monkeypatch.setenv("WORLD_SIZE", "2")         # rank 0 of two, as torchrun says it
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("MASTER_PORT", "29500")
+    monkeypatch.setattr(ranks.Group, "listen", lambda self: None)   # no other rank is started: none to take in
+
+    def no_thread(self):   # what ThreadPoolExecutor.submit hits where the system starts no thread: Thread.start raises
+        raise RuntimeError("can't start new thread")
+
+    ran: list = []
+    stopped: list = []
+
+    async def go():
+        app = App(lambda observation_user: ran.append(observation_user) or 0, example=EXAMPLE)
+        assert app._group is not None and app._group.leads, app._group      # rank 0 of a group, not a server alone
+        app.on_failure = lambda: stopped.append(True)
+        if refused == "no thread":
+            monkeypatch.setattr(concurrent.futures.thread.ThreadPoolExecutor, "_adjust_thread_count", no_thread)
+        else:                                        # as concurrent.futures' exit hook leaves it, Ctrl+C or not
+            monkeypatch.setattr(concurrent.futures.thread, "_shutdown", True)
+        try:
+            await _get(app, "/ping")              # no lifespan: the first request starts the warm-up
+            await asyncio.wait({app._warming}, timeout=10)
+            return app, await _get(app, "/ping")
+        finally:
+            app.close()
+
+    with caplog.at_level(logging.INFO, logger="sequence_ai.serve"):
+        app, (status, body) = asyncio.run(go())
+    said = [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
+    assert ran == [] and stopped == [True], (said, status, body)
+    assert not any("failed on the example" in s or "did not come together" in s for s in said), said
+    if refused == "no thread":
+        why = ("this server could not start a thread of its own (can't start new thread): the system starts no more "
+               "threads for this process")
+        assert app._state == "failed" and str(app.failure).startswith(why), (app._state, app.failure)
+        assert any(s.startswith(why) and s.endswith(": stopping") for s in said), said
+        assert status == 500 and body.startswith(why), (status, body)
+    else:
+        assert app.failure is None and app._state != "failed", said
+        assert any(s.startswith("warm-up stopped: this server's threads take no more calls (cannot schedule new "
+                                "futures after ") and s.endswith("as a Ctrl+C makes it") for s in said), said
+
+
 def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start():
     """A server whose process the system starts no thread for once it serves - every Thread.start refused, as in a
     container whose pids limit it reached - stops FAILED_SAID_S after its warm-up failed, and serve() raises why: its

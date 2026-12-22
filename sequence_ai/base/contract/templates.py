@@ -4,8 +4,7 @@ Official template weights — `template://<name>[@v<n>]`, the one weights refere
 In one sentence: a template's code (or `seq.Weights.template("pi05-droid")`) names the official checkpoint by template
 name → the gateway resolves the name, and the version when none is pinned, against the platform's public template
 store at submit and pins it into the deployment version → the build copies that one version into the deployment's
-own volume, so neither the code nor the deployer ever names a bucket or a provider.
-
+own volume, so neither the code nor the deployer ever names a bucket.
 """
 from __future__ import annotations
 

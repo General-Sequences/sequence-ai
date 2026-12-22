@@ -2,9 +2,8 @@
 What a Policy waits for before an act or an observation goes - a worker that is starting, a place in line for a slot,
 the connection to the worker - and how a stop ends the wait (`Interrupted`). A mixin `Policy` inherits
 (sequence_ai/act/policy.py): act() waits out a starting worker on every call, observe() its first connect, and
-wait_until_ready() opens the connection to the worker before the robot is told to go. run() and the Player are
-gone: when to ask for the next answer, and how to play it, is the caller's own code.
-
+wait_until_ready() opens the connection to the worker before the robot is told to go. When to ask for the next answer,
+and how to play it, is the caller's own code.
 """
 from __future__ import annotations
 
@@ -54,10 +53,8 @@ def _gpu_said(gpu: Any, now: float | None = None) -> str | None:
     """Where a start stands on its GPU, as the platform said it - a ready poll's `gpu`, a warming answer's
     `details.gpu`: {"state": "held" | "waiting", "since": Unix seconds, "card"} - in the words a give-up says it in: "it
     has had its GPU (L4) since 03:40:51 EDT (9 min 2 s) and is still starting on it", or "it is still waiting for a GPU
-    (L4), since … (…)". None when it said nothing of it (a start not yet looked at).
-
-
-"""
+    (L4), since … (…)", so a wait for a card is told apart from a start on one. None when it said nothing of it (a
+    start not yet looked at)."""
     if not isinstance(gpu, dict) or gpu.get("state") not in ("held", "waiting"):
         return None
     card = gpu.get("card")
@@ -73,7 +70,6 @@ def _gpu_said(gpu: Any, now: float | None = None) -> str | None:
         face = local.strftime("%H:%M:%S %Z").strip()
         since = f" since {face if abs(took) < 86400 else f'{local:%Y-%m-%d} {face}'} ({_span(took)})"
     if gpu["state"] == "held":
-
 
 
         stage = gpu.get("stage")
@@ -94,14 +90,7 @@ def _gpu_said(gpu: Any, now: float | None = None) -> str | None:
 
 
 
-
-
-
-
 FRESH_S = 5.0
-
-
-
 
 
 
@@ -111,10 +100,8 @@ RUN_WAIT_S = 30.0
 
 
 
-
 START_WAIT_S = 600.0
 RUN_WAIT_NAMED = f"the {RUN_WAIT_S:.0f} s an act waits once its robot runs"
-
 
 
 _OBSERVE_HINT = ("; or connect(..., observe=your_read_function): act() then reads the robot itself, and again after a "
@@ -127,30 +114,18 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
     to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
     Unavailable, as the docs' does, observes again and is answered.
-
-
-
     `held_by`: what held the act where it was no worker coming up (DirectConnection.post) - "network", this machine's
     network: its tries lost to it and the reconnects after them, or its answer held up on the way, past FRESH_S;
     "worker", its worker (busy with other robots, going away, a copy stuck, a secret rotated); "away", its picture kept
     for it while the robot had no connection to its worker, older than FRESH_S as it goes. Said in those words; the same
     reason, so every loop that holds its arm at a "waited" observes again and asks afresh.
-    WHY: an act on its way as the network dropped was answered from the picture made before it once the network was
-    back - sent again on a connection made anew, or its answer arriving late - with no word, a robot moved by a scene
-    12-60 s gone.
-
-
-
+    WHY: an act on its way as the network drops would otherwise be answered, once the network is back, from the picture
+    made before it - sent again on a connection made anew, or its answer arriving late - and move the robot by a scene
+    long gone.
     `said`: its worker's own answer where it had no room for the act - every copy serving another robot, or none able to
     take a new episode (429) - said first, in its words, and the hint what to do where acting again meets the same.
-
-
-
-
     details["words"]: what held the robot, in words with no seconds in them - the seconds stay in details, for
-    programs reading the structured error.
- 
-"""
+    programs reading the structured error."""
     details = {"reason": "waited", "waited_s": round(waited_s, 1), "observation_age_s": round(age_s, 1),
                "observation": number}
     if held_by is None:
@@ -226,23 +201,14 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
     to do with the arm, and that the same policy goes on once the network is back - it connects again by itself. Where
     no server runs at `server` (_nothing_there), that is said, and not the network's. Unavailable, details.reason
     "network" either way, the cause beside it: a loop holds its arm and goes on at both.
-    WHY: a robot whose own network dropped for 30 s and more was told "request timed out after 30.0s" - not whose network,
-    nor that the same handle answers again once it is back, which it did in 1.3 s - and the docs' loop, with no except,
-    ended.
-
-
+    WHY: a bare "request timed out after 30.0s" says neither whose network dropped nor that the same handle answers
+    again, within seconds, once it is back.
     Where the platform answered the act's every reconnect and its worker it named was what this machine's network did
     not reach (exc.details["worker_port"], DirectConnection.post) - a firewall or a proxy that lets the platform through
     and not the worker - that is said, with the port to let through: never that the platform was not reached, nor the
     worker's host (a robot is never shown where its worker is: worker_transport._post_act).
-    
-
-
-
     details["words"]: the same, with no seconds in them, for a loop that says why it holds its arm (waited())."""
-
-
-    port = (exc.details or {}).get("worker_port")
+    port =(exc.details or {}).get("worker_port")
     if server is not None and _nothing_there(exc, server):
         what, back = f"no server answered at {server}", "it runs again"
         words = f"no server answers at {server}"
@@ -280,12 +246,9 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
     seat for this robot - the server's own why; no connection at all (`stopped`: refused where it answered before;
     `unreached`: never answered, or no answer in time) - the server not reached, said as that: for how long, how its
     connections failed, that sequence serve there may have stopped or this machine's network may not let the connection
-    through, and how to check. Unavailable, warming, as before - a loop that holds its arm at it goes on as ever.
-    WHY: a server never reached was put down to the policy - "was still not serving" - with nothing of the network nor
-    what to check, where the release before said "worker unreachable after 5 reconnect attempts: ... check that this
-    machine's network lets it through".
-
- """
+    through, and how to check. Unavailable, warming - a loop that holds its arm at it goes on.
+    WHY apart: a server never reached, said as "still not serving", would be put down to the policy, with nothing of
+    the network nor what to check."""
     bound = f"{wait_for.after():.0f}"
     status = body.get("status")
     if status == "no_seat":
@@ -320,23 +283,17 @@ _UNSAID_WAIT_S = 1800.0
 class _StartWait:
     """How long a wait for a worker to start may go on: the caller's own bound when given (`budget_s`:
     startup_timeout_s, wait_until_ready's timeout_s), else _UNSAID_WAIT_S from the robot's first ask - every unbounded
-    wait's length today, as the platform names no deadline for a start: its gateway sends no `start_deadline_in_s`, in a
+    wait's length, as the platform names no deadline for a start: its gateway sends no `start_deadline_in_s`, in a
     warming answer's details or a ready poll's body. A deadline it named would be followed - the seconds it still gives
     the start, counted on this machine's monotonic clock, so a robot's clock that is off (a Jetson before NTP) does not
     move it, the earliest said kept: the platform's for one start only ever stays or shrinks, and a start it ends is
     followed by another with a later one, which this wait does not follow - a robot is not held through start after
     start.
     WHY one it named would be followed: the platform gives a start a card's wait and then what its start takes - more
-    than 1800 s for a slow one - so a wait of the SDK's own, counted from the robot's first ask, gave up on a start the
-    platform still ran, and the machine it got was ended for nothing.
-
-
+    than 1800 s for a slow one - so a wait of the SDK's own, counted from the robot's first ask, would give up on a
+    start the platform still runs, and the machine it got would be ended for nothing.
     WHY the gateway is not made to name one: every sequence-ai already installed would then wait as long as it says, no
-    longer 1800 s - a change, unasked, of how long the robots out there wait (charter rule 4).
-    
-
-
-"""
+    longer 1800 s - a change, unasked, of how long the robots out there wait."""
 
     def __init__(self, budget_s: float | None, named: str = "startup_timeout_s") -> None:
         self.began = time.monotonic()
@@ -413,14 +370,9 @@ class _Waits:
         Connect, and open the connection to the worker, once the platform says the policy is ready (wait_until_ready),
         so the act the robot then sends at once waits for neither (DirectConnection.connect_ahead). Waited for at most
         the connection's own timeout, or `wait_s`. A connection that failed, or was still opening then, does not hold the
-        robot: a warning says so and the first act connects, or opens its own, as before. An interrupt() during the wait
-        ends it (Interrupted), as it ends wait_until_ready()'s polling. A transport with no worker connection of its own
-        (the gateway's) has none to open.
-        Before: wait_until_ready() returned as the connect began, so a first act - and the observation it carried -
-        waited out the connect and the TLS handshake. After: neither does.
-
-
-
+        robot: a warning says so and the first act connects, or opens its own. An interrupt() during the wait ends it
+        (Interrupted), as it ends wait_until_ready()'s polling. A transport with no worker connection of its own (the
+        gateway's) has none to open.
         """
         ahead = getattr(self._t, "connect_ahead", None)
         if ahead is None:
@@ -439,10 +391,7 @@ class _Waits:
         wait_until_ready() is in, with `with`. `first`: an act, or an observe()'s connect, which is such a wait only
         until something has answered there - a server that has the act is running it. Nothing is said of the platform,
         whose waits say what they wait for, nor to a program with an on_warming= of its own, which took the notices of
-        a wait over.
-        
-
-"""
+        a wait over."""
         gateway = getattr(self._t, "_gateway", None)
         waited_for = getattr(gateway, "waited_for", None)
         if waited_for is None:
@@ -465,12 +414,10 @@ class _Waits:
         names no deadline for a start (_StartWait): what observe() does before its first observation, which needs the
         policy's declaration to be handed over. `wait_for`: a wait under way to go on with, to its own deadline - an
         act's, waiting for its worker with no act sent (_until_up).
-
         """
         wait_for = wait_for if wait_for is not None else _StartWait(budget_s)
         t_wait0 = wait_for.began
         while True:
-
 
 
             metrics, t0 = CallMetrics(rid=new_rid()), time.monotonic()
@@ -498,9 +445,8 @@ class _Waits:
         FRESH_S, its worker is waited for until it is up, with no act sent (_until_up) - and then, none newer handed over
         meanwhile from another thread, the act raises (waited) and so does every act of the episode until its next
         observation is sent (DirectConnection.refuse_after_wait): none is answered from one made before the wait. A wait
-        that leaves it within FRESH_S - a worker changed, a connection made again - goes on as before.
-        
-"""
+        that leaves it within FRESH_S - a worker changed, a connection made again - lets the act go on. A cold start and
+        a wait mid-run are held alike."""
         age = self._age(episode)
         if age is None or age <= FRESH_S:
             return
@@ -578,10 +524,6 @@ class _Waits:
 
 
 
-
-
-
-
         from .policy import _default_warming_notice
 
         if self._on_warming is _default_warming_notice:
@@ -620,11 +562,11 @@ class _Waits:
                             waits_until: float | None = None, waits_named: str | None = None,
                             give_up: Any = None) -> Any:
         """One act - a call, or of your own inputs - that a stop can still cut through: its POST on the act's thread, the
-        caller's watching for interrupt(). Before, it ran on the caller's thread, and a stop waited out a slow answer.
+        caller's watching for interrupt(), so a stop does not wait out a slow answer.
         `waits_until`: once its robot runs, when what its tries wait for - its worker reached again, room on it - ends
         (DirectConnection.post); `waits_named` is how an error names that limit. `give_up`: asked each turn whether
-        to wait no more (_watched) - connect(observe=)'s, as its picture turns FRESH_S old (chained._Chained._overdue).
-        """
+        to wait no more (_watched) - connect(observe=)'s, as its picture turns FRESH_S old
+        (chained._Chained._overdue)."""
         more: dict[str, Any] = {} if waits_until is None else {"waits_until": waits_until}
 
         if waits_named is not None:

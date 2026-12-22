@@ -8,14 +8,9 @@ latest 256 → snapshot() reads them all at once - each counter, each gauge, and
 mean, max and nearest-rank p50 / p95 / p99, a percentile None until the window holds enough samples for it → reset()
 starts the counts and the windows over, leaving the gauges. The names given as it is made are in each snapshot from the
 start (a Policy's: acts, observations, act_us, worker_us, network_us).
-WHY microseconds, a window of 256 and a snapshot: LiveKit Portal's metrics (Apache-2.0), whose design this borrows
-
-
-
-
-WHY nearest-rank: the baseline the direct connection is measured against was computed so, and a percentile of ours
+WHY microseconds, a window of 256 and a snapshot: LiveKit Portal's metrics (Apache-2.0), whose design this borrows.
+WHY nearest-rank: the baseline the direct connection is measured against is computed so, and a percentile of ours
 reads against it only if it is the same one.
-
 WHY no percentile below its floor: of fewer than 1/(1-q) samples a q-percentile is the window's max - p99 of 20 samples
 is the worst of 20 - so p50 needs 2 samples, p95 20 and p99 100; until then it reads None - not enough samples - rather
 than a number that reads like a percentile and is not one.
@@ -162,10 +157,7 @@ class LatencyStats:
 
     def reset(self) -> None:
         """Start over: every counter to 0 and every window emptied, their names kept. The gauges stay: each is what
-        holds now, not a count since a start - an offset zeroed would read as a clock that lost its sync.
-        
-
-"""
+        holds now, not a count since a start - an offset zeroed would read as a clock that lost its sync."""
         with self._lock:
             for name in self._counters:
                 self._counters[name] = 0

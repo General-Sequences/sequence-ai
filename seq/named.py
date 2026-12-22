@@ -23,9 +23,8 @@ arguments without a default (sequence_ai.base.by_name), with the platform's step
 class that observes, reset and sample nothing.
 
 WHY decorators alone: one way to mark a method, and the numbers a method carries (sizes, every_s) fit only on a
-decorator - a name on @seq.policy could not hold them, so the two ways ended up mixed. A class of a repository is
+decorator - a name on @seq.policy cannot hold them, so two ways would end up mixed. A class of a repository is
 subclassed in seq_policy.py and stays as it is.
-
 """
 from __future__ import annotations
 
@@ -47,10 +46,7 @@ __all__ = ["PER_STEP", "check", "constructor", "inputs_by_name", "per_step"]
 _DECORATOR = {"infer": "seq.infer", "observe": "seq.observe", "end": "seq.on_episode",
               "sample": "seq.sample"}
 
-
 _BY_NAME = {"infer": INFER_PLATFORM, "observe": OBSERVE_PLATFORM}
-
-
 
 
 
@@ -62,9 +58,7 @@ def constructor(cls: type, kw: dict[str, Any], *,
     constructor, each seq.config(...) a file beside its file, "{weights}" only with weights= declared (_check_weights).
     None without init=: the worker builds it with no arguments, refused here for a constructor that needs some - a
     policy loads its model in the constructor, so a class written to take its weights' directory and declared without
-    init= is the mistake to catch before a build. Refused with `error`, the declaration's own.
- 
-"""
+    init= is the mistake to catch before a build. Refused with `error`, the declaration's own."""
     if "init" not in kw:
         try:
             inspect.signature(cls).bind()
@@ -111,8 +105,7 @@ def check(cls: type, bindings: dict[SeqFlags, str]) -> None:
     """Each marked method held to what the worker hands it: @seq.on_episode the episode alone, as the episode begins
     and as it ends (ends); observe each observation, infer nothing in a class that observes (its observations went to
     observe), sample nothing. An infer of a class that does not observe is held by the registry's own check, to an observation
-    (registry._check_infer_signature). The words are sequence_ai.base's, the worker's own when it loads a class.
-    """
+    (registry._check_infer_signature). The words are sequence_ai.base's, the worker's own when it loads a class."""
     name = bindings.get(SeqFlags.ON_EPISODE)
     params = _params(cls, name) if name else None
     why = ends(params, f"{cls.__name__}.{name}") if params is not None else None
@@ -127,8 +120,7 @@ def check(cls: type, bindings: dict[SeqFlags, str]) -> None:
 def per_step(cls: type) -> str | None:
     """What `sequence deploy` says, once, of a class whose @seq.infer method is one of PER_STEP's - one that answers an action
     a control step - and which to mark instead: the method beside it that returns the whole chunk, when the class has
-    it. None for any other.
-"""
+    it. None for any other."""
     from seq.registry import registration
 
     name = registration(cls).bindings.get(SeqFlags.INFER)
@@ -226,8 +218,7 @@ def _configs(value: Any):
 def _check_weights(cls: type, value: Any, weights: Any) -> None:
     """Each "{weights}" and "{weights.<part>}" in init= against the weights= it is filled from, refused here as the
     worker would refuse it building the class (sequence_ai.base.construct), after a build: none declared, a part the
-    weights do not have - its parts named - a part of weights that come whole, or the whole of weights in parts.
-    """
+    weights do not have - its parts named - a part of weights that come whole, or the whole of weights in parts."""
     for form in _forms(value):
         part = form.group("part")
         named = "{weights}" if part is None else f"{{weights.{part}}}"

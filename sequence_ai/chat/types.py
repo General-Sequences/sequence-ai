@@ -22,10 +22,8 @@ class ChatResult:
     `finish_reason == "tool_calls"` means `content` is likely None and `tool_calls` carries the
     ask, and reading `.content` blind there returns None with no hint why.
 
-
-    `cost_usd` is what this call was charged — the model's own cost for the generation plus the
-    platform margin — so an agent can budget per call without asking twice. A prompt-cache hit
-    lowers it, because the charge follows the model's actual cost.
+    `cost_usd` is what this call was charged, so an agent can budget per call without asking twice.
+    A prompt-cache hit lowers it.
     """
 
     id: str
@@ -60,7 +58,7 @@ class ChatResult:
 
     @property
     def reasoning(self) -> str | None:
-        """What the model thought before answering, as text — when the provider shows it."""
+        """What the model thought before answering, as text — when the model shows it."""
         return self.message.get("reasoning")
 
     @property
@@ -98,7 +96,6 @@ def result_from_wire(r: dict[str, Any], model_id: str) -> ChatResult:
     )
 
 
-
     if result.warnings and not result.content and not result.tool_calls:
         warn("; ".join(result.warnings))
     return result
@@ -116,7 +113,7 @@ class ChatStream:
         print(stream.result.cost_usd)
 
     Use it as a context manager, or call close(), to stop early and release the connection. A
-    failure after the first piece (the provider broke mid-reply) raises during iteration — nothing
+    failure after the first piece (the reply broke off midway) raises during iteration — nothing
     is charged for a reply that did not finish; a refusal before the stream begins raises from
     chat() itself, with the same error types a plain call gets.
     """

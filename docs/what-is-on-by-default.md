@@ -51,7 +51,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
 | Pings when idle | A ping on the stream after each 100 ms of idle time, from the first observation until 60 s after the last observation or act | always on |
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
-| Machine checks | On Linux, one warning when Wi-Fi power saving is on, and one when the machine restarts its window after a pause | always on |
+| Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |

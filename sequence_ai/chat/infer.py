@@ -15,9 +15,6 @@ WHY a model of the platform's goes to sequence-cloud: a name of the platform's -
 sequence-cloud's, an address of your own the open package's, and chat() with a model of the platform's goes as they go,
 sequence-cloud carrying it and sequence_ai saying it.
 
-
-
-
 WHY this is a function and not a Policy: act keeps a connection open and a buffer full because a
 robot consumes actions continuously. Chat is request/response — a message in, a message out. A
 class with a lifecycle would be ceremony over a single POST. (Conversation, in conversation.py,
@@ -79,7 +76,7 @@ def chat(
     inline data URI. A file link of the platform's - `cv.upload_file()`'s, or a picture a vision model's
     output links to - goes in the block as it is (`sequence_ai.image(link)`): the platform reads it and
     sends the model the picture. Any other URL is not fetched, and is refused. Which models accept
-    images is the provider's business, so the SDK does not gate it.
+    images is up to each model, so the SDK does not gate it.
 
     - `tools` / `tool_choice` — functions the model may call; `tool_choice` is "auto" | "none" |
       "required" or `{"type": "function", "function": {"name": ...}}` to force one. The model
@@ -113,9 +110,9 @@ def chat(
       in its text.
 
     Every result carries `cost_usd`, what the call was charged. Chat answers with no cold start. A
-    refused call is not billed: a request the provider rejects (a value
+    refused call is not billed: a request the model rejects (a value
     out of range, an image it cannot read, a prompt longer than the model's context) raises
-    InvalidRequest with the provider's own words; Unavailable means the provider returned an error
+    InvalidRequest with the words it was refused in; Unavailable means the model returned an error
     (502 — retry once, then report) or is rate limited or unreachable (503 — `retry_after_s` when
     known). Neither is retried for you. Every call opens its own connection.
 
@@ -154,8 +151,6 @@ def chat(
                             logit_bias=logit_bias, logprobs=logprobs, top_logprobs=top_logprobs,
                             parallel_tool_calls=parallel_tool_calls, verbosity=verbosity,
                             annotation_format=annotation_format)
-
-
 
 
 

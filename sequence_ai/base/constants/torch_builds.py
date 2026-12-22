@@ -10,22 +10,15 @@ naming the package, its build, the CUDA it was made for, the card's oldest, and 
 deploy` refuses it before it sends anything, and the gateway before it holds a card, opens a machine or builds.
 WHY: a build no kernel of which is the card's installs and imports, and fails at the policy's first CUDA call, after its
 build and its check were billed.
-
-
-
-
-
 What the lines do not say for certain - which file a hash locks, what an index other than PyTorch's holds, a uv.lock's
 version with no build after it (PyPI's own) - is not refused here: the build reads the torch it installed, and stops
 there.
-
-This module reads the standard library alone: the gateway vendors sequence_ai/base whole, with pydantic and nothing more
-.
+This module reads the standard library alone: the gateway vendors sequence_ai/base whole, with pydantic and nothing
+more.
 """
 from __future__ import annotations
 
 import re
-
 
 
 
@@ -39,8 +32,6 @@ DRIVER_CUDA = 13
 CARD_OLDEST = {"RTX-PRO-6000": 128, "H100": 118}
 
 TORCH = ("torch", "torchvision", "torchaudio")
-
-
 
 
 
@@ -222,8 +213,7 @@ def _fit(builds: tuple[int, ...], oldest: int) -> list[int]:
 
 def _build_for(fit: list[int], oldest: int) -> int:
     """The build a line that runs names: the lowest the card runs where it has an oldest - the CUDA nearest the one
-    written -, else the newest the driver runs, as the machine picks. {consult c-20261209-082431-3262c7, Antigravity: "PICK
-    AND SUGGEST THE LOWEST AVAILABLE BUILD >= CARD_MIN_CUDA ... SO +CU128 ON 2.7.X, +CU130 ON 2.12.0"}"""
+    written -, else the newest the driver runs, as the machine picks."""
     return min(fit) if oldest else max(fit)
 
 
@@ -331,16 +321,13 @@ def refusal(lines: list[str], card: str | None, held: dict[str, str] | None = No
     run - or None. `lines`: one uv_pip_install step's, or a project's as the deploy reads its files; `held`: the
     versions a project's pins hold, each a release the machine picks a build of. What the lines do not say for certain
     is not refused, as the module's docstring says. Read by `sequence deploy`, its --dry-run and seq.deploy()
-    {sequence-cloud sequence_cloud.seq.deploy.deployment_request} and by the gateway as it takes a deploy or a change
-    : one table, one sentence, wherever a deploy is refused for
-    it."""
+    and by the gateway as it takes a deploy or a change: one table, one sentence, wherever a deploy is refused for it."""
     name = str(card or "").split(":")[0].strip().upper()
     if name in _NO_GPU:
         return None
     oldest = CARD_OLDEST.get(name, 0)
     read = _Read(list(lines or []))
     held = {_norm(n): v for n, v in (held or {}).items() if _norm(n) in TORCH}
-
 
     if any(_release(read.exact[n]) != _release(held[n]) for n in TORCH if n in read.exact and n in held):
         held = {}

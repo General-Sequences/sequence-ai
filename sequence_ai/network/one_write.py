@@ -23,10 +23,14 @@ awaited in between, so they are sent together, as one TLS record on a TLS server
 body message at a time, each one iteration later. Middleware that passes a response on between tasks (Starlette's
 BaseHTTPMiddleware) separates its start from its body again: WholeResponse, the outermost middleware, holds the start
 until the first body message.
+
+Each connection also has Nagle's algorithm off (TCP_NODELAY), which asyncio leaves on where the listening socket did not
+name TCP, and on macOS: with it on, an answer written just after a pong waited a round trip for the pong's ACK.
 """
 from __future__ import annotations
 
 import asyncio
+import socket
 from typing import Iterable
 
 
@@ -118,6 +122,18 @@ class WholeResponse:
             await send(held)
 
 
+def _nodelay(transport: asyncio.BaseTransport) -> None:
+    """Nagle's algorithm off on the transport's TCP connection (the module's docstring); nothing for one that is no TCP
+    connection, or one already closed."""
+    sock = transport.get_extra_info("socket")
+    if sock is None or sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+
+
 def one_write_http() -> type[asyncio.Protocol]:
     """The HTTP protocol uvicorn would select by itself (its "auto": httptools when installed, else h11), with each
     connection writing through a OneWriteTransport. Pass it as uvicorn.Config(http=...)."""
@@ -131,6 +147,7 @@ def one_write_http() -> type[asyncio.Protocol]:
 
     class OneWriteHTTPProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
         def connection_made(self, transport) -> None:  # type: ignore[override]
+            _nodelay(transport)
             # Registered by its peer's address, so that a request on this connection can read its TCP_INFO and time its
             # upload by when its bytes arrived (tcp_link).
             self._sequence_ai_link = tcp_link.register(transport)

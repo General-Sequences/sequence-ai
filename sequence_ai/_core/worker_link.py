@@ -21,6 +21,7 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from ..errors import AuthError, CertPinError, InvalidRequest, StreamRefused
+from ..perception import READS, READS_HEADER
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import proxy as _proxy
@@ -362,7 +363,9 @@ class StreamLink:
         stream = self._stream
         if stream is not None and stream.alive:
             try:
-                stream.submit("GET", "/ping", [], b"",
+
+
+                stream.submit("GET", "/ping", [[READS_HEADER, READS]], b"",
                               on_done=(lambda pending: said(pending.error is None)) if said is not None else None)
                 return
             except _stream.StreamClosed:

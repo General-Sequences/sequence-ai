@@ -23,15 +23,18 @@ WHY 100 ms: the robot's silence must stay shorter than its retransmission timeou
 WebSocket server sends its next ping one interval after the last one (after its pong, in websockets' legacy
 implementation), so the robot is silent for the interval plus one RTT at most: an interval under 200 ms is sufficient
 on a link of any length, and at 100 ms a ping that is lost
-still leaves the next one inside the limit. Measured between machines of one cloud provider at an RTT of 11.7 ms: pings
+still leaves the next one inside the limit. Measured on a link of 11.7 ms: pings
 190 ms apart still kept the window (an upload after a pause took 1.18 round trips) and pings 250 ms apart did not
 (2.04); 25 to 190 ms apart measured the same.
 
-When it helps: uploads after a pause went from 3.0 round trips to 1.1 (100 KB and 500 KB) and 1.25 (1 MB), between
-machines of one cloud provider at an RTT of 11.7 ms and at a longer one.
+When it helps: uploads after a pause went from 3.0 round trips to 1.1 (100 KB and 500 KB) and 1.25 (1 MB), on a
+link of 11.7 ms and on a longer one.
 
 What it cannot do: a server that answers one HTTP/1.1 request with one response cannot send anything unsolicited. There
 the ping must come from the robot: window.Warm, which sequence_ai.network.connect() puts on its connection.
+
+serve() also turns Nagle's algorithm off on each connection, which asyncio leaves on where the listening socket did not
+name TCP, and on macOS: with it on, an answer written just after a ping waited for the robot's ACK of the ping.
 
 Standard library only: this gives each server the options it already takes, and serve() imports websockets when it is
 called.
@@ -67,7 +70,13 @@ def serve(handler: Any, host: Any = None, port: Any = None, *, every_s: float = 
     except ImportError as e:
         raise ImportError("ping.serve() runs websockets' own server, version 14 or later: "
                           "pip install websockets") from e
-    return _serve(handler, host, port, **{**websockets_options(every_s, timeout_s), **options})
+    from .one_write import _nodelay
+
+    async def nodelay(connection: Any) -> Any:
+        _nodelay(connection.transport)
+        return await handler(connection)
+
+    return _serve(nodelay, host, port, **{**websockets_options(every_s, timeout_s), **options})
 
 
 def uvicorn_options(every_s: float = EVERY_S, timeout_s: float = TIMEOUT_S) -> dict:

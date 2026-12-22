@@ -16,7 +16,7 @@ pytest.importorskip("sequence_ai.base")
 from seq.arm import ArmDeclaration  # noqa: E402
 from seq.errors import SeqAuthoringError  # noqa: E402
 from sequence_ai.arms.check import NOT_RUN, arm_class, check, check_urdf  # noqa: E402
-from tests.arms.robots import ARM_PY, S1, write_arm  # noqa: E402
+from tests.arms.robots import ARM_PY, S1, listed_apart, write_arm  # noqa: E402
 
 
 def _urdf(tmp_path, text: str, name: str = "robot.urdf"):
@@ -107,6 +107,21 @@ def test_every_problem_of_a_folder_is_said_at_once(tmp_path):
     assert any("is a symlink" in line for line in lines)
     assert any("joint pan (revolute) has no finite lower and upper limit" in line for line in lines)
     assert sum("is not there" in line for line in lines) == 2
+
+
+def test_a_folder_with_its_icon_on_macos_is_pushed_as_it_is(tmp_path):
+    # macOS keeps a folder's custom icon in a hidden file named "Icon\r", which the package leaves out
+    folder = write_arm(tmp_path / "s1")
+    for icon in ("Icon\r", "meshes/Icon\r"):
+        (folder / icon).write_bytes(b"")
+    assert check(folder).name == "s1-user"
+
+
+def test_two_names_one_file_on_macos_or_windows_are_said_before_a_push(tmp_path, monkeypatch):
+    folder = write_arm(tmp_path / "s1")
+    listed_apart(monkeypatch, folder, "notes.txt", "Notes.txt")
+    with pytest.raises(SeqAuthoringError, match="'Notes.txt' and 'notes.txt' are one file on macOS"):
+        check(folder)
 
 
 @pytest.mark.parametrize("arm_py, words", [

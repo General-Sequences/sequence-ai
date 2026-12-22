@@ -365,6 +365,9 @@ tools/           writes llms-full.txt
   - [What do the network components save, measured with the tools in this repository?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md)
   - [How do the components compare with openpi's remote inference and LeRobot's?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/comparison.md)
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
+- Perception: depth, masks, boxes and words
+  - [How do I run a depth, segmentation or detection model as a policy?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-depth-segmentation-or-detection-as-a-policy.md)
+  - [How is a perception answer laid out, byte for byte?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/perception-answer-format.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
 - Computer vision

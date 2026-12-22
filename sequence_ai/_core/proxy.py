@@ -11,28 +11,20 @@ refusal is said with the proxy (no user or password in it), the variable it came
 403 with how to go around it (NO_PROXY), never gone around by itself. A connection made directly that fails, where this
 machine's own proxy settings name a proxy or a PAC script, says them beside its failure - never as its cause - and
 that HTTPS_PROXY is what sequence-ai goes by.
-WHY the environment alone, as before 0.73: what a machine's settings name is for its browsers, and a robot's process may
-not be meant to go by it; reading it decided for the user how this package goes out.
+WHY the environment alone: what a machine's settings name is for its browsers, and a robot's process may not be meant
+to go by it; reading it would decide for the user how this package goes out.
 
-
-
-WHY one rule, here: a robot's REST read the proxy variables (httpx does, for a client given no transport of its own),
-while every `sequence` command (seq/cli.py send_through, sequence-cloud's clients: transport=RetryReads) and a robot's
-stream (worker_stream.open_websocket: a socket of its own) never did - so on a network whose way out is a proxy, a robot
-connected and then never acted, and no command reached the platform at all.
-
-
+WHY one rule, here: httpx reads the proxy variables only for a client given no transport of its own, and every
+`sequence` command and a robot's stream bring their own; without one rule, on a network whose way out is a proxy, a
+robot connects and then never acts.
 WHY strict: a proxy's refusal can be the network's policy (403) or a sign-in it wants (407), and a request it let
 through and whose server did not answer (502, 504) is not helped by going around it; so each of those is said, with
 how to go around it where the user means to (NO_PROXY), never worked around - a worker's port 8080, which many company
-proxies refuse (only 443 is CONNECT's by Squid's stock rules), included. One exception keeps what worked before this rule
-working: a proxy variable left set for a proxy on this machine that is not running (Clash closed) - commands and streams
-went directly before and still do.
-
-
+proxies refuse (Squid's stock rules allow CONNECT to 443 alone), included. One exception: a proxy variable left set for
+a proxy on this machine that is not running (Clash closed) - commands and streams go directly.
 WHY no SOCKS: httpx needs socksio for it, a dependency a robot's install does without; a SOCKS proxy that is the one a
 connection would use is said as such, and one that is not (Clash's all_proxy beside its https_proxy) is never read -
-httpx alone built a transport for every proxy variable at once and raised ImportError for the unused SOCKS one.
+httpx alone builds a transport for every proxy variable at once and raises ImportError for an unused SOCKS one.
 """
 from __future__ import annotations
 
@@ -101,9 +93,7 @@ class Proxy:
 def _environment() -> Dict[str, Tuple[str, str]]:
     """The proxy variables set: {"https"|"http"|"all"|"no"|…: (value, the variable's name)}, a lowercase name over its
     uppercase one and an empty lowercase one unsetting it, HTTP_PROXY dropped in a CGI program - as Python's own
-    urllib reads them, and curl.
- 
-"""
+    urllib reads them, and curl."""
     found: Dict[str, Tuple[str, str]] = {}
     for name, value in os.environ.items():
         if value and name.lower().endswith("_proxy"):
@@ -124,9 +114,7 @@ def _settings() -> Tuple[dict, list, bool]:
     """This machine's proxy settings, kept _KEPT_S: ({scheme: proxy URL}, the exceptions it lists, whether names with no
     dot go directly) - macOS's and Windows', none elsewhere. Read here, never by urllib.request.getproxies(): that one
     skips them whenever any *_proxy variable is set, NO_PROXY alone included, and its bypass functions look names up
-    in DNS.
-
-    """
+    in DNS."""
     global _system
     now = time.monotonic()
     with _lock:
@@ -146,8 +134,6 @@ def _settings() -> Tuple[dict, list, bool]:
             import urllib.request
 
             proxies = dict(urllib.request.getproxies_registry())
-
-
 
             proxies = {k: ("http://" + v[len("https://"):] if v.startswith("https://") else v)
                        for k, v in proxies.items()}
@@ -202,9 +188,7 @@ def _pac() -> Optional[str]:
 def _beside(host: str) -> Optional[str]:
     """What a direct connection to `host` that failed says beside its own failure, where no proxy variable is set and
     this machine's own settings name a proxy for it or a PAC script: those settings (no user or password in them) and
-    that sequence-ai goes by HTTPS_PROXY alone - never that they are why it failed; None else.
-
- """
+    that sequence-ai goes by HTTPS_PROXY alone - never that they are why it failed; None else."""
     env = _environment()
     if any(k in env for k in ("http", "https", "all")) or _own(host):
         return None
@@ -239,8 +223,7 @@ def _ip(host: str) -> Optional[Any]:
 
 def _own(host: str) -> bool:
     """Whether `host` never goes through a proxy: this machine's own (localhost, loopback addresses) or link-local -
-    a proxy elsewhere would reach its own machine or nothing. {Antigravity (consult sys3-c77): "LOOPBACK … ALWAYS
-    DIRECT: YES … ALSO BYPASS LINK-LOCAL"; Go's net/http does not proxy localhost}"""
+    a proxy elsewhere would reach its own machine or nothing; Go's net/http does not proxy localhost either."""
     if host == "localhost" or host.endswith(".localhost"):
         return True
     ip = _ip(host)
@@ -248,11 +231,9 @@ def _own(host: str) -> bool:
 
 
 def _named(host: str, port: int, entries: str) -> bool:
-    """Whether NO_PROXY's `entries` name `host` (on `port`): "*" every host; a name that host or any under it, at a
-    dot ("x.com" is "a.x.com", never "evilx.com"), a leading "." or "*." the same; an address or a range of them
-    (10.0.0.0/8, [::1]); any of these with ":port", that port alone. {curl's CURLOPT_NOPROXY and Go's httpproxy, as
-    both consultants put it (sys3-c77): "SUPPORT OPTIONAL `:PORT` ENTRIES … MATCH DOMAIN SUFFIXES STRICTLY"}
-    """
+    """Whether NO_PROXY's `entries` name `host` (on `port`), as curl's CURLOPT_NOPROXY and Go's httpproxy read them:
+    "*" every host; a name that host or any under it, at a dot ("x.com" is "a.x.com", never "evilx.com"), a leading "."
+    or "*." the same; an address or a range of them (10.0.0.0/8, [::1]); any of these with ":port", that port alone."""
     ip = _ip(host)
     for entry in (e.strip().lower() for e in entries.split(",")):
         if not entry:
@@ -310,8 +291,8 @@ def _excepted(host: str, exceptions: list, simple: bool) -> bool:
 
 def _parsed(value: str, said: str) -> Proxy:
     """A proxy variable's value as a Proxy: one with no scheme an http:// one, as curl and httpx take it; its user and
-    password %-decoded, as httpx decodes them for its own CONNECT. {Antigravity (sys3-c77): "URLLIB.PARSE.UNQUOTE()
-    USERNAME AND PASSWORD … SKIPPING UNQUOTE CAUSES REST TO RETURN 200 WHILE RAW-SOCKET CONNECT FAILS WITH 407"}"""
+    password %-decoded, as httpx decodes them for its own CONNECT - left encoded, REST through the proxy would answer
+    200 while a raw socket's CONNECT failed with 407."""
     url = value.strip() if "://" in value else "http://" + value.strip()
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
@@ -435,8 +416,6 @@ def refused(proxy: Proxy, status: int, reason: str, target: str, port: int, aske
     head = f"{_where(proxy)} refused CONNECT to {target} ({answer})"
     if status == 407:
 
-
-
         if asked and "basic" not in asked.lower():
             return (f"{head}: it signs in by NTLM or Kerberos, which sequence-ai does not speak - run a proxy on this "
                     f"machine that signs in for you (px, cntlm) and point {proxy.said} at it")
@@ -466,8 +445,6 @@ def unreached(proxy: Proxy, why: Any) -> str:
 
 
 
-
-
 _SOCKET_OPTIONS = "socket_options" in inspect.signature(httpx.HTTPTransport.__init__).parameters
 
 
@@ -486,9 +463,8 @@ def _target(url: httpx.URL) -> str:
 
 
 def _in_tls(exc: BaseException) -> bool:
-    """Whether a connect error came from TLS inside a tunnel the proxy opened (httpcore says both as ConnectError),
-    not from reaching the proxy. {Antigravity (sys3-c77): "START_TLS() AFTER CONNECT 200 MAPS SSL.SSLERROR AND OSERROR
-    TO HTTPCORE.CONNECTERROR"}"""
+    """Whether a connect error came from TLS inside a tunnel the proxy opened, not from reaching the proxy: httpcore
+    says both as ConnectError, its start_tls() after the CONNECT's 200 mapping ssl.SSLError and OSError to it."""
     import ssl
 
     seen = exc
@@ -623,8 +599,8 @@ _OF_TRANSPORT = ("verify", "cert", "limits", "http1", "http2", "trust_env", "loc
 
 def client(**kwargs: Any) -> httpx.Client:
     """An httpx.Client whose requests find their way by the module's rule: the arguments of httpx.Client, those of its
-    transport (verify, limits…) handed to it. For a request httpx.get() made before - which reads the variables
-    itself and takes no transport."""
+    transport (verify, limits…) handed to it. In place of httpx.get(), which reads the variables itself and takes no
+    transport."""
     options = {k: kwargs.pop(k) for k in _OF_TRANSPORT if k in kwargs}
     return httpx.Client(transport=transport(**options), **kwargs)
 
@@ -654,9 +630,7 @@ def _authority(host: str, port: int) -> str:
 def _answer(sock: socket.socket, deadline: float) -> Tuple[int, str, dict]:
     """The proxy's answer to CONNECT up to its blank line, read a byte at a time so that no byte after it - the
     tunnel's first, which TLS or a server speaking first sends - is taken from the socket: (status, reason, headers
-    lowercased). Any HTTP/1.x status line, a reason or none.
-
-"""
+    lowercased). Any HTTP/1.x status line, a reason or none."""
     got = bytearray()
     while not got.endswith(b"\r\n\r\n"):
         left = deadline - time.monotonic()
@@ -711,7 +685,7 @@ def connect(host: str, port: int, timeout_s: float, *, scheme: str = "https",
             bind: Optional[str] = None) -> socket.socket:
     """A TCP connection to `host`:`port` - a robot's stream, a terminal, a tunnel - directly, or through the proxy its
     URL has (`scheme`'s): the socket, past the proxy's answer, for the caller's TLS and its own protocol, within
-    `timeout_s` in all. What is said of it names its port alone, never its address (a worker's may name the provider
+    `timeout_s` in all. What is said of it names its port alone, never its address (a worker's may name the machine
     it runs on). `bind`: the network interface the connection leaves by (network.bind). Anything the proxy refuses - a
     403 to a port other than 443 among them - or a proxy not reached raises ProxyFailed in words that say it and how to go
     around it (NO_PROXY); none is gone around. One made directly that fails raises as it failed, this machine's own proxy

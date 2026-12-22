@@ -9,7 +9,6 @@ after each answer → at the episode's end @seq.on_episode runs with its phase "
 
 WHY a class of the platform's rather than a dict: the id and the step count come with it, and what the policy keeps has
 a place of its own - `state` - that no field the platform adds later can collide with.
-
 WHY nothing in it is serialized: it lives in the process of the copy serving its episode and is handed by reference,
 so anything goes in `state` - tensors, a model's cache - and an act costs no more for it.
 WHY `state` and `local`, two dicts of the episode's own: what is in `state` is saved off any act's path - for the
@@ -17,19 +16,14 @@ standby a robot switches to (every 2 s), and with capture - so it should be smal
 constants.serving.MAX_EPISODE_STATE_BYTES; what is in `local` is never saved nor sent anywhere - a frame history, a
 GPU cache, what only this copy can use - so a standby that takes the episode on starts it empty. Each episode its
 own: a copy that batches several episodes hands each its own two, and saves and reads back each by its id alone.
-
-
-WHY `phase`: one @seq.on_episode runs as an episode begins ("start") and as it ends ("end"), which @seq.reset
-did before it went - the hook reads which it is from its episode.
-
+WHY `phase`: one @seq.on_episode runs as an episode begins ("start") and as it ends ("end") - the hook reads which it
+is from its episode.
 """
 from __future__ import annotations
 
 from typing import Any, Literal, get_args
 
 __all__ = ["STOPPED", "Episode", "Stopped", "answered", "at"]
-
-
 
 
 

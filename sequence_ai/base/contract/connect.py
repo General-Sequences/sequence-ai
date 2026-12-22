@@ -1,16 +1,14 @@
 """
 Contract 3 — a worker's lease, and the cold-start answer of a connect (control plane).
 
-A connect's own body and answer are not here: the gateway reads the one by its model
-and sequence-ai sends and reads a dict, and the classes kept here matched neither - no `session`, which it requires - and
-were read by nothing. A lease is read by the worker's bootstrap (contract/accounts.py). The cold-start fallback is a
+A connect's own body and answer are not here: the gateway reads the one by its own model, and sequence-ai sends and
+reads a dict. A lease is read by the worker's bootstrap (contract/accounts.py). The cold-start fallback is a
 defined wire body, not an HTTP header alone — a 503 returns `WarmingError` (contract/errors.py), so `503 + Retry-After`
 and the warming ETA are typed and checkable.
 """
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 

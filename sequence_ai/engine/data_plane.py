@@ -211,9 +211,11 @@ class _Copy:
 
     takes_latest = True          # its act reads its episode's newest frame alone (serve.App's X-Seq-Act-Formats)
 
-    def __init__(self, on_frame: Optional[Callable[[str, int, Any], None]] = None) -> None:
+    def __init__(self, on_frame: Optional[Callable[[str, int, Any], None]] = None, *, numbered: bool = False) -> None:
         self.on_frame = on_frame
-        self._observed = obs_format.Observed()
+        # `numbered`: a perception policy's - each frame it keeps says its number (obs_format.Observed)
+        self._observed = obs_format.Observed(numbered=numbered)
+        self._numbered = numbered
         self._failed = FailedEpisodes(obs_format.EPISODES_KEPT)       # episode -> (its frame that failed, why)
         self._thread = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence_ai-decode")
 
@@ -229,7 +231,7 @@ class _Copy:
             if self.on_frame is not None:
                 self.on_frame(episode_id, seq, inputs)
             try:
-                reserved = record.reserved_refused(inputs)
+                reserved = record.reserved_refused(inputs, perception=self._numbered)
                 if reserved:
                     raise ConversionError(reserved, "reserved_key")
                 read = await loop.run_in_executor(self._thread, self._observed.take, episode_id, seq, inputs)
@@ -276,6 +278,8 @@ class DataPlane:
               StreamStore.forward hands them; latest(episode_id); end(episode_id) - one that keeps each episode's newest
               observation unless given (a policy with an observe function of its own brings its own)
     on_frame  told (episode, seq, frame) of each frame as the robot sent it, in order: the recorder's
+    numbered  a perception policy's: each frame the copy it makes keeps says its number (obs_format.Observed) - a copy
+              given brings its own
 
     Each robot's episodes are its own, whatever it names them: `robot`, the session its request names, "" for none, and
     what its episode is kept under (kept_id) - `whose` says the robot and its id for each of those kept.
@@ -284,9 +288,9 @@ class DataPlane:
     _WHOSE_MOST = 4096           # episodes `whose` knows
 
     def __init__(self, *, store: Optional[StreamStore] = None, copy: Any = None,
-                 on_frame: Optional[Callable[[str, int, Any], None]] = None) -> None:
+                 on_frame: Optional[Callable[[str, int, Any], None]] = None, numbered: bool = False) -> None:
         self._known: "collections.OrderedDict[str, tuple]" = collections.OrderedDict()
-        self.copy = copy if copy is not None else _Copy(on_frame=on_frame)
+        self.copy = copy if copy is not None else _Copy(on_frame=on_frame, numbered=numbered)
         self.store = store if store is not None else StreamStore(
             every=lambda: not getattr(self.copy, "takes_latest", True))
 

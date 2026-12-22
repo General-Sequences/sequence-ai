@@ -9,18 +9,13 @@ checked by its sha256 and unpacked into <folder>/arm/ → its arm.py's @seq.arm(
 byte as the package holds it → the two ways a robot connects, said apart (cli._init_official): the official arm by its
 name as it is, or - changed - the folder itself, or pushed under the folder's name.
 
-WHY in one command: a template's user ran `sequence arm init --for <template>` after `sequence init`, as twelve READMEs said,
-for an arm the platform already had.
-
-WHY <template>-arm: policies and arms share one table of names in the template repository (channels.json), so an arm
-cannot take its template's own. WHY the folder's name in arm.py alone: its README and docstring name the official arm,
-which a robot that changed nothing connects with; the folder's name is for a push of a changed one.
-
-
+WHY in one command: the platform already keeps the arm, so a second command after `sequence init` would only fetch
+what it has.
+WHY <template>-arm: policies and arms share one table of names in the template repository, so an arm cannot take its
+template's own. WHY the folder's name in arm.py alone: its README and docstring name the official arm, which a robot
+that changed nothing connects with; the folder's name is for a push of a changed one.
 WHY the policy is written whatever comes of its arm: it deploys without one, and a robot connects with the official arm
 by its name all the same. WHY never in the deployment: seq.project_files.ARM_DIR.
-
-
 """
 from __future__ import annotations
 
@@ -66,7 +61,6 @@ def _read_named(name: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes
         except AuthError as exc:
 
 
-
             if (getattr(exc, "details", None) or {}).get("reason") == "arm_needs_key":
                 return None
             raise
@@ -83,17 +77,22 @@ def _read(template: str, base_url: Optional[str]) -> Optional[Tuple[str, bytes, 
 
 def _names(base_url: Optional[str]) -> List[str]:
     """The platform's arms by name, which `sequence init <arm>` writes: none where the platform does not list them to a
-    request with no key (before 12-08), or could not now - the templates are listed all the same."""
+    request with no key, or could not now - the templates are listed all the same. A key set that no key
+    could be (a quote at an end, a space inside: account_key) is one such could-not: the list needs no key, and the
+    next call that does says what is wrong with it."""
     from sequence_ai._core.transport import Transport
     from sequence_ai.errors import SequencesError
 
-    transport = Transport(base_url=base_url, require_key=False)
     try:
-        said = transport.get("/v1/arms")
+
+
+        transport = Transport(base_url=base_url, require_key=False)
+        try:
+            said = transport.get("/v1/arms")
+        finally:
+            transport.close()
     except SequencesError:
         return []
-    finally:
-        transport.close()
     return sorted(a["name"] for a in said.get("arms") or [] if a.get("owner") == "platform")
 
 
@@ -134,8 +133,7 @@ def write(template: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[
 def write_own(name: str, dest: Path, base_url: Optional[str]) -> Optional[Tuple[str, Optional[str]]]:
     """`sequence init so101 my_so101_user`: the platform's arm `name`, every file of its package, as the folder dest - where
     an arm of one's own starts - its @seq.arm named after dest: (the official name, the name it takes here, None where
-    dest's name is no arm's). None where the platform has no arm by that name; the platform's refusals are raised.
-    """
+    dest's name is no arm's). None where the platform has no arm by that name; the platform's refusals are raised."""
     from sequence_ai.arms.package import unpack
 
     got = read_named(name, base_url) if _NAME.fullmatch(name) else None

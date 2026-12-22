@@ -14,7 +14,7 @@ moves that time: an act sent after it never does.
 Not watched: a robot that asks only once the answer before ran out (it waits for every answer, its loop's own pace, as
 late.py holds none of it), an episode ended (end_episode()), a closed Policy, and a policy that declares no valid
 length or no hz.
-WHY: the docs told a robot's code to keep a watchdog of its own, and the deadline it needs - when the answer it plays
+WHY: a robot's code would otherwise keep a watchdog of its own, and the deadline it needs - when the answer it plays
 runs out - is the SDK's to know. It is no emergency stop: a physical one stays between this library and the motors.
 The time is the policy's declared numbers, whatever the robot's loop does: the SDK cannot see how a robot plays its rows
 (pace.py). The first stretch is said once a process: where no on_stale is set, once its robot's asks are known (pace.py,
@@ -24,11 +24,6 @@ that none came after it, when the next act went - or that none did - against whe
 that can be, and how to ask on time; never a rate, nor a later deadline. A stretch of a robot whose own loop asks later
 than those numbers is that loop's, told in one warning a process with what pace.py and late.py have of it - by
 whichever saw it first (pace.explain_once) - and otherwise on the log at INFO.
-
-
-
-
-
 """
 from __future__ import annotations
 
@@ -134,10 +129,7 @@ class StaleWatch:
         connection with no answer on it yet). The time watched is never moved later by it - only an answer moves it
         (answered): a later `ends` (an act interrupt() gave up on, whose answer reached the transport after all) is
         held to the time watched, an unknown one leaves it watched, and one already past leaves it for the watcher to
-        say at once - "not asked", as no act was on its way when it ran out.
- 
-
-"""
+        say at once - "not asked", as no act was on its way when it ran out."""
         with self._cond:
             now = self._clock()
             self._asked, self._asked_at, self._rid, self._failed, self._episode = True, now, None, False, episode
@@ -213,8 +205,7 @@ class StaleWatch:
         """Under the lock: the stretch that begins now, the answer the robot plays having run out with none after it -
         (it, what its robot's asks were as it ran out, whether they had made no pair yet: _facts) - or None. "late" only
         where an act was on its way as it ran out: one asked after that came too late to be. All read before on_stale
-        is called, which may end the episode they are of.
- """
+        is called, which may end the episode they are of."""
         if self._closed or self._ends is None or self._now is not None:
             return None
         now = self._clock()
@@ -236,12 +227,7 @@ class StaleWatch:
         made no pair yet (pace.py has no two of them, or not that act's answer, to read), read in the same breath. Its
         own loop: never an ask the answer before held back (pace.held_back) - that is the answer's time, late.py's. A
         stretch whose last act raised is that act's, never its loop's: no facts and no missing pair, as nothing of the
-        loop's was to be read for it - so _flush never takes it for a slow loop's first asks and drops its warning.
-        
-
-
-
-"""
+        loop's was to be read for it - so _flush never takes it for a slow loop's first asks and drops its warning."""
         if self._pace is None or reason == FAILED:
             return None, False
         if reason == LATE:
@@ -276,9 +262,7 @@ class StaleWatch:
         on_stale returns; with no on_stale set, the first kept to be said once a process, once its robot's asks are
         known (_flush); with one set, the first whose robot's own loop asked later than the declared numbers have it
         (`facts`) told once a process, as on_stale was called - in the warning of that loop, where none was said yet
-        (_tell).
- 
-"""
+        (_tell)."""
         try:
             if self._on_stale is not None:
                 try:
@@ -320,11 +304,7 @@ class StaleWatch:
         none of them whose robot's loop pace.py finds later than the declared numbers - its first asks, before they made
         a pair - is that loop's, which pace.py told: its log line all there is of it, no warning of what on_stale is for
         beside the loop's. That one alone: any other with none of them - an act that raised, asks that kept to the
-        numbers or that the answer before held back - is no loop's, and its warning is said whatever pace.py found.
-
-
-        
-"""
+        numbers or that the answer before held back - is no loop's, and its warning is said whatever pace.py found."""
         with self._said_lock:
             pending = self._pending
             if pending is None:
@@ -350,9 +330,7 @@ class StaleWatch:
         _facts) - which answer ran out and when by those numbers, that none came after it, when the act for the next
         went or that none had, against where the numbers have it, what that left its answer, the two things it can be
         and how to ask on time - or, `whole` False, what happened and those numbers alone, for the log where the
-        loop's warning said the rest (_tell); else what on_stale is for. `called`: on_stale was called for it.
-        
-"""
+        loop's warning said the rest (_tell); else what on_stale is for. `called`: on_stale was called for it."""
         if facts is not None:
             gap, asked, (hz, valid, replan), ran = facts
             runs = valid / hz

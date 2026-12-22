@@ -1,9 +1,7 @@
 """
 An observation's large arrays and bytes compressed before they go up - losslessly, and only where that saves more upload
-time than it costs - which its worker turns back as each post comes (sequence_ai.base codec.compressed), so its policy is handed the bytes the robot built.
-
-
-
+time than it costs - which its worker turns back as each post comes (sequence_ai.base codec.compressed), so its policy
+is handed the bytes the robot built.
 
 In one sentence: observe() → each unmarked numpy array or bytes of MIN_BYTES or more, by its path in the observation →
 compressed with zstd level 1 (Python 3.14's compression.zstd, or zstandard where it is installed; else zlib level 1)
@@ -41,8 +39,6 @@ UNPACK_S = {"zstd": 1.3e-9, "zlib": 1.6e-9}
 
 PACK_S = {"zstd": 2.2e-9, "zlib": 1.0e-8}
 _PATHS_KEPT = 1024
-
-_SIGN = b"\xaa" + KIND.encode()
 
 
 def _codec() -> "tuple[str, Callable[[bytes], bytes], Callable[[bytes, int], bytes]]":

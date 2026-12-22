@@ -25,8 +25,6 @@ _ROOT_SKIP_SUFFIXES = (".egg-info",)
 
 
 
-
-
 SOURCE_CONTEXT_DIR = "build-context"
 
 
@@ -40,15 +38,9 @@ IGNORE_FILE = ".seqignore"
 
 
 
-
-
-
-
 ARM_DIR = "arm"
 ARM_WHY = ("the robot's arm (arm/arm.py's @seq.arm class): it runs on the robot, so a deploy never uploads it - a "
            "robot runs it as it is with connect(..., arm=\"<this folder>/arm\")")
-
-
 
 
 
@@ -74,10 +66,8 @@ def is_arm_package(folder: Path) -> bool:
 
     The same decorator by the robot's package's name (sequence_ai.__getattr__) is read however sequence_ai is imported
     - @sequence_ai.arm, `import sequence_ai as sa` and @sa.arm, `from sequence_ai import arm` and @arm - as the policy
-    finder reads it (seq.discover): no folder of today is written so, and a form read later would change what a folder
-    uploads and its tree's sha256 under its user. seq's stays the one form read before, @seq.arm, for that reason.
-
-    """
+    finder reads it (seq.discover). seq's is read as @seq.arm alone: reading another form of it would change what an
+    existing folder uploads, and its tree's sha256, under its user."""
     try:
         tree = ast.parse((Path(folder) / "arm.py").read_text(encoding="utf-8"))
     except (OSError, SyntaxError, ValueError):

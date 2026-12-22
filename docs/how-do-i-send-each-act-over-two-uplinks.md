@@ -44,7 +44,7 @@ policy_user = sequence_ai.connect(url_user, token="...",
 
 A deployed policy is reached at the address the platform gives, so for one reached by its name, `lines=` is a list.
 
-A cellular or satellite line's public IPv4 address is usually shared by many of its provider's customers
+A cellular or satellite line's public IPv4 address is usually shared by many customers of its internet provider
 (carrier-grade NAT): a port opened to it is open to them all. Where the GPU has an IPv6 address, connect to that, and
 keep the token `sequence serve` asks for either way.
 

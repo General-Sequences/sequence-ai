@@ -5,7 +5,7 @@ Each robot's episodes on serve() are its own, whatever it names them - whatever 
 @seq.policy class, each alone and batching, a class with an observe function -: two robots that use one name at once,
 and a robot started again under its last run's name, act on their own observations; one ends, and fails, no episode but
 its own. A robot is told apart by the session its client makes for each connection (X-Seq-Session): no boundary for
-security. One that names none has the name alone, as before. A robot reads the id it gave - in each refusal, its end's
+security. One that names none has the name alone. A robot reads the id it gave - in each refusal, its end's
 answer and the recorders' window; the policy's episode.id begins with it, and no two robots' are the same.
 
     python -m pytest -q tests/engine/test_robots_apart.py
@@ -174,7 +174,7 @@ def test_the_policys_episode_id_begins_with_its_robots_and_is_no_other_robots():
 
 @pytest.mark.parametrize("kind", list(KINDS))
 def test_robots_that_name_no_session_have_the_name_alone(kind):
-    """A client that is not the platform's: one sent again is told from no other's, as before."""
+    """A client that is not the platform's: one sent again is told from no other's."""
     async def go():
         app = _app(kind)
         try:
@@ -208,12 +208,12 @@ def test_a_client_that_names_its_session_on_its_acts_alone_is_told_to_name_it_on
 
 
 # An end that names no robot: a client of serve()'s own HTTP that names its robot (X-Seq-Session) on its posts and acts
-# and not on POST /act/episode_end. WHY: the end ended the episode kept under the id alone, which no robot that names
-# itself has (kept_id), and answered 200 all the same: the robot's next episode of that id acted on the last one's
-# observations.
+# and not on POST /act/episode_end. WHY: an end that ends the episode kept under the id alone, which no robot that
+# names itself has (kept_id), and answers 200 all the same leaves the robot's next episode of that id acting on the last
+# one's observations.
 @pytest.mark.parametrize("kind", list(KINDS))
 def test_an_end_that_names_no_robot_ends_the_one_robots_episode_of_that_id(kind):
-    """Its next episode of that id acts on its own observations. Fails on the end as it was: from 1, the ended one's."""
+    """Its next episode of that id acts on its own observations."""
     async def go():
         app = _app(kind)
         try:
@@ -228,8 +228,7 @@ def test_an_end_that_names_no_robot_ends_the_one_robots_episode_of_that_id(kind)
 
 
 def test_an_end_that_names_no_robot_where_robots_of_two_names_keep_that_id_is_told_to_name_its_robot():
-    """Which of theirs it ends is not said: refused, theirs kept, until it names one - or one is left. Fails on the end
-    as it was: 200, and neither ended."""
+    """Which of theirs it ends is not said: refused, theirs kept, until it names one - or one is left."""
     async def go():
         app = _app("a function")
         try:

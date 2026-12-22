@@ -15,11 +15,8 @@ itself (sequence arm push). A name a module assigns `seq.container_policy(...)` 
 (`pi05_user = seq.container_policy(...)`) is a candidate of kind "container", deployed under that name lower-case with
 hyphens; a file that declares one and a class to deploy too is refused, as one deploy deploys one of them.
 
-
-
 WHY by reading: importing every module of a folder to find its classes runs every script it holds, and the class to
 deploy is known from its decorator before anything runs.
-
 """
 from __future__ import annotations
 
@@ -32,8 +29,6 @@ from pathlib import Path, PurePosixPath
 from seq.errors import SeqAuthoringError
 
 KINDS = ("policy", "arm", "container")
-
-
 
 
 
@@ -84,8 +79,7 @@ def module_of(path: str) -> tuple[str, str | None]:
 def shown(root: str | Path, path: str) -> str:
     """`path`, a file of the folder at `root`, as the person who ran the command holds it: from where it runs
     (`sequence deploy my_x_user` → my_x_user/policy.py, `sequence deploy` → policy.py), else whole - what they can open or delete
-    as said.
-    """
+    as said."""
     full = Path(root).resolve() / path
     try:
         return full.relative_to(Path.cwd().resolve()).as_posix()
@@ -150,10 +144,6 @@ def find(files: list[tuple[Path, str]]) -> tuple[list[Found], int]:
         if "seq" not in text:
             continue
         try:
-
-
-
-
 
 
             with warnings.catch_warnings():
@@ -227,9 +217,8 @@ def _container_name(node: ast.stmt, modules: set[str], kinds: dict[str, str]) ->
 
 def _one_kind_a_file(found: list[Found]) -> None:
     """Refuses a file that declares a container policy and a class to deploy beside it: a deploy takes one or the other
-    - a container's image as it is, nothing uploaded, or a class with its folder whole - and such a file says neither.
-    
-"""
+    - a container's image as it is, nothing uploaded, or a class with its folder whole - and such a file says
+    neither."""
     for held in (f for f in found if f.kind == "container"):
         other = next((f for f in found if f.path == held.path and f.kind == "policy"), None)
         if other is not None:
@@ -288,10 +277,7 @@ def _none_found(folder: str, read: int, verb: str, root: Path | None, files: lis
       which it does into an empty folder alone (seq/template_fetch.py) - so a folder that holds files is never told
       to init into it.
     `root` the folder's whole path (None: a file was named, not a folder), `files` what was read, as discover.find
-    took them.
-    WHY: it said "read 0 .py files it uploads" - what it found, and nothing of what to do.
-
-    """
+    took them."""
     head = f"{folder} holds no class decorated @seq.policy"
 
     takes = "uploads" if verb == "deploy" else "read"
@@ -352,7 +338,6 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
     there is none, why and what to do (_none_found)."""
     arms, found = [f for f in found if f.kind == "arm"], [f for f in found if f.kind != "arm"]
     if arms and not found:
-
 
 
         raise SeqAuthoringError(f"{folder} holds an @seq.arm ({arms[0].name}): sequence {verb} takes a @seq.policy, "

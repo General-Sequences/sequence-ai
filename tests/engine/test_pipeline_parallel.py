@@ -106,7 +106,7 @@ def test_two_processes_pipeline_a_diffusion_transformers_blocks_in_parts_and_in_
     shares timed on each process are the same on both; in two patches of its tokens they are near one process's, each
     act's first call whole and its others in patches, and a call of the input the patches' keys and values were kept
     for is one process's within a hundred-thousandth; uninstall puts the blocks' own forwards back; a block called out
-    of turn is said, and a stage that raises on rank 1 is raised on both. [fails before pipeline_parallel.py]"""
+    of turn is said, and a stage that raises on rank 1 is raised on both."""
     got = _ranks(tmp_path)
     first = got[0]
     assert first["layers_max_abs"] <= 1e-5, got
@@ -127,12 +127,11 @@ def test_two_processes_pipeline_a_diffusion_transformers_blocks_in_parts_and_in_
 def test_each_process_says_its_times_and_errors_by_sends_alone_and_ends_as_its_script_ends(tmp_path):
     """What each process's stage timed and raised reaches the others by sends and receives through rank 0, not by a
     collective of torch.distributed's: gloo frees a collective's tensors on a thread of its own after the call has
-    returned, and a process whose Python was ending by then was aborted, its results written ("terminate called
+    returned, and a process whose Python is ending by then is aborted, its results written ("terminate called
     without an active exception", exit -6, on Python 3.12 and before: https://github.com/pytorch/pytorch/issues/179238).
     The two ranks above, each collective counted by its caller as it goes through to torch's own: pipeline_parallel
     calls none - in passes timed, split, and raising - (torch's own pipelining may, as a schedule starts, before the
-    pass's sends) and both still time the same shares and raise rank 1's error; each exits 0 as its script ends.
-    [fails before the processes said them by sends alone]"""
+    pass's sends) and both still time the same shares and raise rank 1's error; each exits 0 as its script ends."""
     got = _ranks(tmp_path)
     ours = [{key: n for key, n in one["collectives"].items() if key.startswith(f"{pipeline_parallel.__name__} ")}
             for one in got]
@@ -152,8 +151,7 @@ def test_three_processes_each_get_every_processs_value_in_rank_order(three):
     """Each process's value - none, text, numbers, a long list, a value some ranks have - reaches all three as the list
     of every process's in rank order, as JSON gives it back, the same in each; and a model's blocks timed and split in
     three have the same shares in each, its output one process's within a hundred-thousandth. (With two processes
-    rank 0 takes one other's value only, in whatever order it takes them.) [fails where rank 0 takes them out of
-    order]"""
+    rank 0 takes one other's value only, in whatever order it takes them.)"""
     for kind in ("none", "text", "numbers", "long", "some"):
         for rank, one in enumerate(three):
             got, want = one["said"][kind]
@@ -165,17 +163,15 @@ def test_three_processes_each_get_every_processs_value_in_rank_order(three):
 
 def test_three_processes_raise_alike_the_first_rank_whose_timing_raised(three):
     """A split's first call, where timing its blocks raises on ranks 1 and 2: rank 0's times beside two Nones are told
-    to all, then each one's error, one after the other, and all three raise rank 1's. [fails where rank 0 takes them
-    out of order]"""
+    to all, then each one's error, one after the other, and all three raise rank 1's."""
     assert [one["timed"] for one in three] == [
         "pipeline_parallel: rank 1's stage of model.blocks raised: ValueError: timing fails on rank 1"] * 3, three
 
 
 def test_a_value_that_is_no_json_is_raised_alike_in_every_process_none_left_waiting(three):
-    """A value JSON cannot write - rank 1's numpy number - is said to the others and raised alike in all three, where
-    rank 1 alone raised it before sending anything and left the others waiting for it until the group's timeout; and
-    each process's value is what JSON gives back in every process, rank 0's own too: a tuple a list in each. [fails
-    before each value was written before anything was sent]"""
+    """A value JSON cannot write - rank 1's numpy number - is said to the others and raised alike in all three, not by
+    rank 1 alone before it sends anything, which would leave the others waiting for it until the group's timeout; and
+    each process's value is what JSON gives back in every process, rank 0's own too: a tuple a list in each."""
     assert [one["no_json"] for one in three] == [
         "RuntimeError: pipeline_parallel: rank 1's value for the others is no JSON: TypeError: Object of type float32 "
         "is not JSON serializable"] * 3, three
@@ -188,7 +184,7 @@ def test_the_values_go_through_the_device_torchs_own_object_collectives_choose(m
     """What the processes tell each other goes through the device torch.distributed's object collectives choose for
     the group: the one device its backends are for, the CPU where it is one of several or there are none, else the
     first - read from the group's device types, or, where a torch gives none, from its backend's name: "cuda:nccl" a
-    GPU's alone, as "nccl" is, and "cpu:gloo,cuda:nccl" the CPU's. [fails where only "nccl" itself was a GPU's]"""
+    GPU's alone, as "nccl" is, and "cpu:gloo,cuda:nccl" the CPU's."""
     import torch.distributed as dist
 
     class Group:                                     # a group as torch gives its device types
@@ -319,7 +315,7 @@ def test_a_server_of_two_processes_keeps_the_split_and_answers_near_one_process(
     """serve(pipeline_parallel=True) as two ranks over gloo (tests/engine/_pipeline_parallel_server.py, kept: any
     speed passes): its warm-up finds the diffusion transformer's blocks, splits them on both ranks and keeps them -
     /ping says so - and every act is answered near one process's answer, within 0.2; one process alone says it
-    is one, and tries nothing. [fails before serve() took pipeline_parallel]"""
+    is one, and tries nothing."""
     pytest.importorskip("sequence_ai.base")
     np = pytest.importorskip("numpy")
     rng = np.random.default_rng(3)

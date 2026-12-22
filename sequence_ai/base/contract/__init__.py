@@ -63,8 +63,11 @@ from sequence_ai.base.contract.deployments import (
 
 from sequence_ai.base.contract.changes import (
     REFUSAL_CODES,
+    SPEEDUPS_LIMIT_S,
     SPEEDUPS_TRIAL,
     SpeedupsAsk,
+    SpeedupsOrder,
+    SpeedupsState,
     ChangeKind,
     ChangeRefusal,
     DeploymentChange,
@@ -144,6 +147,7 @@ __all__ = [
 
     "ChangeKind", "ChangeRefusal", "REFUSAL_CODES", "DeploymentChange", "LiveFile", "LiveState", "WorkerOrder",
     "WorkerChange", "RebuildState", "DeploymentChangeState", "SPEEDUPS_TRIAL", "SpeedupsAsk",
+    "SPEEDUPS_LIMIT_S", "SpeedupsOrder", "SpeedupsState",
 
     "Lease",
 

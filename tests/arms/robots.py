@@ -5,6 +5,7 @@ written as an author writes one. Any robot is one arm: nothing here is named by 
 """
 from __future__ import annotations
 
+import os
 import pathlib
 
 # The S1 shape: base, torso on a lift, a head on two joints, and two arms of three joints, a wrist that turns without
@@ -99,3 +100,18 @@ def write_arm(folder: pathlib.Path, name: str = "s1-user", *, urdf: str = S1, ar
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"solid mesh\n")
     return folder
+
+
+def listed_apart(monkeypatch, folder: pathlib.Path, *names: str) -> None:
+    """Files of each of `names` written in `folder`, and the folder listed (os.walk) with every one of them, as a disk
+    that tells them apart lists it: a disk that holds names differing by case alone, or by how an accent is written,
+    as one file - macOS's, by case Windows' - keeps one of them, and lists that one alone."""
+    for name in names:
+        (folder / name).write_text(name)
+    walk = os.walk
+
+    def listed(top, **kw):
+        for here, dirs, files in walk(top, **kw):
+            yield here, dirs, files + [n for n in names if pathlib.Path(here) == folder and n not in files]
+
+    monkeypatch.setattr(os, "walk", listed)

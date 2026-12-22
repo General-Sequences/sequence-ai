@@ -54,9 +54,8 @@ class SequencesError(Exception):
         self.body = body
 
     def __str__(self) -> str:
-        """The message and, when it has one, its hint: print(e) is how most callers read an error, and a hint kept in
-        .hint alone was never seen there - a model that always reasons, refused effort none, read only the provider's
-        words.
+        """The message and, when it has one, its hint: print(e) is how most callers read an error, so a hint kept in
+        .hint alone would go unseen.
 
         An answer the platform gave, which carries its request's id, also says why - its reason (stopped, queue_timeout,
         budget, ...), else its code - and that id, the same way for every refusal: the id is what `sequence policy logs
@@ -186,7 +185,7 @@ class Unavailable(SequencesError):
     """
     429 / 502 / 503 / 504, a transport failure, or an answer no server of ours wrote (`not_the_platform`).
 
-    The one category where a retry is meaningful — an upstream provider was briefly
+    The one category where a retry is meaningful — a model was briefly
     unreachable, a worker was cold, or (429, `code == "busy"`) every replica was busy with
     another request. Note that a failed call is **not** billed, so a retry costs nothing but
     time (a cold worker it started is billed from its GPU - a CPU worker from when it starts - as any worker). A

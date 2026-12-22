@@ -1,9 +1,8 @@
 """
 Optional safety tools for a policy's own code — the platform enforces no limits of its own.
 
-The worker hands a policy's outputs back untouched (north star 5), so keeping actions inside a robot's limits is the
+The worker hands a policy's outputs back untouched, so keeping actions inside a robot's limits is the
 policy's job, or its client's. These are two such checks, as plain functions to call where the author wants them.
-
 """
 from __future__ import annotations
 

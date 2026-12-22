@@ -31,12 +31,8 @@ class ImageFrame(BaseModel):
 
 
 
-
     kind: Literal["rgb", "depth"] | None = Field(
         default=None, description="rgb (the default) or depth: a 16-bit PNG of millimetres, 0 where there is no reading")
-
-
-
 
 
 
@@ -131,11 +127,8 @@ class Camera(BaseModel):
 
 
 
-
-
     resize: Literal["pad", "stretch"] | None = Field(
         default=None, description='how a frame is fitted to width x height: "pad" (letterbox) or "stretch"')
-
 
 
     filter: Literal["nearest", "box", "bilinear", "hamming", "bicubic", "lanczos"] | None = Field(

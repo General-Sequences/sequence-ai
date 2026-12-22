@@ -8,9 +8,7 @@ not 5 ms. A program that set its own interval (sys.setswitchinterval) keeps it.
 
 WHY: an act crosses three threads and its socket's reads and writes, each a wait for the GIL, and a robot's program runs
 threads of its own beside the SDK (its arm's SDK reading the arm's state, its cameras). With one of them busy, each wait
-was Python's 5 ms.
-
-
+would be up to Python's 5 ms - enough to double an act's time beside one thread of pure Python.
 """
 from __future__ import annotations
 

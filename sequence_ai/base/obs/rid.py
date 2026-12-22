@@ -1,6 +1,6 @@
 """
 Correlation id — one value threads a call through sdk → gateway → worker, so "what happened to that
-call" is one grep instead of three log stores and a stopwatch. {from general-sequences obs.py}
+call" is one grep instead of three log stores and a stopwatch.
 """
 from __future__ import annotations
 

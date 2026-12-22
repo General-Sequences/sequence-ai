@@ -35,8 +35,9 @@ from tests.engine.test_episodes import _copy  # noqa: E402
 from tests.engine.test_serve import _ACT, _OBSERVE, _request, _run  # noqa: E402
 
 _EPISODES = itertools.count()
-# a Depth item of a version this does not read, which says so; and one without its dtype, which breaks its decoder
-UNREADABLE = {marked.MARK: "depth", "v": marked.VERSION + 1}
+# a Depth item of a version past both this reads (a depth stream's VERSION, a perception depth item's PERCEIVED_DEPTH),
+# which says so; and one without its dtype, which breaks its decoder
+UNREADABLE = {marked.MARK: "depth", "v": marked.PERCEIVED_DEPTH + 1}
 BROKEN = {marked.MARK: "depth", "v": marked.VERSION, "codec": "zstd-xor", "shape": [2, 2], "data": b""}
 
 

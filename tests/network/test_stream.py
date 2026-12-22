@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import socket
 import sys
 import threading
 import time
@@ -80,6 +81,23 @@ def _scene(k: int, h: int = 96, w: int = 128) -> np.ndarray:
 def _psnr(a, b) -> float:
     mse = float(np.mean((np.asarray(a, np.float64) - np.asarray(b, np.float64)) ** 2))
     return 99.0 if mse == 0 else 10 * np.log10(255 ** 2 / mse)
+
+
+def test_every_connection_serve_takes_has_nagles_algorithm_off():
+    """Nagle's algorithm off on each connection serve() takes: with it on, an act's answer written just after the pong
+    to a keep-warm ping waited a round trip for the pong's ACK."""
+    from urllib.parse import urlsplit
+
+    from sequence_ai.network import tcp_link
+
+    with _serving(serving.App(_policy)) as url:
+        where = urlsplit(url)
+        with socket.create_connection((where.hostname, where.port), timeout=10) as client:
+            client.sendall(b"GET /ping HTTP/1.1\r\nHost: robot\r\n\r\n")
+            assert client.recv(65536).startswith(b"HTTP/1.1 ")         # the server's protocol took the connection
+            taken = tcp_link._peers[client.getsockname()[:2]].transport
+            nodelay = taken.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)
+    assert nodelay != 0, "Nagle's algorithm is on for a connection serve() took"
 
 
 def test_connect_gives_the_platforms_policy_on_the_servers_address():

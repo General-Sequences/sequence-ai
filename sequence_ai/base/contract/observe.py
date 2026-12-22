@@ -7,14 +7,11 @@ ones that came while the last was on its way (ObserveRequest) → the worker kee
 every one (ObserveResponse.through) and hands each to the policy in order → an act names how many came before it
 (ActRequest.seq) → the worker waits for those to reach the policy, STREAM_WAIT_S at most, then calls its act function.
 
-WHY: an act was the only upload, so every frame between two acts waited for the next one - 24 frames, 1304 KB and a read
-p50 of 425 ms from a robot at home. Sent as they are made, they
-are on the worker before the act is.
+WHY: with an act the only upload, every frame between two acts waits for the next one - 24 frames, 1304 KB and a read
+p50 of 425 ms from a robot at home. Sent as they are made, they are on the worker before the act is.
 
-What a policy declares of what it reads (its cameras, how many a second, when its upload falls behind) is plan 87's
-first layer, which waits for the comparison of each part: the stream here is the transport alone, for
-a policy handed every observation as its robot sends it (an @seq.observe method's, or the newest kept for its act).
-
+The stream here is the transport alone, for a policy handed every observation as its robot sends it (an @seq.observe
+method's, or the newest kept for its act).
 """
 from __future__ import annotations
 

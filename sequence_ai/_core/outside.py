@@ -8,9 +8,8 @@ worker holds an act for other robots only within what is left of the robot's buf
 in the worker. Before FIRST acts were measured, the most of them and the connection's /ping round trip (ping_ms, its
 opening taken out).
 
-WHY the robot says it: its worker cannot see its trip, and the 100 ms the worker took for every robot was a third short
-of what robots' acts spent outside it - 41% of their answers came late.
-
+WHY the robot says it: its worker cannot see its trip, and one fixed figure for every robot falls short of what many
+robots' acts spend outside it, their answers then coming late.
 """
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ from collections import deque
 from typing import Optional
 
 HEADER = "X-Seq-Outside-Ms"
-
 
 
 

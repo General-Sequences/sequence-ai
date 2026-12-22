@@ -1,6 +1,6 @@
 """The platform's serving numbers, defined once here: how long an idle worker stays, how long a start, a line and an act
-may take, how a robot's heartbeat and a console's teleop are held, how many robots a copy of a model seats, how many
-cards one machine has and why a worker stopped serving - the gateway, the worker and the SDK each kept a copy of these.
+may take, how a robot's heartbeat is held, how many robots a copy of a model seats, how many cards one machine has and
+why a worker stopped serving - the gateway, the worker and the SDK each kept a copy of these.
 
 """
 
@@ -29,10 +29,6 @@ EPISODE_IDLE_S, EPISODE_IDLE_FACTOR, EPISODE_IDLE_MAX_S = 300, 3, 86400
 
 
 HEARTBEAT_WINDOW_S = 2.0
-
-
-TELEOP_BEAT_S = 0.5
-TELEOP_LOST_S = 3.0
 
 
 
@@ -71,6 +67,9 @@ MAX_ROBOTS = MAX_WARM_WORKERS * MAX_ROBOTS_PER_COPY
 
 
 MAX_SOURCE_TREE_BYTES = 64 * 1024 * 1024
+
+
+PLATFORM_PACKAGES = ("harness", "seq", "sequence_ai")
 
 
 

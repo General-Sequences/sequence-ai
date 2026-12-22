@@ -11,13 +11,9 @@ the console rounds, so the two never differ in a last digit: from $1 the figure 
 toLocaleString: $3.465 is $3.47, where Python's own format says $3.46), under $1 the number itself rounded half up (its
 toFixed: $0.03125 is $0.0313).
 
-WHY one module: each command wrote its own - `sequence usage` two places, `sequence gpus` a price an hour and another a
-second - so one cost read three ways across the CLI and the console.
+WHY one module: one cost reads one way across every command, the CLI and the console.
 It is the library's, not the CLI's, because a chat's repr says its cost too; what a call returns keeps its numbers
 (cost_usd), only what is printed is said here.
-
-
-
 `--json` and `--csv` print what the gateway sent, for scripts; nothing here touches them.
 """
 from __future__ import annotations
@@ -46,9 +42,7 @@ def money(v: Any) -> str:
 def price(v: Any) -> str:
     """A price - a card's hour, a core-hour, a GiB-hour, a GB-month, or a worker's hour from them: as money() says it,
     but to the cent where it is a whole number of cents (`$0.84`, `$5.10`, `$0.12`), so a price list reads one way - four
-    places only where it has a fraction of a cent (`$0.0396`, `$0.2021`). Before, every price under $1 had four, so `sequence
-    gpus` listed an L4 at $0.8400/h beside an A100 at $5.10/h.
-"""
+    places only where it has a fraction of a cent (`$0.0396`, `$0.2021`)."""
     four = Decimal(abs(float(v or 0))).quantize(_PLACES4, rounding=ROUND_HALF_UP)
     if 0 < four < 1 and four == four.quantize(_CENT):
         return f"{'-' if float(v) < 0 else ''}${four.quantize(_CENT)}"
@@ -68,8 +62,7 @@ def whole(v: Any) -> str:
 def cents(v: Any) -> str:
     """An amount the database already keeps to the cent - a period's spend (period_spent_usd), a monthly figure: two
     decimals, always. money() shows below $1 to four places, which on a cent-rounded value is false precision (and read
-    against an un-rounded figure like free credit used, the two looked inconsistent).
-"""
+    against an un-rounded figure like free credit used, the two would look inconsistent)."""
     x = float(v or 0)
     sign, a = ("-" if x < 0 else ""), abs(x)
     return f"{sign}${Decimal(repr(a)).quantize(_CENT, rounding=ROUND_HALF_UP):,}"

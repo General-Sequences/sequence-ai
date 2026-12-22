@@ -61,8 +61,8 @@ sudo sysctl -w net.ipv4.tcp_no_metrics_save=1 && sudo ip tcp_metrics flush all
 These are the runs behind the numbers in the top-level README. Each states its conditions, because each result changed
 with them.
 
-**After a pause, an upload took three round trips; with a ping it took about one.** Three machines of one cloud
-provider, a near link of 11.7 ms and a far one, this tool, 20 samples per cell:
+**After a pause, an upload took three round trips; with a ping it took about one.** Three machines, a
+near link of 11.7 ms and a far one, this tool, 20 samples per cell:
 
 | Upload | After 500 ms of silence | Server pinging every 100 ms | One after another |
 |---|---|---|---|

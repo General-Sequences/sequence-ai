@@ -6,7 +6,8 @@ each act an observation handed over and the act after it, on the robot's stream:
 thread of its own and hands out an example observation, one that runs its model in its event loop and says nothing of
 how long it took, one whose ping does not say what it is, one that takes no robot's stream - and against no server, a
 server that wants a token, and a string that is no address; and a deployment on GS's platform by its name, its worker
-checked as a robot reaches it and its address never said.
+checked as a robot reaches it and its address never said. And what the "no" of pings in inference costs a robot: an act
+much slower than its usual ones sent again on another connection.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from sequence_ai.engine import serve as serving  # noqa: E402
 
 MODEL_S = 0.15
 ACTS = ("pings in inference", "server time", "first act")      # the lines that send an act
+WINDOW_ROWS = check._window_rows        # the real one: this_machine fixes it for every other test here
 
 
 def model(observation: dict) -> dict:
@@ -74,6 +76,21 @@ class Anonymous:
         self.app.close()
 
 
+class Streams:
+    """`app`, each robot's stream counted as it opens."""
+
+    def __init__(self, app) -> None:
+        self.app, self.opened = app, 0
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] == "websocket":
+            self.opened += 1
+        await self.app(scope, receive, send)
+
+    def close(self) -> None:
+        self.app.close()
+
+
 @contextlib.contextmanager
 def serving_on(app):
     """`app` on a port of this machine, as serve() runs it: its address while it runs."""
@@ -104,6 +121,18 @@ def by_name(rows) -> dict:
     return {row.name: row for row in rows}
 
 
+def test_a_linux_robot_that_restarts_its_window_and_has_no_bbr_is_told_its_pings_keep_it(monkeypatch):
+    """A stock Ubuntu robot (tcp_slow_start_after_idle 1, no BBR): connect()'s pings keep its window, so neither line
+    says "no" and sends it to sudo; what keeps the window past the pings' 60 s is still said."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(check.window, "bbr_options", lambda: None)
+    monkeypatch.setattr(check.window, "restarts_after_idle", lambda: True)
+    got = by_name(WINDOW_ROWS())
+    assert got["send window"].status == "ok" and "connect()'s pings" in got["send window"].detail
+    assert "60 s" in got["send window"].detail and "tcp_slow_start_after_idle=0" in got["send window"].detail
+    assert got["BBR"].status == "--"
+
+
 def test_a_server_that_does_it_all_has_every_line_ok_with_its_own_example():
     with serving_on(serving.App(model, example=observation())) as url:
         rows, status = check.run(url, pings=5)
@@ -129,10 +158,44 @@ def test_a_server_that_runs_its_model_in_its_event_loop_and_says_nothing_has_tho
     with serving_on(Silent(model)) as url:
         rows, status = check.run(url, observation=observation(), pings=5)
     got = by_name(rows)
-    assert got["pings in inference"].status == "no" and "held while the model ran" in got["pings in inference"].detail
-    assert "waited for the act" in got["pings in inference"].detail and " ms" not in got["pings in inference"].detail
+    held = got["pings in inference"].detail
+    assert got["pings in inference"].status == "no" and "held while the model ran" in held
+    assert "waited for the act" in held and " ms" not in held
+    # what a held ping costs the robot (the test below), not a silent connection: its stream's pings wait for no answer
+    assert "silent" not in held and "takes the server for gone" in held and "again on another connection" in held
     assert got["server time"].status == "no" and "no handler_ms" in got["server time"].detail
     assert got["server"].status == "ok" and "--observation" in got["first act"].detail and status == 1
+
+
+@pytest.mark.parametrize("app, streams", [(serving.App, 1), (Silent, 2)], ids=["serve", "ping held"])
+def test_an_act_slower_than_the_usual_ones_goes_again_on_another_connection_where_the_ping_waits_for_it(app, streams):
+    """What a held ping costs a robot: once its connection has answered _STUCK_AFTER acts, an act slower than the usual
+    ones has the robot ask /ping whether the server still runs it. serve() answers while its model runs, and the act is
+    waited for on its connection; a server whose ping waits for its model is taken for gone, and the act goes again on
+    another connection, answered when the model is done."""
+    import sequence_ai
+    from sequence_ai._core.worker_transport import _STUCK_AFTER
+
+    slow = [0.0]
+
+    def policy(observation: dict) -> dict:
+        time.sleep(slow[0])
+        return {"actions": np.zeros((8, 7), np.float32)}
+
+    counted = Streams(app(policy))
+    with serving_on(counted) as url:
+        robot = sequence_ai.connect(url)
+        try:
+            for _ in range(_STUCK_AFTER + 1):              # a connection's first act is no round trip of the policy's
+                robot.observe(observation())
+                robot.act()
+            worker = robot._t._worker
+            slow[0] = worker.stuck_after() + worker.network_probe_budget() + 0.4     # past the question's own bound
+            robot.observe(observation())
+            assert robot.act()["actions"].shape == (8, 7)
+        finally:
+            robot.close()
+    assert counted.opened == streams
 
 
 def test_no_observation_and_no_example_says_what_the_act_lines_need():

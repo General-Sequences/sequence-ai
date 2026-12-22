@@ -7,12 +7,9 @@ repository, seq/_skill in the wheel - → a copy in <here>/.claude/skills/sequen
 
 WHY these two folders: Claude Code reads a project's .claude/skills alone, and Codex, Cursor, Gemini CLI and GitHub
 Copilot each read .agents/skills.
-
-
 WHY out of the release and never downloaded: what it teaches is this release's commands; a newer page's are refused here.
 WHY a copy in each and no link from one to the other: a link needs a privilege on Windows, and `git clone` on it writes
 the link's text. WHY a person's Python and not npx: what installs sequence-ai runs this; npx skills wants Node 22.
-
 """
 from __future__ import annotations
 
@@ -20,7 +17,6 @@ import os
 from pathlib import Path
 
 from seq.errors import SeqAuthoringError
-
 
 
 NAME = "sequence"

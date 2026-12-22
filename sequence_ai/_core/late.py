@@ -19,8 +19,6 @@ asked, what that left each answer, the two things it can be - and never a step t
 That, and its asks found later than its policy's step at hz (asked_later), is the loop's: told in one warning a process
 with what pace.py and stale.py have of it - by whichever saw it first (pace.explain_once) - else on the log at INFO;
 the answers that came too late for any step beside it are their own time, warned of their own (rest_words).
-
-
 Not held to anything: the first act on a new connection (it also opens it, and nothing was left to say), one that waited
 for a starting worker, one sent after its robot had played the answer before, and a policy that declares no valid
 length, no hz, or asks at its last valid step (its robot waits for every answer).
@@ -28,14 +26,10 @@ A policy that sets max_wait_for_batch (connect hands it over): its robot waits u
 author's choice, so an answer is late only past it - its time standing still reported all the same - and what is said is
 that wait, never a step to ask at.
 
-
 WHY: an answer that comes after the robot played its last valid step leaves the robot waiting, and on Wi-Fi a link
-stalls now and then for a few hundred milliseconds - nothing said why the robot stopped, nor what would let it keep
-moving, and the on-time share run() reported went with run(). Asking earlier makes room for an answer only while the
-one before it came by the step asked at: past that a robot asks when the answer before comes, whatever step it names.
-
-
-
+stalls now and then for a few hundred milliseconds - nothing else says why the robot stopped, nor what would let it
+keep moving. Asking earlier makes room for an answer only while the one before it came by the step asked at: past that
+a robot asks when the answer before comes, whatever step it names.
 """
 from __future__ import annotations
 
@@ -66,8 +60,7 @@ def wait_steps(valid_len: Any, replan_at: Any) -> Optional[int]:
     """The steps a robot plays between asking for an answer and needing it, as its policy declares them:
     action_chunk_valid_len less action_chunk_replan_at, its last valid step when unset. Over hz, the time the next
     answer must arrive in, and so the time a batch of its copy's robots' acts answers within. None when it declares no
-    action_chunk_valid_len; 0 when it asks at its last valid step, its robot waiting for every answer.
-"""
+    action_chunk_valid_len; 0 when it asks at its last valid step, its robot waiting for every answer."""
     def whole(n: Any) -> bool:
         return isinstance(n, int) and not isinstance(n, bool) and n > 0
 
@@ -104,10 +97,7 @@ def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int]
     before, that answer past a step before that step (`held` of them, all - pace.held_back), the robot asked as it
     came - a robot has one act on its way at a time - and that is the answers' time, not its loop's; else its loop
     slower (pace.py), or its steps counted from elsewhere than its act's send. One whose act before was sent with
-    nothing playing tells neither: the robot counted its steps from that act's answer.
-    
-
-"""
+    nothing playing tells neither: the robot counted its steps from that act's answer."""
     whole = valid_len / hz * 1000.0
     lead = (f"{late} of {acts} answers came after this robot played the one before ({valid_len} valid steps, "
             f"{whole:.0f} ms at {hz:g} Hz from when it asked)")
@@ -161,8 +151,7 @@ def rest_words(rest: int, acts: int, hz: float, valid_len: int, worst: tuple) ->
     later than declared - warned, or on the log where the loop's one warning was said before: asked at step 1, or as
     the answer before came, each would still have come past the answer's valid steps at hz (_count) - `worst` the
     slowest such pair (the answer before's ms, the answer's ms, its worker's ms). A loop on time would have waited for
-    them too: their own time, not the loop's, so warned whatever is said of the loop.
-"""
+    them too: their own time, not the loop's, so warned whatever is said of the loop."""
     before, ms, worker_ms = worst
     return lines(
         f"{rest} of {acts} answers came past the {valid_len / hz * 1000.0:.0f} ms an answer plays ({valid_len} valid "
@@ -184,9 +173,7 @@ def slow_words(late: int, acts: int, asks: Asks, *, whole: bool = True) -> str:
     """What is said of a robot whose own loop asked later than the declared numbers have it while its answers came late
     (pace.py): how many came late by those numbers, when it asked against where they have it and what that left each
     answer, the two things it can be and how to ask on time - never a step to ask at, nor a rate. `whole` False: the
-    loop's warning was said already (pace.explain_once), so this, for the log, says the count and its numbers alone.
-
-    """
+    loop's warning was said already (pace.explain_once), so this, for the log, says the count and its numbers alone."""
     runs = asks.valid / asks.hz
     lead = (f"{late} of {acts} answers came after this robot played the one before ({asks.valid} valid steps, "
             f"{millis(runs)} at {asks.hz:g} Hz from when it asked).")
@@ -284,8 +271,6 @@ class LateAnswers:
                 elif total_ms > left_ms:
 
 
-
-
                     run["underruns"] += 1
                     run["underrun_s"] += (total_ms - left_ms) / 1000.0
                     worker = (float(worker_ms) if isinstance(worker_ms, (int, float))
@@ -374,14 +359,10 @@ class LateAnswers:
         """The late answers said, once a process: two late at least, or one past a max_wait_for_batch. One late answer
         alone is one stall - of the link, or of the worker - that its numbers say nothing more of: the step it would
         name moves every ask of the robot's for one sample, so it is not said.
-
-
-
         Late answers of a robot whose own loop asks later than the declared numbers (its pace late, or asked_later) are
         that loop's: said in the one warning of it where pace.py or stale.py did not say it first (pace.explain_once),
-        else on the log at INFO alone.
- Those of them no step
-        makes room for are not the loop's, and are warned of their own beside it (rest_words)."""
+        else on the log at INFO alone. Those of them no step makes room for are not the loop's, and are warned of their
+        own beside it (rest_words)."""
         if self.late < 2 and self._wait_ms is None:
             return
         with _LOCK:

@@ -255,7 +255,6 @@ def _read_ahead(policy, inputs: list, noises, sizes: list) -> None:
 
     try:
         # the jitted function and the model's state, which openpi keeps in its wrapper alone
-        # {openpi src/openpi/shared/nnx_utils.py module_jit: `return jitted_fn(state, *args, **kwargs)`}
         call = policy._sample_actions
         kept = dict(zip(call.__code__.co_freevars, (cell.cell_contents for cell in call.__closure__)))
         for size in (s for s in sizes if 1 < s <= READ_AHEAD):
@@ -303,8 +302,7 @@ def _plain_prompt(x) -> bool:
 
 def _prompt_needs_more(x) -> bool:
     """Whether a prompt holds more tokens than several observations run on: openpi pads every prompt to the model's
-    max_token_len, its padding masked out and last.
-    {openpi src/openpi/models/tokenizer.py:35-38 `mask = [True] * tokens_len + padding`}"""
+    max_token_len, its padding masked out and last."""
     import numpy as np
 
     return bool(np.asarray(x["tokenized_prompt_mask"])[PROMPT_TOKENS:].any())

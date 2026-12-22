@@ -1,8 +1,7 @@
 """
-A recording in a file: one msgpack map after another behind a header - what a policy server of your own's recorder saves
-(sequence_ai.network.record.save, from serve()'s GET /record), what sequence_ai.read_record reads back, and what `sequence data
-export` turns into a dataset. (The platform's recorder of a robot's steps - sequence_ai.record, `sequence robot record`, a
-robot's Record - went with recording.)
+A recording in a file: one msgpack map after another behind a header - what a policy server of your own's recorder
+saves (sequence_ai.network.record.save, from serve()'s GET /record), what sequence_ai.read_record reads back, and what
+`sequence data export` turns into a dataset.
 """
 from __future__ import annotations
 

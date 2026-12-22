@@ -4,7 +4,6 @@ stopped, reported once - when that act is answered, or when the connect gives up
 `connects` of POST /v1/latency), for the platform to say a deployment's connect times and failures by stage
 (`sequence policy status`).
 
-
 In one sentence: a connect with no worker (DirectConnection._connect, a first one or a reconnect) begins a trace → the
 platform's connect answered (`gateway`, and the gateway's own `auth` and `place` when it says them), after any wait for
 a worker starting (`cold_start`) or for a seat (`queue`) → the connection to the worker opened (`tcp`, `tls`), and the

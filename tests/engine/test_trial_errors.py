@@ -7,8 +7,10 @@ the policy's modules never makes a policy that captures CUDA graphs of its own r
   that capture while the check times them: no event is recorded on a stream under capture, and those calls are counted
   but not timed (cuda_graphs.Census).
   Where the pass raises all the same, its acts are played again with nothing of the check's on: acts that pass then
-  are said as the check's error - its own timing's, or the policy's only while it was timed -, never as the policy's;
-  acts that raise again are the policy's.
+  are said as the check's error - its own timing's, by what it raised, or the policy's only while it was timed -, never
+  as the policy's; acts that raise again are the policy's. Acts that answer each time after, timed or not, raised on the
+  policy's first try alone: its checks begin again from the first act, once, the report keeping that error - eager
+  mode's outputs there, as on any first pass, those of runs with nothing of the check's on.
   The error is said on one line without the help torch adds after every CUDA error (the error's name kept), with the
   file and line it was raised at - the policy's own, where one of its frames is in the traceback -, and the report
   keeps the whole traceback.
@@ -29,7 +31,7 @@ torch = pytest.importorskip("torch")
 from sequence_ai.engine import cuda_graphs  # noqa: E402
 from sequence_ai.engine.optimize import optimize  # noqa: E402
 from tests.engine import _clock  # noqa: E402
-from tests.engine.test_optimize import _Denoiser, _examples, _Flow, _policy_of, _Replay  # noqa: E402
+from tests.engine.test_optimize import _Denoiser, _examples, _Flow, _policy_of, _Replay, _shy_flow  # noqa: E402
 
 
 class AcceleratorError(RuntimeError):
@@ -216,26 +218,133 @@ class _Lazy(torch.nn.Module):
         return self.lin(x)
 
 
-def test_a_policy_that_raises_on_its_first_call_alone_is_said_as_the_policy_s_error():
+# What optimize() says of an error of the policy's first try alone - its first pass timed its modules, the acts played
+# again answered with that timing and without it -, and what to change, said after the error and where it was raised
+FIRST = ("the policy raised the first time it played these acts, as the check timed its modules, and answered them "
+         "each time after, timed or not")
+FIX = "make its first try answer as the later ones do - what it sets up the first time, set up as it loads"
+
+
+def test_a_policy_that_raises_on_its_first_call_alone_has_its_checks_begun_again_and_its_speed_ups_tried():
     """Red, then green. A policy whose first call alone raises - nothing of the check's has any part in it - answers
-    the same acts played again, with the check's timing and without it: nothing is tried, and the reason says the
-    policy raised the first time and answered after, with its line - never that the check did. (Red before: "the
-    policy raised only while the check timed its modules, and answered the same acts without that: RuntimeError: lazy
-    init failed on first call".)"""
+    the same acts played again, with the check's timing and without it: its checks begin again from the first act and
+    its speed-ups are tried, CUDA graphs kept on its denoiser. The error is said as the policy's, never the check's,
+    with its line and what to change, and the report keeps it and its traceback. (Red before: nothing tried, "not tried
+    - the policy raised the first time it played these acts".)"""
+    model, calls = _Flow().eval(), []
+
+    def policy(observation):
+        calls.append(observation)
+        if len(calls) == 1:
+            raise RuntimeError("lazy init failed on first call")          # the lazy policy's line
+        with torch.no_grad():
+            return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
+
+    said: list = []
+    fast = optimize(policy, _examples(), capture=_Replay, say=said.append)
+    at = f"{cuda_graphs._shown(__file__)}:{_line_of('# the lazy' + ' policy' + chr(39) + 's line')}"
+    first = f"{FIRST}: RuntimeError: lazy init failed on first call at {at}; {FIX}"
+    assert "tried" not in fast.report and "cuda_graphs" in fast.on, said
+    assert fast.report["switches"]["cuda_graphs"]["modules"] == ["model.dit"]
+    assert fast.report["first_raised"] == first
+    assert said[0] == f"optimize: checks begun again from the first act - {first}"
+    shown = fast.report["traceback"]
+    assert shown.rstrip().splitlines()[-1] == "RuntimeError: lazy init failed on first call", shown
+
+
+def test_a_policy_whose_first_error_is_at_its_third_act_has_its_checks_begun_again_with_none_of_that_pass_kept():
+    """Red, then green. A policy that answers its first two acts, raises at its third alone and answers every act after:
+    its checks begin again from the first act, keeping none of the outputs the pass that raised gave before it - each
+    run is compared with its own outputs alone -, so its speed-ups are tried, CUDA graphs kept on its denoiser, and the
+    report keeps its first error. (Red where the pass begun again follows that pass's two outputs: its first runs are
+    then compared with the outputs of others, and the reason says "its outputs (actions) differ from one eager run to
+    the next with the same random state, ...".)"""
+    model, calls = _Flow().eval(), []
+
+    def policy(observation):
+        calls.append(observation)
+        if len(calls) == 3:                                    # its third act, the first two answered
+            raise RuntimeError("lazy init failed on third call")          # the late policy's line
+        with torch.no_grad():
+            return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
+
+    fast = optimize(policy, _examples(), capture=_Replay, say=lambda line: None)
+    at = f"{cuda_graphs._shown(__file__)}:{_line_of('# the late' + ' policy' + chr(39) + 's line')}"
+    switch = fast.report["switches"]["cuda_graphs"]
+    assert "tried" not in fast.report and switch["on"] and switch["modules"] == ["model.dit"], switch
+    assert fast.report["first_raised"] == f"{FIRST}: RuntimeError: lazy init failed on third call at {at}; {FIX}"
+
+
+def test_a_model_that_runs_otherwise_while_hooked_has_its_checks_begun_again_held_to_its_outputs_with_nothing_on():
+    """Red, then green. A policy whose first call alone raises, its denoiser taking another path while anything hooks
+    it (test_optimize._Shy): its checks begin again from the first act, and there too eager mode's outputs are those of
+    runs with nothing of the check's on - its speed-ups tried, CUDA graphs kept on its denoiser. (Red before: its
+    outputs said to differ from one eager run to the next, as the pass that counted its calls was held as eager
+    mode's.)"""
+    model, calls = _shy_flow(), []
+
+    def policy(observation):
+        calls.append(observation)
+        if len(calls) == 1:
+            raise RuntimeError("lazy init failed on first call")
+        with torch.no_grad():
+            return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
+
+    fast = optimize(policy, _examples(), capture=_Replay, say=lambda line: None)
+    switch = fast.report["switches"]["cuda_graphs"]
+    assert fast.report["first_raised"].startswith(f"{FIRST}: RuntimeError: lazy init failed on first call at ")
+    assert switch["on"], switch["why"]
+    assert switch["modules"] == ["model.dit"] and "tried" not in fast.report
+
+
+def test_a_policy_whose_first_try_raises_again_once_its_checks_began_again_is_not_tried():
+    """Red, then green. A policy that raises the first time it is given each observation, and answers it each time
+    after: its checks begin again from the first act once, and where it raises so again there - its first try at the
+    next observation - nothing is tried, the reason saying its checks were begun again once already, with what it
+    raised then; the report keeps the first error too. (Red before: nothing tried at its first error, which no part of
+    the report kept apart.)"""
+    model, seen = _Flow().eval(), set()
+
+    def policy(observation):
+        i = round(float(observation["state"][0]) * 10)
+        if i not in seen:
+            seen.add(i)
+            raise RuntimeError(f"first sight of observation {i}")         # the wary policy's line
+        with torch.no_grad():
+            return {"actions": model.sample(torch.as_tensor(observation["state"])[None])[0]}
+
+    said: list = []
+    fast = optimize(policy, _examples(), capture=_Replay, say=said.append)
+    at = f"{cuda_graphs._shown(__file__)}:{_line_of('# the wary' + ' policy' + chr(39) + 's line')}"
+    first = f"{FIRST}: RuntimeError: first sight of observation 0 at {at}; {FIX}"
+    why = f"{FIRST} - its checks begun again once already: RuntimeError: first sight of observation 1 at {at}; {FIX}"
+    assert fast.report["tried"] is False and fast.on == [] and "forward" not in vars(model.dit)
+    assert fast.report["first_raised"] == first
+    assert fast.report["switches"]["cuda_graphs"]["why"] == why
+    assert said == [f"optimize: checks begun again from the first act - {first}", f"optimize: not tried - {why}"]
+    assert fast.report["traceback"].rstrip().splitlines()[-1] == "RuntimeError: first sight of observation 1"
+
+
+def test_the_check_s_timing_raising_as_the_acts_are_played_again_is_said_by_what_it_raised(monkeypatch):
+    """Red, then green. A policy whose first call alone raises, with no part of the check's in it, its acts then played
+    again with the check's timing on as CUDA refuses that timing: nothing is tried, and the reason says the check's own
+    timing raised and what it raised then - never the policy's first error, which the timing had no part in; the report
+    keeps that traceback. (Red before: "the check's own timing of the policy's modules raised, and the policy answered
+    the same acts without it: RuntimeError: lazy init failed on first call".)"""
+    _Cuda(monkeypatch, broken=True)
     model = _Lazy().eval()
 
     def policy(observation):
         with torch.no_grad():
             return {"actions": model(torch.as_tensor(observation["state"])[None])[0]}
 
-    said: list = []
-    fast = optimize(policy, _examples(), capture=_Replay, say=said.append)
+    fast = optimize(policy, _examples(), capture=_Replay, say=lambda line: None)
     why = fast.report["switches"]["cuda_graphs"]["why"]
-    at = f"{cuda_graphs._shown(__file__)}:{_line_of('# the lazy' + ' model' + chr(39) + 's line')}"
-    assert fast.report["tried"] is False and "the check" not in why, why
-    assert why == ("the policy raised the first time it played these acts, with nothing turned on, and answered them "
-                   f"each time after: RuntimeError: lazy init failed on first call at {at}"), why
-    assert said == [f"optimize: not tried - {why}"]
+    assert fast.report["tried"] is False and "lazy init" not in why, why
+    assert why.startswith("the check's own timing of the policy's modules raised, and the policy answered the same "
+                          f"acts without it: {INVALID_SAID} at "), why
+    shown = fast.report["traceback"]
+    assert "elapsed_time" in shown and "lazy init" not in shown, shown
 
 
 def test_a_frame_of_seq_s_own_is_never_the_policy_s():

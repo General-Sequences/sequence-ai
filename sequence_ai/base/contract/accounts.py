@@ -1,7 +1,7 @@
 """
 Contract 6 — accounts / secret / billing wire types.
 
-Secret-leak rule, mechanically checkable (goal 15). Two kinds of secret:
+Secret-leak rule, mechanically checkable. Two kinds of secret:
   (a) platform-minted — `direct_secret`, TLS private key. May appear in the DOWN direction only:
       a connect's answer, BootstrapResponse.direct_secret + tls_key.
   (b) user Secret-Manager values. May appear in the WRITE direction only:
@@ -26,7 +26,7 @@ __all__ = [
 
 
 class SecretRef(BaseModel):
-    """A by-name reference to a secret (PolicySpec.secrets / BenchmarkSpec.secrets). Name only — the
+    """A by-name reference to a secret (PolicySpec.secrets). Name only — the
     platform keeps the value and injects it when a worker starts. Never carries a value."""
 
     model_config = ConfigDict(extra="forbid")

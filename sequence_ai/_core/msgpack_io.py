@@ -340,8 +340,6 @@ def _dtype(descr):
 
 
 
-
-
 class _Plain(NamedTuple):
     """An array's type string ('<f4', '|u1', '<U5' - numpy's dtype.str) read without numpy: struct's byte order, the
     kind (numpy's letter) and one item's size in bytes."""

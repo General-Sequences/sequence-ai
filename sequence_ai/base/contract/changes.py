@@ -10,14 +10,9 @@ only while no robot is on the deployment's workers, kept and handed to them (Wor
 SEQ_LIVE on one starting) → each worker puts it in place with no robot on it, plays its sample, and goes back to what it
 ran when that fails → DeploymentChangeState says where each of them is.
 
-
-
 WHY the whole request and not a diff: the gateway holds what the deployment runs, so it alone can tell what differs, and
 the CLI sends the body it deploys with. WHY no list of the changes: GS keeps no versions - the gateway keeps the latest
 state and the last one a worker ran, the latter only to go back to when the next one fails, never a rollback.
-
-
-
 
 A refusal is an ErrorBody of the platform's own codes, its reason in `details["reason"]` (ChangeRefusal), as a deploy
 under a name in use is a conflict whose reason is name_exists: REFUSAL_CODES gives each reason its code.
@@ -27,7 +22,7 @@ from __future__ import annotations
 import posixpath
 import re
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -61,9 +56,6 @@ class ChangeRefusal(str, Enum):
 
 
 
-
-
-
     SETTINGS_CONFLICT = "settings_conflict"
 
 
@@ -77,8 +69,6 @@ REFUSAL_CODES: dict[ChangeRefusal, ErrorCode] = {
 
     ChangeRefusal.SETTINGS_CONFLICT: ErrorCode.CONFLICT,
 }
-
-
 
 
 
@@ -107,9 +97,6 @@ class DeploymentChange(BaseModel):
 
 
 
-
-
-
     rebuild: bool = False
 
 
@@ -118,9 +105,7 @@ class DeploymentChange(BaseModel):
     @model_validator(mode="after")
     def _trial_with_a_check(self) -> "DeploymentChange":
         """`speedups` asks the check of a change built anew: a change put in place - `--dev`'s, `hot` or not - opens
-        none, so a trial asked of it is refused, never passed over nor taken as a rebuild. {Codex and Antigravity,
-        consult c-20261208-222658-cd491f: "Refuse it with --dev / hot=True", "do not imply rebuild"}
-        """
+        none, so a trial asked of it is refused, never passed over nor taken as a rebuild."""
         if self.speedups is not None and not self.rebuild:
             raise ValueError("speedups asks a new build's check to try the speed-ups again, and a change put in place "
                              "(rebuild False) opens no check: send speedups with rebuild True")
@@ -129,10 +114,7 @@ class DeploymentChange(BaseModel):
     @model_validator(mode="after")
     def _hot_in_place_alone(self) -> "DeploymentChange":
         """`hot` swaps changed functions' bodies into the running policy's process: a change built anew has none to
-        swap into, so the two together are refused, never `hot` passed over.
-
-
-        """
+        swap into, so the two together are refused, never `hot` passed over - for any caller, not the CLI alone."""
         if self.hot and self.rebuild:
             raise ValueError("hot swaps code into the running policy's process, and a change built anew (rebuild) has "
                              "none to swap into: send hot with rebuild False")
@@ -210,6 +192,53 @@ class WorkerChange(BaseModel):
     why: str | None = None
     seconds: float | None = Field(default=None, ge=0)
     error: str | None = None
+
+
+
+SPEEDUPS_LIMIT_S = 900.0
+
+
+class SpeedupsOrder(BaseModel):
+    """`POST /speedups` on an up worker no robot is on, behind its version's own secret as /change is: `try` the
+    speed-ups that keep its answers bit for bit, in a process of its own beside its copies, or `put` `switches` in
+    place. A try puts nothing in place: what it finds is compared with what runs before a put is sent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["try", "put"]
+
+
+    episode: bool = False
+
+    switches: dict[str, Any] | None = None
+
+    limit_s: float = Field(gt=0, le=SPEEDUPS_LIMIT_S)
+
+    @model_validator(mode="after")
+    def _each_kind_its_own(self) -> "SpeedupsOrder":
+        if self.kind == "put" and (self.switches is None or self.episode):
+            raise ValueError("a put names the switches it puts in place ({} for none) and tries no episode")
+        if self.kind == "try" and self.switches is not None:
+            raise ValueError("a try finds its switches itself: send switches with a put")
+        return self
+
+
+class SpeedupsState(BaseModel):
+    """`GET /speedups` on a worker, and the answer to its POST: its last order - none yet; trying, then tried (its
+    verdict, on or off); putting, then kept (its copies run its switches, their sample played) or failed (they did not
+    serve on them: back on what ran); or stopped (a robot came, or its limit passed: it serves as it ran) - and what
+    its copies graph now. A robot that comes while it tries stops the trial before its first act is served; one that
+    comes while it puts is answered reloading."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: Literal["none", "trying", "tried", "putting", "kept", "stopped", "failed"]
+    kind: Literal["try", "put"] | None = None
+
+    verdict: dict[str, Any] | None = None
+    on: list[str] = Field(default_factory=list)
+    why: str | None = None
+    seconds: float | None = Field(default=None, ge=0)
 
 
 class RebuildState(BaseModel):

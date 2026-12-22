@@ -1,6 +1,6 @@
 """
 Contract 9 — a deployment's settings: what its owner changes without a redeploy, a dev policy's and a production one's
-alike, with `seq policy set`, the SDK or the console (contract 0.5.31).
+alike, with `seq policy set`, the SDK or the console.
 
 In one sentence: SETTINGS names each setting once - its key, its type and bounds, who reads it and so when a change to it
 takes effect, and what the policy's code calls it → the gateway's GET / PATCH /v1/deployments/{name}/settings hold a
@@ -59,10 +59,6 @@ Choice = int | float | bool | str
 PARAMS_PREFIX = "params."
 
 
-
-
-
-
 MOVED_TO_ROBOT = ("capture", "capture.retention_days", "teleop.keep", "record")
 _PARAM_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
@@ -98,7 +94,6 @@ SETTINGS: tuple[Setting, ...] = (
     _s("max_gpus", "int", "gateway", "scaling", "The most GPUs it holds at once, counted in cards.",
        minimum=1, maximum=256, unit="GPUs", code="max_gpus"),
 
-
     _s("max_robots", "int", "gateway", "scaling", "The most robots connected to it at once.",
        minimum=1, maximum=MAX_ROBOTS, unit="robots", code="max_robots"),
     _s("min_workers", "int", "gateway", "scaling", "Workers kept running, and billed, whether or not a robot is "
@@ -108,8 +103,6 @@ SETTINGS: tuple[Setting, ...] = (
        "that connects or loses its worker starts at once.", minimum=0, maximum=MAX_WARM_WORKERS, unit="workers",
        code="buffer_workers",
        default=0),
-
-
 
 
 
@@ -130,14 +123,11 @@ SETTINGS: tuple[Setting, ...] = (
 
 
 
-
     _s("action_chunk_valid_len", "int", "episodes", "inference", "The steps of an answer that are valid: those a robot "
        "plays of it.", minimum=1, maximum=100_000, unit="steps", code="action_chunk_valid_len"),
     _s("action_chunk_replan_at", "int", "episodes", "inference", "The step, counted from when its act is sent, at which "
        "the next answer is asked for: at most action_chunk_valid_len.", minimum=1, maximum=100_000, unit="steps",
        code="action_chunk_replan_at"),
-
-
 
 
     _s("max_wait_for_batch", "float", "episodes", "inference", "How long a robot waits for an answer, from when its "
@@ -172,6 +162,11 @@ SETTINGS: tuple[Setting, ...] = (
 
     _s("models", "list", "gateway", "about", "The platform models its robots' key may call.", maximum=16,
        max_length=200, code="models"),
+
+
+    _s("speedups.idle", "bool", "workers", "about", "While no robot is connected, try the speed-ups that keep its "
+       "answers bit for bit and run them where faster - set true, on its robots' latest episode too, kept in that "
+       "worker's memory alone; false puts back what its deploy's check found."),
 )
 
 _BY_KEY = {s.key: s for s in SETTINGS}
@@ -221,6 +216,10 @@ def check(key: str, value: SettingValue) -> SettingValue:
     if value is None or s.kind == "param":
         return value
     bad = ValueError(f"{key} takes {_allowed(s)}; got {value!r}")
+    if s.kind == "bool":
+        if not isinstance(value, bool):
+            raise bad
+        return value
     if s.kind in ("int", "float"):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             raise bad
@@ -259,6 +258,10 @@ def parse(key: str, text: str) -> SettingValue:
     text = text.strip()
     if text == "":
         return None
+    if s.kind == "bool":
+        if text.lower() not in ("true", "false"):
+            raise ValueError(f"{key} takes {_allowed(s)}; got {text!r}")
+        return text.lower() == "true"
     if s.kind == "param":
         low = text.lower()
         if low in ("true", "false"):
@@ -321,7 +324,6 @@ class SettingState(BaseModel):
     key: str
     value: SettingValue = None
     code: SettingValue = None
-
 
     source: Literal["platform", "code", "set", "deploy"]
     reads: Reads

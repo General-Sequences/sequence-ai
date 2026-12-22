@@ -207,8 +207,7 @@ def test_the_quickstart_robot_plays_its_servers_answers(tmp_path):
         done = robot(EXAMPLES / "quickstart_robot.py")
     assert done.returncode == 0, done.stderr[-2000:]
     # the pretend arm says where its joints went at each step it played, and they turned: the stand-in policy's
-    # answers take each joint 0.01 further a step from where the robot said it was. Before, the stand-in answered
-    # the same 128 every time and the robot's functions were empty: nothing a first run printed moved.
+    # answers take each joint 0.01 further a step from where the robot said it was.
     joints = [[float(j) for j in line.split()[1:]] for line in done.stdout.splitlines()
               if line.startswith("joints ")]
     assert len(joints) == 45 and all(len(row) == 7 for row in joints), done.stdout
@@ -217,9 +216,8 @@ def test_the_quickstart_robot_plays_its_servers_answers(tmp_path):
 
 def test_the_quickstarts_pretend_camera_is_never_taken_for_a_stuck_one(tmp_path):
     """The quickstart's robot run as its reader runs it is warned of nothing: its pretend camera hands act() a new
-    picture at each read, as a real camera does. Before, it handed act() the same gray picture each time, and a first
-    run ended in act()'s warning of a camera that is stuck. The same robot with that camera again is warned: the
-    warning is the one act() gives."""
+    picture at each read, as a real camera does. The same robot with a camera that hands act() the same gray picture
+    each time is warned: the warning is the one act() gives."""
     said = "the same picture twice in a row"
     example = (EXAMPLES / "quickstart_robot.py").read_text()
     with _quickstart_served(tmp_path) as robot:
@@ -286,10 +284,7 @@ _PRESSED = textwrap.dedent("""
 @pytest.mark.parametrize("when", ["connecting", "driving"])
 def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when):
     """Ctrl+C in examples/fleet_on_serve.py stops each robot first, closes its connection, and ends the program at once
-    as `sequence` ends on Ctrl+C: exit status 130 and one line, no traceback. Before, its robots went on acting while
-    the server under them shut down, and Ctrl+C ended in tracebacks that blamed the policy ("cannot schedule new
-    futures after shutdown") and the robots' frames ("could not be read"); and Ctrl+C pressed while the server warmed up
-    had it say that its policy failed on the example."""
+    as `sequence` ends on Ctrl+C: exit status 130 and one line, no traceback."""
     _needs("uvicorn", "httpx", "numpy", "pydantic")
     program = subprocess.Popen([sys.executable, "-c", _PRESSED, str(EXAMPLES / "fleet_on_serve.py"), when],
                                cwd=EXAMPLES.parent, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -309,9 +304,7 @@ def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when
 
 def test_the_fleets_proxy_closes_a_robots_connection_its_gone_server_refuses_and_says_nothing():
     """examples/fleet_on_serve.py's proxy (Delay) whose server is gone - Ctrl+C stopped it, so the connection it opens
-    for a robot then is refused - closes that robot's connection and says nothing. Before, the refusal was raised out
-    of its callback: "Unhandled exception in client_connected_cb" (ConnectionRefusedError) on 3.12, "Task exception was
-    never retrieved" on 3.11 and earlier, which ended the Ctrl+C test above red at times on Linux."""
+    for a robot then is refused - closes that robot's connection and says nothing."""
     _needs("uvicorn", "httpx", "numpy", "pydantic")
     spec = importlib.util.spec_from_file_location("fleet_on_serve", EXAMPLES / "fleet_on_serve.py")
     fleet = importlib.util.module_from_spec(spec)
@@ -330,7 +323,8 @@ def test_the_fleets_proxy_closes_a_robots_connection_its_gone_server_refuses_and
 
 
 def test_the_package_offers_no_loop_of_its_own():
-    """play() is gone: a robot's loop is its own, on connect(). What reads an answer's steps stays, for the server."""
+    """There is no play(): a robot's loop is its own, on connect(). What reads an answer's steps stays, for the
+    server."""
     import sequence_ai.network as network
     from sequence_ai.network import loop
 

@@ -457,7 +457,7 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
     """check()'s work, and its notes and what running it came to (checked); `to`, what the folder is checked to be - an
     arm to push, or to run (robot._local: a folder of the robot's connected to as it is)."""
     from seq.arm import ARM_ATTR
-    from sequence_ai.arms.package import files_of
+    from sequence_ai.arms.package import _one_file_each, files_of
 
     root = Path(folder)
     if not root.is_dir():
@@ -479,7 +479,8 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
         found, ran = _run(cls, root)
         problems += found
     try:
-        files_of(root)
+        # its files as pack takes them: two that are one file on macOS or Windows said here, before a push
+        _one_file_each(files_of(root))
     except ValueError as exc:
         problems.append(str(exc))
     if decl.hardware is not None:

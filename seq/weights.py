@@ -3,9 +3,8 @@
 volume mount at deploy time.
 
 WHY validate here (authoring), not at the gateway: the robot engineer has only the SDK and a test key and
-cannot see any platform internals (S2 persona). A malformed `hf://` URI or template name must fail while they are
-writing the policy — with an error that names the problem — not as an opaque build failure later
-.
+cannot see any platform internals. A malformed `hf://` URI or template name must fail while they are
+writing the policy — with an error that names the problem — not as an opaque build failure later.
 
 Weights live on a VOLUME, never baked into the image: this module produces a `VolumeMount`
 (the deploy body's `weights` field) whose default mount path is the contract value `/data`.
@@ -37,10 +36,7 @@ class Weights:
     template's, unchanged, its machines read the platform's read-only copy of that version - nothing copied, nothing
     billed as storage; with any line of its code changed, the deployment keeps a copy of its own, billed as storage.
     Your own weights are an hf:// repo or a volume you uploaded with `sequence volume put`
-    (weights=seq.Volume.from_name("my_ckpt_user")).
-
-
-"""
+    (weights=seq.Volume.from_name("my_ckpt_user"))."""
 
     @staticmethod
     def template(name: str, version: int | str | None = None) -> str:

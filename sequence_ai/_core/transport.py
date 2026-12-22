@@ -37,6 +37,7 @@ from ..errors import (
     from_response,
     not_the_platform,
 )
+from .. import perception as _perception
 
 
 
@@ -131,31 +132,53 @@ def _no_key(robot_of: Optional[str]) -> str:
     return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/"
 
 
+
+
+
+
+
+
+
+
+
+_KEY_QUOTES = "\"'"
+
+
 def account_key(api_key: Optional[str] = None) -> Optional[str]:
-    """The account's API key a call is sent with: the one given, else $SEQUENCES_API_KEY, read as clean_key reads a key;
-    None where there is neither.
+    """The account's API key a call is sent with: the one given, else $SEQUENCES_API_KEY, read as clean_key reads a key
+    - and refused as well where a straight quote stands at either end of it; None where there is neither.
     WHY: a key set with its line break went out as a header httpx refuses ("Illegal header value b'Bearer <the whole
     key> '"), which a call said as "could not reach the platform" with the whole key in it, and connect() said again
     each round for ten minutes. Spaces around a key are never part of it, so they go without a word; a curly quote a
-    page copied with it, or a space inside, is said."""
+    page copied with it, or a space inside, is said.
+    WHY the straight quotes: printable, they were sent with the key, and the platform's "invalid or revoked api key"
+    said nothing of them, where a curly quote was said by its name. Only an end is refused by one: a quote inside is
+    sent, for the platform to say whether it knows the key.
+
+    
+"""
     given = api_key.strip() if api_key else ""
     return clean_key(given or os.environ.get("SEQUENCES_API_KEY"), "api_key=" if given else "SEQUENCES_API_KEY",
-                     "copy the key again from your Keys page (https://app.generalsequences.com/keys/)")
+                     "copy the key again from your Keys page (https://app.generalsequences.com/keys/)", _KEY_QUOTES)
 
 
-def clean_key(raw: Optional[str], where: str, again: str) -> Optional[str]:
+def clean_key(raw: Optional[str], where: str, again: str, ends: str = "") -> Optional[str]:
     """A key as it is sent: `raw` without the spaces and line breaks a copied key carries around it; None where nothing
     is left. A key that still holds a character no key has is refused here, before anything is sent - said by `where`
-    it was set, the character and its place, and what to do (`again`) - never by the key itself. Two keys are read
-    through here: the account's (account_key, which every call to the platform sends) and a chat server's own
-    (chat(server=...)). Others are sent as they were given - a policy server's token (connect(token=), SEQ_SERVE_TOKEN)
-    and any header a caller passes itself - and a value of theirs that cannot be sent is said without it (error_text).
+    it was set, the character and its place, and what to do (`again`) - never by the key itself; and so is one that
+    starts or ends with a character of `ends`, which a key of its kind never has at either end. Two keys are read
+    through here: the account's (account_key, which every call to the platform sends, its `ends` the straight quotes)
+    and a chat server's own (chat(server=...), with no `ends`: a server's key is that server's to make). Others are
+    sent as they were given - a policy server's token (connect(token=), SEQ_SERVE_TOKEN) and any header a caller
+    passes itself - and a value of theirs that cannot be sent is said without it (error_text).
     """
     key = raw.strip() if raw else ""
     if not key:
         return None
     for at, char in enumerate(key, start=1):
-        if not "!" <= char <= "~":
+
+
+        if not "!" <= char <= "~" or (char in ends and at in (1, len(key))):
             import unicodedata
 
             what = "a space" if char.isspace() else f"{unicodedata.name(char, 'a character')} ({char})"
@@ -286,6 +309,9 @@ class Transport:
 
 
                 "User-Agent": f"sequence-ai-python/{_version()}",
+
+
+                _perception.READS_HEADER: _perception.READS,
             },
 
 

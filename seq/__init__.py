@@ -5,8 +5,6 @@ In one sentence: you decorate a class (`@seq.policy`) with what it needs — ima
 `sequence deploy --gpu L4` — → `sequence deploy [folder]` (or `seq.deploy(Cls)`) sends that declaration and the folder its code is
 in to the platform, which builds and serves it. Nothing is built or run on this machine.
 
-
-
 WHY this is a separate package from the `sequence_ai` client: the client is deliberately httpx-only and installs on a
 Python 3.9 robot, while authoring needs pydantic (through `sequence_ai.base`) and Python 3.10+. Both ship in the one
 `sequence-ai` distribution; on 3.9 only the client is installed.
@@ -62,8 +60,6 @@ from seq.weights import Weights
 
 
 
-
-
 from sequence_ai.base.contract import (
     Camera,
     DeploymentAccepted,
@@ -116,15 +112,6 @@ __all__ = [
 
 
 
-
-
-
-
-
-
-
-
-
 _CLOUD_NAMES = frozenset({
     "DeploymentHandle",
     "audit",
@@ -152,8 +139,6 @@ _CLOUD_NAMES = frozenset({
     "policy_start",
     "policy_status",
     "policy_stop",
-
-
     "storage",
     "volume_files",
     "volume_get",
@@ -171,8 +156,6 @@ def __getattr__(name: str):
     import importlib.util
 
     from sequence_ai._core.plugins import first, needs_cloud
-
-
 
 
 

@@ -9,10 +9,6 @@ which of them an observation holds and how to write it instead, None where it ho
 WHY on the robot: a worker running an earlier harness takes such an observation, fails to hand it over and answers every
 later act of the episode from the one before it, each a 200, the robot moving by what it no longer sees. A robot that
 updates its SDK sends none, whatever its policy was deployed with.
-
-
-
-
 A server of your own (serve()) hands its policy an observation as it was read, so it takes all of these: nothing here is
 asked for one.
 """
@@ -32,8 +28,7 @@ def refusal(value: Any) -> Optional[str]:
     """Why a worker of the platform cannot hand `value`, an observation, to its policy, and how to write it instead, in
     words - the first it comes to: None where it can. What nests deeper than msgpack carries is left to be refused as
     it is packed. Asked of every observation on its way out, so it keeps no place as it goes down: one of cameras,
-    joints and a prompt takes 0.8 us of the 130 it takes to pack; 100,000 floats in a list, 2.8 ms of 10.
-"""
+    joints and a prompt takes 0.8 us of the 130 it takes to pack; 100,000 floats in a list, 2.8 ms of 10."""
     found = _found(value, MAX_DEPTH) if isinstance(value, _NESTS) else None
     if found is None:
         return None

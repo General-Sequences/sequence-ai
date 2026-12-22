@@ -281,11 +281,9 @@ def _said(out: str) -> dict:
 
 def test_a_server_killed_and_started_again_20_times_never_stops_a_robot_that_observes_two_cameras(tmp_path):
     """Each server started answers the loop's acts, and the robot ends as it was asked to: none of its observations was
-    refused or went to its policy broken, and its process was not ended by a signal.
-    [before, where it was found: once in 4 kills the robot stopped on "observe(): cameras/front: the H.264 encoder
-    answered 0 packets for one frame". Whether the kept-back observation and the loop's next meet in one encoder is a
-    matter of the machine's timing: on a loaded machine they did not in 20 kills, before as after - the two threads
-    below meet there every time]"""
+    refused or went to its policy broken, and its process was not ended by a signal. Whether the kept-back observation
+    and the loop's next meet in one encoder is a matter of the machine's timing; the two threads below meet there
+    every time."""
     _policy(tmp_path, "newest_policy_user", NEWEST)
     acted, port = tmp_path / "acted.txt", _free_port()
     (tmp_path / "robot.py").write_text(textwrap.dedent(ROBOT_ONE))
@@ -323,10 +321,7 @@ def test_a_server_killed_and_started_again_20_times_never_stops_a_robot_that_obs
 
 def test_two_threads_handing_over_observations_of_one_episode_each_reach_its_policy_as_they_were_made(tmp_path):
     """A policy that keeps every observation, so neither thread's is kept back for a newer: each is encoded in its turn,
-    and every picture its policy is handed is the one its thread made - the robot never told its encoder failed.
-    [fails before, within seconds: one thread told "observe(): cameras/front: the H.264 encoder answered 0 packets for
-    one frame" as the other was told it answered 2 - or the policy raised "Invalid data found when processing input",
-    or the robot's process was ended by SIGSEGV]"""
+    and every picture its policy is handed is the one its thread made - the robot never told its encoder failed."""
     _policy(tmp_path, "keeps_policy_user", KEEPS)
     seen, port = tmp_path / "seen.txt", _free_port()
     (tmp_path / "robot.py").write_text(textwrap.dedent(ROBOT_TWO))

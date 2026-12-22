@@ -9,8 +9,8 @@ process exits → a SIGTERM or SIGHUP that would end the process with no exit ho
 Policy's run reported (on_ending's hooks) and every open connection's seat given back (_LIVE), _GIVE_BACK_WAIT_S at most
 → while it is open, its keepalive's thread (_keep_alive) beats the platform every every_s by either clock, and again
 soon after a beat that did not reach it.
-WHY a module of its own: sequence_ai/_core/direct.py had passed 1,500 lines; these hold a seat and end a process, and
-reach a connection only through what it hands them.
+WHY a module of its own: it keeps sequence_ai/_core/direct.py under 1,500 lines; these hold a seat and end a process,
+and reach a connection only through what it hands them.
 """
 from __future__ import annotations
 
@@ -49,9 +49,6 @@ class _SeatHold:
 
 
 
-
-
-
 RELEASE_S = 5.0
 RELEASE_TRY_S = 3.0
 _RELEASE_AGAIN_S = (0.2, 0.5, 1.0, 1.5, 2.0)
@@ -61,12 +58,10 @@ def _give_back(hold: _SeatHold, within_s: float = RELEASE_S) -> None:
     """Give `hold`'s seat back now (POST /v1/act/release) - or its place in line - instead of when it runs out, so the
     next robot in line starts at once. Called by close() and the end of a `with`, and - through weakref.finalize -
     when the connection is collected or the process exits without either: a robot whose program ends, or raises out,
-    without close() no longer holds its seat until it runs out. Once at most (the finalizer runs once); never in a
+    without close() does not hold its seat until it runs out. Once at most (the finalizer runs once); never in a
     process forked from the one that connected; best effort, never raises. One the platform did not answer just now is
     asked again, within `within_s` of the first ask (RELEASE_S; an act's own, as it reseats, one try's: _reseat); past it
-    the seat runs out on its own.
-
-    """
+    the seat runs out on its own."""
     if not hold.sent or os.getpid() != hold.pid:
         return
     from ..errors import Unavailable
@@ -100,7 +95,6 @@ _LIVE: weakref.WeakSet[DirectConnection] = weakref.WeakSet()
 _ENDING_SIGNALS = ("SIGTERM", "SIGHUP")
 
 
-
 _END_OPEN_S = 0.3
 
 
@@ -126,12 +120,9 @@ def end_open() -> None:
     """Each episode open in this process ended on its worker, as the process ends without close() - at its exit
     (act/policy._end_reports, which a signal calls too) - on the streams open now, _END_OPEN_S at most for all of them:
     no connection and no thread made, which Python allows no more as it ends (3.12). Best effort, never raises.
-    WHY: its seat went back as it ended, and its episodes did not end, so a policy of one copy kept the robot's next
-    program waiting for it until the episode had had no act for 300 s - and a robot that gave its episode the same name
-    each time, as that took it at once, was answered from the last program's observations (act/policy._id_for).
-    
-
-"""
+    WHY: its seat goes back as it ends, but its episodes would not end, so a policy of one copy would keep the robot's
+    next program waiting until the episode had had no act for 300 s - and a robot that gives its episode the same name
+    each time would be answered from the last program's observations (act/policy._id_for)."""
     until = time.monotonic() + _END_OPEN_S
     asked: list = []
     for conn in list(_LIVE):
@@ -145,12 +136,10 @@ def end_open() -> None:
 
 def _guard_signals() -> None:
     """Give back what this process's Policies hold when SIGTERM or SIGHUP ends it, too - not only at close(), the end
-    of a `with`, collection or a normal exit: a process stopped by its manager ran no exit hook, and its seat, or its
-    place in line, held up the robots behind it until it ran out. Installed once, when a Policy first asks for a place
-    (a connect, or a ready() poll that names its session), from the main thread, and over a signal's default action
-    only: a program that handles a signal itself keeps its own handler.
- 
-"""
+    of a `with`, collection or a normal exit: a process stopped by its manager runs no exit hook, and its seat, or its
+    place in line, would hold up the robots behind it until it ran out. Installed once, when a Policy first asks for a
+    place (a connect, or a ready() poll that names its session), from the main thread, and over a signal's default
+    action only: a program that handles a signal itself keeps its own handler."""
     global _guarded
     if _guarded or threading.current_thread() is not threading.main_thread():
         return
@@ -225,10 +214,7 @@ def _keep_alive(ref: "weakref.ref[DirectConnection]", stop: threading.Event) -> 
     monotonic one, which a clock set back does not move - so a robot that wakes beats within _SEAT_TICK_S. A beat that
     does not reach the platform (the network out) is tried again every _SEAT_RETRY_S while the seat may still be held
     (DirectConnection._may_hold: seat_ttl_s of the platform's last word): an outage that ends inside that keeps the
-    seat, where the next beat 20 s on could come after it went. Before, a beat lost to a 25 s Wi-Fi drop was not tried
-    again for 20 s, and the seat ran out with the network back.
-
-    """
+    seat, where the next beat 20 s on could come after it went."""
     due_wall = due_mono = None
     while True:
         conn = ref()
@@ -267,17 +253,14 @@ class _KeptSeat:
     what its answer means (_keep_seat), how long the platform may still hold the seat (_may_hold), what the robot is told
     when it went (_say_seat_went), the keepalive's start (_seat_alive) and a seat given back to connect again (_reseat).
     The connection, its lock and its worker are DirectConnection's (direct.py).
-    WHY here: direct.py had passed 1,500 lines again."""
+    WHY here: it keeps direct.py under 1,500 lines."""
 
     def _reseat(self, worker: Any, attempt: int) -> None:
         """Its worker has no place for its next episode (429 no_place): its seat goes back and it connects again. From
         before that release until the connect answers, however it answers, its keepalive stands aside: the platform
         holds no seat for it in between, and says so to any beat ("held": false) - of a seat the robot gave back itself.
-        Before: a beat in that gap, up to 2 s of backoff long, ended its keepalives until the connect and told the robot
-        its seat had gone because no keepalive had reached the platform for 60 s, with its beats reaching it.
-
-
-        """
+        A beat in that gap, up to 2 s of backoff long, would end its keepalives until the connect and tell the robot its
+        seat had gone for want of keepalives, with its beats reaching the platform."""
         with self._lock:
 
             self._reseating += 1
@@ -347,12 +330,10 @@ class _KeptSeat:
 
 
 
-
             with self._lock:
                 self._plan_standby_ask(body["standby_retry_s"])
         rotate = body.get("rotate")
         if isinstance(rotate, dict):
-
 
 
 
@@ -381,22 +362,14 @@ class _KeptSeat:
     def _say_seat_went(self, why: Optional[str] = None, serving: Any = None) -> None:
         """The robot's place went while its Policy is open: said once each time, on stderr as the line's notices are,
         so a robot that lost its seat while it could not reach the platform - longer than seat_ttl_s - or whose worker
-        stopped knows why its next act waits.
- 
-A robot in line had no seat: it is told it is no longer in line. `why` is the platform's reason when it
-        gives one - "stopped": its deployment was stopped, which the line names instead of a lost keepalive.
-
-
+        stopped knows why its next act waits. A robot in line had no seat: it is told it is no longer in line. `why` is
+        the platform's reason when it gives one - "stopped": its deployment was stopped, which the line names instead of
+        a lost keepalive.
         A lost keepalive is named only when one was: the platform's last word within seat_ttl_s (_may_hold) means
-        nothing ran out. In wait_until_ready() only a stop is said, as its next connect places the robot again. Before,
-        both said no keepalive had reached the platform for 60 s.
-
-
-
+        nothing ran out. In wait_until_ready() only a stop is said, as its next connect places the robot again.
         `serving`: the version the platform serves now. Another than the one this robot was on took its seat: a version
         that begins to serve disconnects the robots on the others and ends their workers, this connection is over
-        (_ended), and that is said.
-"""
+        (_ended), and that is said."""
         if self._waiting_ready and why != "stopped":
             return
         in_line = self._in_line

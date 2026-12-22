@@ -130,6 +130,11 @@ class PolicyCopy:
         copy has none of is answered from nothing of it."""
         return bool(getattr(self._adapter, "keeps_state", False))
 
+    @property
+    def perception(self) -> bool:
+        """Whether its policy is a perception policy (sequence_ai.perception): serve() says so on /ping."""
+        return bool(getattr(self._adapter, "perception", False))
+
     def has(self, episode_id: str) -> bool:
         """Whether this copy holds `episode_id`: it began here, and has not ended."""
         has = getattr(self._adapter, "has", None)

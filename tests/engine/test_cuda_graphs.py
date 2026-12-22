@@ -8,6 +8,8 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
   a shape whose graph's output differs, or whose capture fails, runs in eager mode permanently, reported once, and the
   random state is as it would be had nothing been captured;
   each shape is captured separately; a call with an argument no graph can be keyed on runs in eager mode;
+  a call judges MOST_GRAPHS shapes at the most, graphed or not - one whose capture fails or differs counts too, and one
+  never captured: each new shape past them runs in eager mode, neither captured nor checked, said once for them all;
   the census finds the outermost module called more than once per run with one shape, never one called once or with
   shapes that change;
   a module is graphed in place: the same object of the same class, its state_dict, parameters and other methods its
@@ -126,6 +128,115 @@ def test_each_shape_is_captured_separately_and_an_argument_no_graph_is_keyed_on_
     calls = g.inner.calls
     assert torch.equal(g(torch.ones(3), scale=_Same()), torch.full((3,), 2.0))
     assert g.inner.calls == calls + 1 and len(_Fake.made) == 3               # eager mode, nothing captured
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_call_keeps_its_most_graphs_and_each_new_shape_past_them_runs_in_eager_mode_said_once(whole):
+    """A call given more shapes than the graphs it keeps (MOST_GRAPHS): each new one past them runs in eager mode,
+    neither captured nor checked, said once for them all; the graphs it kept go on answering their shapes.
+    [fails before: every new shape was captured and kept, without end]"""
+    said: list = []
+    _Fake.made = []
+    g = cuda_graphs.Graphed(_Double(), "head", say=said.append, capture=_fake, bound=whole)
+    most = cuda_graphs.MOST_GRAPHS
+    for n in range(1, most + 1):
+        g(torch.ones(n))
+    assert len(g.graphs) == most
+    assert all(line.startswith("cuda graphs: captured head for a new shape in ") for line in said)
+    made, calls = len(_Fake.made), g.inner.calls
+    for n in (most + 1, most + 1, most + 2):                  # a shape past them, again, and another
+        x = torch.ones(n)
+        assert torch.equal(g(x), x * 2)
+    assert len(g.graphs) == most and len(_Fake.made) == made  # nothing captured
+    assert not g.eager                                         # nor kept in eager, which they would grow without end
+    assert g.inner.calls == calls + 3                          # each call run once, in eager mode: nothing checked
+    assert said[most:] == [f"cuda graphs: head runs in eager mode for its new shapes: it keeps {most} graphs "
+                           "already, the most one call keeps"]
+    kept = _Fake.made[-1]                                      # the graph kept for the last shape it captured
+    replays = kept.replays
+    assert torch.equal(g(torch.ones(most)), torch.full((most,), 2.0)) and kept.replays == replays + 1
+    assert g.report()["shapes"] == most and g.report()["eager"] == [["full", str(most)]]
+
+
+@pytest.mark.parametrize("whole", [False, True])
+@pytest.mark.parametrize("kind", ["failed", "differs", "unreturnable"])
+def test_a_shape_whose_capture_fails_or_differs_counts_toward_its_calls_most_graphs(kind, whole):
+    """A call whose captures fail, or whose graphs answer otherwise than eager mode, tries MOST_GRAPHS shapes at the
+    most, as a call that keeps their graphs does: each new shape past them runs in eager mode, never captured, said
+    once for them all, and none of them is kept in `eager`. Its report says the shapes' own reason first, which
+    optimize gives for keeping no graph.
+    [fails before: only the graphs kept counted, so a call whose captures all failed tried each new shape, without
+    end]"""
+    said: list = []
+    tried: list = []
+
+    def capture(inner, args, kwargs, pool):
+        tried.append(tuple(args[0].shape))
+        if kind == "failed":
+            raise RuntimeError("operation not permitted")
+        graph = _Fake(inner, args, kwargs, pool, answer=torch.zeros(1))     # an output that is not eager mode's
+        if kind == "unreturnable":
+            graph.replay = lambda args, kwargs: None                        # one a graph cannot copy out
+        return graph
+
+    g = cuda_graphs.Graphed(_Double(), "head", say=said.append, capture=capture, bound=whole)
+    most = cuda_graphs.MOST_GRAPHS
+    for n in range(1, most + 1):
+        g(torch.ones(n))
+    assert not g.graphs and len(g.eager) == most and len(said) == most
+    calls = g.inner.calls
+    for n in (most + 1, most + 1, most + 2):                  # a shape past them, again, and another
+        x = torch.ones(n)
+        assert torch.equal(g(x), x * 2)
+    assert sorted(set(tried)) == [(n,) for n in range(1, most + 1)]     # none past them tried
+    assert len(g.eager) == most                                # nor kept in eager, which they would grow without end
+    assert g.inner.calls == calls + 3                          # each call run once, in eager mode
+    assert said[most:] == [f"cuda graphs: head runs in eager mode for its new shapes: it saw {most} shapes already, "
+                           "graphed or not, the most one call takes"]
+    report = g.report()
+    assert report["shapes"] == 0 and report["eager"][0][0] == kind and report["eager"][-1] == ["tried", str(most)]
+
+
+class _ReadsBack(_Double):
+    """A module that reads its input back to the CPU each call, as one that tests its mask does."""
+
+    def forward(self, x):
+        self.calls += 1
+        return x * 2 if x.isfinite().all() else x
+
+
+@pytest.mark.parametrize("kind", ["cpu", "syncs"])
+def test_a_shape_refused_before_its_capture_counts_toward_its_calls_most_graphs(kind, monkeypatch):
+    """A call given new shapes it never captures - a tensor on the CPU among its inputs, or a read of the GPU back that
+    the checks' sync check finds - judges MOST_GRAPHS of them at the most, as a call whose captures fail does: each new
+    shape past them runs in eager mode, said once for them all, and none of them is kept in `eager`.
+    [fails before: a refused shape was not counted, so a call given new shapes on the CPU kept each in `eager` and
+    said each, without end]"""
+    said: list = []
+    if kind == "syncs":
+        from tests.engine.test_graph_syncs import _syncs_checked
+
+        monkeypatch.setattr(cuda_graphs, "SYNC_CHECK", True)
+        monkeypatch.setattr(cuda_graphs, "_sync_checked", _syncs_checked)
+        g = cuda_graphs.Graphed(_ReadsBack(), "head", say=said.append, capture=_fake)   # no refuses: any call taken
+    else:
+        g = cuda_graphs.Graphed(_Double(), "head", say=said.append)                    # _Graph's refuses
+    most = cuda_graphs.MOST_GRAPHS
+    for n in range(1, most + 1):
+        x = torch.ones(n)
+        assert torch.equal(g(x), x * 2)
+    own = "cuda graphs: head runs in eager mode for one of its shapes: "
+    assert not g.graphs and len(g.eager) == most and [line.startswith(own) for line in said] == [True] * most
+    calls = g.inner.calls
+    for n in (most + 1, most + 1, most + 2):                  # a shape past them, again, and another
+        x = torch.ones(n)
+        assert torch.equal(g(x), x * 2)
+    assert len(g.eager) == most                                # nor kept in eager, which they would grow without end
+    assert g.inner.calls == calls + 3                          # each call run once, in eager mode: nothing checked
+    assert said[most:] == [f"cuda graphs: head runs in eager mode for its new shapes: it saw {most} shapes already, "
+                           "graphed or not, the most one call takes"]
+    report = g.report()
+    assert [why[0] for why in report["eager"]] == [kind, "tried"] and report["eager"][-1] == ["tried", str(most)]
 
 
 class _KernelReads(torch.utils._python_dispatch.TorchDispatchMode):

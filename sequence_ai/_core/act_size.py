@@ -43,7 +43,10 @@ class Observations:
         self.model = model
         self.said = False
 
+        self.last: "int | None" = None
+
     def __call__(self, sent: int) -> None:
+        self.last = sent
         if self.said or sent <= OWN_INPUTS_BYTES:
             return
         self.said = True

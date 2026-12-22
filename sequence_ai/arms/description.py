@@ -2,33 +2,62 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 seq.robot_description: what a robot is, as data an arm puts into its observations - its URDF whole and that file's
-sha256, its root link, each joint that moves with its limits, and where its tools are, as the arm's author says them.
+sha256, its root link, each joint that moves with its limits, where its tools are, and how each of its cameras sees, as
+the arm's author says them.
 
-In one sentence: an arm's observation(raw) → {..., "robot_description": seq.robot_description(urdf, effectors=...)} →
-the policy reads the robot it serves from its episode's first frame, as data - never from an arm handed to it.
+In one sentence: an arm's observation(raw) → {..., "robot_description": seq.robot_description(urdf, effectors=...,
+cameras=...)} → the policy reads the robot it serves from its episode's first frame, as data - never from an arm handed
+to it.
 
 WHY in the data: a policy is handed no arm, and one made for several robots learns which it serves the way it learns
 anything else of the robot: from what the robot observes.
 WHY `effectors` from the author: no URDF says which link is a tool's tip nor which joint opens a gripper - its names
 are its author's own - so a policy that grasps is told them.
-Neither the SDK nor the platform reads it or checks it against anything: it is the arm's data, for its policy.
+WHY `cameras` from the author, each number refused where it is missing: a camera's focal lengths and centre, and where
+its lens is on the robot, are measured on the robot - no URDF and no picture says them - and a policy that turns a pixel
+and its depth into a point of the robot's (or a point into a pixel) is only as right as they are. None is guessed or
+defaulted, and intrinsics are never scaled to another picture size: a wrong one would put every point elsewhere, with no
+error.
+The SDK writes it and reads it no more: it is the arm's data, for its policy - the platform's own robot-use agents
+are policies too, and hold an episode's first frame to it (its pictures at each camera's size, its depth only of a
+camera it calibrates), and take a camera only named by where it is: wrist, front, left, right, top, back,
+left_wrist or right_wrist.
 """
 from __future__ import annotations
 
 import hashlib
 import math
+import numbers
 import os
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
-__all__ = ["VERSION", "robot_description"]
+__all__ = ["VERSION", "VERSION_CAMERAS", "robot_description"]
 
-# The format's version, the first key of every description: what a reader tells this one from a later one by.
+# The format's version, the first key of every description: what a reader tells one format from another by. Format 2 is
+# format 1 with `cameras`, written only where cameras are given, so a description without them is the bytes it was.
 VERSION = 1
+VERSION_CAMERAS = 2
+# How far a mount's quaternion may be from length 1 and still be one, rounded by its author: [0.71, 0, 0, 0.71] is
+# 1.004. A turn written as four other numbers (roll, pitch, yaw and a zero) is farther, and refused.
+QUAT_SLACK = 0.01
+# A camera's keys, each one its author measures on the robot, with what is missing said and how it is measured
+_CAMERA_KEYS = ("size", "intrinsics", "mount")
+_MISSING = {
+    "size": "[width, height] in pixels of the picture the robot sends for it, after any rotate",
+    "intrinsics": "its focal lengths and centre in pixels at its size, {{\"fx\", \"fy\", \"cx\", \"cy\"}}, from the "
+                  "camera's own calibration (a RealSense: its color stream's get_intrinsics(); ROS: camera_info K; or "
+                  "cv2.calibrateCamera on a checkerboard)",
+    "mount": "the link of the URDF it is fixed to ({root!r} for a camera that stays put, the link it is screwed to for "
+             "one on an arm) and where its lens is on that link, {{\"link\", \"pos\": [x, y, z] meters, \"quat_wxyz\": "
+             "[w, x, y, z] - the camera's axes, x right, y down, z out of the lens, in the link's}}, from a hand-eye "
+             "calibration (cv2.calibrateHandEye) or the mount's drawing",
+}
 
 
 def _number(value: Any, what: str) -> float:
-    """A finite number an author wrote (a gripper's closed or open), as a float; ValueError naming `what` else."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    """A finite number an author wrote (a gripper's closed or open, a camera's focal length), as a float - numpy's
+    too; ValueError naming `what` else."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not math.isfinite(value):
         raise ValueError(f"robot_description: {what} is a finite number, not {value!r}")
     return float(value)
 
@@ -61,8 +90,87 @@ def _effectors(effectors: Optional[Sequence[Mapping[str, Any]]], links: set, mov
     return out
 
 
+def _listed(value: Any) -> Any:
+    """A numpy array an author passed - a quaternion off scipy, a size off a picture's shape - as the list it holds;
+    anything else as it is."""
+    return value.tolist() if hasattr(value, "tolist") and getattr(value, "ndim", 0) == 1 else value
+
+
+def _numbers(value: Any, count: int, what: str, form: str) -> List[float]:
+    """`count` finite numbers an author wrote, as floats; ValueError saying `what` is `form` else."""
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Sequence) or len(value) != count or \
+            any(isinstance(v, bool) or not isinstance(v, numbers.Real) or not math.isfinite(v) for v in value):
+        raise ValueError(f"robot_description: {what} is {form}, not {value!r}")
+    return [float(v) for v in value]
+
+
+def _keys(said: Mapping, keys: tuple, at: str, what: str, why_not: str) -> None:
+    """`said` has exactly `keys`: else the first one missing is named, or the ones it should not have."""
+    for key in keys:
+        if key not in said:
+            raise ValueError(f"robot_description: {at} has no {key} - {', '.join(keys)} are {what}")
+    extra = sorted(str(key) for key in set(said) - set(keys))
+    if extra:
+        raise ValueError(f"robot_description: {at} takes {', '.join(keys)} alone, not {', '.join(extra)} - {why_not}")
+
+
+def _camera(name: str, said: Any, links: set, root: str) -> Dict[str, Any]:
+    """One camera as a description says it - {"size": [width, height], "intrinsics": {"fx", "fy", "cx", "cy"}, "mount":
+    {"link", "pos", "quat_wxyz"}} - each number its author's, checked: none missing, a size of whole pixels, focal
+    lengths over 0 and a centre on the picture, a link of the file, a quaternion of length 1 (made exactly 1)."""
+    at = f"cameras[{name!r}]"
+    if not isinstance(said, Mapping):
+        raise ValueError(f"robot_description: {at} is {{\"size\", \"intrinsics\", \"mount\"}}, not {said!r}")
+    for key in _CAMERA_KEYS:
+        if key not in said:
+            raise ValueError(f"robot_description: {at} has no {key} - {_MISSING[key].format(root=root)}")
+    _keys(said, _CAMERA_KEYS, at, "its picture's size, its pinhole and where it is mounted",
+          "a picture is undistorted before it is sent (cv2.undistort), as no distortion is said")
+    size = _listed(said["size"])
+    if isinstance(size, (str, bytes, Mapping)) or not isinstance(size, Sequence) or len(size) != 2 or \
+            any(isinstance(v, bool) or not isinstance(v, numbers.Integral) or v <= 0 for v in size):
+        raise ValueError(f"robot_description: {at}.size is [width, height], two whole numbers of pixels, not {size!r}")
+    width, height = int(size[0]), int(size[1])
+    pinhole = said["intrinsics"]
+    if not isinstance(pinhole, Mapping):
+        raise ValueError(f"robot_description: {at}.intrinsics is {{\"fx\", \"fy\", \"cx\", \"cy\"}} of an "
+                         f"undistorted picture, not {pinhole!r} - a picture is undistorted before it is sent "
+                         "(cv2.undistort), as no distortion is said")
+    _keys(pinhole, ("fx", "fy", "cx", "cy"), f"{at}.intrinsics", "its focal lengths and centre in pixels at its size",
+          "a picture is undistorted before it is sent (cv2.undistort), as no distortion is said")
+    for key in ("fx", "fy"):
+        if isinstance(pinhole[key], bool) or not isinstance(pinhole[key], numbers.Real) or \
+                not math.isfinite(pinhole[key]) or pinhole[key] <= 0:
+            raise ValueError(f"robot_description: {at}.intrinsics.{key} is a focal length in pixels, more than 0, not "
+                             f"{pinhole[key]!r}")
+    intrinsics = {key: _number(pinhole[key], f"{at}.intrinsics.{key}") for key in ("fx", "fy", "cx", "cy")}
+    if not (0 <= intrinsics["cx"] <= width and 0 <= intrinsics["cy"] <= height):
+        raise ValueError(f"robot_description: {at}.intrinsics' centre ({intrinsics['cx']}, {intrinsics['cy']}) is "
+                         f"outside its {width} x {height} picture - intrinsics are for the picture at its size: "
+                         f"calibrate at {width} x {height}, they are never scaled for you")
+    mount = said["mount"]
+    if not isinstance(mount, Mapping):
+        raise ValueError(f"robot_description: {at}.mount is {{\"link\", \"pos\", \"quat_wxyz\"}}, not {mount!r}")
+    _keys(mount, ("link", "pos", "quat_wxyz"), f"{at}.mount",
+          "the link of the URDF it is fixed to, its position in meters and its rotation [w, x, y, z] in that link",
+          "its axes are always x right, y down, z out of the lens")
+    if not isinstance(mount["link"], str) or mount["link"] not in links:
+        raise ValueError(f"robot_description: {at}.mount.link {mount['link']!r} is no link of the URDF")
+    pos = _numbers(_listed(mount["pos"]), 3, f"{at}.mount.pos", "[x, y, z], three numbers in meters")
+    written = _listed(mount["quat_wxyz"])
+    quat = _numbers(written, 4, f"{at}.mount.quat_wxyz", "[w, x, y, z], four numbers")
+    length = math.sqrt(sum(v * v for v in quat))
+    if abs(length - 1.0) > QUAT_SLACK:
+        raise ValueError(f"robot_description: {at}.mount.quat_wxyz {list(written)!r} is no unit quaternion (its length "
+                         f"{length:.3g}): w first, the camera's axes - x right, y down, z out of the lens - in the "
+                         "link's")
+    return {"size": [width, height], "intrinsics": intrinsics,
+            "mount": {"link": mount["link"], "pos": pos, "quat_wxyz": [v / length for v in quat]}}
+
+
 def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
-                      effectors: Optional[Sequence[Mapping[str, Any]]] = None) -> Dict[str, Any]:
+                      effectors: Optional[Sequence[Mapping[str, Any]]] = None,
+                      cameras: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Any]:
     """The robot whose URDF is at `urdf_path`, as an arm puts it into its observation under "robot_description"
     (format 1): {"version": 1, "urdf": the file's text whole, "urdf_sha256": its bytes' sha256, "root": its root link,
     "joints": each revolute, continuous and prismatic joint in the file's order - {"name", "type", "parent", "child",
@@ -71,19 +179,32 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
     `effectors` says, each {"tip": a link, "gripper": {"joint": a moving joint, "closed", "open"} or None}, [] where
     none is said}. One arm, two arms, a torso and a head: one description, no part named, no side.
 
+    With `cameras`, format 2: format 1 with "version": 2 and, last, "cameras": each camera by its name in the
+    observation's cameras - {"size": [width, height] of the picture the robot sends for it, whole pixels, after any
+    rotate; "intrinsics": {"fx", "fy", "cx", "cy"} in pixels, the pinhole of that picture, undistorted; "mount":
+    {"link": the URDF link it is fixed to - the root for a camera that stays put, the link it is screwed to for one on
+    an arm -, "pos": [x, y, z] where its lens is in that link's frame, meters, "quat_wxyz": [w, x, y, z] its axes in
+    that link's frame - OpenCV's: x right, y down, z out of the lens}}. Where a camera on an arm is at a frame is worked
+    out from that frame's joints: the link's place at them, times the mount.
+
         class MyPanda_user:
             def __init__(self):                    # computed once: the file does not change while the robot runs
                 self.description_user = seq.robot_description(
                     pathlib.Path(__file__).with_name("robot.urdf"),
                     effectors=[{"tip": "panda_hand_tcp",
-                                "gripper": {"joint": "panda_finger_joint1", "closed": 0.0, "open": 0.04}}])
+                                "gripper": {"joint": "panda_finger_joint1", "closed": 0.0, "open": 0.04}}],
+                    cameras={"wrist": {"size": [640, 480],
+                                       "intrinsics": {"fx": 604.2, "fy": 604.0, "cx": 318.1, "cy": 241.7},
+                                       "mount": {"link": "panda_hand", "pos": [0.05, 0.0, 0.04],
+                                                 "quat_wxyz": [0.7071, 0.0, 0.0, 0.7071]}}})
 
             def observation(self, raw):
                 return {**raw, "robot_description": self.description_user}   # every frame: its episode's first has it
 
-    ValueError for a file that does not read as a URDF, has no one root, or that `effectors` names a link or joint of
-    that it lacks. A relative `urdf_path` is read from the working folder, as any path is: an arm names its file from
-    its own (`pathlib.Path(__file__).with_name(...)`)."""
+    ValueError for a file that does not read as a URDF, has no one root, that `effectors` names a link or joint of that
+    it lacks, or for a camera whose size, intrinsics or mount is missing or cannot be one - each said with how it is
+    measured. A relative `urdf_path` is read from the working folder, as any path is: an arm names its file from its own
+    (`pathlib.Path(__file__).with_name(...)`)."""
     # imported here: arm_urdf needs numpy, which `import seq` never loads
     from sequence_ai.arms.arm_urdf import MOVING, read_urdf
 
@@ -92,8 +213,16 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
         data = f.read()
     robot = read_urdf(path)
     joints = [j for j in robot.joints.values() if j.kind in MOVING]
-    return {
-        "version": VERSION,
+    if cameras is not None:
+        if not isinstance(cameras, Mapping) or not cameras:
+            raise ValueError("robot_description: cameras names no camera - give each camera the robot sends its "
+                             "calibration, {name: {\"size\", \"intrinsics\", \"mount\"}}, or leave cameras out")
+        for name in cameras:
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"robot_description: a camera's name is its name in the observation's cameras, not "
+                                 f"{name!r}")
+    described = {
+        "version": VERSION if cameras is None else VERSION_CAMERAS,
         "urdf": data.decode("utf-8"),
         "urdf_sha256": hashlib.sha256(data).hexdigest(),
         # Robot.root: ValueError where the file's links have no one root
@@ -111,3 +240,7 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
                    for j in joints],
         "effectors": _effectors(effectors, set(robot.links), {j.name for j in joints}),
     }
+    if cameras is not None:
+        links = set(robot.links)
+        described["cameras"] = {name: _camera(name, said, links, robot.root) for name, said in cameras.items()}
+    return described

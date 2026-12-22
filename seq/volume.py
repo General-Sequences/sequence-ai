@@ -3,8 +3,7 @@
 (`weights=seq.Volume.from_name("pi05_ft_user")`), lowered to the wire `vol://<name>`.
 
 WHY a handle object rather than a raw string: the name is checked and lowered in one place, and the call reads as what
-it is. A policy mounts no volumes of its own: `@seq.policy(volumes=...)`, which the platform refused, is gone
-.
+it is. A policy mounts no volumes of its own.
 """
 from __future__ import annotations
 

@@ -335,12 +335,13 @@ Only over a WebSocket. A server that answers one HTTP request with one response 
 
 ### `UserWarning: this machine restarts a connection's send window after each pause`
 
-Do one of the two things it names, once, on the robot. Both need root. `warnings.filterwarnings("ignore", "this machine restarts")`
+A connection pinged while it is idle (`window.Warm`, or `connect()`'s own pings) keeps its window without either. Otherwise
+do one of the two things it names, once, on the robot. Both need root. `warnings.filterwarnings("ignore", "this machine restarts")`
 silences the warning without changing anything. The text below is the package's own, printed on a Mac with the Linux state
 simulated; it is issued on Linux only.
 
 ```text
-UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several round trips. `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
+UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several round trips, unless the connection is pinged while idle (window.Warm). `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
 ```
 
 [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md) explains it.
@@ -496,7 +497,8 @@ In order of likelihood:
 
 1. **The model was not launch-bound.** A model whose GPU is already busy nearly all the time has no launch overhead
    to remove: π0.5 under JAX was 98% GPU-busy.
-2. **Every call has a new shape.** Each new shape is captured once; a run of new shapes is a run of captures.
+2. **Every call has a new shape.** Each new shape is captured once, up to 8 a call; a run of new shapes is a run of
+   captures.
 3. **The sample episode was not the robot's.** Make the `@seq.sample` episode's observations as your robot sends them,
    so the shapes checked are the shapes served.
 

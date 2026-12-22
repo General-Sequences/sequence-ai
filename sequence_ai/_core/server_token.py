@@ -13,9 +13,7 @@ def token_of(given: Optional[str]) -> Optional[str]:
     """`given`, or $SEQ_SERVE_TOKEN where it is None; None for none at all - the environment empty, or `given` "".
 
     On the robot's side it is sent to a server's address alone, over the connection connect() checks as the stream's,
-    and never to the platform, whose names take an api_key.
- 
-"""
+    and never to the platform, whose names take an api_key."""
     return (os.environ.get(TOKEN_ENV) if given is None else given) or None
 
 

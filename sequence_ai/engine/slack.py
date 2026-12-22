@@ -129,6 +129,11 @@ MAX_ROBOTS_PER_REPLICA = 64
 # themselves and barely wait while their batches fit in a cycle, and queue up past it (the module's docstring has the
 # measurement; on_a_clock has how the share is counted).
 LOAD_MAX = 0.9
+# The largest share of each frame period, 1 / hz, that a perception policy's batches of its robots' frames may fill on
+# one replica (frame_seats). Provisional, from a CPU stand-in answering in 15 ms at 15 Hz: frame age p95 was 24 ms at
+# 0.45 of a period, as fast as one robot, and 74 ms at 0.9. Below LOAD_MAX: a chunk policy's robots ask on a clock of
+# their own, a perception robot asks again as its answer comes.
+FRAME_LOAD_MAX = 0.7
 # The RTT (uplink and downlink of a request and its response) assumed for a robot that has not reported its own.
 ROUND_TRIP_MS = 100.0
 # A robot's reported RTT (the time its requests spend outside the server) is read only as a whole number of ms up to
@@ -486,6 +491,43 @@ def wait_fill(n: int, table: Table, *, timed: list[int], cycle_ms: float, slack_
         if math.ceil(n / b) * took <= between:
             return b, math.ceil(n / b) * took / between
     return None
+
+
+def frame_seats(table: Table, hz: float | None) -> int:
+    """The robots one replica of a perception policy answers every frame of, where each robot sends a frame every 1 / hz
+    (`hz`, the frames a second its policy declares) and asks an act of each: the most n, counted up from one and
+    stopping at the first that does not fit, whose frames of one period take no more than FRAME_LOAD_MAX of it, run as
+    two groups taking turns, each in the largest timed sizes it fills (each size's p95 in `table`), fewer than the
+    smallest timed size padded to it. At most MAX_ROBOTS_PER_REPLICA and never fewer than one: a replica too slow even
+    for one robot still serves it. 1 where hz is not 0 < hz <= 1000 or `table` times no size.
+
+    No round trip counts: a perception robot plays no chunk while it waits, so what holds it is whether its replica
+    answers every robot's frames as fast as they come - past this count, each robot is answered fewer frames than it
+    sends. Two groups, not one batch of every robot: a robot's next act comes only once its answer has, so the frames
+    that come while one batch runs wait to run as the next (engine.batcher). serve() seats no robots by it: it is the
+    count the platform's gateway and workers seat a perception policy's robots by."""
+    if not _positive(hz, 1000.0):
+        return 1
+    took = {b: ms for b in table.sizes() if (ms := table.p95(b)) is not None and ms > 0.0}
+    if not took:
+        return 1
+    sizes = sorted(took)
+
+    def run(frames: int) -> float:
+        # `frames` waiting frames as Batcher dispatches them: the largest timed size they fill, then the rest alike
+        ms = 0.0
+        while frames > 0:
+            size = max((b for b in sizes if b <= frames), default=sizes[0])
+            ms, frames = ms + took[size], frames - size
+        return ms
+
+    budget_ms = FRAME_LOAD_MAX * (1000.0 / float(hz))         # of a period, 1000 / hz ms
+    seats = 1
+    for n in range(2, MAX_ROBOTS_PER_REPLICA + 1):
+        if run((n + 1) // 2) + run(n // 2) > budget_ms:
+            break
+        seats = n
+    return seats
 
 
 class Seating:

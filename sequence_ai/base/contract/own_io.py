@@ -1,12 +1,9 @@
 """
-What a policy of its own inputs declares (contract 0.5.24): whether its inputs reach it as torch tensors - and which
-rows of its answers play (rows_of). A policy that declares nothing is sent and handed what it is today.
+What a policy of its own inputs declares: whether its inputs reach it as torch tensors - and which rows of its answers
+play (rows_of). A policy that declares nothing is sent and handed what it is today.
 
-`observations=seq.Observations(...)` and `seq.Stream(...)`, which said which keys of an observation a policy read at
-which steps, are gone: a policy is handed every observation as its robot sends it, and one that reads more than the
-newest keeps them in an @seq.observe method (on self, or in episode.state). A spec or a deploy that still names them
-is refused as any unknown field is.
-
+A policy is handed every observation as its robot sends it, and one that reads more than the newest keeps them in an
+@seq.observe method (on self, or in episode.state).
 """
 from __future__ import annotations
 
@@ -24,10 +21,7 @@ def rows_of(answer: Any, actions: Any = None) -> list:
     `key` names (the answer itself for none) is a row, a dict one too, cut at its `open_loop_horizon`. Without it, the
     default: a dict, or a list of numbers, is one action; a list of dicts, a list of lists of one length, or a 2-D
     array, plays row by row; a ragged or deeper nesting is refused, saying the shapes that play - and a number, a text
-    or any other object is one action, as before.
-    
-
-"""
+    or any other object is one action."""
     if actions is not None:
         key = actions.get("key") if isinstance(actions, dict) else actions.key
         horizon = actions.get("open_loop_horizon") if isinstance(actions, dict) else actions.open_loop_horizon

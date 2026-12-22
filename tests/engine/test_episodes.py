@@ -240,8 +240,7 @@ def test_a_policy_says_why_its_episode_stopped_and_its_copy_reads_it_by_the_epis
     """episode.stopped, as an act function wrote it, read back from its copy's adapter by the episode's id
     (RegisteredAdapter.stopped): what the platform's server carries beside the act's outputs (ActResponse.stopped) to
     the eval's result of the episode. None for an episode that said nothing, or one the copy does not hold; a word that
-    is none of the nine refused where it is written. [fails before: the adapter had no stopped, and an Episode took no
-    attribute but state and local]"""
+    is none of the nine refused where it is written."""
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="policy-thread")
     copy = _copy(_Stops, OBSERVES)
     copy.attach(pool)

@@ -3,7 +3,6 @@ An observation's large arrays, bytes and text sent once an episode, at the robot
 worker's half, byte for byte the same format; the SDK keeps its own, as it does msgpack_io: nothing of the platform's
 packages on a robot's act path).
 
-
 In one sentence: observe() cuts each unmarked numpy array, bytes or str of
 MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
 MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of its sha256, on the robot's own thread
@@ -32,10 +31,6 @@ ID_BYTES = 16
 MIN_BLOCK_BYTES = 16 * 1024
 SPLIT_MAX = 64
 KEEP_OBSERVATIONS = 8
-
-
-
-
 
 
 
@@ -148,7 +143,7 @@ class Held:
     used any (Retention, the worker's own count). What it no longer counts on goes again with the next that names it.
     WHY TABLE_BYTES: a worker that says whether it has room (observe_stream.ROOM_FORMAT) lets go of the blocks used
     longest ago where new ones need theirs, past MAX_STREAM_BYTES, and these are used last - with as many bytes left as
-    may be on their way. One that named a block let go of was refused, its act with it, and sent again whole. A worker
+    may be on their way. One that names a block let go of is refused, its act with it, and sent again whole. A worker
     that lets go of none holds at least these: Table keeps its robot to what it can hold."""
 
     def __init__(self) -> None:

@@ -15,10 +15,10 @@ WHY one line per file and not a hash of the archive: anyone can recompute it fro
 settings to match. WHY a changed large upstream is refused rather than run as published: the user would be shown one
 source and run another.
 
-The format, for every reader that recomputes it (publish.py, the gateway): a regular file's path relative to the
-directory, '/'-separated; a tab; its size in bytes; a tab; its sha256 in lowercase hex; a newline. The lines sorted by
-their paths' UTF-8 bytes, the sha256 of all of them together. Left out wherever they are: the directories in SKIP_DIRS,
-the files in SKIP_FILES or ending in SKIP_SUFFIXES, and symbolic links.
+The format, for every reader that recomputes it (the template repository's publisher, the gateway): a regular file's
+path relative to the directory, '/'-separated; a tab; its size in bytes; a tab; its sha256 in lowercase hex; a newline.
+The lines sorted by their paths' UTF-8 bytes, the sha256 of all of them together. Left out wherever they are: the
+directories in SKIP_DIRS, the files in SKIP_FILES or ending in SKIP_SUFFIXES, and symbolic links.
 """
 from __future__ import annotations
 
@@ -84,8 +84,7 @@ def tree_sha256(root: Path) -> str:
 class Source:
     """A large upstream a template's image installs from its official package, as third_party/SOURCES.json names it:
     unpacked into third_party/<name>/, or into `path`, one folder of the template's own beside its files where they
-    look for it there (an arm's meshes/, beside its arm.urdf).
-"""
+    look for it there (an arm's meshes/, beside its arm.urdf)."""
     name: str
     package_sha256: str
     size: int

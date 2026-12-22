@@ -382,6 +382,8 @@ def _untagged(value: Any) -> Any:
 
 
 def _holds_mark(value: Any) -> bool:
+    """Whether `value` holds a marked item, by its mark alone: a "depth" map of either version counts, since
+    marked.decode tells the two apart by "v" (codec.marked.decode_one)."""
     if isinstance(value, dict):
         return value.get("__seq__") in ("video", "depth", "tactile") or any(_holds_mark(v) for v in value.values())
     if isinstance(value, list):

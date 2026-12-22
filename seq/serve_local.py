@@ -135,9 +135,6 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     spec = reg.spec
 
 
-
-
-
     models = models_declared(cls)
     if SeqFlags.PLAN in reg.bindings and models:
         raise PolicyDefinitionError(f"{spec.name}'s plan declares models={_names(models)}, models sequence serve cannot "
@@ -150,13 +147,8 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
             "environment - set the variables they hold yourself before it serves")
     dirs = weights_dirs(spec, parse_weights(weights), api_key=api_key, base_url=base_url, say=say)
 
-
-
     adapter = RegisteredAdapter(cls, SimpleNamespace(registration=reg, cls=cls))
     adapter.load(dirs)
-
-
-
 
 
 
@@ -209,7 +201,6 @@ def _examples(sample: Any, call: Callable) -> list:
     An act that follows another with nothing observed between them is an example of its own: it is answered after
     that act, from another state."""
 
-
     if not hasattr(call, "around_act"):
         return _observed(sample)
     before: list = []
@@ -223,19 +214,25 @@ def _examples(sample: Any, call: Callable) -> list:
     return out[:CHECKED_ACTS]
 
 
-def checked_call(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None, list]:
+def checked_call(instance: Any, episode: list | None = None) -> tuple[Callable[[Any], Any], list[int] | None, list]:
     """What an instance of a @seq.policy class is checked by: the call (one act's example in, its answer out; with
     batch sizes, a batch's acts), its batch sizes (None: one act a call), and the examples of its sample episode - what
     sequence_ai.engine.optimize checks its speed-ups with, alike under `sequence serve` and on the platform, where a hosted
     version's check runs it in its worker and each worker of the version applies what it kept
-    (sequence_ai.engine.optimize.apply) to the call built the same way."""
+    (sequence_ai.engine.optimize.apply) to the call built the same way. `episode`, a robot's in the sample's own shape
+    (the platform's worker keeps its latest where its owner asks), is checked after the sample, its first CHECKED_ACTS
+    acts."""
     from sequence_ai.base.contract import SeqFlags
 
     from seq.registry import registration
 
     call, sizes = _checked(instance)
     sample = registration(type(instance)).bindings.get(SeqFlags.SAMPLE)
-    return call, sizes, _examples(getattr(instance, sample)() if sample else None, call)
+    examples = _examples(getattr(instance, sample)() if sample else None, call)
+    if episode:
+
+        examples += _examples(episode, call)[:CHECKED_ACTS]
+    return call, sizes, examples
 
 
 def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
@@ -255,10 +252,7 @@ def _checked(instance: Any) -> tuple[Callable[[Any], Any], list[int] | None]:
     sequence_ai.engine.optimize.
     WHY in passes (`around_pass`), each act going on in the episode the act before it was answered in: the checks play
     the sample's acts in their order, so an episode played to an act is the one the next act needs, and a pass costs
-    each act once. Played from its start for each act, as up to 0.71.11, a sample of n acts cost n(n+1)/2 acts a pass,
-    each one paid for.
-
-
+    each act once, where an episode played from its start for each act costs n(n+1)/2 acts a pass for a sample of n.
     WHY `named`, the name the act function is held by: engine.optimize names a policy's modules by it, a version's
     check keeps those names and its workers look for them - "self" for the act function itself, "infer" for a call made
     around it (_call) - so the same policy's modules have the same names whichever way it is called here."""
@@ -609,15 +603,11 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
 
 
 
-
-
     made = secrets.token_urlsafe(16) if token is None and leads and token_of(None) is None else None
     token = made or token
     asks = f', token="{made or "..."}"' if token_of(token) else ""
 
     pinned = f', fingerprint="{pin}"' if pin else ""
-
-
 
 
 

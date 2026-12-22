@@ -37,6 +37,10 @@ The map, version 1 (inside the observe body's msgpack; `data` is bin):
       planes apart, zstd-compressed.
   {"__seq__": "tactile", "v": 1, "codec": "raw", "value"}
       value: the array (or whatever was marked), as msgpack carries any array.
+  {"__seq__": "depth", "v": 2, "codec": "zstd-delta" | "png", "unit": "m" | "inverse", ..., "shape": [h, w], "data"}
+      a perception policy's depth item (sequence_ai.perception.depth: metres, or relative inverse depth), which a robot
+      may observe too: read back as perception reads it, float32. "v" alone tells it from a depth stream's map, never
+      its fields or the key a frame holds it under.
 
 WHY a map with a reserved key rather than a msgpack extension type: sequence_ai.base.msgpack_io refuses every extension
 type, so that reading a body runs nothing its sender chose; a map reads as data everywhere.
@@ -62,6 +66,9 @@ __all__ = ["KINDS", "MARK", "VERSION", "Decoder", "Encoder", "MarkedError", "Nee
 MARK = "__seq__"
 VERSION = 1
 KINDS = ("video", "depth", "tactile")
+
+
+PERCEIVED_DEPTH = 2
 
 KEYFRAME_S = 1.0
 VIDEO_CRF = 23
@@ -552,7 +559,10 @@ class _VideoDecoder(Decoder):
 
 def decode_one(m: dict) -> Any:
     """A map with no state between frames - depth, or tactile as it is - back to its value. Video needs its stream's
-    Decoder (Streams)."""
+    Decoder (Streams). A depth map of version 2 is a perception depth item, read by perception's own reader
+    (_perceived)."""
+    if is_marked(m) and m[MARK] == "depth" and m.get("v") == PERCEIVED_DEPTH:
+        return _perceived(m)
     if not is_marked(m) or int(m.get("v") or 0) != VERSION:
         raise MarkedError(f"not a marked item of version {VERSION}: {sorted(m) if isinstance(m, dict) else type(m)}")
     codec = m.get("codec")
@@ -561,6 +571,34 @@ def decode_one(m: dict) -> Any:
     if m[MARK] == "tactile" and codec == "raw":
         return m.get("value")
     raise MarkedError(f"a {m[MARK]} item in {codec!r} decodes in its stream's order (Streams)")
+
+
+def _perceived(m: dict) -> Any:
+    """A perception depth item (version 2) back to float32 HxW by sequence_ai.perception's reader, imported here so the
+    contract alone loads none of it; a map that does not read raises MarkedError. A shape past MAX_STREAM_BYTES as
+    float32 is refused before reading, as a depth stream's is (_unpredict): a few KB of zstd can claim gigabytes, and
+    the worker decodes it in its policy's process (a robot reading answers on its own machine allows more). Without
+    sequence-ai's perception (the contract vendored alone), the MarkedError says so."""
+    import math
+
+    from sequence_ai.base.constants.limits import MAX_STREAM_BYTES
+
+    shape = m.get("shape")
+    if (isinstance(shape, list) and shape and all(isinstance(s, int) and not isinstance(s, bool) for s in shape)
+            and math.prod(shape) * 4 > MAX_STREAM_BYTES):
+        raise MarkedError(f"a depth map of {math.prod(shape) * 4} bytes as float32 ({shape}): at most "
+                          f"{MAX_STREAM_BYTES}")
+    try:
+        from sequence_ai import perception
+
+        read, unread = perception.read_depth, perception.PerceptionDecodeError
+    except (ImportError, AttributeError) as exc:
+        raise MarkedError(f"a perception depth map (depth, version 2) is read by sequence-ai's own perception, which "
+                          f"is not here ({exc}): pip install -U sequence-ai") from None
+    try:
+        return read(m)
+    except unread as exc:
+        raise MarkedError(f"a depth map that does not read back: {exc}") from None
 
 
 class Streams:

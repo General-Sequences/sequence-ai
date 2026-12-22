@@ -3,21 +3,14 @@
 
 WHY name-only, no value parameter anywhere in the API: the credential value must be physically unable to
 enter the SDK process or the registration. `from_name` is the only constructor and it takes a bare name;
-the value lives in the platform's secret store and is injected into the policy subprocess at worker bootstrap
-.
+the value lives in the platform's secret store and is injected into the policy subprocess at worker bootstrap.
 This is "not taking the value and dropping it" - the plaintext never has an argument to arrive through.
-
-
-
 """
 from __future__ import annotations
 
 from sequence_ai.base.contract import SecretRef
 
 from seq.errors import PolicyDefinitionError
-
-
-
 
 
 

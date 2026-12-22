@@ -37,6 +37,7 @@ worker or a slow answer — the stop latency is never the service's.
 from __future__ import annotations
 
 import atexit
+import logging
 import secrets
 import string
 import sys
@@ -52,6 +53,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import httpx
 
+from .. import perception as _perception
 from .._core.capacity import card_out_said as _card_out_said
 from .._core.capacity import default_queue_notice as _default_queue_notice
 from .._core.capacity import runs_too as _runs_too
@@ -60,6 +62,7 @@ from .._core import direct as _direct
 from .._core import gil as _gil
 from .._core import marked_observe as _marked
 from .._core import seat as _seat
+from .._core import line_share as _line
 from .._core.late import LateAnswers, wait_steps
 from .._core.pace import Pace
 from .._core.heartbeat import Heartbeat
@@ -92,6 +95,11 @@ _OWN, _OWN_LEN = string.ascii_lowercase + string.digits, 12
 _NAME_MOST = 256 - 1 - _OWN_LEN
 
 _NAMES_KEPT = 256
+
+_log = logging.getLogger("sequence_ai")
+
+
+_FRAMES_KEPT = 256
 
 
 
@@ -284,6 +292,16 @@ class Policy(_Waits, _Chained):
         self._handed_at: OrderedDict[str, float] = OrderedDict()
 
 
+        self._frames: OrderedDict[str, OrderedDict[int, float]] = OrderedDict()
+        self._delivered: OrderedDict[str, int] = OrderedDict()
+
+        self._last_rid: str | None = None
+
+
+        self._line_share = _line.LineShare()
+        self._noted: tuple | None = None
+
+
 
         self._latency = LatencyStats(counters=["acts", "observations"], latencies=["act_us", "worker_us", "network_us"])
 
@@ -365,8 +383,6 @@ class Policy(_Waits, _Chained):
         self._served_once = False
 
         self._chain_init()
-
-        self._last_episode: str | None = None
         self._closed = False
 
 
@@ -523,6 +539,8 @@ class Policy(_Waits, _Chained):
 
             getattr(self, "_raw", {}).pop(episode, None)
             getattr(self, "_handed_at", {}).pop(episode, None)
+            getattr(self, "_frames", {}).pop(episode, None)
+            getattr(self, "_delivered", {}).pop(episode, None)
             if episode_id is None or episode == self._episode:
 
                 self._episode = None
@@ -552,7 +570,7 @@ class Policy(_Waits, _Chained):
         self._mark_episode_cost()
         return end(episode) or episode
 
-    def observe(self, inputs: Any, *, episode_id: str | None = None) -> int:
+    def observe(self, inputs: Any, *, episode_id: str | None = None, captured_at: Any = None) -> int:
         """Hand one observation to the policy as the robot makes it, and get its number in the episode at once. Every
         input goes through observe(); act() carries none.
 
@@ -584,6 +602,10 @@ class Policy(_Waits, _Chained):
         - opened by the first observe() or act() after none was, or after end_episode() - which the next act() goes
         under too. The episode opened under a name is its own: its id, and its policy's episode.id, begins with the name
         and goes on with characters of its own, so another program or robot of that name never acts on its observations.
+
+        `captured_at`: for a perception policy (sequence_ai.perception), the robot's own stamp of the frame, a number by
+        any clock of the robot's; it comes back as given on the result of that frame (PerceptionResult.captured_at),
+        and nothing in this library reads it. Refused (InvalidRequest) for any other policy and for inputs not a dict.
 
         WHY: an act was the only upload, so every frame between two acts waited for the next one - 24 frames, 1.3 MB and
         a read p50 of 425 ms from a robot at home."""
@@ -623,6 +645,10 @@ class Policy(_Waits, _Chained):
             if time.monotonic() - handed > FRESH_S and left is not None:
 
                 return left(episode, time.monotonic() - began, time.monotonic() - handed)
+        if captured_at is not None:
+
+
+            inputs = self._stamped(inputs, captured_at)
         self._beat_start()
         try:
             number = observe(inputs, episode)
@@ -636,8 +662,34 @@ class Policy(_Waits, _Chained):
             self._handed_at.move_to_end(episode)
             while len(self._handed_at) > _NAMES_KEPT:
                 self._handed_at.popitem(last=False)
+            if isinstance(number, int) and self.perception:
+
+                frames = self._frames.setdefault(episode, OrderedDict())
+                frames[number] = handed
+                while len(frames) > _FRAMES_KEPT:
+                    frames.popitem(last=False)
+                self._frames.move_to_end(episode)
+                while len(self._frames) > _NAMES_KEPT:
+                    self._frames.popitem(last=False)
+        if self.perception:
+
+            self._line_share.observed(inputs)
         self._latency.count("observations")
         return number
+
+    def _stamped(self, inputs: Any, captured_at: Any) -> Any:
+        """`inputs` with the robot's own stamp of the frame under perception.CAPTURED_KEY: a number, for a perception
+        policy's inputs, which are a dict - InvalidRequest, in words, for anything else."""
+        if not self.perception:
+            raise InvalidRequest("observe(captured_at=...) goes to a perception policy (@seq.policy(perception=True)), "
+                                 f"whose results carry it back; {self.model} is none")
+        if isinstance(captured_at, bool) or not isinstance(captured_at, (int, float)):
+            raise InvalidRequest(f"observe(captured_at=...) is the robot's own stamp of the frame, a number - not "
+                                 f"{captured_at!r}")
+        if not isinstance(inputs, dict):
+            raise InvalidRequest(f"observe(captured_at=...) goes beside the keys of a dict, and these inputs are a "
+                                 f"{type(inputs).__name__}")
+        return {**inputs, _perception.CAPTURED_KEY: captured_at}
 
     def ready(self) -> Ready:
         """
@@ -676,7 +728,7 @@ class Policy(_Waits, _Chained):
         `with`) or its process exits or is told to end (SIGTERM, SIGHUP), and within 60 s of a crash; while the Policy
         is open it is kept by a background keepalive, and a seat holds its worker, billed as it runs, whether or not the
         robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. One of the
-        platform's robot agents ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
+        platform's robot-use agents ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
         account while it runs, and refuses the acts after it until end_episode() starts another. Its worker's
         `idle_timeout` runs from when the robot goes. So is what its connect gives this robot before its first act - its
         seat, the worker started
@@ -1078,7 +1130,8 @@ class Policy(_Waits, _Chained):
             if self._interrupt.wait(wait):
                 raise Interrupted()
 
-    def act(self, *, episode_id: str | None = None, seed: int | None = None) -> Any:
+    def act(self, *, episode_id: str | None = None, seed: int | None = None,
+            max_age_s: float | None = None) -> Any:
         """
         One act: the policy's act function called, and what it returned - as it returned it.
 
@@ -1105,9 +1158,20 @@ class Policy(_Waits, _Chained):
 
         What the platform noted of an answer is said with warnings.warn, once for each kind.
 
-        A step one of the platform's robot agents answers while its model is still thinking says so, "thinking": true:
-        it holds the arm where it is, and is played as any step - nothing in this library reads, refuses or drops a key
-        of an answer.
+        A step one of the platform's robot-use agents answers while its model is still thinking says so,
+        "thinking": true: it holds the arm where it is, and is played as any step - nothing in this library reads,
+        refuses or drops a key of an answer.
+
+
+        A perception policy's answer (@seq.policy(perception=True), sequence_ai.perception) comes back read: a
+        PerceptionResult, its items by name (a depth map a float32 array, decoded when first read), with `frame`, the
+        number observe() gave the frame it answers, `observed_at` and `age_s` by this machine's monotonic clock, and
+        `late`: whether that frame was older than `max_age_s` seconds when act() handed it over (None without
+        max_age_s). A late result is still handed over, marked, as the newest the robot knows; a result of a frame older
+        than one already handed over (a retry's, come back late) is None. A robot of a batch whose frame its policy did
+        not answer raises PolicyError, in its policy's words; an answer this sequence-ai cannot read raises
+        PerceptionDecodeError (UnsupportedEnvelopeVersionError for a newer version), with `.raw`, the answer as it came.
+        Any other policy's answer is handed over as it came; max_age_s changes nothing of it.
 
         ⚠️ What comes back is model output, not a safe robot command. Nothing in this
         library checks joint limits, reachability, collisions, or whether the step is safe at
@@ -1140,6 +1204,10 @@ class Policy(_Waits, _Chained):
 
         stale = self._interrupt.is_set()
         self._assert_open()
+        if max_age_s is not None and (isinstance(max_age_s, bool) or not isinstance(max_age_s, (int, float))
+                                      or not max_age_s > 0):
+            raise InvalidRequest(f"act(max_age_s=...) is how old a perception result's frame may be, in seconds above 0 "
+                                 f"- not {max_age_s!r}")
         self._beat_start()
         with self._driving("act"):
 
@@ -1153,12 +1221,14 @@ class Policy(_Waits, _Chained):
             if not isinstance(self._t, _direct.DirectConnection):
                 raise InvalidRequest("act() calls the policy's act function on its worker, which only a direct "
                                      "connection reaches")
-            self._last_episode = options["episode_id"]
             if getattr(self, "_capture", None) is not None:
 
 
                 asked_at = self._read_before_act(options["episode_id"], self._act_wait())
             answer = self._answer(options, asked_at=asked_at)
+            if _perception.is_answer(answer) and self.perception:
+
+                return self._perceived(options["episode_id"], answer, max_age_s)
             arm = getattr(self, "_arm", None)
             if arm is None:
                 return answer
@@ -1404,8 +1474,61 @@ class Policy(_Waits, _Chained):
 
     def _took(self, body: dict) -> None:
         """An answer on its way to act()'s caller: its perf kept (_last_perf) - each try was reported as it went
-        (_predict_raw)."""
+        (_predict_raw) - and its request's id, which a perception result and its errors carry."""
         self._last_perf = body.get("perf") if isinstance(body.get("perf"), dict) else {}
+        rid = body.get("request_id")
+        self._last_rid = rid if isinstance(rid, str) else None
+
+    def _perceived(self, episode: str, answer: dict, max_age_s: float | None) -> Any:
+        """A perception policy's answer as act() hands it over: read (perception._received), its age from when observe()
+        was handed its frame - or None where that frame is older than one a result was already handed over of (a
+        retry's or a reconnect's answer, come back late)."""
+        now = time.monotonic()
+        with self._episode_lock:
+            frames = dict(self._frames.get(episode) or {})
+        result = _perception._received(answer, observed_at=frames.get, max_age_s=max_age_s, now=now,
+                                       request_id=self._last_rid)
+        self._said_line(answer)
+        with self._episode_lock:
+            last = self._delivered.get(episode)
+            if result.frame is not None and last is not None and result.frame < last:
+                behind = True
+            else:
+                behind = False
+                if result.frame is not None:
+                    self._delivered[episode] = result.frame
+                    self._delivered.move_to_end(episode)
+                    while len(self._delivered) > _NAMES_KEPT:
+                        self._delivered.popitem(last=False)
+        if behind:
+            if not getattr(self, "_said_behind", False):
+                self._said_behind = True
+                warn(f"act() dropped a result of frame {result.frame}: one of frame {last}, a newer frame, was already "
+                     "handed over (a retry's answer, come back late) - act() returns None for it", line=False)
+            return None
+        return result
+
+    def _said_line(self, answer: dict) -> None:
+        """This act's time on the line, its answer read: told to the session's LineShare with the bytes its
+        observation went up as and its answer came down as, and what it says - once a session - warned and logged.
+        Nothing for an act _note_outside did not count (the first after a connect, one that waited for its worker)."""
+        noted, self._noted = self._noted, None
+        if noted is None:
+            return
+        worker = getattr(self._t, "_worker", None)
+        ping = getattr(getattr(worker, "outside", None), "ping_ms", None)
+        up = getattr(getattr(self._t, "_observation_sizes", None), "last", None)
+        said = self._line_share.acted(noted[0], noted[1], ping, up, _line.answer_bytes(answer), self.hz,
+                                      _marked.picture_bytes_of(self._t))
+        if said is not None:
+            warn(said, line=False)
+            _log.info("%s", said)
+
+    @property
+    def perception(self) -> bool:
+        """Whether the policy is a perception policy, as its server declared it (@seq.policy(perception=True)): act()
+        then hands back a PerceptionResult (sequence_ai.perception). False before this handle has connected."""
+        return bool((getattr(self._t, "_plays", None) or {}).get("perception"))
 
     def _split(self, metrics: CallMetrics) -> None:
         """An answered act's time split for stats(): its worker's own (its answer's handler_ms, from the act's last byte
@@ -1433,6 +1556,9 @@ class Policy(_Waits, _Chained):
             return
         note(metrics.total_ms - float(handler))
         _marked.acted(self._t, metrics.total_ms, metrics.perf)
+        if self.perception:
+
+            self._noted = (metrics.total_ms, metrics.perf)
 
     def _predict_raw(self, options: dict[str, Any]) -> dict:
         """act() (a call, L0): one /act carrying {seed, episode_id, params} - no data: every input goes through

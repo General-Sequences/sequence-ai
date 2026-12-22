@@ -123,8 +123,7 @@ def _start(folder=None) -> dict:
 
 def test_a_second_start_reads_what_the_first_compiled_and_acts_the_same_and_a_damaged_one_compiles_again(tmp_path):
     """The actions of a start that compiled, of one that read what it compiled, of one whose every kept program is
-    damaged, and of one that kept none: the same, byte for byte. (PRODUCTION TESTING's reading of pi0.5 on an A100
-    timed the first two starts and did not compare their actions.)"""
+    damaged, and of one that kept none: the same, byte for byte."""
     pytest.importorskip("jax")
     folder = tmp_path / "jax"
     first = _start(folder)

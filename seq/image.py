@@ -5,18 +5,13 @@ WHY every builder method returns a NEW `Image` and nothing is built here: the SD
 accrues a spec that `sequence deploy` hands to the gateway, which builds it on the platform. The chain is lazy, so a
 new config only adds a field, never a code path.
 
-
-
-
 Two origins, mutually exclusive: a registry base (`from_registry`/`debian_slim`) OR an inline Dockerfile
 (`from_dockerfile`). Either is extended by the ordered step chain `uv_pip_install` / `apt_install` / `env`
-/ `run_commands`, each a distinct wire `ImageStep` variant. `run_commands` and `from_dockerfile` — which
-S1 omitted because the contract had no home for them — are represented natively now the contract carries
-`ImageStepRun` and `ImageSpec.dockerfile`.
+/ `run_commands`, each a distinct wire `ImageStep` variant.
 
 Nothing here touches the network, a container runtime, or a subprocess: constructing and chaining an
-`Image` is a pure in-memory data operation. `from_dockerfile` reads a local file — the source
-the user points at — which is the one disk read, never a build.
+`Image` is a pure in-memory data operation. `from_dockerfile` reads a local file — the source the user points at —
+which is the one disk read, never a build.
 """
 from __future__ import annotations
 
@@ -54,18 +49,11 @@ _MAX_DOCKERFILE_BYTES = 1 << 20
 
 
 
-
-
 PYTHONS = ("3.10", "3.11", "3.12", "3.13")
-
 
 
 _RESERVED_ENV = frozenset({"PYTHONPATH", "PORT"})
 _RESERVED_ENV_PREFIX = "SEQ_"
-
-
-
-
 
 
 
@@ -120,8 +108,7 @@ def _caller_file(up: int) -> str | None:
 def _local(local_path, caller: str | None) -> Path:
     """A local path a declaration gave, resolved relative to the file that declared it (`caller`, its __file__), else
     the working directory. The one rule for every local path in seq.Image - from_dockerfile's path and context,
-    add_local_file / add_local_dir - so `sequence deploy <folder>` finds them from any directory. When the working
-    directory is the file's own directory, the result is what it was before this rule."""
+    add_local_file / add_local_dir - so `sequence deploy <folder>` finds them from any directory."""
     p = Path(local_path)
     if not p.is_absolute():
         p = (Path(caller).resolve().parent if caller else Path.cwd()) / p
@@ -274,9 +261,7 @@ class Image:
         `context` is the directory its COPY / ADD read: it ships with the deploy (within the code bundle's size
         limit). `python="3.12"` adds that Python to the Dockerfile's image; by default it brings its own.
         `clear_entrypoint` is as from_registry — for a base whose ENTRYPOINT would wrap the platform's command
-        (e.g. NVIDIA's Isaac Lab); off by default.
-        """
-
+        (e.g. NVIDIA's Isaac Lab); off by default."""
 
 
 
@@ -338,8 +323,7 @@ class Image:
 
     def uv_pip_install(self, *packages: str) -> "Image":
         """Add a `uv pip install` step. Each of `packages` is a line of a requirements file, installed by the rules a
-        project's own files are (from_project), in the order given; each call is its own step, never coalesced
-        :
+        project's own files are (from_project), in the order given; each call is its own step, never coalesced:
 
             seq.Image.debian_slim().uv_pip_install("torch==2.7.1+cu128", "einops>=0.8")
 
@@ -371,11 +355,6 @@ class Image:
         them - each resolved with uv for the worker's Linux and Python, the steps before it held, those release pages
         read - and ends non-zero, in the build's own words, on a step that would stop the build; what it cannot check
         as the build would, it says it did not check."""
-
-
-
-
-
         return self._extend(ImageStepUvPip(uv_pip_install=list(packages)))
 
     def apt_install(self, *packages: str) -> "Image":
@@ -388,9 +367,7 @@ class Image:
 
         `secrets=[seq.Secret.from_name("gh")]` gives these commands alone the secret's variables while they run
         (a private git repo or package index); no other step, no image layer and no worker ever holds them. Not
-        available yet for a policy: a policy's build that declares one fails.
-        
-"""
+        available yet for a policy: a policy's build that declares one fails."""
         from seq.secret import Secret
 
         refs: list[SecretRef] = []
@@ -414,7 +391,6 @@ class Image:
             seq.Image.from_registry("debian:12-slim@sha256:...")
                 .template_files("toy-policy", version=16)
                 .run_commands("pip install --no-index --find-links /seq/frozen/wheels -r /seq/frozen/requirements.lock")
-
         """
         if any(isinstance(s, ImageStepTemplateFiles) for s in self._steps):
             raise PolicyDefinitionError("template_files: an image takes the files of one template version")
@@ -433,7 +409,6 @@ class Image:
 
     def _add_local(self, local_path: str | os.PathLike, remote_path: str, *, want_dir: bool, depth: int) -> "Image":
         path = _local(local_path, _caller_file(depth))
-
 
 
 
@@ -476,8 +451,8 @@ class Image:
 
         Keys are sorted within the step for a canonical, byte-stable serialization regardless of the
         caller's dict order. `env` carries ORDINARY build-time variables only — a `seq.Secret`
-        (or any non-string value) is rejected so the image spec cannot become a credential side-channel
-        : secret values travel only through `secrets=[seq.Secret.from_name(...)]`.
+        (or any non-string value) is rejected so the image spec cannot become a credential side-channel:
+        secret values travel only through `secrets=[seq.Secret.from_name(...)]`.
 
         Each variable is in the image's build steps after it and in the policy's process on the platform's
         workers, as its build wrote it - but for a name the worker sets itself (the policy's home, its GPUs,

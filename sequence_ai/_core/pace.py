@@ -18,15 +18,9 @@ waited for its answer before it played a row), one whose answer came later than 
 robot may have waited for it to ask again: its network's time, not its loop's), one after an act that raised, and any
 across an episode's end: each episode is measured on its own.
 
-WHY facts alone:
-
-
-
-WHY a loop that keeps its declared numbers is never told:
-
-
-WHY each episode measured anew:
-
+WHY facts alone: the SDK cannot see what an act's rows are or how the robot plays them, only when it asks.
+WHY a loop that keeps its declared numbers is never told: a warning that can be wrong is worse than none.
+WHY each episode measured anew: a loop's pace is measured continuously, not once a process.
 """
 from __future__ import annotations
 
@@ -46,17 +40,12 @@ _log = logging.getLogger("sequence_ai")
 
 _KEPT = 16
 
-
 _AT_LEAST = 3
 
 
 
 
-
-
 ON_TIME, CAUGHT_UP = 0.85, 0.92
-
-
 
 DOCS = "https://generalsequences.com/docs/run/#loop"
 
@@ -88,20 +77,11 @@ def background() -> Optional[str]:
     utility, background or maintenance, or the process in the darwin background (taskpolicy -b) - in a few words; None
     where it runs it in the foreground, where it cannot be read, and on any other system.
     WHY: a robot's loop sleeps to each step's time, and macOS lets a background process's timers fire late to save
-    power: a 20 ms sleep took 164-166 ms in the launchd job's tmux the dev loop's sessions run in (QoS utility),
-    23-28 ms in a job of ProcessType Interactive, as a terminal's process is
-. The docs' loop run there played 9.8 rows a second of 15, and the pace warning told
-    its reader to ask earlier or to declare a lower hz - neither of which its code needed.
-
-
-
+    power - a 20 ms sleep takes about 165 ms at QoS utility, 23-28 ms in the foreground - so asking earlier or declaring
+    a lower hz does not help such a loop.
     WHY these two readings: they are what tells the two apart. The QoS of a thread the process makes, or one it raises
-    its main thread to, says nothing - a thread raised to user-interactive in the tmux job still slept 164 ms - and
-    getpriority(PRIO_DARWIN_PROCESS) is 0 there; under taskpolicy -b the QoS reads default (0x15) and darwinbg 1.
-    
-
-
-"""
+    its main thread to, says nothing - a thread raised to user-interactive in such a job still sleeps late - and
+    getpriority(PRIO_DARWIN_PROCESS) is 0 there; under taskpolicy -b the QoS reads default (0x15) and darwinbg 1."""
     if sys.platform != "darwin":
         return None
     try:
@@ -119,12 +99,8 @@ def explain_once() -> bool:
     the warning of the loop, said whole: what happened or was measured, the two things it can be, how to ask on time.
     False after it: the caller puts its words on the log at INFO, which nothing prints unless the robot's program sets
     logging up, and warns nothing - one loop, one warning, whichever module saw it first.
-    WHY one warning, not one explanation and two warnings of numbers after it: the same slow loop was told three times.
-    
-
-
-
-"""
+    WHY one warning: this module, stale.py and late.py each see the same slow loop, which would otherwise be told
+    three times."""
     with _EXPLAIN_LOCK:
         if _EXPLAINED.is_set():
             return False
@@ -144,8 +120,7 @@ def declared(hz: float, replan: int) -> str:
 
 def lines(*said: str) -> str:
     """A warning as short lines, one thing each - what was measured, what follows, what it can be, what to do, where it
-    is said - none of them a sentence of many clauses.
- """
+    is said - none of them a sentence of many clauses."""
     return "\n".join(line for line in said if line)
 
 
@@ -156,8 +131,7 @@ def cap(line: str) -> str:
 
 def causes(hz: float, replan: int) -> str:
     """The two things an ask later than declared can be - never which: the SDK sees when a robot asks, not how it plays
-    its rows.
-"""
+    its rows."""
     return f"Either the loop takes longer than {ms(1.0 / hz)} a step, or it asks later than step {replan}."
 
 
@@ -165,10 +139,7 @@ def fix(hz: float, valid: int, replan: int) -> str:
     """How to ask on time: at the replan step counted from each act's send, in the background, with nothing in the
     loop that waits; and, where the robot cannot step that fast, each row played when the clock says it is due - bounded
     to the answer, the next asked once that row reaches the replan step - never each row for longer. Never a step to
-    ask at, nor a rate to declare.
-
- 
-"""
+    ask at, nor a rate to declare."""
     return lines(f"Ask at step {replan}, counted from each act's send, in the background; keep camera reads out of the "
                  f"loop.",
                  f"A robot that cannot step every {ms(1.0 / hz)} plays the row the clock says is due, not each row "
@@ -181,9 +152,7 @@ def held_up(hz: float, valid: int, replan: int) -> str:
     """What a warning gives as what it can be and what to do: where macOS runs this process in the background and
     holds its timers back (background(), read as it is said), that alone and how to run it in the foreground - neither
     asking earlier nor anything in the loop changes it; else the two things an ask later than declared can be, and how
-    to ask on time.
- 
-"""
+    to ask on time."""
     held = background()
     if held is None:
         return lines(causes(hz, replan), fix(hz, valid, replan))
@@ -204,9 +173,7 @@ def link(tail: str) -> str:
 def late_ask(interval_s: float, hz: float, valid: int, replan: int) -> bool:
     """Whether an ask `interval_s` after the one before is later than the declared numbers have it: replan steps at hz
     over it under ON_TIME, or as late as an answer's valid steps at hz - where, with replan close to valid, ON_TIME
-    alone would let a loop that asks once each answer ran out go unsaid.
- 
-"""
+    alone would let a loop that asks once each answer ran out go unsaid."""
     return interval_s > replan / (ON_TIME * hz) or interval_s >= valid / hz
 
 
@@ -214,9 +181,7 @@ def held_back(interval_s: float, waited_s: float, hz: float, replan: int) -> boo
     """Whether an ask `interval_s` after the one before was the answer before's to time, not the robot's loop's: that
     answer came `waited_s` after its act, past a step before the replan step, and the ask within two steps of it - the
     docs' loop asks as it sees the answer, within a step - as a robot has one act on its way at a time. stale.py and
-    late.py say such an ask as the answer's time, never as a loop's.
- 
-"""
+    late.py say such an ask as the answer's time, never as a loop's."""
     return waited_s > (replan - 1) / hz and interval_s - waited_s < 2.0 / hz
 
 
@@ -267,11 +232,8 @@ class Asks:
     def unwatched() -> str:
         """What an answer asked for once the one before ran out has watching it: no on_stale, and act() waiting for it
         until the act's time is up - said first, as nothing else tells a robot whose loop does so that its arm stands
-        stopped while an answer does not come. What act() raises then is as measured: a server of the robot's own, its
-        policy hanging, raised Unavailable 30.1 s on, its reason "network" ("no server answered at … for 30 s"). Nothing
-        new is done for it: no parameter, no behaviour.
-
-        """
+        stopped while an answer does not come. What act() raises then, against a server whose policy hangs: Unavailable
+        30 s on, its reason "network" ("no server answered at … for 30 s")."""
         return lines("on_stale does not watch an answer asked for once the one before ran out, not even one that never "
                      "comes.",
                      "Such an act waits in act(), which raises sequence_ai.errors.Unavailable once its time is up: "
@@ -337,10 +299,7 @@ class Pace:
         since the act before counted where the robot's own loop set this send, and kept as the last pair of asks
         wherever both were of the episode; then the episode's asks said where they just fell behind or caught up. An
         episode's first act is sent with nothing playing whatever `playing` says: the interval after it, its answer
-        waited for, is no ask of the loop's. {pace's own rule since 03f6f32f: "the interval after an act sent with
-        nothing playing (a connection's or an episode's first ...)"}
-
-"""
+        waited for, is no ask of the loop's."""
         now = self._clock()
         read = _plays_of(plays)
         said: Optional[tuple] = None
@@ -352,9 +311,6 @@ class Pace:
                 hz, valid, replan = read
                 interval, waited = now - last[0], came - last[0]
                 seen = (interval, waited)
-
-
-
 
 
 
@@ -403,10 +359,8 @@ class Pace:
         loop's, said in the warning of that loop unless stale.py or late.py said it first (explain_once), its log line
         at INFO then - printed beside that warning, with no logging set up, it would be the same loop told twice. Later
         falls are a line on the log at WARNING alone, so a robot that falls behind episode after episode is not told the
-        same at each.
- 
-
-"""
+        same at each. Python prints a WARNING record of a logger no handler takes (logging.lastResort), an INFO one
+        never."""
         if what == "caught up":
             _log.info("this robot asks for its answers %s after the one before again, within %s",
                       ms(asks.interval_s), declared(asks.hz, asks.replan))
@@ -442,9 +396,7 @@ class Pace:
 
     def ended(self) -> None:
         """Its episode ended: its intervals go with it - the next episode is measured anew - and its next act is that
-        episode's first, sent with nothing playing.
- 
-"""
+        episode's first, sent with nothing playing."""
         with self._lock:
             self._last, self._came, self._seen, self._after = None, None, None, False
             self._kept.clear()
@@ -474,9 +426,7 @@ class Pace:
     def seen(self) -> Optional[tuple]:
         """The last two asks as they were - (the time between them, the first one's answer time, (hz, valid, replan)) -
         whether or not that answer could have held the second back; None where they are no pair: after an act sent with
-        nothing playing, one that raised, an episode's end or a new declaration.
- 
-"""
+        nothing playing, one that raised, an episode's end or a new declaration."""
         with self._lock:
             if self._seen is None or self._plays is None:
                 return None

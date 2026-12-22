@@ -10,9 +10,6 @@ once `port` takes a connection → `sequence connect <name>` opens that port on 
 client connects to it there.
 WHY a call and not a decorator: there is no class of the author's to decorate - the image is the whole of it, and nothing
 of the platform's goes into it. WHY no gpu=: where it runs is the deploy's, on its command line, as a @seq.policy's is.
-
-
-
 """
 from __future__ import annotations
 
@@ -21,8 +18,6 @@ from typing import Any, Optional, Sequence, Union
 
 from seq.errors import PolicyDefinitionError
 from seq.image import Image
-
-
 
 
 DEFAULT_PORT = 8000
@@ -78,8 +73,7 @@ def container_policy(image: Image, *, start: Union[str, Sequence[str], None] = N
 
 def _as_is(image: Any) -> Image:
     """`image` when it is a registry reference with nothing added: the platform pulls it and runs it as it is, so a step,
-    a Dockerfile or a Python of the SDK's would be built by nothing.
-"""
+    a Dockerfile or a Python of the SDK's would be built by nothing."""
     if not isinstance(image, Image):
         raise PolicyDefinitionError(f"container_policy takes the image as seq.Image.from_registry(ref) makes it, not "
                                     f"{type(image).__name__}")
@@ -95,8 +89,8 @@ def _as_is(image: Any) -> Image:
 
 
 def _command(start: Any) -> Optional[tuple[str, ...]]:
-    """`start` as the arguments the container runs: a string run by /bin/sh -c, a list as it is, None the image's own.
-    """
+    """`start` as the arguments the container runs: a string run by /bin/sh -c, a list as it is, None the image's
+    own."""
     if start is None:
         return None
     if isinstance(start, str):
@@ -111,8 +105,7 @@ def _command(start: Any) -> Optional[tuple[str, ...]]:
 
 
 def _port(port: Any) -> int:
-    """`port` when the container may serve on it: any port a process listens on, nothing kept out.
-    """
+    """`port` when the container may serve on it: any port a process listens on, nothing kept out."""
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise PolicyDefinitionError(f"port is the port the container serves on, a whole number from 1 to 65535 - not "
                                     f"{port!r}")

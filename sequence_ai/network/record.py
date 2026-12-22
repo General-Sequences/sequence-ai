@@ -71,7 +71,7 @@ class Recorder:
             query.append(f"robot={quote(robot)}")
         path = PATH + ("?" + "&".join(query) if query else "")
         # an https:// server of your own: its certificate the one `fingerprint` pins and no other, as connect() takes
-        # it (serve(tls=True) prints it); without one, a certificate a CA vouches for, as before
+        # it (serve(tls=True) prints it); without one, a certificate a CA vouches for
         https = urlsplit(url).scheme == "https"
         if fingerprint is not None and not https:
             raise ValueError(f"fingerprint= pins an https:// server's certificate, and {url} is not https://")

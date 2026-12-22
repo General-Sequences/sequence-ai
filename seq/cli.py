@@ -34,9 +34,6 @@ _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
 
 
 
-
-
-
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
@@ -44,14 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     """`seq …`: parse, run the command, and the exit code. While it runs, the library's transport sends through
     RetryReads too, so a read it makes (`sequence models`, `sequence gpus`, `sequence account`, a policy's status) rides out a failing
     connection as the command's own clients' reads do; put back once it ends - a robot's process never runs this.
-
-
     A command whose reader stops reading - `| grep -q` that found what it looked for, `| head` that has its lines - ends
-    there, quietly, with PIPE_CLOSED: every command alike, the platform's too, as each runs under this. Before, its next
-    print raised BrokenPipeError with a traceback, or Python said "Exception ignored ... BrokenPipeError" as it exited.
-    
-
-"""
+    there, quietly, with PIPE_CLOSED: every command alike, the platform's too, as each runs under this, never with a
+    BrokenPipeError traceback."""
     from sequence_ai._core import proxy, transport
 
     _line_by_line(sys.stdout)
@@ -84,7 +76,6 @@ def main(argv: list[str] | None = None) -> int:
         proxy.say_through(None)
         if sys.stdout is out:
             sys.stdout = out.stream
-
 
 
 
@@ -151,10 +142,9 @@ def _reader_gone(out: _Watched) -> bool:
 
 
 def _line_by_line(stream: Any) -> None:
-    """Each line `seq` prints written as it is printed, whatever its stdout is: a script's, CI's or a pipe's held it until
-    it filled, and a command that waits - `sequence gpu logs --follow` - kept its lines from whoever reads them until it
-    ended. A stream that cannot be set so is left as it is.
-"""
+    """Each line `seq` prints written as it is printed, whatever its stdout is: a script's, CI's or a pipe's would
+    hold it until it filled, and a command that waits - `sequence gpu logs --follow` - would keep its lines from whoever
+    reads them until it ended. A stream that cannot be set so is left as it is."""
     if getattr(stream, "line_buffering", True):
         return
     try:
@@ -185,7 +175,6 @@ def _main(argv: list[str] | None = None) -> int:
     if group is not None and not getattr(args, f"{args.cmd}_cmd", None):
         group.print_help()
         return 2
-
 
     if args.json and not (plugin is not None and plugin.json_ok(args)):
         return _failed(plugin, InvalidRequest(f"`sequence {_command(args)}` has no JSON output"), as_json=True)
@@ -237,8 +226,7 @@ def _failed(plugin: Any, exc: BaseException, command: str | None = None, *, as_j
     """A failed command's report: sequence-cloud's (its commands' own words under a refusal) where it is installed, else
     _report with this CLI's (_OPEN_FLAGS). `as_json`: a `sequence --json` command that printed nothing yet (_Said) - its error
     is printed on stdout first, as the platform's own error body has it (_error_body), so a script reads why it was
-    refused - its details' reason - where the report on stderr says it in words.
-"""
+    refused - its details' reason - where the report on stderr says it in words."""
     if as_json:
         _print_json(_error_body(exc))
     if plugin is not None:
@@ -262,9 +250,7 @@ def _report(exc: BaseException, command: str | None = None, *, titles: dict | No
     tells retry from give up without reading the text. A declaration error is the request's (2).
     Every line goes out as a terminal may be handed it (_printable): what the platform says of a failure - its message,
     its lists, a policy's traceback, its hint - can hold what a policy or its build printed, whose control characters
-    would drive the terminal. `sequence --json`'s error body (_failed) is printed as it was read.
-
-    """
+    would drive the terminal. `sequence --json`'s error body (_failed) is printed as it was read."""
     from sequence_ai._core.error_codes import CODES
 
     def say(line: str) -> None:
@@ -365,7 +351,7 @@ def _command(args: argparse.Namespace) -> str:
 
 def _served(given: str, base_url: str | None) -> str:
     """
-    What `sequence serve <given>` serves: the folder or .py file of that name here, as before - or, where there is none and
+    What `sequence serve <given>` serves: the folder or .py file of that name here - or, where there is none and
     the name is a template's (pi05-droid), that template's code as `sequence init` writes it, kept on this
     machine (template_fetch.keep), whose weights `sequence serve` then downloads with your key as it does for any folder.
 
@@ -373,21 +359,16 @@ def _served(given: str, base_url: str | None) -> str:
     already: its folder → else kept, and its folder.
 
     WHY a folder here wins: `sequence serve pi05-droid` in the folder `sequence init pi05-droid` made serves what was written and
-    perhaps edited there, as it did before a name could mean the template.
+    perhaps edited there.
     WHY no check of whether it deploys (sequence init's _say_undeployable): serving it here is no deploy.
     WHY no third_party sources (`sequence init --no-source`): they are the upstream's code to read, which its image installs
     from the official package; what serves here is what this machine has installed (requirements-policy.lock).
-    
-
-
-
-
     """
     from seq import template_fetch
 
     if Path(given).exists() or not template_fetch.names_a_template(given):
         return given
-    name = template_fetch.template_name(given)
+    name = template_fetch.template_name(given, "sequence serve")
     got = template_fetch.fetch(name, base_url)
     if got is None:
         raise NotFound(f"{given}: no such folder, and no template by that name",
@@ -412,7 +393,6 @@ def _print_templates(base_url: str | None) -> None:
 
     rows = template_fetch.list_remote(base_url)
 
-
     rows = [r for r in rows if r.get("kind") == "policy"]
     print("\n".join(template_fetch.lines_by_kind(rows)))
     arms = template_arm.names(base_url)
@@ -428,7 +408,10 @@ def _cmd_weights(args: argparse.Namespace) -> int:
     """`sequence weights get <template> [--dir DIR]`: a template's weights here; prints the folder."""
     from seq import template_fetch, weights_get
 
-    folder = weights_get.fetch(template_fetch.template_name(args.template), dest=args.dir, base_url=args.base_url)
+
+    given = ("--dir", args.dir) if args.dir else ()
+    name = template_fetch.template_name(args.template, "sequence weights get", *given)
+    folder = weights_get.fetch(name, dest=args.dir, base_url=args.base_url)
     print(folder)
     return 0
 
@@ -469,7 +452,9 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     (_say_undeployable)."""
     from seq import template_fetch
 
-    name = template_fetch.template_name(spec)
+
+    name = template_fetch.template_name(spec, "sequence init", *([target] if target else []),
+                                        *(["--no-source"] if no_source else []))
     dest = Path(target or name)
 
     template_fetch.refuse_occupied(dest)
@@ -484,11 +469,9 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     archive, version = got
 
 
-
     deploy_name = dest.name
     template_fetch.unpack(archive, dest, template=name, deploy_name=deploy_name)
     entry = template_fetch.entry_of(dest)
-
 
 
     cloud = _plugin() is not None
@@ -511,8 +494,6 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
 
 
 
-
-
         print(f"next: `sequence serve {dest}` serves it from this machine - a robot on it connects with "
               f'sequence_ai.connect("http://127.0.0.1:8000", token="...") and the token it prints, and calls '
               f"policy.wait_until_ready() before it first observes; one on another machine as the line it prints "
@@ -525,8 +506,6 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
             flags = template_fetch.deploy_flags(template_fetch.deploy_items(dest)) or ["--gpu", "CARD"]
             print(f"on the General Sequences platform: `sequence deploy {dest}{f' --name {pick}' if pick else ''} "
                   f"{' '.join(flags)}`")
-
-
         print("with a coding assistant: `sequence skill` teaches Claude Code, Codex or Cursor to deploy a policy")
     return 0
 
@@ -554,8 +533,7 @@ def _init_arm(template: str, dest: Path, base_url: str | None) -> None:
     """The template's arm beside its policy (seq.template_arm.write), and the two ways a robot connects, said apart: the
     official arm by its name as it is, nothing to push - or, changed, the folder itself or pushed under the folder's
     name. Nothing said for a template the platform keeps no arm for. `sequence arm init --for` is never said here: it is
-    for a policy of one's own.
- """
+    for a policy of one's own."""
     from seq import template_arm
     from seq.project_files import ARM_DIR
 
@@ -578,10 +556,8 @@ def _say_undeployable(name: str, archive: bytes) -> None:
     A warning when this sequence-ai cannot deploy the version `sequence init` writes: the version read as `sequence deploy` reads
     it (template_fetch.check_archive), its refusal said under the warning; nothing when it deploys.
 
-    WHY a warning and nothing written instead: a template has one version, so there is none to write in its place - the
-    newest-that-deploys choice went with the stable and beta channels - and what is left to say, before a `sequence deploy`
-    finds it out, is that this sequence-ai cannot deploy it.
-
+    WHY a warning and nothing written instead: a template has one version, so there is none to write in its place, and
+    what is left to say, before a `sequence deploy` finds it out, is that this sequence-ai cannot deploy it.
     """
     from seq import template_fetch
     from sequence_ai._core.transport import _version
@@ -598,8 +574,7 @@ def _init_sources(dest: Path, name: str, version: str, base_url: str | None, *, 
     """The large upstream sources a template version's image installs (third_party/SOURCES.json), downloaded into
     third_party/ and checked, so the folder holds what the deployment runs - or, with --no-source, said and left out.
     A download the platform could not serve leaves the folder deployable (the image installs the official package
-    either way) and says how to try again; a package unlike what SOURCES.json names is an error.
-    """
+    either way) and says how to try again; a package unlike what SOURCES.json names is an error."""
     from seq import source, template_fetch
     from sequence_ai.errors import SequencesError
 

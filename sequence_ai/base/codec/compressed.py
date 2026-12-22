@@ -3,8 +3,6 @@ Compressed observe items: what a robot's SDK puts in place of a large array or b
 compressed saves more upload time than compressing it costs, and what a worker turns back - losslessly, so every reader
 after the worker is handed the bytes the robot built.
 
-
-
 In one sentence: the robot's SDK compresses an unmarked numpy array or bytes of 16 KiB or more with zstd level 1 (zlib
 level 1 where it has no zstd) and puts the map below in its place → as a post comes, before anything keeps it, expand() turns every map back into the array or
 bytes it was (np.frombuffer: read-only, as msgpack_io reads an array) and says how many bytes that added.

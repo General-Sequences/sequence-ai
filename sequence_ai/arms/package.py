@@ -26,8 +26,11 @@ import shutil
 import stat
 import tarfile
 import tempfile
+import unicodedata
 from pathlib import Path, PurePosixPath
-from typing import List, Tuple, Union
+from typing import Dict, List, Tuple, Union
+
+from .._core.file_names import parts_of, why_refused
 
 __all__ = ["PACKAGE", "pack", "unpack", "files_of"]
 
@@ -35,8 +38,9 @@ __all__ = ["PACKAGE", "pack", "unpack", "files_of"]
 PACKAGE = "arm.tar.gz"
 # Folders never packed: a checkout's history, caches and environments are no part of an arm.
 _SKIP_DIRS = frozenset((".git", "__pycache__", ".venv", ".ipynb_checkpoints"))
-# Files never packed: macOS's folder notes, and compiled Python a robot makes again from the source.
-_SKIP_FILES = frozenset((".DS_Store",))
+# Files never packed: macOS's folder notes and a folder's custom icon (the hidden "Icon\r"), which unpack leaves out
+# too - an earlier SDK packed the icon as any other file - and compiled Python a robot makes again from the source.
+_SKIP_FILES = frozenset((".DS_Store", "Icon\r"))
 _SKIP_SUFFIXES = (".pyc",)
 
 PathLike = Union[str, "os.PathLike[str]"]
@@ -45,7 +49,8 @@ PathLike = Union[str, "os.PathLike[str]"]
 def files_of(folder: PathLike) -> List[str]:
     """Every file `pack` puts in the package: the regular files under `folder`, at any depth, as POSIX paths from it,
     sorted by their UTF-8 bytes - the order of the package's members. ValueError for a symlink or any other file that is
-    not a regular one (a socket, a pipe, a device): never followed, never left out unsaid.
+    not a regular one (a socket, a pipe, a device): never followed, never left out unsaid; and for a file no robot
+    would write where it is here, by a name unpack refuses or splits otherwise.
     WHY sorted by bytes: str order and the file system's listing order differ between machines; bytes do not."""
     root = Path(folder)
     if not root.is_dir():
@@ -68,17 +73,41 @@ def files_of(folder: PathLike) -> List[str]:
                 raise ValueError(f"{path} is a symlink: an arm's folder holds its files themselves")
             if not stat.S_ISREG(mode):
                 raise ValueError(f"{path} is not a regular file")
-            found.append(PurePosixPath(Path(path).relative_to(root).as_posix()).as_posix())
+            rel = PurePosixPath(Path(path).relative_to(root).as_posix()).as_posix()
+            # a name unpack writes as these same parts: not one it refuses (a drive, a control character) nor one
+            # whose "\\" - a character of the name here - it reads as a separator, as Windows does. Let through: a
+            # name Windows keeps for a device (COM1, meshes/nul.stl), and two names macOS holds as one file, which
+            # pack refuses (_one_file_each).
+            if parts_of(rel) != rel.split("/"):
+                raise ValueError(f"{path!r}: no robot would write it where it is here - rename it without a drive "
+                                 "(\"C:\"), a control character or a \"\\\"")
+            found.append(rel)
     return sorted(found, key=str.encode)
+
+
+def _one_file_each(names: List[str]) -> None:
+    """ValueError where two of `names` (files_of's) are one file on macOS - they differ by case alone, or by how an
+    accent is written - or, by case, on Windows: one would be lost in the other there. Asked as a folder is packed or
+    checked (sequence_ai.arms.check), not as a package is unpacked nor as a robot lists its copy (files_of): a package
+    pushed before unpacks and runs as it did."""
+    seen: Dict[str, str] = {}
+    for name in names:
+        key = unicodedata.normalize("NFC", name).casefold()
+        if key in seen:
+            raise ValueError(f"{seen[key]!r} and {name!r} are one file on macOS, and on Windows where they differ by "
+                             "case: they differ by case alone or by how an accent is written - rename one")
+        seen[key] = name
 
 
 def pack(folder: PathLike) -> Tuple[bytes, str]:
     """(arm.tar.gz's bytes, their sha256 as 64 lowercase hex) of the arm in `folder`: each file of files_of, in its
     order, as a regular member with no owner, no time and a mode of 0o755 where its owner may run it and 0o644 else,
     in a PAX tar gzipped at level 9 with no name and no time in its header - so the same files always make the same
-    bytes, on any machine and at any time. Checks nothing of the arm itself: sequence_ai.arms.check does."""
+    bytes, on any machine and at any time. ValueError, besides files_of's, for two files that are one on macOS or
+    Windows (_one_file_each). Checks nothing of the arm itself: sequence_ai.arms.check does."""
     root = Path(folder)
     names = files_of(root)
+    _one_file_each(names)
     raw = io.BytesIO()
     # gzip's own header holds a file name and a time: both empty, so neither the folder's name nor the clock shows
     with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=9) as gz:
@@ -98,23 +127,17 @@ def pack(folder: PathLike) -> Tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
-def _member_path(name: str) -> PurePosixPath:
-    """A member's name as a path under the folder it unpacks into: ValueError for one that is absolute, empty, or
-    climbs out of it (`..`) - a package is checked by its sha256, and this keeps one made by hand inside its folder
-    all the same."""
-    path = PurePosixPath(name)
-    if not name or path.is_absolute() or "\\" in name or any(part in ("", ".", "..") for part in name.split("/")):
-        raise ValueError(f"an arm package holds files under its folder alone, not {name!r}")
-    return path
-
-
 def unpack(data: bytes, sha256: str, into: PathLike) -> Path:
     """`data`, an arm package, unpacked into the folder `into`, which is made whole or not at all: its sha256 checked
-    against `sha256` first - ValueError where they differ, nothing written - then each member, regular files alone, in
-    a folder beside `into` that takes its name last (os.replace). A folder `into` that is there already - another
-    process unpacked the same package first - is kept, and this one's copy dropped: its name is the sha256 both
-    checked. Returns `into`.
-    WHY checked first: an arm is code the robot runs, so bytes that are not what was pushed never reach the disk."""
+    against `sha256` first - ValueError where they differ, nothing written - then each member, regular files alone, by
+    names that stay inside the folder on any system (sequence_ai._core.file_names: no "..", no absolute name, no drive,
+    no control character), but for a file pack leaves out (a folder's icon on macOS), left out here too, in a folder
+    beside `into` that takes its name last (os.replace). A folder `into` that is there already - another process
+    unpacked the same package first - is kept, and this one's copy dropped: its name is the sha256 both checked.
+    Returns `into`.
+    WHY checked first: an arm is code the robot runs, so bytes that are not what was pushed never reach the disk.
+    WHY the names checked all the same: a package made by hand stays inside its folder, as every archive the package
+    unpacks does - by the one check they all make."""
     got = hashlib.sha256(data).hexdigest()
     if got != str(sha256).lower():
         raise ValueError(f"the arm package's sha256 is {got}, not the {sha256} it was named by: not unpacked")
@@ -125,10 +148,17 @@ def unpack(data: bytes, sha256: str, into: PathLike) -> Path:
     try:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
             for member in tar:
-                # regular files alone: a link or a device in a package is never made on the robot
-                if not member.isreg():
-                    raise ValueError(f"an arm package holds regular files alone, and {member.name!r} is not one")
-                path = work.joinpath(*_member_path(member.name).parts)
+                # a file pack leaves out - a folder's icon on macOS ("Icon\r"), which an earlier SDK packed - left
+                # out here too, never refused: a package pushed then unpacks as it did
+                if member.isreg() and member.name.rsplit("/", 1)[-1] in _SKIP_FILES:
+                    continue
+                # regular files alone - a link, a device or a folder in a package is never made on the robot - each
+                # by a name that stays inside the folder on any system
+                why = why_refused(member, folders=False)
+                if why:
+                    raise ValueError(f"an arm package holds regular files under its folder alone, not "
+                                     f"{member.name!r}: {why}")
+                path = work.joinpath(*parts_of(member.name))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 source = tar.extractfile(member)
                 path.write_bytes(source.read() if source is not None else b"")

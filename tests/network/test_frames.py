@@ -190,7 +190,7 @@ def test_decode_opens_no_format_but_jpeg_and_png():
 
 def test_decode_reads_an_mpo_as_its_first_picture_whatever_its_label_says(monkeypatch):
     """A JPEG whose MPF segment counts two pictures - an MPO, as stereo cameras and phones write - is read as the
-    JPEG of its first picture, the pixels decode gave before, and Pillow's MPO reader is never entered: the segment
+    JPEG of its first picture, and Pillow's MPO reader is never entered: the segment
     is taken out before Pillow is given the picture, as every application segment but JFIF and Adobe is. What the
     bytes are decides, not a data: URI's label - a TIFF labelled image/jpeg is refused."""
     raw = pictures.mpo()

@@ -7,7 +7,6 @@ typed int / float / bool / str, or list[float] (a list of numbers: a crop's corn
 
 Deploying sends each one's type, default and bounds (seq.Range, seq.OneOf); the deployment's defaults (`seq policy set`)
 set them, never an act, and the platform refuses a value of another type or outside its bounds.
-
 """
 from __future__ import annotations
 
@@ -48,8 +47,8 @@ def keyword_params(fn: Any, where: str, error: type[Exception], *, kind: str = "
     it is written: there one with a default that is none of them (`generator=None`, a dict) keeps its default, set by
     nothing.
     One of those its author typed - `scale: float | str | None`, `steps: int = "auto"` - is added to `left` as written,
-    for `sequence deploy` to say, so a setting its author meant to be set is not dropped unseen; an untyped one is not.
-    """
+    for `sequence deploy` to say, so a setting its author meant to be set is not dropped unseen; an untyped one is
+    not."""
     params = list(inspect.signature(fn).parameters.values())[1:]
     try:
 

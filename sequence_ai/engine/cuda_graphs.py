@@ -111,6 +111,9 @@ CHECKLIST = "https://generalsequences.com/docs/policy/#cuda-graph-checklist"
 # optimize()'s checks run, in a process of their own - the check is the process's, and a policy thread of its own that
 # reads the GPU back meanwhile would raise too.
 SYNC_CHECK = False
+# The new shapes one call judges at the most, graphed or not: a capture costs its call time, and a shape holds GPU
+# memory or an entry of `eager` as long as the process runs. 8, torch.compile's own recompile_limit for a function.
+MOST_GRAPHS = 8
 # Why a shape runs in eager mode, by kind: the text of its line (Graphed._eager), with its capture's error filled in.
 WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
              "syncs": "it reads a value on the GPU back to the CPU at {}, which a CUDA graph cannot capture - see "
@@ -119,7 +122,9 @@ WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
              "differs": "its graph's output differed from eager mode's",
              "cpu": "it is given a tensor on the CPU, and a graph replays the GPU's work alone",
              "idle": "it runs nothing on the GPU for a graph to replay",
-             "dropped": "a later capture on the generator failed, and the graphs drawing from it went with it"}
+             "dropped": "a later capture on the generator failed, and the graphs drawing from it went with it",
+             "full": "it keeps {} graphs already, the most one call keeps",
+             "tried": "it saw {} shapes already, graphed or not, the most one call takes"}
 # A thread's calls while one Graphed captures: run in eager mode, its own capture recording their kernels.
 _LOCAL = threading.local()
 # The graphs whose captures failed (_recording), kept for as long as the process runs (module notes).
@@ -690,12 +695,14 @@ class _Graph:
 
 
 class Graphed:
-    """A module's calls served from graphs of its own kernels, one per shape. Each shape's first call runs in eager
-    mode, and its graph is kept only when its output for that call is the same, byte for byte. A shape whose capture
-    fails or differs runs in eager mode permanently, reported once. `inner` is what it runs in eager mode and captures:
-    a module's original forward, or another method of it (install). `bound`: a whole call, whose graphs draw their
-    random numbers from the GPU's generator itself (_try_bound). `capture` replaces the graph in tests: (inner, args,
-    kwargs, pool) -> an object with replay(args, kwargs); it takes every call, unless it has a `refuses` (_Graph's)."""
+    """A module's calls served from graphs of its own kernels, one per shape, MOST_GRAPHS judged at the most, kept or
+    not. Each shape's first call runs in eager mode, and its graph is kept only when its output for that call is the
+    same, byte for byte. A shape whose capture fails or differs runs in eager mode permanently, reported once; so does
+    each new shape once it has judged MOST_GRAPHS, reported once for them all. `inner` is what it runs in eager mode and
+    captures: a module's original forward, or another method of it (install). `bound`: a whole call, whose graphs draw
+    their random numbers from the GPU's generator itself (_try_bound). `capture` replaces the graph in tests: (inner,
+    args, kwargs, pool) -> an object with replay(args, kwargs); it takes every call, unless it has a `refuses`
+    (_Graph's)."""
 
     def __init__(self, inner, path: str, *, say=print, capture=None, bound: bool = False) -> None:
         import torch
@@ -704,6 +711,8 @@ class Graphed:
         self.on = True                             # False: every call runs in eager mode, as with ACTIVE False
         self.graphs: dict = {}
         self.eager: dict = {}                      # a shape's key -> why it runs in eager mode
+        self.tried = 0                             # the new shapes it judged: refused or captured, kept or not
+        self.full: Optional[str] = None            # once a new shape found MOST_GRAPHS judged: the kind said, once
         self.captures_s: list[float] = []
         self.unkeyed = 0                           # calls with an argument no graph is keyed on, run in eager mode
         self._capture = capture or _Graph
@@ -733,7 +742,12 @@ class Graphed:
             if graph is not None:
                 return graph.replay(args, kwargs)
             trying = key not in self.eager
+            if trying and self.tried >= MOST_GRAPHS:
+                # neither judged nor kept in `eager`: a call given new shapes without end would grow that too
+                self._filled()
+                trying = False
             if trying and (kind := self._refuses(args, kwargs)) is not None:
+                self.tried += 1
                 self._eager(key, kind)                     # never captured: each of its calls runs in eager mode
                 trying = False
             before = _rng_state() if trying and self.bound else None
@@ -742,8 +756,10 @@ class Graphed:
             try:
                 eager, read = self._eagerly(args, kwargs, checked=trying and SYNC_CHECK)
                 if read is not None:
+                    self.tried += 1
                     self._eager(key, "syncs", read)    # never captured: a capture of it fails half-way, on a GPU
                 elif trying:
+                    self.tried += 1
                     if self.bound:
                         self._try_bound(key, args, kwargs, eager, before)
                     else:
@@ -869,11 +885,22 @@ class Graphed:
         why = WHY_EAGER[kind].format(error)
         self.say(f"cuda graphs: {self.path} runs in eager mode for one of its shapes: {why}")
 
+    def _filled(self) -> None:
+        """A new shape, found MOST_GRAPHS judged: run in eager mode, as each after it is; said the first time - that it
+        keeps them all ("full"), or that some of them it did not keep ("tried")."""
+        if self.full is None:
+            self.full = "full" if len(self.graphs) >= MOST_GRAPHS else "tried"
+            self.say(f"cuda graphs: {self.path} runs in eager mode for its new shapes: "
+                     f"{WHY_EAGER[self.full].format(MOST_GRAPHS)}")
+
     def report(self) -> dict:
         """What it did: the number of shapes captured; each distinct reason a shape runs in eager mode, as [its kind
-        (WHY_EAGER), its capture's error]; each capture's duration in seconds; and how many calls had an argument no
-        graph is keyed on."""
-        return {"shapes": len(self.graphs), "eager": [list(e) for e in sorted(set(self.eager.values()))],
+        (WHY_EAGER), its capture's error], the shapes' own first, MOST_GRAPHS reached last; each capture's duration in
+        seconds; and how many calls had an argument no graph is keyed on.
+        WHY the shapes' own first: optimize says the first as why a call kept no graph, and a shape's own says why its
+        graph was not kept, where MOST_GRAPHS reached says only that no more were tried."""
+        whys = sorted(set(self.eager.values())) + ([(self.full, str(MOST_GRAPHS))] if self.full else [])
+        return {"shapes": len(self.graphs), "eager": [list(e) for e in whys],
                 "captures_s": self.captures_s, "unkeyed": self.unkeyed}
 
 

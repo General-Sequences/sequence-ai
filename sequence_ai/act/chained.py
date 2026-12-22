@@ -90,8 +90,9 @@ def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavaila
 
     Where its worker says its policy's call (`perf`'s inference_ms), that is said apart: how long the call took, and the
     rest as the rest - never the network's, as the call's own time holds more than the model (its worker's hand-off, a
-    language model a robot agent waits for).
- 
+    language model a robot-use agent waits for).
+    
+
 """
     again = " (read again once already, after a wait)" if recaptured else ""
     policy_s = _policy_s(perf)
@@ -140,9 +141,10 @@ def previous_not_done(waited_s: float, server: str | None = None) -> Unavailable
 def no_answer_in_time(age_s: float, recaptured: bool, waited_s: float = 0.0, act_s: float | None = None) -> Unavailable:
     """What act() raises where its answer has not come back as the picture it was asked with turns FRESH_S old: it waits
     no longer, so the robot's loop has its control back now - not once an answer too old to move by comes, up to the
-    act's own bound (36 s for a robot agent's thinking) - and that answer, should it come, is handed to no act: it comes
-    on its own request, which no act reads again. Unavailable, details.reason "waited", held_by "answer", as an answer
-    that came back too old is said.
+    act's own bound (36 s for a robot-use agent's thinking) - and that answer, should it come, is handed to no act: it
+    comes on its own request, which no act reads again. Unavailable, details.reason "waited", held_by "answer", as an
+    answer that came back too old is said.
+    
 
 
 

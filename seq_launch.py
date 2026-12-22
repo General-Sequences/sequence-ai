@@ -7,17 +7,14 @@ built on pydantic) at load. On Python 3.9 — a robot's interpreter — `pip ins
 client and not pydantic (that dependency is marked for 3.10+), so the import would surface as a raw
 `ModuleNotFoundError` traceback before any of our code runs. This launcher imports nothing heavy: it says what `seq` needs and what works on this interpreter instead.
 
-
 The console script is installed by every `pip install sequence-ai`, so `seq` exists on PATH on the robot too — which
 is who reaches the version check.
-
 """
 from __future__ import annotations
 
 import os
 import re
 import sys
-
 
 
 

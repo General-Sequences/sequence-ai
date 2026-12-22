@@ -1,6 +1,4 @@
-"""Numeric limits the SDK, the gateway and the worker share, defined once here so one bound is enforced everywhere.
-"""
-
+"""Numeric limits the SDK, the gateway and the worker share, defined once here so one bound is enforced everywhere."""
 
 
 

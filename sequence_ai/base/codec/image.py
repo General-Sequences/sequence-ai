@@ -9,11 +9,9 @@ drift on what they put on and take off the wire.
 Pillow is imported lazily inside each function, never at module scope: a caller who only passes
 pre-encoded strings must not need it installed.
 
-Nothing here fits a frame to a policy behind the caller's back (contract 0.5.2): `encode` sends the frame it is given,
-`resize_image` is the tool the robot calls to fit one the way a camera's contract says the policy was trained, and
-`image_size` reads a frame's width and height from its header - what the worker checks a declared camera against.
-
-
+Nothing here fits a frame to a policy behind the caller's back: `encode` sends the frame it is given, `resize_image` is
+the tool the robot calls to fit one the way a camera's contract says the policy was trained, and `image_size` reads a
+frame's width and height from its header - what the worker checks a declared camera against.
 """
 from __future__ import annotations
 
@@ -22,7 +20,6 @@ import binascii
 import io
 import struct
 from typing import Any
-
 
 
 
@@ -39,8 +36,7 @@ def encode(frame: Any, *, quality: int = DEFAULT_JPEG_QUALITY) -> str:
     `frame` may be a numpy array, a PIL image, raw `bytes` already encoded, or a `str` already base64
     — the last two pass through untouched, so a caller with their own pipeline is not forced through
     this one. Codec is JPEG at `quality`, unconditionally, at the frame's own size: fitting it to a
-    policy is `resize_image`, called by the robot. (Before contract 0.5.2 a frame over 640 px on its
-    long edge was scaled down to it here.)
+    policy is `resize_image`, called by the robot.
     """
     if isinstance(frame, str):
         return frame
@@ -61,9 +57,6 @@ def encode(frame: Any, *, quality: int = DEFAULT_JPEG_QUALITY) -> str:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return base64.b64encode(buf.getvalue()).decode()
-
-
-
 
 
 def decode(data: str) -> "Any":
@@ -211,10 +204,6 @@ def image_size(data: str) -> tuple[int, int]:
 
 
 
-
-
-
-
 class _TooManyPixels(ValueError):
     """A picture whose header declares more pixels than the limit it is read under."""
 
@@ -320,9 +309,7 @@ _DEPTH_UNITS = {"m": 1000.0, "mm": 1.0}
 def encode_depth(depth: Any, *, unit: str = "m") -> str:
     """A depth map -> the base64 16-bit PNG a depth frame (ImageFrame kind="depth") carries: millimetres as uint16, 0
     where there is no reading (NaN, inf, <= 0), clipped at 65.535 m. `unit` is what the array holds: "m" (float metres,
-    the default) or "mm". Lossless, unlike the JPEG colour frames take — a depth error is a geometry error.
-    
-"""
+    the default) or "mm". Lossless, unlike the JPEG colour frames take — a depth error is a geometry error."""
     import numpy as np
     from PIL import Image
 
@@ -352,8 +339,6 @@ def decode_depth(data: str) -> "Any":
     raw = base64.b64decode(data, validate=False)
 
 
-
-
     try:
         raw = _screened(raw, ("PNG",), Image.MAX_IMAGE_PIXELS)
     except _TooManyPixels as e:
@@ -361,8 +346,6 @@ def decode_depth(data: str) -> "Any":
     except ValueError as e:
         raise UnidentifiedImageError(str(e)) from e
     with Image.open(io.BytesIO(raw), formats=("PNG",)) as img:
-
-
 
 
         img.load()

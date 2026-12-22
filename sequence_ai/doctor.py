@@ -64,9 +64,7 @@ def _version(dist: str) -> Optional[str]:
 def _cloud_made_here() -> bool:
     """Whether one of sequence-cloud's compiled wheels installs here - CPython 3.10 or later on macOS, Linux x86_64 and
     aarch64, Windows AMD64 today - read off sequence-ai's own requirement on it as a name of the platform's reads it
-    (_core/plugins.py), where this kept a copy of the list that could say otherwise (tests/test_doctor.py).
-    
-"""
+    (_core/plugins.py), so no copy of the list here can say otherwise."""
     from ._core.plugins import lacks
 
     return not lacks()
@@ -194,10 +192,7 @@ def _kernels_and_codecs() -> List[Row]:
 
 def _health(url: str) -> int:
     """The status GS's API answers its /v1/health with, asked the way every command and a robot's REST ask it: through
-    the proxy its address has, by the package's one rule (proxy.client). Before, this alone read the proxy variables
-    (httpx.get), and said the platform answered while every command went around the proxy. {dev loop #70: sys3-186
-    12-10, 18 of 19 commands sent the proxy nothing, `sequence doctor` alone went through it}
-"""
+    the proxy its address has, by the package's one rule (proxy.client), so it answers as a command would."""
     from sequence_ai._core import proxy
 
     with proxy.client(timeout=10.0) as asking:
@@ -208,11 +203,8 @@ def _platform() -> Row:
     """Whether GS's API answers its /v1/health from here - at SEQUENCES_BASE_URL where it is set - said in no time, the
     host named with "(SEQUENCES_BASE_URL)" when that variable chose it, so a line says which API a key is checked by.
 
-    WHY the variable is named: a key is good on the API that made it alone, and a key made on another of GS's APIs was
-    refused 401 "invalid or revoked api key" by the default one with nothing in the line to say which answered (dev loop
-    item #21, USER LEAD 12-09: dev's key, no SEQUENCES_BASE_URL, this line "api.generalsequences.com answers"). With
-    the variable unset the line is as it was.
-"""
+    WHY the variable is named: a key is good on the API that made it alone, and one made on another of GS's APIs is
+    refused 401 "invalid or revoked api key" by the default one, so the line says which API answered."""
     import httpx
 
     from sequence_ai._core.transport import DEFAULT_BASE_URL
@@ -237,9 +229,7 @@ def _proxy() -> Row:
     """The way a connection to GS's platform goes from here - directly, or through which proxy, named by which variable
     (proxy.route: this machine's own proxy settings are never gone by) - and that a robot's stream goes the same way
     to its worker's port 8080, which many company proxies refuse: `sequence check <deployment>` opens one. A proxy
-    this package does not use (SOCKS) is a "no".
-
- """
+    this package does not use (SOCKS) is a "no"."""
     from sequence_ai._core import proxy
     from sequence_ai._core.transport import DEFAULT_BASE_URL
 

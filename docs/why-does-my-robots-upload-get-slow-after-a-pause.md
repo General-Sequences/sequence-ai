@@ -69,7 +69,7 @@ next: on its longer link that silence spans one timeout, and half a second after
 
 **Larger uploads.** After 500 ms of silence, uploads of 100 KB, 500 KB and 1 MB each took 3.0 round trips. With the
 server pinging every 100 ms they took 1.1, 1.1 and 1.25; sent one after another with no pause, 1.05, 1.1 and 1.3.
-Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 samples per cell.
+Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell.
 
 ## When it applies
 
@@ -79,19 +79,27 @@ Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 sampl
 
 ## Four ways to keep the window, and what each cannot do
 
-| Way | Needs | Keeps a window that the pings do not fill |
+| Way | Needs | Keeps the window through a silence longer than the timeout |
 |---|---|---|
 | BBR on the connection: `window.socket_options()`, `window.keep(sock)` | Linux with the `tcp_bbr` module loaded | yes |
 | `net.ipv4.tcp_slow_start_after_idle=0` | root on the robot | yes |
 | A ping from the robot while idle: `window.Warm`, or `connect()`'s own | nothing | no |
 | A ping from the server: [`ping`](how-do-i-keep-a-websocket-policy-servers-connection-warm.md) | a WebSocket server | no |
 
-A ping keeps the connection from counting as idle. It does not stop Linux from shrinking a window that the traffic
-does not fill, which small pings between large uploads do not. BBR and the kernel setting keep that window as well.
-`connect()` requests BBR and pings, so it has both where the machine allows BBR.
+A ping keeps the whole window, not only the part the pings use. Each ping goes within a timeout of the last send, so
+Linux does not restart the window, and each is acknowledged within one, and Linux shrinks a window it is not using only
+a timeout after its last acknowledgment of new data. What a ping cannot keep is a silence: nothing sent on the
+connection for longer than the timeout.
 
-Where the machine has no BBR and the policy takes longer to answer than the timeout, no ping can keep the window: load
-BBR, or set `net.ipv4.tcp_slow_start_after_idle` to 0, as the table above says.
+`connect()`'s pings go on while an act waits for its answer, however long the policy takes, and stop 60 s after the
+robot's last observation or act; the first observation after a longer pause pays one or more extra round trips.
+`window.Warm` waits for each ping's answer, so with a server that answers none while its model runs the connection goes
+silent. BBR and the kernel setting keep the window through any silence.
+
+Measured on 2026-12-19 from robots on Ubuntu 22.04 (kernel 6.8, the program not root, no BBR) 30 ms and 65 ms from
+the server: with `connect()`'s pings a 24 KB observation 3 s after the last answer took 45.9 ms and 79.1 ms, against
+43.7 ms and 77.9 ms right after it; with the pings off, 67.4 ms and 143.9 ms, a round trip more, and a 100 KB one up to
+three more.
 
 The ping interval must be shorter than the timeout. On a link of 11.7 ms, pings 190 ms apart still kept the window
 (1.18 round trips for an upload after a pause) and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms

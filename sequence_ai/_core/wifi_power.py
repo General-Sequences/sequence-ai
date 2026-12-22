@@ -9,7 +9,6 @@ keeps it off. Nothing on the machine is changed, and what cannot be read says no
 
 WHY: with power saving on, a Wi-Fi card dozes between its access point's beacons, and what comes for it waits until it
 wakes - an act's answer among it. A robot on Wi-Fi alone keeps its link awake by turning power saving off.
-
 """
 from __future__ import annotations
 

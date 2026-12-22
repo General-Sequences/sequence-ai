@@ -31,6 +31,7 @@ import httpx
 
 from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, SequencesError, StreamRefused,
                       Unavailable)
+from ..perception import READS, READS_HEADER
 from . import proxy as _proxy
 from .pinned_tls import build_pinned_ssl_context
 from .server_token import asked_for
@@ -40,7 +41,7 @@ from .transport import error_text
 _LEASE_S = 10 * 365 * 24 * 3600.0
 
 
-_DECLARED = ("hz", "action_chunk_valid_len", "action_chunk_replan_at", "max_wait_for_batch")
+_DECLARED = ("hz", "action_chunk_valid_len", "action_chunk_replan_at", "max_wait_for_batch", "perception")
 
 
 
@@ -152,6 +153,9 @@ class OwnGateway:
         if not path.startswith("/v1/act/ready"):
             raise NotFound(f"{path} is the platform's: a server of your own at {self.base_url} has no such thing")
         headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+
+
+        headers[READS_HEADER] = READS
         session = (parse_qs(urlsplit(path).query).get("session") or [""])[0]
         if session:
             headers["X-Seq-Session"] = session
@@ -297,6 +301,7 @@ class OwnGateway:
         if not self._plays and not self._asked:
             self._asked = True
             headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+            headers[READS_HEADER] = READS
             verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
             try:
                 with _proxy.client(timeout=self._timeout_s, verify=verify) as asking:

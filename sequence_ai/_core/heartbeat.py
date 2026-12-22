@@ -8,10 +8,8 @@ process gone, hung whole, or its link down. A stretch the worker hears under way
 `sequence policy logs`: heard begun, and heard ended.
 Best effort, on a thread of its own, from the first observe() or act() until close(): with no stream open it is one not
 heard, and the robot's code hears nothing of it. It counts for nothing more than this: while it is heard from, its
-worker keeps the robot's place on its copy between two episodes, however long the reset
- - no act, no seat on the platform, and nothing the worker's idle time goes by.
-
-
+worker keeps the robot's place on its copy between two episodes, however long the reset - no act, no seat on the
+platform, and nothing the worker's idle time goes by.
 """
 from __future__ import annotations
 

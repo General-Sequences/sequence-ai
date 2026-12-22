@@ -1,7 +1,6 @@
 """
 Structured logging — one line per event: `seq ev=<what> rid=<which> k=v ...`, greppable, flushed.
 Deliberately stdout (not `logging`): in a container and in a bare worker, stdout IS the log.
-{from general-sequences obs.py}
 """
 from __future__ import annotations
 
@@ -16,13 +15,7 @@ from sequence_ai.base.obs.rid import clean, clean_text
 
 
 
-
-
-
-
 TEXT_FIELDS = frozenset({"error", "warning", "line"})
-
-
 
 
 _WRITING = threading.Lock()

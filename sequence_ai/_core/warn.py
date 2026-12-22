@@ -3,8 +3,8 @@ A warning the SDK gives its caller, pointed at the caller's own line - never at 
 
 In one sentence: warn(text) → the stack is walked past every frame of this distribution's own code (sequence_ai/, and
 seq/ beside it) → warnings.warn names the first frame outside it, so a robot's program reads
-`my_robot.py:42: UserWarning: …` where it read `…/site-packages/sequence_ai/act/run_loop.py:422: UserWarning: …` and
-the SDK's own source line under it.
+`my_robot.py:42: UserWarning: …`, not `…/site-packages/sequence_ai/act/run_loop.py:422: UserWarning: …` and the SDK's
+own source line under it.
 WHY walk the frames and not a fixed stacklevel: one warning is reached from act(), observe() and wait_until_ready() at
 different depths, and a release keeps every line (tools/release/strip.py), so a depth off by one names a real SDK file
 and line.
@@ -13,8 +13,6 @@ pool's frames are walked past too, and it is said as Python says one with no fra
 never at a file of the SDK's or of the thread machinery's.
 sequence-cloud's frames are walked past as well, wherever its distribution is installed: chat() with a model of the
 platform's is answered through its chat, between the caller's line and the answer that warns.
-
-
 """
 from __future__ import annotations
 

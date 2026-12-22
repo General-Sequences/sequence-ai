@@ -19,17 +19,19 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
                         (x-seq-stream/3 in X-Seq-Act-Formats), which connect() sends observations and acts on
     round trip          pings on a kept connection, and a TCP connect, timed: the network's own part, which the
                         pings in inference are held to
-    send window         whether a connection keeps its send window through the robot's pauses between requests: macOS
-                        does; Linux does with BBR or net.ipv4.tcp_slow_start_after_idle 0, and otherwise restarts it,
-                        so each upload after a pause takes several round trips
+    send window         whether the robot's connection keeps its send window through its pauses between acts, so an
+                        observation after a pause goes up as fast as one right after the last: macOS keeps it; on Linux
+                        connect()'s pings do (pings when idle) for 60 s after the robot's last observation or act, and
+                        BBR or net.ipv4.tcp_slow_start_after_idle 0 past that too
     BBR                 whether this machine's connections use BBR (Linux)
     Wi-Fi power saving  whether the Wi-Fi this machine uses saves power, which holds its packets back (read on Linux;
                         on macOS the line says it was not checked, and whether the machine is on Wi-Fi)
     pings when idle     the robot's stream pings after each 100 ms it has sent nothing, from its first observation
                         until 60 s after its last observation or act, which keeps the connection, and the Wi-Fi radio,
                         from going idle; on where the server answers its ping with 200
-    pings in inference  whether the server answers pings while its model runs: a server that does not leaves the
-                        robot's connection silent for the whole inference
+    pings in inference  whether the server answers its ping while its model runs: the robot asks it whether an act
+                        much slower than its usual ones still runs, and takes a server that does not answer for
+                        gone, sending the act again on another connection
     server time         whether the server says how long it took (handler_ms in each act's answer) of an act, the
                         rest of which was outside it: the network, and this machine
     first act           how long the first act took, against the next ones: a model compiled on its first inference
@@ -148,20 +150,23 @@ def _window_rows() -> List[Row]:
                 Row("--", "BBR", "macOS has no BBR, and needs none for the window")]
     if not sys.platform.startswith("linux"):
         return [Row("--", "send window", f"not read on {sys.platform}"), Row("--", "BBR", f"not read on {sys.platform}")]
+
+
     restarts = window.restarts_after_idle()
     if bbr:
         rows = [Row("ok", "send window", "kept through pauses: BBR is on this machine's connections")]
     elif not restarts:
         rows = [Row("ok", "send window", "kept through pauses: net.ipv4.tcp_slow_start_after_idle is 0")]
     else:
-        rows = [Row("no", "send window", "Linux restarts it after each pause (net.ipv4.tcp_slow_start_after_idle is "
-                                         "1): `sudo modprobe tcp_bbr`, or `sudo sysctl -w "
-                                         "net.ipv4.tcp_slow_start_after_idle=0`")]
+        rows = [Row("ok", "send window", "kept through the robot's pauses by connect()'s pings, for 60 s after its "
+                                         "last observation or act; after a longer pause Linux restarts it "
+                                         "(net.ipv4.tcp_slow_start_after_idle is 1) and the next observation pays one "
+                                         "or more extra round trips, which `sudo sysctl -w "
+                                         "net.ipv4.tcp_slow_start_after_idle=0` saves")]
     if bbr:
         rows.append(Row("ok", "BBR", "on this machine's connections"))
     else:
-        rows.append(Row("no" if restarts else "--", "BBR",
-                        "not available: the tcp_bbr module is not loaded (`sudo modprobe tcp_bbr`)"))
+        rows.append(Row("--", "BBR", "not available: the tcp_bbr module is not loaded (`sudo modprobe tcp_bbr`)"))
     return rows
 
 
@@ -239,8 +244,10 @@ def _pings_in_inference(url: str, headers: dict, ping_path: str, act: Any, idle_
         return Row("ok", "pings in inference", f"answered while the model ran ({len(during)} pings in "
                                                f"{len(slowest)} acts)"), totals
     return Row("no", "pings in inference", f"held while the model ran: the slowest ping of {held} of {len(slowest)} "
-                                           "acts waited for the act - the robot's connection is silent for the whole "
-                                           "inference; serve() runs the model on a thread of its own"), totals
+                                           "acts waited for the act - the robot asks this ping whether an act much "
+                                           "slower than its usual ones still runs, and with no answer takes the server "
+                                           "for gone, sending the act again on another connection; serve() runs the "
+                                           "model on a thread of its own"), totals
 
 
 def _ping_status(url: str, headers: dict, verify: Any = True) -> int | None:
@@ -378,11 +385,6 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
 
         named = {part.strip().lower() for part in response.headers.get(FORMATS_HEADER, "").split(",")}
         streams = STREAM_FORMAT in named
-
-
-
-
-
         stream = (f"takes the robot's stream ({STREAM_FORMAT})" if streams else
                   f"does not take the robot's stream (no {STREAM_FORMAT} in {FORMATS_HEADER}), which connect() sends "
                   "observations and acts on: serve() takes it on Python 3.10 or later, where its contract, "
@@ -401,7 +403,6 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         tcp = _tcp_connect_s(url)
         rows.append(Row("ok", "round trip", f"{len(answered)} pings answered on a kept connection"
                                             + (", and a TCP connect" if tcp is not None else "")))
-
 
 
         rows.append(Row("ok", "route", f"the robot's stream goes {_unsaid(proxy.route(url), url)}"))

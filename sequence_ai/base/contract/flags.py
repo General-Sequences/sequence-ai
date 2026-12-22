@@ -28,7 +28,6 @@ class SeqFlags(IntFlag):
 
 
 
-
     WARMUP = 1
     PLAN = 4
 
@@ -42,12 +41,7 @@ class SeqFlags(IntFlag):
 
 
 
-
     SAMPLE = 524288
-
-
-
-
 
 
 

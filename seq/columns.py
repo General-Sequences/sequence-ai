@@ -2,8 +2,6 @@
 A table's columns as wide as what they hold: each its widest cell - its heading's among them - and two spaces more, so no
 two columns ever run together however long a value is (a card's name, a weights URI), and none is cut short to fit. The
 last column is left as it is.
-
-
 """
 from __future__ import annotations
 

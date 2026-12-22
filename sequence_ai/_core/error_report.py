@@ -26,11 +26,9 @@ def error_of(exc: BaseException) -> Dict[str, Optional[str]]:
     never reached a worker too: the platform's error code (busy, unavailable, policy_error), else the class of what was
     raised (ConnectTimeout); its message; its hint. A policy's own exception, raised as itself with its traceback
     attached, is a policy_error. Each cut: the code at 64 characters, the message and the hint at 500. Never the request.
-
     An error the platform answered also carries the request id it was answered under and why (its details.reason:
     stopped, queue_timeout): the refusal's own line in `sequence policy logs` is under that id, so the act's line names it
-    and `--rid` follows to it.
-"""
+    and `--rid` follows to it."""
     policy_own = getattr(exc, "remote_traceback", None) is not None
     code = getattr(exc, "code", None)
     if not isinstance(code, str) or not code:

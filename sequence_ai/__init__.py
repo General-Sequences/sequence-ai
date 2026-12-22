@@ -351,7 +351,7 @@ def connect(
                 {name, sha256, "local": true}. A class is never taken: its folder is. None: what the robot hands over
                 goes as it is
     language_model
-                which language model one of the platform's robot agents runs on for this robot: "claude-opus-5-5"
+                which language model one of the platform's robot-use agents runs on for this robot: "claude-opus-5-5"
                 (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
                 (GPT-6.2 Astra) or "claude-fable-5-2" (Claude Fable 5.2), by that short name or its catalogue id
                 ("accounts/sequences/models/gpt-6-2-astra"), in any case. Named on every connect the robot's
@@ -359,7 +359,7 @@ def connect(
                 one's is in the agent's row of models(endpoint="act"), raw["pricing"]["by_language_model"], and
                 `sequence models` lists them under each agent. One that is none of the agent's is refused at the
                 robot's first connect: wait_until_ready() - or the first act(), where it is not called - raises
-                InvalidRequest (a 400), the ones there are in its details["choices"]. A robot agent's alone: refused
+                InvalidRequest (a 400), the ones there are in its details["choices"]. A robot-use agent's alone: refused
                 for a server of your own, and by the platform for a deployment of your own
 
 
@@ -374,9 +374,9 @@ def connect(
                 act waits for that call to end before it calls the function, and it waits for that and for its answer
                 5 s at most from when it began, raising then - Unavailable, details.reason "waited" - so your loop has
                 its control back: an answer that comes after is handed to no act. What it raises is raised as it is. A loop may still observe()
-                between acts, for a policy that reads every step. The platform's robot agents, which think a step for
-                up to 30 s, take none yet: connect() refuses one (InvalidRequest). None: act() goes on what observe()
-                handed over, as ever
+                between acts, for a policy that reads every step. The platform's robot-use agents, which think a step
+                for up to 30 s, take none yet: connect() refuses one (InvalidRequest). None: act() goes on what
+                observe() handed over, as ever
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
                 the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
                 a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
@@ -432,8 +432,9 @@ def connect(
 
 
 
+
             raise InvalidRequest(f"language_model= is the platform's, and {model} is a server of your own: it runs the "
-                                 "policy it serves - a language model is chosen for one of the platform's robot "
+                                 "policy it serves - a language model is chosen for one of the platform's robot-use "
                                  "agents, connected to by its name")
         return _ready(_own_server(model, more, timeout_s, token_of(token), fingerprint=fingerprint, lines=lines,
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
@@ -465,21 +466,23 @@ def connect(
 
 def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: str | None) -> None:
     """connect(observe=) refused, before anything else is asked, for a name the platform's catalogue lists as one of its
-    robot agents: a row on its act endpoint - the one kind of act row it lists, the platform's own, an account's policy
-    never being a catalogue model - by its id, an alias, or the last segment of either, as the platform finds one
+    robot-use agents: a row on its act endpoint - the one kind of act row it lists, the platform's own, an account's
+    policy never being a catalogue model - by its id, an alias, or the last segment of either, as the platform finds one
     (platform_models.model_of: "a full id, an alias of one, or the bare name"), spelled as the platform spells it: its
     catalogue resolves a name as written (catalog_db resolve), so a spelling it would not take goes to it, to be answered
     as it answers any. By the catalogue's word alone, never by how a name looks. A deployment of an account's own by an agent's bare name ("hexashell"), which
     the platform connects to before its agent, is refused too: the catalogue cannot tell the two apart.
-    WHY: a robot agent thinks a step for up to 30 s, and the step it gives is planned from the picture its act was asked
-    with: act() under observe= hands back nothing past 5 s of that picture, while the agent goes on as if the step was
-    taken - so it takes no observe= until the act and the agent carry the picture's age between them (a version to come).
+    WHY: a robot-use agent thinks a step for up to 30 s, and the step it gives is planned from the picture its act was
+    asked with: act() under observe= hands back nothing past 5 s of that picture, while the agent goes on as if the step
+    was taken - so it takes no observe= until the act and the agent carry the picture's age between them
+    (a version to come).
 
 
     
 
 
 """
+
 
 
     agents: dict = {}
@@ -492,9 +495,9 @@ def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: st
         agent = agents.get(name)
         if agent is not None:
             raise InvalidRequest(
-                f"{name} is one of the platform's robot agents, which think a step for up to 30 s - longer than the 5 s "
-                "a picture may be used - so it takes no connect(observe=) yet: connect to it without observe=, as "
-                "https://generalsequences.com/docs/robot-agents/ shows; a version to come takes it",
+                f"{name} is one of the platform's robot-use agents, which think a step for up to 30 s - longer than "
+                "the 5 s a picture may be used - so it takes no connect(observe=) yet: connect to it without observe=, "
+                "as https://generalsequences.com/docs/robot-agents/ shows; a version to come takes it",
                 details={"reason": "robot_agent", "model": agent})
 
 
@@ -746,11 +749,6 @@ def read_record(path: str) -> Iterator[dict[str, Any]]:
     return _recorder.read(path)
 
 
-
-
-_SPEECH_REMOVED = frozenset({"speech", "transcribe", "SpeechResult", "TranscriptionResult", "voice"})
-
-
 def __getattr__(name: str) -> Any:
     """`sequence_ai.network` and `sequence_ai.engine` are imported when first used, so a robot that
     only connects loads none of them; and the platform's names (models, account, gpu, ...) are sequence-cloud's, there
@@ -765,10 +763,6 @@ def __getattr__(name: str) -> Any:
     And the names a policy is written with (_SEQ_NAMES, _SEQ_CLOUD_NAMES: policy, infer, Image, deploy, ...) are seq's,
     read from seq as each is asked for (_from_seq), so seq is imported by the first of them and never by a robot."""
 
-    if name in _SPEECH_REMOVED:
-        raise AttributeError(f"sequence_ai.{name} was removed in sequence-ai 0.74.0: speech (text to speech and speech "
-                             "to text) was removed from the platform")
-
 
     where = _LAZY.get(name)
     if where is not None:
@@ -777,7 +771,8 @@ def __getattr__(name: str) -> Any:
         return value
 
 
-    if name in ("network", "engine", "act", "markers"):
+
+    if name in ("network", "engine", "act", "markers", "perception"):
         return importlib.import_module(f".{name}", __name__)
 
 

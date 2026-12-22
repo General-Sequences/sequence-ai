@@ -20,9 +20,6 @@ observation(raw), and each act() returns action(<the policy's answer>, <the raw 
 What a policy says of an arm (@seq.policy(arm=...)) is words for people, checked against nothing: an arm that does not
 suit its policy is the robot's to find out. A new robot is a new arm, never its policy deployed again. One arm is one
 whole robot - one arm, two, a torso and a head - its URDF any URDF, no part named, no side.
-
-
-
 """
 from __future__ import annotations
 
@@ -59,8 +56,7 @@ class ArmDeclaration:
 
 def _hardware(hardware: Any) -> Optional[str]:
     """`hardware=` as an arm's folder holds it: None, or a URDF's POSIX path within the folder - relative, ending in
-    .urdf, never climbing out of it (`..`). SeqAuthoringError else.
-"""
+    .urdf, never climbing out of it (`..`). SeqAuthoringError else."""
     if hardware is None:
         return None
     parts = hardware.split("/") if isinstance(hardware, str) else []
@@ -93,9 +89,7 @@ def _takes(fn: Any, count: int) -> bool:
 
 def _shaped(cls: type, name: str) -> None:
     """SeqAuthoringError where the @seq.arm class `cls` lacks observation(raw) or action(native, state), or cannot be
-    made with no arguments: each said before its folder is pushed, not on the robot.
-
-"""
+    made with no arguments: each said before its folder is pushed, not on the robot."""
     for method, args in _METHODS.items():
         fn = inspect.getattr_static(cls, method, None)
         if fn is None or not callable(getattr(cls, method, None)):

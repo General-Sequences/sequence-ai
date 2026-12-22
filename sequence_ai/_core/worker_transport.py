@@ -24,6 +24,7 @@ from typing import Any, Callable, Optional
 import httpx
 
 from ..errors import CertPinError, SequencesError, StreamRefused, Unavailable
+from ..perception import READS, READS_HEADER
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import outside as _outside
@@ -35,7 +36,6 @@ from .pinned_tls import build_pinned_ssl_context
 from .error_report import error_of
 from .rid import HEADER as _RID_HEADER
 from .transport import Transport
-from .warn import warn
 
 
 
@@ -91,21 +91,8 @@ _SLOWEST_UPLINK_BPS = 125_000
 
 
 
-
-
-
-
-
 _WARM_EVERY_S = 0.1
 _WARM_FOR_S = 60.0
-
-
-_BIG_UPLOAD = 256 * 1024
-
-_SLOW_START_AFTER_IDLE = "/proc/sys/net/ipv4/tcp_slow_start_after_idle"
-
-_RESTART_SAID = threading.Event()
-_RESTART_LOCK = threading.Lock()
 
 
 
@@ -153,16 +140,6 @@ def _keepalive_options() -> list:
     except OSError:
         return []
     return kept
-
-
-def _restarts_after_idle() -> bool:
-    """Whether this machine restarts a connection's send window after a pause: Linux with tcp_slow_start_after_idle 1
-    (its default). False where it cannot be read - not Linux, a container that hides it."""
-    try:
-        with open(_SLOW_START_AFTER_IDLE) as f:
-            return f.read().strip() == "1"
-    except OSError:
-        return False
 
 
 def _port_of(stream: Any) -> Optional[int]:
@@ -408,23 +385,6 @@ class _WorkerTransport(StreamLink):
             self._keeping = True
         if _WARM_EVERY_S:
             threading.Thread(target=self._keep_warm, daemon=True, name="seq-keep-warm").start()
-
-    def say_restart(self, size: int) -> None:
-        """An observation of `size` bytes the robot made (observe(), on its own thread): past _BIG_UPLOAD, on a machine
-        that restarts a connection's send window after each pause (Linux, tcp_slow_start_after_idle 1) and whose
-        connections carry no BBR, said once a process with warnings.warn - such an observation after a pause goes up in
-        several round trips - with how to keep the window."""
-        if size <= _BIG_UPLOAD or self.bbr is not None or _RESTART_SAID.is_set() or not _restarts_after_idle():
-            return
-        with _RESTART_LOCK:
-            if _RESTART_SAID.is_set():
-                return
-            _RESTART_SAID.set()
-        warn(f"this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle "
-             f"is 1), so an observation of {size / 1e6:.1f} MB sent after one goes up in several round trips. "
-             "`sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in "
-             "/etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which this client "
-             "then uses on its connections")
 
     def _keep_warm(self) -> None:
         """The stream kept warm (the block above _WARM_EVERY_S): every _WARM_EVERY_S that the robot sent nothing, within
@@ -716,7 +676,7 @@ class _WorkerTransport(StreamLink):
 
     def _learn(self, response: Any) -> None:
         """What this worker takes by its policy and deployment, from one of its answers, as its latest answer names it.
-        An answer that is no success and names no formats came from in front of the worker - the provider's tunnel
+        An answer that is no success and names no formats came from in front of the worker - a tunnel
         answering for a worker it cannot reach - and says nothing of it: what is known stays (a worker names its formats
         on every answer, its errors and its guard's 401 included)."""
         said = response.headers.get(FORMATS_HEADER)
@@ -781,7 +741,9 @@ class _WorkerTransport(StreamLink):
         """Whether this worker answers /ping now, on the robot's stream to it - what keeps a standby's stream open between
         the acts it serves none of (DirectConnection._keep_standby). Never raises."""
         try:
-            r = self._client.get("/ping", timeout=timeout_s)
+
+
+            r = self._client.get("/ping", timeout=timeout_s, headers={READS_HEADER: READS})
             self._learn(r)
             return r.status_code < 400
         except Exception:
@@ -804,7 +766,10 @@ class _WorkerTransport(StreamLink):
         answered it (`answered`, a worker that runs an act once by its request id) - None when it does not say."""
         try:
             bound = budget_s if budget_s is not None else min(_ALIVE_PROBE_S, max(0.5, waited_s))
-            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound)
+
+
+            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound,
+                                                    headers={READS_HEADER: READS})
             said = pong.json() if pong.status_code == 200 else None
         except Exception:
             return False, None, None

@@ -11,8 +11,6 @@ that says why, never an older copy written instead.
 
 A template has one version, the newest, so it is named by its name alone (template_name). With sequence-cloud
 installed, `sequence init` says when this sequence-ai cannot deploy the version it wrote (deploy_check).
-
-
 """
 from __future__ import annotations
 
@@ -20,6 +18,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,9 +38,8 @@ from sequence_ai._core.transport import _version
 from sequence_ai.errors import Conflict, InternalError, InvalidRequest
 
 
-_NAMED = re.compile(r"([a-z0-9][a-z0-9-]*)(@[a-z0-9]+)?")
 
-
+_NAMED = re.compile(r"([a-z0-9][a-z0-9-]*)(@[A-Za-z0-9][A-Za-z0-9._-]*)?")
 
 
 _FOLDER_VERSION = re.compile(r"v[0-9]+")
@@ -57,8 +55,7 @@ ENTRIES = {"policy": "policy.py"}
 def lines_by_kind(rows: list[dict]) -> list[str]:
     """The templates of GET /v1/templates (its `data`), one heading per kind — policy, then any kind the platform
     names that this SDK does not know — each template's name on a line of its own: it has one version, the newest, which is
-    not said. What `sequence init --list` prints.
-"""
+    not said. What `sequence init --list` prints."""
     kind_of = lambda r: r.get("kind") or "other"
     kinds = list(KINDS) + sorted({kind_of(r) for r in rows} - set(KINDS))
     out: list[str] = []
@@ -67,7 +64,6 @@ def lines_by_kind(rows: list[dict]) -> list[str]:
         out.append(f"{kind} templates:")
         out += [f"  {r['name']}" for r in mine] or ["  (none)"]
     return out
-
 
 
 
@@ -134,12 +130,22 @@ def names_a_template(spec: str) -> bool:
     return bool(_NAMED.fullmatch(spec or ""))
 
 
-def template_name(spec: str) -> str:
-    """`spec`, where it is a template's name; InvalidRequest otherwise, as for NAME@vN: a template has one version, the
-    newest, and no channel."""
+def template_name(spec: str, command: str, *after: str) -> str:
+    """`spec`, where it is a template's name; InvalidRequest otherwise. A template has one version, the newest, and no
+    channel, so NAME@vN (or NAME@stable) is refused - for what it is: a version asked for, which cannot be chosen, with
+    the command that gets the template as its hint, the @ part dropped: `command` (init, serve, weights get: the one
+    refused), the name, and what else it was given (`after`: init's directory and --no-source, weights get's --dir).
+    The version the template has now is not said: no command shows an official version."""
     named = _NAMED.fullmatch(spec or "")
     if named and not named[2]:
         return spec
+    if named:
+
+
+        retry = " ".join([command, named[1], *map(shlex.quote, after)])
+        raise InvalidRequest(f"{spec!r} asks for a version, and a template has only one, its newest: no other version "
+                             "can be chosen", hint=f"drop {named[2]}: {retry}")
+
     raise InvalidRequest(f"{spec!r} is not a template's name", hint="sequence init --list names them, e.g. pi05-droid")
 
 
@@ -153,8 +159,7 @@ def _base(base_url: str | None) -> str:
 def _headers() -> dict[str, str]:
     """Which sequence-ai asks, as the SDK's own transport says it: the platform answers a `sequence init` of a template
     version this SDK is too old to read with the version it needs ("toy-policy v4 needs sequence-ai 0.34.17 or later:
-    pip install -U sequence-ai"), where an SDK that said nothing was handed files it then failed to import without
-    saying why."""
+    pip install -U sequence-ai"), not with files it would fail to import without saying why."""
     return {"User-Agent": f"sequence-ai-python/{_version()}"}
 
 
@@ -228,8 +233,7 @@ def refuse_occupied(dest: Path) -> None:
 def unpack(archive: bytes, dest: Path, *, template: str, deploy_name: str) -> list[Path]:
     """Unpack into `dest` (which must not exist or be empty) and name the deployment in policy.py. Refuses, before
     anything is written, any member that is no file or folder or would land outside `dest` (untar.extract), on every
-    Python the CLI runs on: 3.10.9's tarfile has no "data" filter, and `sequence init` ended here in a TypeError.
-    """
+    Python the CLI runs on: 3.10.9's tarfile has no "data" filter."""
     refuse_occupied(dest)
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tf:
@@ -305,17 +309,12 @@ def deploy_check(dest: Path) -> str | None:
     exit 0 is None, a refusal is its `error[<code>]: <message>`.
 
     WHY the SDK's own reading, and not the template's metadata: what a version needs is published as the OLDEST
-    sequence-ai it works with (channels.json "needs"); nothing says which newer one stops reading it. The five pi05
-    stables were written with @seq.batched, which 0.35.0 removed, and a `sequence init` of them handed out files that `sequence
-    deploy` then refused.
-
-
-
+    sequence-ai it works with; nothing says which newer one stops reading it.
     A process of its own, because the loader puts the file's folder on sys.path and keeps its modules: a second version
     checked in this process would import the first one's.
 
     A check that cannot be run (the interpreter does not start, or it takes past _CHECK_TIMEOUT_S) says nothing: the
-    version is written as it was before this check existed.
+    version is written unchecked.
     """
     entry = entry_of(dest)
     if entry is None:
@@ -355,17 +354,14 @@ def _without_secrets(environ: Mapping[str, str]) -> dict[str, str]:
     WHY a rule on names and values, not a list of the few variables kept: the check reads the template as
     `sequence deploy` reads it, which imports what the template imports - a library may look at its own variables as
     it loads (where its caches are, which device it uses) - so everything that is no secret stays, and an official
-    template reads as it did. No sign-in file stands in for the key it leaves out, as a call is signed with the key
-    alone: the check runs with none, and its verdict on a template's code needs none.
- 
-"""
+    template reads the same. No sign-in file stands in for the key it leaves out, as a call is signed with the key
+    alone: the check runs with none, and its verdict on a template's code needs none."""
     return {k: v for k, v in environ.items() if not _secret(k, v)}
 
 
 def _deploy_check(dest: Path, entry: str) -> str | None:
     """deploy_check of the class the file `entry` holds, run with the environment less its keys and credentials
-    (_without_secrets). Before, the process was handed the whole environment, and a template's code read every key
-    and credential in it as `seq init` wrote the template, before anyone had read it."""
+    (_without_secrets)."""
 
     name = entry_name(dest, entry)
 

@@ -39,7 +39,9 @@ from typing import Any
 
 from sequence_ai.base import ActionChunk, Observation, SeqFlags
 from sequence_ai.base.by_name import INFER_PLATFORM, OBSERVE_PLATFORM, RESET_GONE, plan_refused, wake_on_refused
+from sequence_ai.base.contract.dataplane import CAPTURED_KEY, FRAME_KEY
 from sequence_ai.base.episode import Episode, answered, at
+from sequence_ai.perception import framed
 
 from . import convert, obs_format, plan_clock, record, stack
 from . import robot_view as robot
@@ -179,7 +181,9 @@ class RegisteredAdapter:
         # episode until it ends, however many others fail (engine.failed).
         self._episodes: OrderedDict = OrderedDict()
         self._answered = answered
-        self._obs = obs_format.Observed(say=_say)
+        # @seq.policy(perception=True): each frame it is handed says its number, which its answer names
+        self.perception = bool(getattr(registration.spec, "perception", None))
+        self._obs = obs_format.Observed(say=_say, numbered=self.perception)
         self._failed = FailedEpisodes(obs_format.EPISODES_KEPT)
         # whether an act of an episode whose newest frame was left out (a gap in its video) is refused where it would be
         # handed an older one (_latest_of): what a server sets that hands a copy an act's frames with it, before it
@@ -357,8 +361,12 @@ class RegisteredAdapter:
         # keyword argument 'episode'"
         if "episode" in self._infer_kw:
             kwargs["episode"] = episode if episode is not None else self._made(episode_id or "")
+        # a perception policy's answer that names no frame names the one the act is answered from (framed)
+        frame = self._frame_of(episode_id) if self.perception else None
         out = self._act(latest, kwargs, episode_id)
         answer = self._convert.answer(out) if self._convert is not None else out
+        if frame is not None:
+            answer = framed(answer, *frame)
         if episode is not None:
             if self._records:
                 record.answer(episode, self._rec(episode_id), answer)
@@ -380,7 +388,7 @@ class RegisteredAdapter:
         it takes."""
         if self._inst is None:
             raise RuntimeError("the policy is not built yet: a frame came before its load")
-        said = record.reserved_refused(frame)
+        said = record.reserved_refused(frame, perception=self.perception)
         if said:
             # said by its next act, as any frame that does not read, and its later frames are not sent
             self._fail(episode_id, seq, ConversionError(said, "reserved_key"))
@@ -450,6 +458,18 @@ class RegisteredAdapter:
         """Its episode's latest observation as it came (takes_latest): a robot-arm preset's server reads it as an act's
         Observation before its act function is handed it."""
         return self._latest_of(episode_id)
+
+    def _frame_of(self, episode_id: str | None) -> tuple | None:
+        """(number, the robot's own stamp) of the frame an act of the episode is answered from, read as its act
+        function is called: its newest, as obs_format numbered it and observe(captured_at=) stamped it. None for an
+        episode with none."""
+        try:
+            newest = self._obs.latest(episode_id)
+        except obs_format.NoObservation:
+            return None
+        if not isinstance(newest, dict) or newest.get(FRAME_KEY) is None:
+            return None
+        return newest[FRAME_KEY], newest.get(CAPTURED_KEY)
 
     def _latest_of(self, episode_id: str | None):
         """Its episode's latest observation, for an act function with no observe function (an act of no data): the
@@ -824,6 +844,8 @@ class RegisteredAdapter:
         n = len(episode_ids)
         out: list = [None] * n
         handed: list = [None] * n
+        # a perception policy's: each act's frame and stamp, from its own episode, for an answer that names no frame
+        frames = [self._frame_of(episode_id) if self.perception else None for episode_id in episode_ids]
         for i, episode_id in enumerate(episode_ids):
             try:
                 handed[i] = self._handed(episode_id, latest[i] if latest is not None else None)
@@ -853,6 +875,8 @@ class RegisteredAdapter:
                     out[i] = Failed(exc, together=len(part) > 1)
                 continue
             for i, answer in zip(part, answers):
+                if frames[i] is not None:
+                    answer = framed(answer, *frames[i])
                 out[i] = answer
                 if self.episodes == "shared":
                     if self._records:

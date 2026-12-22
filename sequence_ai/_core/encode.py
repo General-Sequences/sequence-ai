@@ -1,19 +1,17 @@
 """
 Encode one camera frame to the base64 JPEG the wire carries; fit one to a camera, and read a frame's size.
 
-Nothing here changes a frame behind the caller's back (0.34.12, contract 0.5.2): `encode` sends the frame it is given,
-at its own size; `resize_image` is the tool a robot calls to fit a frame the way its policy was trained; `image_size`
-reads a frame's width and height from its header.
-
-
+Nothing here changes a frame behind the caller's back: `encode` sends the frame it is given, at its own size;
+`resize_image` is the tool a robot calls to fit a frame the way its policy was trained; `image_size` reads a frame's
+width and height from its header.
 
 WHY this is in `_core`: both a robot's frames (what it hands policy.observe) and the chat path (`chat.content`)
 turn images into wire strings, and they must do it the same way. A second copy is a second place
 for the JPEG quality or the upload cap to drift.
 
 Pillow is imported lazily, never at module scope, so `import sequence_ai` stays quick and a caller who only ever
-passes pre-encoded strings never loads it. It is a dependency since 0.34.19 - the robot fits its own frames - so the
-ImportErrors below are for a broken install, and say how to repair it.
+passes pre-encoded strings never loads it. It is a dependency - the robot fits its own frames - so the ImportErrors
+below are for a broken install, and say how to repair it.
 """
 
 from __future__ import annotations
@@ -23,10 +21,6 @@ import binascii
 import io
 import struct
 from typing import Any
-
-
-
-
 
 
 
@@ -71,7 +65,6 @@ def encode(frame: Any, *, quality: int = DEFAULT_JPEG_QUALITY) -> str:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return base64.b64encode(buf.getvalue()).decode()
-
 
 
 

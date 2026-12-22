@@ -1,7 +1,7 @@
 """
 connect(policy, arm="./my_pi05_user/arm"): an arm by its folder on this machine, run as it is at the connect - with no
 push, no key and nothing asked of the platform. A path is one written as a path - a "/" (or this system's own
-separator), a "." or a "~" first, or an os.PathLike - and anything else a name, as before; a class or an object of one
+separator), a "." or a "~" first, or an os.PathLike - and anything else a name; a class or an object of one
 is refused, saying to pass its folder. The folder is checked as `sequence arm push` checks it, every problem said at
 once; its package - the one a push would make of it - is copied by its sha256 and that copy runs, so an edit after the
 connect is never run until the next one; nothing is kept as the copy any name runs. The report says which arm ran and
@@ -127,8 +127,7 @@ def test_an_edit_after_its_connect_is_run_at_the_next_connect_never_mixed_into_t
 
 def test_a_folder_is_packed_once_for_its_files_however_often_it_connects(tmp_path, robot_here, monkeypatch):
     """Each connect reads the folder's files, and packs them where they are none packed before: an edit is, a file made
-    one to run is, and a copy whose files changed is made again. [fails before: packed twice at every connect, 2.2 s
-    each of so101's meshes]"""
+    one to run is, and a copy whose files changed is made again."""
     from sequence_ai.arms import package
 
     real, packed = package.pack, []
@@ -189,7 +188,7 @@ def test_connect_takes_a_folder_on_a_server_of_its_own_and_hands_the_platform_it
         def by_name(model, *more, **options):
             return options.get("arm")
 
-    # GS's platform: sequence-cloud loads it (sequence_ai.arms.robot.load), handed it as it was written
+    # GS's platform loads it (sequence_ai.arms.robot.load), handed it as it was written
     monkeypatch.setattr(sequence_ai, "first", lambda module: Api if module == "sequence_ai.api" else None)
     assert sequence_ai.connect("my_policy_user", arm="./my_pi05_user/arm") == "./my_pi05_user/arm"
 

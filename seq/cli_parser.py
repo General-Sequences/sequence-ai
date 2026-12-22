@@ -74,15 +74,11 @@ _REMOVED = {
     "recording": "Recording was removed from the platform.",
     "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
               "(PUT /v1/gpus/{id}/allow).",
-    "speech": "Speech (text to speech and speech to text) was removed from the platform.",
 }
 
 
 
-_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow",
-         "speech": "speech", "transcribe": "speech"}
-
-
+_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow"}
 
 
 

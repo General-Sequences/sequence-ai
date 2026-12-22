@@ -4,9 +4,8 @@ normalized fail-closed, and the SSLContext that refuses any other certificate on
 opened inside another TLS connection (through an HTTPS proxy) included. Stdlib `ssl` + `hashlib` only (no
 `cryptography`, no `certifi`).
 
-WHY its own module: direct.py had grown to 1966 lines, past the ~1500 a file may have
- 
-; how a worker's certificate is checked is one responsibility, the connection that uses it another.
+WHY its own module: how a worker's certificate is checked is one responsibility, the connection that uses it another,
+and it keeps direct.py under the ~1500 lines a file may have.
 """
 
 from __future__ import annotations
@@ -51,8 +50,6 @@ def normalize_fingerprint(fingerprint: Optional[str]) -> str:
 
 
 
-
-
 MISMATCH = ("worker certificate does not match the pinned fingerprint: a proxy or firewall on the way that inspects "
             "TLS shows a certificate of its own - ask your network admin to leave this connection uninspected")
 
@@ -61,8 +58,8 @@ class _PinnedSSLObject(ssl.SSLObject):
     """
     The pin, for a connection opened inside another TLS connection - through an HTTPS proxy, which httpcore wraps with
     `wrap_bio`, not `wrap_socket` - checked as soon as its handshake completes, as `_PinnedSSLContext.wrap_socket`
-    checks a direct one. Without it such a connection ran with `CERT_NONE` and no pin at all: whoever ran the proxy
-    could present any certificate and read the direct secret.
+    checks a direct one. Without it such a connection would run with `CERT_NONE` and no pin at all: whoever ran the
+    proxy could present any certificate and read the direct secret.
     """
 
     def do_handshake(self) -> None:

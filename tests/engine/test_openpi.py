@@ -7,12 +7,12 @@ serves with it:
 - infer_batch: one call to the model for several observations, each its own answer in order, the dict infer() gives it;
   one observation sampled as infer() samples it; each its own noise, or the model's; padded to the sizes listed; the
   prompts' padding cut where several run together, each alone where one needs more; an image no observation shows left
-  out, and openpi's preprocess_observation as before everywhere else; a PyTorch policy one at a time; a policy that is
+  out, and openpi's preprocess_observation unchanged everywhere else; a PyTorch policy one at a time; a policy that is
   not openpi's refused; served by serve() in its batches.
 - openpi's type check left out for openpi's observations alone.
 - create_trained_policy and load_model (flax and jax themselves; the tests skip without them): each network's layers
   apart, answering what openpi's loop over the stacked weights answers, bit for bit, and so again after a retrace at
-  other batch sizes; another flax model of the process and a model openpi loads itself, as before; loaded under the type
+  other batch sizes; another flax model of the process and a model openpi loads itself, unchanged; loaded under the type
   check, called without; params read from params.load, and shared by a machine's copies; a loop openpi's code does not
   run, a checkpoint of more or of fewer layers than its config's, and a gemma.py of another nn, refused in plain words.
 
@@ -78,9 +78,7 @@ def _tree_map(f, tree, *rest):
 def openpi(monkeypatch):
     """jax and openpi as far as infer_batch reads them: jax's tree map, arrays and key split - the keys split recorded -
     and openpi's Observation and preprocess_observation, which takes the images `image_keys` names, in that order, and
-    refuses an observation without one of them, as openpi's does.
-    {openpi src/openpi/models/model.py:144-158 `image_keys: Sequence[str] = IMAGE_KEYS`; `if not
-     set(image_keys).issubset(observation.images): raise ValueError(f"images dict missing keys: ...")`}"""
+    refuses an observation without one of them, as openpi's does."""
     splits = []
 
     def split(key):
@@ -110,9 +108,7 @@ class Policy:
     "tokens", "seen"}: three pictures, the third masked out unless `seen`, and a prompt of `tokens` tokens padded to
     `length`, as openpi's tokenizer pads it. Its model takes the images openpi's preprocess_observation gives it, as
     π0's sample_actions does, and answers each row its state's sum plus its own noise - its row of `noise`, or half its
-    row's number where it is given none; its output transform keeps 8 of each step's 32 numbers.
-    {openpi src/openpi/models/pi0.py:225 `observation = _model.preprocess_observation(None, observation, train=False)`;
-     src/openpi/models/tokenizer.py:35-38 `mask = [True] * tokens_len + padding`}"""
+    row's number where it is given none; its output transform keeps 8 of each step's 32 numbers."""
 
     def __init__(self, length: int = 200):
         self._rng = 7
@@ -165,8 +161,7 @@ def test_a_batch_samples_once_and_each_observation_gets_the_answer_infer_gives_i
 
 def test_one_observation_is_sampled_as_infer_samples_it(fast, openpi):
     """infer() makes a batch of one, splits the key and hands the noise on with an axis of one, the prompt whole: so
-    here, but for the image no token sees. {openpi src/openpi/policies/policy.py:74-88 `jnp.asarray(x)[np.newaxis,
-    ...]`; `if noise.ndim == 2: ... noise = noise[None, ...]`}"""
+    here, but for the image no token sees."""
     policy = Policy()
     (answer,) = fast.infer_batch(policy, [{"state": np.ones(4), "tokens": 30}], [np.full((10, 32), 3.0)])
     call = policy.calls[0]
@@ -324,7 +319,7 @@ def test_importing_it_imports_nothing_heavy_and_changes_nothing():
 
 def test_openpis_observations_go_unchecked_and_every_other_class_keeps_its_check(fast, monkeypatch):
     """jaxtyping calls _check_dataclass_annotations by its module's name as each of its dataclasses is made; openpi's
-    array_typing.py makes it read the whole call stack. {openpi src/openpi/shared/array_typing.py:34-43}"""
+    array_typing.py makes it read the whole call stack."""
     checked = []
     decorator = types.ModuleType("jaxtyping._decorator")
     decorator._check_dataclass_annotations = lambda self, typechecker: checked.append(type(self).__name__)
@@ -407,7 +402,7 @@ def test_served_with_batch_the_waiting_observations_reach_the_model_together(fas
                 await asyncio.sleep(0.01)
             rest = [asyncio.ensure_future(act(i)) for i in range(4)]
             # the four wait for the policy, each in the batcher before it is let go: a loaded machine hands them over
-            # slowly, and a fixed sleep let it go with three in (they were seen split 1, 2, 1)
+            # slowly, and a fixed sleep can let it go with three in
             while len(reached) < 5:
                 await asyncio.sleep(0.01)
             gate.set()
@@ -449,7 +444,7 @@ def _layer(deterministic_at):
     return nn.remat(Layer, prevent_cse=False, static_argnums=(deterministic_at,))
 '''
 # openpi's gemma.py: nn.scan over its layers in setup, a cache with a part for each, the rest whole; `extra` is more of
-# nn.scan's arguments, for a loop openpi's code does not run. {openpi src/openpi/models/gemma.py:359-377}
+# nn.scan's arguments, for a loop openpi's code does not run.
 GEMMA = LAYER + '''
 
 class Module(nn.Module):
@@ -463,7 +458,7 @@ class Module(nn.Module):
     def __call__(self, x, cache=None, mask=1.0):
         return self.layers(x, cache, mask, True)
 '''
-# openpi's siglip.py: nn.scan in __call__, named by its caller. {openpi src/openpi/models/siglip.py:126-146}
+# openpi's siglip.py: nn.scan in __call__, named by its caller.
 SIGLIP = LAYER + '''
 
 class Module(nn.Module):
@@ -484,9 +479,7 @@ def real(monkeypatch, tmp_path):
     BaseModelConfig.load (the model made under eval_shape, the params intersected with its own and checked against it,
     then put in), a model of the two networks through flax's nnx bridge, as π0's; its policy_config's
     create_trained_policy; and jaxtyping's _decorator. `save` writes a checkpoint, `own` loads as openpi itself does,
-    `answer` runs a model jitted, as openpi's policy runs it.
-    {openpi src/openpi/models/model.py:233-241 BaseModelConfig.load; src/openpi/models/pi0.py:73-91;
-     src/openpi/policies/policy_config.py:57}"""
+    `answer` runs a model jitted, as openpi's policy runs it."""
     jax = pytest.importorskip("jax")
     pytest.importorskip("flax")
     import jax.numpy as jnp
@@ -511,7 +504,6 @@ def real(monkeypatch, tmp_path):
 
     def check_pytree_equality(*, expected, got, check_shapes=False, check_dtypes=False):
         # openpi's check, in its words: the structure first, then each shape
-        # {openpi src/openpi/shared/array_typing.py:64-89 "PyTrees have different structure:\n"; "Shape mismatch at"}
         want, have = traverse_util.flatten_dict(expected), traverse_util.flatten_dict(got)
         if set(want) != set(have):
             raise ValueError("PyTrees have different structure:\n" + "\n".join(

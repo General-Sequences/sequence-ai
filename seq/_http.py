@@ -4,16 +4,13 @@ nothing - asked again on a new connection when its connection fails (none made i
 the answer came, no answer in time), TRIES tries in all after PAUSES_S, the try after a connection that was never made
 going out from the other address family (IPv4 after the first, then IPv6); each retry said on stderr; every try failed,
 one sentence - what was read, how many tries over how long, the last failure, that the network between this machine and
-the platform failed and that nothing was changed. A write - POST, PUT, PATCH, DELETE - goes out once, as before: it may
-have reached the platform. One made to go out over IPv4 alone (local_address, a Transport's ipv4) keeps every try to it.
+the platform failed and that nothing was changed. A write - POST, PUT, PATCH, DELETE - goes out once: it may have
+reached the platform. One made to go out over IPv4 alone (local_address, a Transport's ipv4) keeps every try to it.
 A test answers through its own transport: RetryReads(inner) wraps it, and _transport() makes every connection the network
 gets.
 
-WHY: a user's reads timed out, were reset or took 33 s while the platform answered every one that reached it in
-0.7-3.3 s; the machine's connections went out over IPv6 and IPv4 by turns then, and every read command was one try with
-one 30 s wait, ending on the transport's own words ("[Errno 54] Connection reset by peer").
-
-
+WHY: a read fails far more often between this machine and the platform than at it - a connection never made, reset or
+dropped, often on one address family alone - and a single try ends the command on the transport's own words.
 """
 from __future__ import annotations
 
@@ -44,9 +41,7 @@ class ReadFailed(httpx.TransportError):
 def _transport(**kwargs) -> httpx.BaseTransport:
     """A transport over the network (`local_address`: where its connections go out from), each request through the
     proxy its address has or directly, by the package's one rule (sequence_ai._core.proxy) - every command's reads and
-    writes, and sequence-cloud's downloads, which make theirs here. Before, httpx.HTTPTransport alone: no command went
-    through a proxy, whatever HTTPS_PROXY said.
- """
+    writes, and sequence-cloud's downloads, which make theirs here."""
     from sequence_ai._core import proxy
 
     return proxy.transport(**kwargs)

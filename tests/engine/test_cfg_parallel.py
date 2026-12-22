@@ -48,7 +48,7 @@ def test_two_processes_split_a_samplers_denoiser_and_give_one_processs_actions(t
     """Each rank runs the sampler whole, split and whole again (tests/engine/_cfg_parallel_rank.py): split, its actions
     are one process's within a millionth, the same on both ranks, from the denoiser called with 3 of the doubled 6 on
     each; the dict it returns is gathered whole (its step too); "model.nothing" is said and not split; uninstall puts
-    the model's own forward back. [fails before cfg_parallel.py: no module]"""
+    the model's own forward back."""
     port = _free_port()
     base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
     procs = [subprocess.Popen([sys.executable, str(RANK), str(tmp_path)],
@@ -234,7 +234,7 @@ def test_a_server_of_two_processes_keeps_the_split_and_answers_as_one_process_do
     """serve(cfg_parallel=True) as two ranks over gloo (tests/engine/_cfg_parallel_server.py, kept: any speed passes):
     its warm-up finds the denoiser, splits it on both ranks and keeps it - /ping says so - and every act is answered
     within a millionth of one process's answer, rank 1's half computed on rank 0's noise; one process alone says it is
-    one, and tries nothing. [fails before serve() took cfg_parallel]"""
+    one, and tries nothing."""
     pytest.importorskip("sequence_ai.base")
     np = pytest.importorskip("numpy")
     rng = np.random.default_rng(3)

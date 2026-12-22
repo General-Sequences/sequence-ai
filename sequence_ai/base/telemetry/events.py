@@ -6,12 +6,11 @@ take 6-13 minutes to cold start and we never know the ceiling, so a fixed "stuck
 kills a slow-but-fine start or lets a hung one sit. A byte count that STOPS ADVANCING needs no
 ceiling — that is why HEARTBEAT detail carries bytes.
 
-
 `Stage` is the CLOSED, canonical vocabulary: one spelling per phase, shared verbatim by
 every reader of a worker's stages.
 `ready` — never `replica_ready` — is the single terminal spelling; a reader filtering on the wrong
 string silently drops rows, which is the exact bug this closed set exists to prevent. The set enumerates
-every phase G8/G9 need: provision_start → heartbeat* → provision_done → load_start → load_done → ready,
+every phase: provision_start → heartbeat* → provision_done → load_start → load_done → ready,
 with `error` on any failure.
 """
 from __future__ import annotations

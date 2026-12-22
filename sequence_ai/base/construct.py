@@ -12,7 +12,6 @@ becomes the weights directory and "{weights.<part>}" a named part's → `cls.<ma
 WHY a config file is read where the policy runs: it is part of the project (XPolicyLab's deploy.yml beside its
 model.py) and goes up with it, so one copy - the one the policy runs with - is read, and "{weights}" in it means the
 worker's directory.
-
 """
 from __future__ import annotations
 
@@ -110,8 +109,7 @@ def build(cls: type, constructor: Any, *, base_dir: str, weights: Any = None) ->
 
 def maker(cls: type, make: str | None) -> Any:
     """What builds the instance: `cls` for no make=, its classmethod or staticmethod `make`, or - make written
-    "package.module:function" - that module's function, the module imported (as the policy's code imports it).
-    """
+    "package.module:function" - that module's function, the module imported (as the policy's code imports it)."""
     if not make:
         return cls
     module, colon, name = make.rpartition(":")

@@ -114,7 +114,7 @@ sudo tc qdisc del dev eth0 root
 
 | Link | Upload | After 500 ms of silence | Server pinging every 100 ms | One after another |
 |---|---|---|---|---|
-| Three machines of one cloud provider, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 round trips | 1.1 | 1.05 |
+| Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 round trips | 1.1 | 1.05 |
 | the same | 500 KB | 3.0 | 1.1 | 1.1 |
 | the same | 1 MB | 3.0 | 1.25 | 1.3 |
 

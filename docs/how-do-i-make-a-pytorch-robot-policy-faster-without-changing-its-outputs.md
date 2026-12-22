@@ -49,7 +49,7 @@ answers without running the model, from a queue an earlier act filled, is neithe
 
 After that, each new shape is run in eager mode once, captured, and replayed on the same inputs; its graph is kept only
 if the two outputs are equal. A shape whose capture fails or differs runs in eager mode from then on, which is reported
-once.
+once. A call takes 8 shapes at the most, graphed or not: each new shape after that runs in eager mode, reported once.
 
 ## Which modules it graphs
 
@@ -108,7 +108,7 @@ call. On an L4, its small flow-style model went from 12.09 ms to 1.22 ms per run
   π0.5 under JAX at 98% GPU-busy, has no launch overhead to remove.
 - **A module called many times per run.** A module called once has one launch sequence to save.
 - **Shapes that repeat.** Each new shape is captured and checked once, so a module gains from a shape's second call
-  on. A prompt of a new length is a new shape, captured the first time it occurs.
+  on. A prompt of a new length is a new shape, captured the first time it occurs, up to 8 shapes a call.
 - **A CUDA GPU.** Without one, nothing is graphed, the report says so, and the model runs as before.
 - **torch 2.4 or later,** which lets a capture swap the GPU's random generator; with an earlier torch, nothing is
   captured.

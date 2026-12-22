@@ -30,11 +30,13 @@ After every `every_s` in which the robot sent nothing, a ping is sent on its con
 send: a large observation after a pause is then uploaded like one sent right after another. What it keeps: the machine's
 Wi-Fi radio awake (asleep, the responses to an upload's first round trips wait at the access point for its next beacon);
 a connection never idle past a retransmission timeout while its far end answers the pings (past one, Linux restarts its
-window, RFC 5681 4.1); and a dead connection detected by the ping's deadline before the robot's next send uses it. What
-it cannot keep: Linux shrinks a window the pings do not fill (RFC 2861, tcp_output.c tcp_cwnd_validate); BBR or
-tcp_slow_start_after_idle=0 keeps that one. Each ping waits for its pong, so a server that answers none while it works
-leaves the robot silent until it does: with openpi's own server, during inference, Linux halved the window once before
-most uploads. macOS keeps its window for three minutes of idle time regardless.
+window, RFC 5681 4.1); and a dead connection detected by the ping's deadline before the robot's next send uses it. Nor
+does Linux shrink the window as unused (RFC 2861, tcp_output.c tcp_cwnd_validate): it does that only a retransmission
+timeout after the last acknowledgment of new data, which stamps the window used (tcp_input.c tcp_cong_avoid), and each
+ping's acknowledgment comes within one. What it cannot keep: a connection silent while a ping waits. Each ping waits for
+its pong, so a server that answers none while it works leaves the robot silent until it does: with openpi's own server,
+during inference, Linux halved the window once before most uploads; BBR or tcp_slow_start_after_idle=0 keeps the window
+through that. macOS keeps its window for three minutes of idle time regardless.
 Measured: on a long link, 162 KB uploads 3 s apart on one pinged connection took over a round trip to arrive without
 the pings and under 1 ms with them; on a shorter one, 2.36 MB after a 2 s pause took about a fifth longer at the median
 without a ping every 100 ms than with it, and a little longer with it than sent immediately: three of each, too few to
@@ -158,7 +160,8 @@ def check(size: int = BIG_UPLOAD + 1) -> bool:
             return False
         _WARNED.set()
     warn(f"this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle "
-         f"is 1), so an upload of {size / 1e6:.1f} MB sent after one takes several round trips. "
+         f"is 1), so an upload of {size / 1e6:.1f} MB sent after one takes several round trips, unless the "
+         "connection is pinged while idle (window.Warm). "
          "`sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in "
          "/etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which "
          "window.socket_options() then sets on your connections")

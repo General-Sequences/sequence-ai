@@ -2,19 +2,16 @@
 sequence_ai.base — the shared foundation for the Sequences platform.
 
 The wire protocol + primitives that the robot SDK, the gateway, and the container harness ALL use,
-defined once so they cannot drift. Import from here; never redefine. It ships in sequence-ai since 0.70.0; until then
-it was the package sequence-base (`sequence_ai.base`), which stays on PyPI at 0.8.x for the releases that need it.
+defined once so they cannot drift. Import from here; never redefine.
 
     from sequence_ai.base import Observation, ActionChunk               # contract
     from sequence_ai.base import log, new_rid, HEADER                   # correlation
     from sequence_ai.base import TransportWarming, TransportOverloaded  # error taxonomy
 
-Only shared-by-≥2-and-drifts-if-duplicated things live here. Model-specific, provider-specific, and
+Only shared-by-≥2-and-drifts-if-duplicated things live here. Model-specific and
 catalogue values stay in container / gateway / spec.py.
 """
 import sys as _sys
-
-
 
 
 
@@ -158,7 +155,6 @@ __all__ = [
 ]
 
 try:
-
 
 
     from importlib.metadata import PackageNotFoundError, version as _version

@@ -1,8 +1,6 @@
 """
 Loading what a command names — a file, file.py:Class, pkg.module:Class, or -m pkg.module[:Class] — and what the class
 it finds is: a @seq.policy. `sequence deploy` (its --dry-run too) loads through here.
-
-
 """
 from __future__ import annotations
 
@@ -54,7 +52,6 @@ def load_deployable(ref: str) -> tuple[str, type]:
 
 
 
-
 _OWN_DISTS = {"seq": "sequence-ai", "sequence_ai": "sequence-ai"}
 
 
@@ -85,7 +82,6 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
         return None
 
 
-
     moved = _MOVED.get(missing.split(".", 1)[0])
     if moved:
 
@@ -104,8 +100,7 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
     folder's files (seq.discover) and imported by its path in the folder - the folder first on sys.path and the class's
     own folder second, as running that file would put it - so what imports here imports on the worker, where the folder
     is the code's top. A container policy (kind "container") comes back as the seq.container.ContainerPolicy its name
-    holds, named as its deployment; a deploy takes the one file that declares it as well as its folder.
-    """
+    holds, named as its deployment; a deploy takes the one file that declares it as well as its folder."""
     from seq import discover
 
     path = Path(folder)
@@ -128,8 +123,6 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         files = discover.files_of(root)
     found, read = discover.find(files)
     if alone and verb == "deploy" and not any(f.kind == "container" for f in found):
-
-
 
         raise takes_a_folder
 
@@ -230,8 +223,8 @@ def _record(name: str, before: set[str], *, fresh: bool = False) -> None:
 def _newer_contract(exc: Exception) -> str:
     """What to add when a policy file declares a contract field this machine's sequence-ai does not know - a file
     written for a newer SDK, as a template's next version is: pydantic's own words ("Extra inputs are not permitted")
-    do not say to upgrade. "" for any other failure. The contract is
-    sequence-ai's own since 0.70.0 (sequence_ai.base), so its release is the one to name."""
+    do not say to upgrade. "" for any other failure. The contract is sequence-ai's own (sequence_ai.base), so its
+    release is the one to name."""
     errors = getattr(exc, "errors", None)
     try:
         extra = [e for e in errors() if e.get("type") == "extra_forbidden"] if callable(errors) else []

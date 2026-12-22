@@ -100,8 +100,11 @@ episode: its observations are dropped, its checkpoint saved no more, its copy ru
 pool, and it is answered episode_lost no more; an episode the worker does not hold is answered the same. A top-level key
 of an observation that starts with RESERVED_PREFIX is the platform's own: the worker's policy refuses the observation,
 and the episode's next act is answered 400 "reserved_key", naming the key - 400 "observation" where a preset types the
-policy's inputs, as for any key the preset does not name. Of an act's body the worker reads ACT_KEYS alone, and refuses
-one that carries inputs: 400 "call".
+policy's inputs, as for any key the preset does not name - but CAPTURED_KEY, the robot's own stamp of a frame, which a
+robot's SDK writes for a perception policy (observe(captured_at=)). A perception policy's worker writes FRAME_KEY, the
+frame's number in its episode, into the observation its policy is handed, which its answer names
+(sequence_ai.perception). Of an act's body the worker reads ACT_KEYS alone, and refuses one that carries inputs: 400
+"call".
 
 The heartbeat (Heartbeat): a message on the stream, sent every HEARTBEAT_EVERY_S from a robot's first observe() or act()
 to its close(), while it has a worker and its stream is open; one that fails is one not heard. The worker reads its
@@ -128,12 +131,13 @@ from sequence_ai.base.contract.policy import ArmRef, ArmRefs, check_arm
 
 __all__ = [
     "ACT_KEYS", "ACT_PATH", "ANSWERED_MOST", "ANSWERS_EXTRA_S", "ANSWERS_KEEP_S", "ANSWERS_MOST", "ANSWERS_MOST_BYTES",
-    "BETWEEN_EPISODES_S", "CALL_ACT", "CARRIED", "CHUNK_LEFT_MAX_MS", "EPISODE_END_PATH",
+    "BETWEEN_EPISODES_S", "CALL_ACT", "CAPTURED_KEY", "CARRIED", "CHUNK_LEFT_MAX_MS", "EPISODE_END_PATH",
     "EPISODE_LABEL_PATH", "EpisodeEndAnswer", "EpisodeEndRequest",
-    "FORMATS", "HEALTH_PATH", "HEARTBEAT_EVERY_S", "HEARTBEAT_MOST_BYTES", "HEARTBEAT_STATES", "Heartbeat",
+    "FORMATS", "FRAME_KEY", "HEALTH_PATH", "HEARTBEAT_EVERY_S", "HEARTBEAT_MOST_BYTES", "HEARTBEAT_STATES", "Heartbeat",
     "HeartbeatStale", "KEPT_CODES", "LATEST_FORMAT", "LEAVING_MAX", "OBSERVE_PATH", "ON_A_TASK",
     "OUTSIDE_FIRST", "OUTSIDE_MAX_MS", "OUTSIDE_WINDOW", "OverRobot", "PIECE_BYTES", "PING_PATH", "PING_STATUSES",
-    "Perf", "PingAct", "PingAnswer", "REASONS", "REQUEST_ID_PATTERN", "RESERVED_PREFIX", "RESUME_FORMAT",
+    "PLATFORM_KEYS", "Perf", "PingAct", "PingAnswer", "REASONS", "REQUEST_ID_PATTERN", "RESERVED_PREFIX",
+    "RESUME_FORMAT",
     "Reason", "SESSION_PATTERN", "SILENT", "STALE_REASONS", "STREAM_FORMAT", "STREAM_PATH",
     "STREAM_PING_EVERY_S", "STREAM_PING_TIMEOUT_S", "STREAM_QUEUED", "STREAM_REFUSED", "UNAUTHENTICATED_PATHS",
     "UNREAD_PIECE", "answers_keep_s", "kept",
@@ -176,6 +180,11 @@ CHUNK_LEFT_MAX_MS = 600_000
 CALL_ACT = "act"
 ACT_KEYS = ("call", "inputs", "seed", "episode_id", "params", "seq", "arm")
 RESERVED_PREFIX = "seq."
+
+
+
+FRAME_KEY, CAPTURED_KEY = "seq.frame", "seq.captured_at"
+PLATFORM_KEYS = (FRAME_KEY, CAPTURED_KEY)
 LEAVING_MAX = 32
 
 
@@ -311,7 +320,9 @@ class Perf(BaseModel):
     """What an act took in the worker, each in ms, None where it was not measured: handler_ms, from its first byte read
     to its answer made (its body's upload in it, the answer's packing not), which a robot takes off its own time to know
     what it spent outside; inference_ms, its replica's call; queue_wait_ms, waiting for a free replica; batch_wait_ms,
-    waiting for its batch to leave; batch_size, the acts answered in the same call. A second send's is the first's."""
+    waiting for its batch to leave; batch_size, the acts answered in the same call; frame_wait_ms, a perception
+    policy's alone (contract 0.5.74), how long the act waited for its observations to come, which its robot tells the
+    line's time by (sequence_ai/_core/line_share.py). A second send's is the first's."""
     model_config = ConfigDict(extra="forbid")
 
     handler_ms: Optional[float] = None
@@ -328,6 +339,7 @@ class Perf(BaseModel):
     resident: Optional[list[str]] = None
     batch_size: Optional[int] = None
     transport: Optional[str] = None
+    frame_wait_ms: Optional[float] = None
 
 
 

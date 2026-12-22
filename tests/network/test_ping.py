@@ -73,15 +73,16 @@ def test_the_options_are_those_each_server_accepts_and_a_bad_interval_is_refused
             ping.uvicorn_options(0.1, bad)
 
 
+async def _reads_all(ws):
+    with contextlib.suppress(Exception):
+        async for _ in ws:
+            pass
+
+
 @contextlib.contextmanager
-def _websockets_server(serve=None, **options):
+def _websockets_server(serve=None, handler=_reads_all, **options):
     websockets = pytest.importorskip("websockets")
     ready, box = threading.Event(), {}
-
-    async def handler(ws):
-        with contextlib.suppress(Exception):
-            async for _ in ws:
-                pass
 
     async def main():
         box["stop"] = asyncio.get_running_loop().create_future()
@@ -114,6 +115,19 @@ def test_serve_is_websockets_own_server_pinging_every_interval_and_an_option_pas
         assert _pings_in(port, 0.4) == 0                      # the caller's own option: no pings
     with pytest.raises(ValueError):
         ping.serve(None, "127.0.0.1", 0, every_s=0)
+
+
+def test_serve_turns_nagles_algorithm_off_on_each_connection():
+    """With Nagle on, the server's answer written just after one of its pings waited for the robot's ACK of it."""
+    nodelay = []
+
+    async def handler(ws):
+        nodelay.append(ws.transport.get_extra_info("socket").getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY))
+        await _reads_all(ws)
+
+    with _websockets_server(ping.serve, handler=handler) as port:
+        _pings_in(port, 0.2)
+    assert nodelay and nodelay[0] != 0, f"TCP_NODELAY {nodelay} on a connection ping.serve() took"
 
 
 @pytest.mark.parametrize("implementation", ["auto", "websockets-sansio", "websockets"])
