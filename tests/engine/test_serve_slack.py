@@ -10,12 +10,12 @@ trip seated while seats are left; an act that names no robot served, unseated; a
 whose last stream closed giving it up then, or as its act in flight ends; an act in flight from its admission, its seat
 kept while it waits for its observation - a ping letting the gone go, or its stream closing, meanwhile - and no longer
 than that wait, another robot refused meanwhile with why, and one refused once its robot was seated ending there; a
-ping that names a robot with no seat saying why; an act held for a robot due before it must go, and the two run as one
-batch; an episode's end clearing its robot's timing, its seat and round trip kept; the platform's own Policy
-(connect(url)) naming its robot on every act, saying its round trip and what is left of the answer it plays (none of a
-pause), raising serve()'s words for a robot with no seat, the next robot served at once after the one that held the
-only seat closed, and its wait_until_ready() waiting while it has no seat; and four robots in front of serve()
-(examples/fleet_on_serve.py): three of them seated and answered, the fourth refused with why.
+ping that names a robot with no seat saying why, a seat looked for by the round trip it says; an act held for a robot
+due before it must go, and the two run as one batch; an episode's end clearing its robot's timing, its seat and round
+trip kept; the platform's own Policy (connect(url)) naming its robot on every act, saying its round trip and what is
+left of the answer it plays (none of a pause), raising serve()'s words for a robot with no seat, the next robot served
+at once after the one that held the only seat closed, and its wait_until_ready() waiting while it has no seat; and four
+robots in front of serve() (examples/fleet_on_serve.py): three of them seated and answered, the fourth refused with why.
 
     python -m pytest -q tests/engine/test_serve_slack.py
 """
@@ -609,6 +609,40 @@ def test_a_ping_that_names_a_robot_with_no_seat_and_none_free_says_why_and_any_o
     assert said["robots"] == 1                                        # the ping that found a seat took none
     assert waiting[1]["retry-after"] == "1"
     assert _refusal(waiting).startswith("this server already serves 1 robot, as many as its largest batch holds (1)")
+
+
+def test_a_ping_looks_for_a_seat_by_the_round_trip_it_says_and_by_the_default_where_it_says_none(monkeypatch):
+    """GET /ping naming a robot and saying its round trip (X-Seq-Outside-Ms), as its acts say it: a seat looked for by
+    that round trip, as its first act would be seated - a robot 20 ms away finds one beside the robot seated, where the
+    same robot saying none, looked at by the default round trip, is told why there is none, as is one saying 100 ms -
+    and none taken."""
+    # batches of 120 and 220 ms on the clock serve() times them with (tests/engine/_clock.py), whatever the load: two
+    # robots 20 ms away answered within the 350 ms left (220 + 20 + slack.MARGIN_MS); one at 100 ms in neither a batch
+    # of two (220 + 100 + MARGIN_MS) nor one of its own behind the other's (120 + 120 + 100 + MARGIN_MS)
+    times = {1: 0.120, 2: 0.220}
+    clock = _clock.Clock()
+    monkeypatch.setattr(importlib.import_module("sequence_ai.engine.serve"), "time", _clock.TimeWith(clock.counted))
+
+    def timed(observations: list) -> list:
+        clock.wait(times[len(observations)])
+        return [{"actions": [[0.0] * 7] * 15} for _ in observations]
+
+    async def go():
+        app = App(timed, batch=sorted(times), example=OBSERVATION, **PLAY)
+        try:
+            await _ready(app)
+            first = await _act(app, "first", 20)
+            looks = [await _request(app, "GET", "/ping", headers=[("X-Seq-Session", "second"), *outside])
+                     for outside in ([("X-Seq-Outside-Ms", "20")], [], [("X-Seq-Outside-Ms", "100")])]
+            return first, looks, json.loads((await _request(app, "GET", "/ping"))[2])
+        finally:
+            app.close()
+
+    first, (near, none, far), said = _run(go())
+    assert first[0] == 200 and near[0] == 200
+    assert "with this robot at a default round trip, having reported none (" in _refusal(none)
+    assert "with this robot at the round trip it reports (" in _refusal(far)
+    assert said["robots"] == 1                                        # the ping that found a seat took none
 
 
 def test_without_a_robots_time_a_request_waits_for_no_other_and_those_that_waited_for_the_policy_go_together():

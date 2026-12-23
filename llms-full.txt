@@ -610,8 +610,8 @@ moves when every answer is that slow.
 
 `policy_user.move(command_user)` checks each row before `move_user()` writes it: seven numbers, each finite, within
 `low` and `high`, and within `max_step` of the row written before it, the first measured from `reset()`. A row that
-fails is not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, the
-loop ends holding the arm, and nothing is written until `policy_user.reset(<where the arm reads now>)`.
+fails is not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, and
+the loop ends, holding the arm. Look at the arm, then run it again.
 
 `connect(observe=read_obs_user)` lets each `act()` read the robot on the calling thread. After a wait it can read once
 more. If the wait reaches its limit or the picture ages out, `act()` raises `sequence_ai.errors.Unavailable` and hands
@@ -911,9 +911,9 @@ text, and `frames.image_size(data)` reads a frame's width and height from its he
 `frames.decode(data)` turns that JPEG, or a PNG, back into the array, and returns an array it is given unchanged. It
 opens no other format, since a picture comes over the network. It runs `frames.screen(raw)` first, which a server's
 own decoder can run too: it decodes nothing, hands back the bytes a decoder may be given - without Exif, text and
-other metadata - and raises `frames.PictureRefused` for a picture of more than 64 MiB or 89,478,485 pixels, an
-animated PNG, one cut short, a lossless, arithmetic-coded or hierarchical JPEG, or not a JPEG or PNG, its `reason`
-saying which.
+other metadata - and raises `frames.PictureRefused` for a picture of more than 64 MiB or 89,478,485 pixels, a JPEG of
+more than 100 scans, an animated PNG, one cut short, a lossless, arithmetic-coded or hierarchical JPEG, or not a JPEG
+or PNG, its `reason` saying which.
 
 `python examples/components/frames.py` printed:
 
@@ -4323,7 +4323,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
-| Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-does-sequence-ai-do-on-its-own.md)) |
+| Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it. With one of General Sequences' arms and no `limits=`, you are told once, with the line to add | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-does-sequence-ai-do-on-its-own.md)) |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,

@@ -2,9 +2,7 @@
 A DirectConnection's observations between acts, mixed into it (_ObservationStream): what a robot hands over as it makes
 it (observe) - posted on the robot's stream to its worker, every one, in order - and the act that follows them,
 numbered by how many went before it. The connection they ride, its worker and its lock are DirectConnection's
-(direct.py). A policy that declared what it read (observations=seq.Observations, a window kept here by step) is no
-more: one that reads more than the newest keeps them in an @seq.observe method.
-
+(direct.py). A policy that reads more than the newest keeps them in an @seq.observe method.
 """
 from __future__ import annotations
 
@@ -26,8 +24,6 @@ from .worker_transport import _WorkerTransport
 
 
 _SETTLE_S = 1.0
-
-
 
 
 
@@ -72,11 +68,8 @@ class _Held(list):
     were made, a frame None for one left out - and when each frame was held (`made`), so that those its next act is
     never answered from are left out as newer ones come (trim), their frames let go. `kept_from`: where the first frame
     that may still go is; every one before it is left out.
-    WHY: held whole, a camera at 30 Hz through its worker's two-minute start kept some 3600 frames in the robot's
-    memory, and sent every one to the worker once it was up - frames no act is answered from (waits.FRESH_S).
-    
-
-"""
+    WHY: held whole, a camera at 30 Hz through its worker's two-minute start would keep some 3600 frames in the robot's
+    memory, and send every one to the worker once it is up - frames no act is answered from (waits.FRESH_S)."""
 
     __slots__ = ("made", "kept_from")
 
@@ -117,8 +110,7 @@ class _ObservationStream:
         with a key of the platform's own (_reserved) and, on the platform, one its worker cannot hand on
         (hosted_frame.refusal). Which a connection is, its control plane says: a server of your own's is its OwnGateway
         (`own`), whose server takes what the platform's workers do not - on a GPU rented from the platform too; its
-        address or name says nothing.
-"""
+        address or name says nothing."""
         self._assert_open()
         why = said = _reserved(inputs)
         if why is None and not getattr(self._gateway, "own", False):
@@ -171,12 +163,9 @@ class _ObservationStream:
         waited for with the connection's lock let go: DirectConnection._connect), or its worker gone with none yet in
         its place - which the episode's next act connects to: an observation is kept for it, never waited for here, and
         observe() makes no connect of its own mid-episode.
-        WHY: observe() asked for the lock an act's reconnect held through its connect, on the robot's own thread, and a
-        loop that observes after every step stood still for as long as that connect took - no command, no hold() - an
-        arm driven by velocities going on at its last one.
-
- 
-"""
+        WHY: asking for the lock an act's reconnect holds through its connect, on the robot's own thread, would stop a
+        loop that observes after every step for as long as that connect takes - no command, no hold() - an arm driven by
+        velocities going on at its last one."""
         if self._away():
             return False
         try:
@@ -185,7 +174,6 @@ class _ObservationStream:
         except Unavailable as exc:
             if self.contract is None or not (exc.warming or exc.queued):
                 raise
-
 
             return False
 
@@ -202,13 +190,8 @@ class _ObservationStream:
         WHY in its turn whichever way it goes: its pictures and video are encoded by its episode's encoders, one libx264
         context a camera, which two threads at once break - a frame answered with no packet or two, bytes its worker
         cannot decode, or the robot's process ended by a signal - and the one kept back goes from seq-video's thread or
-        the act's (_send_kept) as the robot's own hands over the next. Before, that next one took the turn only where
-        its worker was known to read the newest alone: a worker just connected to is not known to till its stream
-        opens (worker_link._learn_formats), nor is one there is none of yet (not `reachable`).
-        
-
-
-"""
+        the act's (_send_kept) as the robot's own hands over the next. That a worker reads the newest alone is not known
+        till its stream opens (worker_link._learn_formats), nor of one there is none of yet (not `reachable`)."""
         line = _marked.line_of(self, inputs) if reachable else None
         sending = self._sending_of(episode_id)
         if line is None:
@@ -232,12 +215,6 @@ class _ObservationStream:
         if said is not None:
             warn(said)
         if not newest:
-
-
-
-
-
-
 
 
 
@@ -484,9 +461,8 @@ class _ObservationStream:
     def _open_episodes(self) -> list:
         """Under the lock: the worker-side ids of the episodes open here - the one acted in, and those observed and not
         ended -, what close() ends with the connection, and a program that ends without it (end_open); none once it is
-        closed. An episode that reached its worker in observations alone - observed, never acted on - held its worker's
-        copy from the next robot for up to its 300 s.
-"""
+        closed. An episode that reached its worker in observations alone - observed, never acted on - would hold its
+        worker's copy from the next robot for up to its 300 s."""
         if self._closed:
             return []
         observed = [self._worker_episode if e == self._caller_episode and self._worker_episode else e
@@ -533,11 +509,10 @@ class _ObservationStream:
         return self._stream
 
     def _own_act(self, episode_id: str, *, fresh_at: Optional[float] = None) -> tuple:
-        """For an act of an episode (L0): (the next number, which it takes none of, and the frames held for it): the
+        """For an act of an episode: (the next number, which it takes none of, and the frames held for it): the
         observations before it are the episode's every one so far - and, the episode gone on anew since the robot's latest
         observation (its connect here reached another worker: _rotate_episode), that observation first, sent again as
-        its step 0, as _own_anew sends it.
-"""
+        its step 0, as _own_anew sends it: numbered 0 on a worker with no observation, the act would be refused."""
         self._ensure_connected()
         return self._own_anew(episode_id, fresh_at=fresh_at)
 
@@ -546,11 +521,9 @@ class _ObservationStream:
         from 0): after those held, then those the robot made since - and, where there is none of either, after its
         latest observation, sent again as the new episode's step 0: its copy has none of the old episode's, and a call
         of nothing observed is refused (no_observation).
-
-
         WHY never numbered from 0 here: a camera on a thread of its own observes as the latest is made again, and what
-        it made went under numbers given out once more - to what came after, of which the worker keeps the first that
-        came with each: the older."""
+        it made would go under numbers given out once more - to what came after, of which the worker keeps the first
+        that came with each: the older."""
         replay = self._replayed(episode_id) if self._unobserved(episode_id) else None
         with self._lock:
 
@@ -651,10 +624,8 @@ class _ObservationStream:
         """Let go of an act that waits for room, as close() begins (Policy.close): it waits for that act first, as long
         as one may take. WHY: an act's answer is worth that wait, and one that has not gone has none to come.
         And, on a server of the robot's own, of one that waits for a connection to it: a robot's program stopped with
-        Ctrl-C while nothing answered there went on for minutes, its act's tries run to their end first - where the
-        line it had read said Ctrl-C stops it (OwnGateway.waited_for). The platform's are tried to their end, as they
-        were.
- """
+        Ctrl-C while nothing answers there would go on for minutes, its act's tries run to their end first - where the
+        line it had read says Ctrl-C stops it (OwnGateway.waited_for). The platform's are tried to their end."""
         self._ending = True
         worker = self._worker
         if worker is not None and getattr(self._gateway, "own", False):
@@ -670,12 +641,8 @@ class _ObservationStream:
         `here`: not sent, observe() itself raising, until the episode's next observation is sent as well, as its robot
         knows (_raise_unsent; the number is the one it would have had, the newest kept). `retry`: not for what it holds
         but for the connection, which may be back.
-        WHY the act too, and not observe() alone: a robot's loop that catches observe()'s error and goes on to act() was
-        answered from the observation before it, with no error, and moved by what it no longer saw.
-
-
-
- """
+        WHY the act too, and not observe() alone: a robot's loop that catches observe()'s error and goes on to act()
+        would be answered from the observation before it, with no error, and move by what it no longer sees."""
         with self._lock:
             if here:
                 self._unsent[episode_id] = (first, why, retry, None)
@@ -686,8 +653,7 @@ class _ObservationStream:
         """An observation of the caller's episode `episode_id` handed to observe() before the first connect waited for its
         worker `waited_s`, `age_s` old now - past waits.FRESH_S: never sent, nor encoded - its number left out, with the
         episode's next observation that is sent, as one kept back is when a newer one goes in its place - and the
-        episode's acts refused (waits.waited) until that next one is sent. Its number, as observe() returns it.
-        """
+        episode's acts refused (waits.waited) until that next one is sent. Its number, as observe() returns it."""
         with self._lock:
             n = self._numbers.get(episode_id, 0)
             self._numbers[episode_id] = n + 1
@@ -722,9 +688,7 @@ class _ObservationStream:
     def arm_raised(self, episode_id: str, exc: BaseException) -> None:
         """The robot's arm raised converting what it handed observe() (connect(arm=): its observation(raw)), `exc`: the
         episode's acts refused (_raise_unsent) until its next observation is sent, as an observation that was not sent
-        is - none is answered from the one before it, which the robot no longer sees.
-        
-"""
+        is - none is answered from the one before it, which the robot no longer sees."""
         why = f"the arm's observation() raised {type(exc).__name__}: {exc}"[:300]
         self._refuse(episode_id, why, self._numbers.get(episode_id, 0), here=True, retry=True)
 
@@ -741,8 +705,8 @@ class _ObservationStream:
     def _raise_refused_by(self, episode_id: str, sent: dict) -> None:
         """_raise_refused once an act (its body as `sent`) is answered: each observation before it known to be taken or
         refused first, so none refused is told after the answer it came before. Their worker says so with that answer:
-        an act takes no longer for it (p50 0.90 ms on a local server's policy that does nothing, before and after). Never
-        for one not sent while the act was on its way (_raise_unsent): its robot made it after it asked."""
+        an act takes no longer for it. Never for one not sent while the act was on its way (_raise_unsent): its robot
+        made it after it asked."""
         stream = self._stream
         if stream is not None and sent.get("seq"):
             stream.settled(sent["episode_id"], sent["seq"], _SETTLE_S)

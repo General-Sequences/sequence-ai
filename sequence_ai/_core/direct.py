@@ -60,12 +60,14 @@ from ..errors import (
     Unavailable,
 )
 from . import act_size
+from . import outside as _outside
 from .transport import DEFAULT_TIMEOUT_S, Transport
 from .warn import warn
 from .connect_trace import ConnectTrace
 from .reporting import error_of
 from . import marked_observe as _marked
 from . import observe_stream as _observe
+from . import worker_addresses as _addresses
 from .notice_words import _moving_words
 from .worker_transport import _RESENDS, _STILL_OPENING, _WorkerGone, _WorkerTransport, _wait_set
 from .direct_episode import _EPISODE_LOST, _ONTO_STANDBY, _STATE_GONE, _Episodes
@@ -95,6 +97,11 @@ _TCP_UNANSWERED_S = 3.0
 
 
 
+
+ASKS_MOST = 5
+
+
+
 _log = logging.getLogger(__name__)
 
 
@@ -116,6 +123,9 @@ class NotOpen(NamedTuple):
     waited_s: float
 
     port: Optional[int] = None
+
+    ports: str = ""
+    asks: str = ""
 
 
 @dataclass
@@ -286,12 +296,19 @@ class DirectConnection(_ObservationStream, _Episodes, _seat._KeptSeat):
 
         self._ports_reached: set = set()
 
+        self._asked_addresses: dict = {}
+
 
         self._stopped_in_a_row = 0
 
 
         self._trace: Optional[ConnectTrace] = None
         self._connected_once = False
+
+
+
+        self._timed_ms: Optional[int] = None
+        self._timing_failed = False
         self.on_trace: Optional[Callable[[dict], None]] = None
 
         self.arm: Optional[str] = None
@@ -1045,12 +1062,13 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             trace = self._trace
             if trace is None or trace.done:
                 trace = self._trace = ConnectTrace(self._report_trace, reconnect=self._connected_once)
-        request = self._connect_request(move=move, again=not renew and self._connected_once)
+        request = self._connect_request(move=move, again=not renew and self._connected_once, measures=True)
         t_connect = trace.attempt() if trace is not None else time.monotonic()
         try:
 
 
-            body = self._ask_connect("/v1/act/connect/early" if early else "/v1/act/connect", request, let_go)
+            body, t_connect = self._ask_connect("/v1/act/connect/early" if early else "/v1/act/connect", request,
+                                                let_go, t_connect, trace)
             if let_go and self._closed:
 
                 raise SequencesError("connection was closed during reconnect")
@@ -1084,8 +1102,10 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             if self._worker is not None:
                 self._worker.connect_trace = trace
 
-    def _ask_connect(self, path: str, request: dict, let_go: bool) -> Any:
-        """The gateway's answer to a connect at `path`: where `let_go`, waited for with this lock let go - the caller's
+    def _ask_connect(self, path: str, request: dict, let_go: bool, sent_at: float,
+                     trace: Optional[ConnectTrace] = None) -> tuple:
+        """The gateway's answer to a connect at `path` sent at `sent_at`, and when the connect it answers was sent (one
+        told to wait is asked again once: _timed_again): where `let_go`, waited for with this lock let go - the caller's
         hold of it, which _reconnect and _ensure_connected take once, not from inside another hold - marked under way
         (_connecting) so another connect waits for it and observe() keeps its observation for the next act
         (direct_observe._reachable); taken again before its answer is: built under the lock, sent without it, taken
@@ -1098,15 +1118,57 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
  
 """
         if not let_go:
-            return self._gateway.post(path, request, timeout_s=self._timeout_s)
+            return self._timed_again(path, request, sent_at, trace)
         self._connecting = True
         self._lock.release()
         try:
-            return self._gateway.post(path, request, timeout_s=self._timeout_s)
+            return self._timed_again(path, request, sent_at, trace)
         finally:
             self._lock.acquire()
             self._connecting = False
             self._connected.notify_all()
+
+    def _timed_again(self, path: str, request: dict, sent_at: float, trace: Optional[ConnectTrace]) -> tuple:
+        """The gateway's answer to the connect `request` sent at `sent_at` (_ask_connect), and when the connect it
+        answers was sent. One told to wait that names a worker, where the connect said it measures (measures): that
+        worker timed (_timed) and asked again at once, once, saying it measures no more - with the round trip timed
+        (outside_ms), or with none where the worker did not answer in time or no address was named, which the platform
+        then decides without. Any other answer raised as it came, nothing asked again. With the lock let go or held, as
+        _ask_connect has it.
+        WHY: a robot that says no round trip is seated by a default one, and turned away from a seat a robot as near as
+        it is would get; and the platform waits for its timing before it starts a worker for it."""
+        try:
+            return self._gateway.post(path, request, timeout_s=self._timeout_s), sent_at
+        except Unavailable as exc:
+            told = exc
+        address = getattr(told, "measure", None)
+        if not (request.get("measures") and address and (told.warming or told.queued)):
+            raise told
+        ms = self._timed(address, sent_at)
+        if self._closed:
+            raise told
+        if trace is not None:
+            trace.wait(queued=told.queued)
+        sent_at = trace.attempt() if trace is not None else time.monotonic()
+        again = {key: value for key, value in request.items() if key != "measures"}
+        if ms is not None:
+            again["outside_ms"] = ms
+        return self._gateway.post(path, again, timeout_s=self._timeout_s), sent_at
+
+    def _timed(self, address: str, sent_at: float) -> Optional[int]:
+        """The round trip to `address`, the worker a connect told to wait names (its answer's outside.MEASURE_HEADER,
+        which transport.Transport keeps on it as `measure`), timed by one request to it (outside.timed) - for
+        MEASURE_MOST_S at most, never past the connect's own timeout from `sent_at` - and kept for the connects after
+        (_timed_ms). None where it is no address, or the worker did not answer in that time: the robot's connects then
+        say they measure no more (_timing_failed). Under the lock, or with it let go (_ask_connect)."""
+        limit_s = min(_outside.MEASURE_MOST_S, self._timeout_s - (time.monotonic() - sent_at))
+        ms = _outside.timed(address, limit_s) if limit_s > 0 else None
+        with self._lock:
+            if ms is None:
+                self._timing_failed = True
+            else:
+                self._timed_ms = ms
+        return ms
 
     def _await_connecting(self) -> None:
         """Wait - the lock let go meanwhile - for a connect another thread has under way with the lock let go
@@ -1161,13 +1223,16 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         if said is not None:
             said(report)
 
-    def _connect_request(self, *, move: bool, again: bool = False) -> dict:
+    def _connect_request(self, *, move: bool, again: bool = False, measures: bool = False) -> dict:
         """The body of one POST /v1/act/connect, the session marked as having reached it. Under _lock. `again`: a
         connect, not a renewal, of a robot that was connected before - one whose seat went with a worker that went away
         is then seated by the platform as a robot moving off it (a free seat beside robots first), never as a new one.
         Every body names the language model the robot asked its robot-use agent to run on (connect(language_model=)),
         where it asked for one: the first connect, each renewal, a move, a switch and a place asked early are all built
-        here, and a body that named none would be run and billed on the agent's default from that connect on."""
+        here, and a body that named none would be run and billed on the agent's default from that connect on.
+        `measures`: a connect whose answer is read for a worker to time (_timed_again), which says so while the robot
+        has no round trip to say and no timing of its failed."""
+        outside_ms = self._outside_ms()
         request = {"model": self._model,
                    "session": self._session, "standby": True, **({"move": True} if move else {}),
                    **({"switched": True} if self._switched else {}),
@@ -1184,11 +1249,23 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                    **({"arm": self.arm} if self.arm else {}),
 
 
-                   **({"on_version": self._epoch} if self._epoch is not None else {})}
+                   **({"on_version": self._epoch} if self._epoch is not None else {}),
+
+
+                   **({"outside_ms": outside_ms} if outside_ms is not None else {}),
+                   **({"measures": True} if measures and outside_ms is None and not self._timing_failed else {})}
 
         self._hold.sent = True
         _seat._guard_signals()
         return request
+
+    def _outside_ms(self) -> Optional[int]:
+        """The round trip a connect says: what the robot's acts spend outside the worker it holds, or held last
+        (outside.Window, its connection's), else what it timed to a worker a connect told to wait named (_timed); None
+        where it measured neither."""
+        worker = self._worker
+        said = worker.outside.said() if worker is not None else None
+        return said if said is not None else self._timed_ms
 
     def _same_worker(self, body: Any) -> bool:
         """Whether a connect's answer names the worker connection this robot already has: the same lease epoch, address
@@ -1246,13 +1323,14 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
         stayed = move and self._same_worker(body)
         if secret_unchanged or stayed:
+            self._worker.answers_on(body.get("worker_urls"))
             self._set_lease(ttl_s)
             return
 
         new_worker = _WorkerTransport(worker_url, direct_secret, fingerprint, self._timeout_s, session=self._session,
-                                      lines=self._lines)
+                                      lines=self._lines, urls=body.get("worker_urls"))
         new_worker.connect_ms = connect_ms
-        new_worker.on_open = self._port_reached()
+        new_worker.on_open, new_worker.ask = self._port_reached(), self._asker(new_worker)
 
         new_worker.prewarm()
         old = self._worker
@@ -1295,10 +1373,11 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             else:
                 if old is not None and not old.gone and old.same(url, secret) and epoch == self._standby_epoch:
                     fresh = old
+                    fresh.answers_on(said.get("worker_urls"))
                 else:
                     fresh = _WorkerTransport(url, secret, fingerprint, self._timeout_s, session=self._session,
-                                             lines=self._lines)
-                    fresh.on_open = self._port_reached()
+                                             lines=self._lines, urls=said.get("worker_urls"))
+                    fresh.on_open, fresh.ask = self._port_reached(), self._asker(fresh)
                     fresh.prewarm()
                     self._standby_seen = time.monotonic()
                 self._standby_epoch, self._standby_ttl_s = epoch, ttl_s
@@ -1401,6 +1480,12 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             worker = self._worker
             request = self._connect_request(move=False)
             self._renewing = True
+        self._renewed(worker, request)
+
+    def _renewed(self, worker: _WorkerTransport, request: dict) -> bool:
+        """A renewal, `request`, sent with no lock held - its caller set _renewing under the lock - and its answer taken
+        where it is on `worker`, the one the robot is on. An answer it cannot take, or none, is left for the act's own
+        renewal at the deadline. False where the platform named another worker. Never raises."""
         body, connect_ms = None, 0.0
         try:
             t_connect = time.monotonic()
@@ -1412,12 +1497,43 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             pass
         with self._lock:
             self._renewing = False
-            if body is None or self._closed or self._worker is not worker or not self._same_worker(body):
-                return
+            if body is None or self._closed or self._worker is not worker:
+                return True
+            if not self._same_worker(body):
+                return False
             try:
                 self._connect_answer(body, renew=True, move=False, connect_ms=connect_ms)
             except Exception:
                 pass
+            return True
+
+    def _asker(self, worker: _WorkerTransport) -> Optional[Callable[[_WorkerTransport], bool]]:
+        """`worker`'s `ask` (_ask_addresses): None where asking tells no more - a server of the robot's own, which has
+        one address, and a worker asked about ASKS_MOST times. It holds this connection weakly: a worker kept by its own
+        threads keeps no connection alive."""
+        if getattr(self._gateway, "own", False) or self._asked_addresses.get(worker._base, 0) >= ASKS_MOST:
+            return None
+        asks = weakref.WeakMethod(self._ask_addresses)
+        return lambda worker: (ask := asks()) is not None and ask(worker)
+
+    def _ask_addresses(self, worker: _WorkerTransport) -> bool:
+        """The platform asked again where `worker` answers, whose one address this machine's network stops: a renewal,
+        its answer naming the worker's other address on the connection it keeps (answers_on), the standby's too.
+        Whether asking again may tell more: not once the platform named another worker, nor past ASKS_MOST for this
+        one."""
+        with self._lock:
+            asked, current = self._asked_addresses.get(worker._base, 0), self._worker
+            if self._closed or asked >= ASKS_MOST or worker not in (current, self._standby):
+                return False
+            if current is None or self._renewing or self._connecting:
+                return True
+            self._asked_addresses[worker._base] = asked + 1
+            request = self._connect_request(move=False)
+            self._renewing = True
+        same = self._renewed(current, request)
+        if not same:
+            self._asked_addresses[current._base] = ASKS_MOST
+        return same
 
     def _chunk_s(self) -> Optional[float]:
         """How long one answer plays, its valid steps at hz as connect said them; None when it said neither."""
@@ -1565,7 +1681,8 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             return None
         stopped = self._port_stopped(worker, time.monotonic() - waiting)
         return NotOpen("open", None if why == _STILL_OPENING else why, time.monotonic() - t0,
-                       self._port_of(worker) if stopped else None)
+                       self._port_of(worker) if stopped else None, _addresses.ports_said(worker._addresses),
+                       _addresses.asks(worker._addresses))
 
     def _reconnect(self, stale: _WorkerTransport, *, backoff_attempt: Optional[int],
                    standby: Optional[str] = None, stuck: bool = False) -> None:
@@ -1653,23 +1770,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                 self._standby_ask_at = now + self._standby_ask_s
             request = self._connect_request(move=False)
             self._renewing = True
-        body, connect_ms = None, 0.0
-        try:
-            t_connect = time.monotonic()
-            body = self._gateway.post("/v1/act/connect", request,
-                                      timeout_s=min(float(self._timeout_s or _RENEW_AHEAD_TIMEOUT_S),
-                                                    _RENEW_AHEAD_TIMEOUT_S))
-            connect_ms = (time.monotonic() - t_connect) * 1000.0
-        except Exception:
-            pass
-        with self._lock:
-            self._renewing = False
-            if body is None or self._closed or self._worker is not worker or not self._same_worker(body):
-                return
-            try:
-                self._connect_answer(body, renew=True, move=False, connect_ms=connect_ms)
-            except Exception:
-                pass
+        self._renewed(worker, request)
 
     def _maybe_renew(self) -> bool:
         """Proactively renew before the lease expires, so a long session never blips on a 401. A robot the platform
@@ -1849,7 +1950,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
     def _port_of(worker: Any) -> Optional[int]:
         """The port a worker is reached on - what a firewall or a proxy lets through or not - None for none known. Its
         host is never said: a robot is never shown where its worker is (worker_transport._post_act)."""
-        parts = urlsplit(getattr(worker, "_base", "") or "")
+        parts = urlsplit(getattr(worker, "_at", "") or "")
         try:
             return parts.port or {"https": 443, "http": 80}.get(parts.scheme)
         except ValueError:
@@ -1864,16 +1965,18 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
     def _port_stopped(self, worker: _WorkerTransport, waited_s: float = 0.0) -> bool:
         """Whether this machine's network does not let a connection through to the port of `worker`, the platform's: no
         stream of this robot's ever opened to that port, on any worker, and this one's last opening stopped in its TCP
-        connect - a proxy that refused CONNECT to it, a firewall that dropped or refused it. An opening still under way
-        is judged so once it was waited for `waited_s` past _TCP_UNANSWERED_S, or one before it failed. A worker gone
-        before the robot ever reached it reads the same, and its reconnect seats the robot on another."""
-        port = self._port_of(worker)
-        if (port is None or port in self._ports_reached or getattr(self._gateway, "own", False) or worker.streaming
-                or worker._stopped_in() != "tcp"):
+        connect - a proxy that refused CONNECT to it, a firewall that dropped or refused it - or, of a worker with more
+        than one, before its certificate was seen at any. An opening still under way is judged so once it was waited
+        for `waited_s` past _TCP_UNANSWERED_S, or one before it failed. A worker gone before the robot ever reached it
+        reads the same, and its reconnect seats the robot on another."""
+        port, stopped = self._port_of(worker), worker._stopped_in()
+        if port is None or port in self._ports_reached or getattr(self._gateway, "own", False) or worker.streaming:
             return False
         opening = worker._stream_opening
-        return (opening is None or opening.is_set() or worker._warm_failed is not None
-                or waited_s >= _TCP_UNANSWERED_S)
+        ended = opening is None or opening.is_set() or worker._warm_failed is not None
+        if stopped == "tls" and len(worker._addresses) > 1:
+            return ended
+        return stopped == "tcp" and (ended or waited_s >= _TCP_UNANSWERED_S)
 
     def port_stopped(self) -> Optional[Unavailable]:
         """What an act waiting on the robot's worker raises in place of its picture's age (chained._Chained._overdue)
@@ -1916,10 +2019,13 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         before = getattr(worker, "_base", None) in self._answered_by
         hint = ("its worker answered this robot before: the same policy goes on once it answers again, or once the "
                 "platform places the robot on another" if before else
-                f"a firewall or a proxy may stop this machine's connections to port {port}: ask your network admin to "
-                f"let WebSocket (wss) connections out to port {port}, or run the robot on a network that reaches it")
+                "a firewall or a proxy may stop this machine's connections to "
+                f"{_addresses.ports_said(worker._addresses)}: ask your network admin to "
+                f"{_addresses.asks(worker._addresses)}, or run the robot on a network that reaches it")
+        ports = [_addresses.port_of(address) for address in worker._addresses]
         return Unavailable(f"worker unreachable{count}: {exc}", status=503, hint=hint,
-                           details={"worker_port": port, "answered_before": before, "port_stopped": stopped})
+                           details={"worker_port": port, "answered_before": before, "port_stopped": stopped,
+                                    **({"worker_ports": ports} if len(ports) > 1 else {})})
 
     def _current_worker(self) -> _WorkerTransport:
         with self._lock:

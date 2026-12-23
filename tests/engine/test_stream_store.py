@@ -390,8 +390,8 @@ class _Cuts:
 
 
 def test_an_observation_of_new_data_is_never_refused_for_the_ones_before_it():
-    """Each holds 30 KiB its robot never sent before, and 3 of them are all an episode keeps: the 4th was refused, with
-    nothing that would ever let one of the first three go."""
+    """Each holds 30 KiB its robot never sent before, and 3 of them are all an episode keeps: refusing the 4th, nothing
+    would ever let one of the first three go."""
     async def main():
         store = StreamStore(max_bytes=100 * 1024)
         robot = _Cuts(store)
@@ -476,9 +476,8 @@ def test_no_block_an_observation_here_is_yet_to_be_turned_back_from_makes_room()
 def test_an_episode_begins_where_its_robots_first_post_does_though_it_was_refused(limits, begins):
     """More than there is room for at once, as an upload that begins with all its robot made while its connection
     opened. What comes after it waits for it, as it would for any the robot sends again: its policy reads nothing of
-    the episode before its first observation, and an act says from which to send. Before, the episode began with the
-    first post that was taken, where the refused one began with 0: those before it were answered as had, and an observe
-    function was never handed them."""
+    the episode before its first observation, and an act says from which to send. An episode that began with the first
+    post taken would answer those before it as had, and never hand them to an observe function."""
     store = StreamStore(**limits, wait_s=0.05)
     six, two = list(range(begins, begins + 6)), list(range(begins + 6, begins + 8))
     with pytest.raises(StreamError):

@@ -76,8 +76,8 @@ _KEY_NOW = ("set SEQUENCES_API_KEY to a key made in the console (https://app.gen
 _REPLACED = {
     **dict.fromkeys(("login", "logout", "profile", "key", "account set", "account delete"), _KEY_NOW),
 
-    "billing": "sequence account says this month's spend and the card its bill goes to, sequence usage what each "
-               "machine cost",
+    "billing": "sequence account says your balance, this month's spend and the card saved on your account, sequence "
+               "usage what each machine cost",
 }
 
 

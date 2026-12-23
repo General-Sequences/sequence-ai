@@ -19,7 +19,7 @@ import socket
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import httpx
 
@@ -29,6 +29,7 @@ from . import observe_stream as _observe
 from . import outside as _outside
 from . import proxy as _proxy
 from . import wifi_power
+from . import worker_addresses as _addresses
 from . import worker_stream as _stream
 from .worker_link import StreamLink
 from .pinned_tls import build_pinned_ssl_context
@@ -244,8 +245,15 @@ class _WorkerTransport(StreamLink):
 
     def __init__(self, worker_url: str, direct_secret: str, fingerprint: Optional[str],
                  timeout_s: float, session: Optional[str] = None,
-                 lines: Optional[Any] = None) -> None:
+                 lines: Optional[Any] = None, urls: Optional[Sequence[str]] = None) -> None:
+
+
         self._base = worker_url.rstrip("/")
+        self._addresses = (self._base,)
+        self.answers_on(urls)
+        self._at = _addresses.in_order(self._addresses)[0]
+
+        self._opened_at: dict = {}
 
         self._lines = lines
         self._session = session
@@ -301,6 +309,9 @@ class _WorkerTransport(StreamLink):
         self._stream_opening: Optional[threading.Event] = None
 
         self.on_open: Optional[Callable[["_WorkerTransport"], None]] = None
+
+
+        self.ask: Optional[Callable[["_WorkerTransport"], bool]] = None
         self._given_up = False
 
         self._stream_error: Optional[Exception] = None
@@ -333,7 +344,7 @@ class _WorkerTransport(StreamLink):
 
 
 
-        self._ask_client = _proxy.client(base_url=self._base, timeout=timeout_s, verify=verify if verify else True,
+        self._ask_client = _proxy.client(base_url=self._at, timeout=timeout_s, verify=verify if verify else True,
                                          limits=httpx.Limits(max_connections=2, max_keepalive_connections=1))
 
         self._sends = threading.Lock()
@@ -376,6 +387,20 @@ class _WorkerTransport(StreamLink):
 
     def _new_trace(self) -> "_ConnectionTrace":
         return _ConnectionTrace()
+
+    def answers_on(self, urls: Optional[Sequence[str]]) -> None:
+        """The addresses the platform names for this worker (connect's worker_urls), for its next opening. None - a
+        platform that names one, or no other yet - leaves those known."""
+        if urls:
+            self._addresses = (self._base, *(url for url in (u.rstrip("/") for u in urls) if url != self._base))
+
+    def _go_by(self, address: str) -> None:
+        """Its connections go by `address` from here: the stream, and the question of whether it still runs an act
+        (act_running) - asked at an address this network stops, a running act would be taken for a lost one and sent
+        again."""
+        if address != self._at:
+            self._at = address
+            self._ask_client.base_url = address
 
     def keep_warm(self) -> None:
         """The robot's stream kept warm from now on (_keep_warm, the block above _WARM_EVERY_S), once: from its first

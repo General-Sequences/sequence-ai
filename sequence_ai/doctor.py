@@ -228,7 +228,7 @@ def _platform() -> Row:
 def _proxy() -> Row:
     """The way a connection to GS's platform goes from here - directly, or through which proxy, named by which variable
     (proxy.route: this machine's own proxy settings are never gone by) - and that a robot's stream goes the same way
-    to its worker's port 8080, which many company proxies refuse: `sequence check <deployment>` opens one. A proxy
+    to its worker, on port 8080 or, where the proxy refuses that, 443: `sequence check <deployment>` tries both. A proxy
     this package does not use (SOCKS) is a "no"."""
     from sequence_ai._core import proxy
     from sequence_ai._core.transport import DEFAULT_BASE_URL
@@ -241,8 +241,8 @@ def _proxy() -> Row:
     if through is None:
         return Row("--", "proxy", "none for GS's platform: this machine connects to it directly")
     return Row("ok", "proxy", f"GS's platform is reached {proxy.route(base)}; a robot's stream goes through it to its "
-                              "worker's port 8080, which many company proxies refuse - `sequence check <deployment>` "
-                              "opens one")
+                              "worker's port 8080, or to port 443 where the proxy refuses that and its worker has "
+                              "one - `sequence check <deployment>` tries both")
 
 
 def run() -> "tuple[List[Row], int]":

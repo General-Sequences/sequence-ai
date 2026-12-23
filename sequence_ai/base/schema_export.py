@@ -124,7 +124,6 @@ WIRE_MODELS: dict[str, type[BaseModel]] = {
     "PolicySpec": PolicySpec,
     "PolicyRegistration": PolicyRegistration,
 
-
     "Resources": Resources,
     "Autoscaler": Autoscaler,
     "CodeBundle": CodeBundle,

@@ -35,14 +35,12 @@ WHY a failed episode answers no act: an act is answered from what its policy rea
 it did not read is answered from what the robot saw before it - and the robot moves on what it no longer sees. WHY here,
 where every act and every observation of an episode meets, whichever policy serves it, and WHY nothing but its robot's
 end ends that (engine.failed): its record goes when the episode is idle, its copy or its server's place for it may go,
-and each of those once let the same episode go on.
+and none of those may let the same episode go on.
 WHY an act waits past its own number where its robot left out the newest observation before it: one a newer observation
 stood behind is left out for that one, and one a server had no room for is left out with none to follow - either way
-the copy's newest is from before what the robot saw, and the act was answered from it. {a robot on sequence-ai 0.67.0:
-its observation 1 left out for its 2, its act at 2 answered from its 0} WHY a second at most, and then an error no
-client tries again: a robot that observes while it acts has sent a newer one by then, and one that observes only
-between its acts sends none while it waits - a client up to 0.67.0 tries a busy act (429) again for 30 s, and never the
-observation.
+the copy's newest is from before what the robot saw. WHY a second at most, and then an error no client tries again: a
+robot that observes while it acts has sent a newer one by then, and one that observes only between its acts sends none
+while it waits - an older client tries a busy act (429) again for 30 s, and never the observation.
 
 The robot's side is sequence_ai/_core/observe_stream.py: it numbers each observation, keeps several posts on their way,
 and sends again from what an act's refusal names.
@@ -349,9 +347,7 @@ class StreamStore:
         post, at most what an episode and a server keep, until the policy has taken it - as all the room may be held by
         observations that wait for it, here or of other episodes: refused then, it would be refused for good, and its
         policy read nothing more. None kept is let go of for it: its robot was told it is here, and may ask for no act,
-        which would say that it is not, before this server has room for all it has sent. Refused, it stopped an episode
-        for good: a server that held 1216 to 2239, its policy at 1023, refused 1024 each time, till the episode
-        ended."""
+        which would say that it is not, before this server has room for all it has sent."""
         return (any(s == ep.through + 1 for s, _ in new) and _gone_to(ep) >= ep.through
                 and len(new) <= self._max_frames and size <= min(self._max_bytes, self._max_worker))
 
@@ -450,10 +446,9 @@ class StreamStore:
         idle longest: its robot sends again what it then lacks. Refused (StreamError) where that is not enough - but
         for what the episode's policy is waiting for (`awaited`).
         WHY they make room, though its robot counts them as held (Retention: what the last 8 observations used): that
-        many observations of 8 MB each are more than an episode keeps, and refused, no block was ever let go of again,
-        as only a newer observation lets one go. Its robot's client left that one out, and every one after - each of its
-        acts answered from the last before - or sent it again for good. Twelve acts of 0.67.0, each after an observation
-        of 12 MB of new data, read 0, 1, 2, 3, 4, and then 4 each time."""
+        many observations of 8 MB each are more than an episode keeps, and refused, no block would ever be let go of
+        again, as only a newer observation lets one go. Its robot's client would leave that one out, and every one after
+        - each of its acts answered from the last before - or send it again for good."""
         add = {bytes(bid): bytes(c) for bid, c in blocks.items() if bytes(bid) not in ep.blocks}
         grow = sum(len(c) for c in add.values())
         if ep.block_bytes + grow > self._max_bytes:

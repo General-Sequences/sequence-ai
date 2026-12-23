@@ -20,12 +20,10 @@ from __future__ import annotations
 class Stage:
     """Cold-start stages, in order — ONE canonical spelling each.
 
-    provision_start -> (heartbeat every HEARTBEAT_S through the long weight fetch) -> provision_done
+    provision_start -> (heartbeats through the long weight fetch) -> provision_done
     -> load_start -> load_done -> ready. `error` fires on any failure along the way.
 
-    load_done carries the child-measured @seq.load duration (`load_ms`); `ready` is the single terminal
-    stage (the older `replica_ready` spelling is retired — it drifted from the documented `ready` and
-    made the admin reader silently drop rows).
+    load_done carries the child-measured @seq.load duration (`load_ms`); `ready` is the single terminal stage.
     """
     PROVISION_START = "provision_start"
     HEARTBEAT = "heartbeat"

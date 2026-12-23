@@ -39,11 +39,11 @@ WHY a lone observation keeps its whole prompt, and so do several where one promp
 shape a server warmed up on one observation has compiled, so no robot's action waits for a compilation.
 
 WHY the larger batches' programs are read ahead: JAX traces the model again for each batch size before it reads the
-program from its cache, some 5 s on an L4, in the first call of that size - the first two robots to act together stood
-still for it.
+program from its cache, some 5 s on an L4, in the first call of that size - the first two robots to act together would
+stand still for it.
 
 What changes in the answers: the operations are the same, but XLA compiles another layout with other kernels, so the
-actions are not the same bits. Measured on the same L4 against the code before, they differed by at most 0.0015 for
+actions are not the same bits. Measured on the same L4 against openpi's own loading, they differ by at most 0.0015 for
 one action, 0.0023 for two together and 0.0077 for four (an action's values are about 0.04 in the median), where
 openpi's own code, compiled a second time, differs from itself by 0.0015 for one and 0.0022 for two. One compiled
 program gives the same actions every time, bit for bit.
@@ -100,9 +100,7 @@ def create_trained_policy(train_config, checkpoint_dir, **kwargs):
     back - loaded faster and answering sooner: its params from params.load beside the checkpoint where there is one
     (_params), each network's layers apart (_layers_apart, _apart), and openpi's type check of each observation left out
     once it is loaded (_skip_type_check). A PyTorch checkpoint (model.safetensors) loads as openpi loads it.
-    OpenpiMismatch where openpi is not as this file reads it.
-    {openpi src/openpi/policies/policy_config.py:57
-     `model = train_config.model.load(_model.restore_params(checkpoint_dir / "params", dtype=jnp.bfloat16))`}"""
+    OpenpiMismatch where openpi is not as this file reads it."""
     from openpi.models import model as _model
     from openpi.policies import policy_config
 
@@ -150,10 +148,7 @@ def infer_batch(policy, observations, noises=None, sizes=(1, 2, 4, 8, 16)):
     call alone, which with JAX returns before the actions are computed).
 
     A PyTorch policy answers one observation at a time, through `policy.infer` itself. TypeError for a policy without
-    what infer() reads; OpenpiMismatch where openpi is not as this file reads it.
-    {openpi src/openpi/policies/policy.py:68-106 Policy.infer: `inputs = jax.tree.map(lambda x: x, obs)`;
-     `self._rng, sample_rng_or_pytorch_device = jax.random.split(self._rng)`;
-     `outputs = self._output_transform(outputs)`; `outputs["policy_timing"] = {"infer_ms": model_time * 1000}`}"""
+    what infer() reads; OpenpiMismatch where openpi is not as this file reads it."""
     observations = list(observations)
     if noises is not None:
         noises = list(noises)
@@ -312,9 +307,7 @@ def _without_unseen(inputs: list) -> tuple:
     """The inputs without an image masked out in every one of them, and the names of the images left out. A DROID or
     LIBERO observation gives π0.5 three camera slots and fills the third with zeros, masked out: no token attends to it,
     and the positions of the others are counted from the mask, so the model computes the same actions without it, on
-    fewer tokens. An image that any input shows stays, in all of them.
-    {openpi src/openpi/policies/droid_policy.py:51 `image_masks = (np.True_, np.True_, np.False_)`;
-     src/openpi/models/pi0.py:236 `positions = jnp.cumsum(prefix_mask, axis=1) - 1`}"""
+    fewer tokens. An image that any input shows stays, in all of them."""
     masks = [x.get("image_mask") for x in inputs]
     if not masks or any(m is None for m in masks):          # inputs without masks: every image is seen
         return inputs, frozenset()
@@ -329,11 +322,9 @@ def _without_unseen(inputs: list) -> tuple:
 def _see_present_images(model) -> None:
     """openpi's preprocess_observation, given no image_keys, takes every image of its default (IMAGE_KEYS) and refuses
     an observation without one of them. From here on, given none, it takes them without those infer_batch left out of
-    the batch it is sampling (_LEFT_OUT), in their order: everywhere else exactly as before, an image missing from an
-    observation refused as before. openpi's models look it up on its module each time they are traced, so it reaches
-    every batch size. Once a process.
-    {openpi src/openpi/models/model.py:156 `if not set(image_keys).issubset(observation.images):`;
-     src/openpi/models/pi0.py:225 `observation = _model.preprocess_observation(None, observation, train=False)`}"""
+    the batch it is sampling (_LEFT_OUT), in their order: everywhere else it is openpi's own, an image missing from an
+    observation refused. openpi's models look it up on its module each time they are traced, so it reaches every batch
+    size. Once a process."""
     import inspect
 
     pre = model.preprocess_observation
@@ -360,9 +351,7 @@ def _see_present_images(model) -> None:
 def _skip_type_check() -> None:
     """From here on, openpi's Observation is made without jaxtyping's check of its fields' types, which openpi's
     array_typing.py makes read the process's whole call stack each time: 16 ms of an action's 178 on an L4. The actions
-    are the same, bit for bit. Every other class keeps its check. Once a process.
-    {openpi src/openpi/shared/array_typing.py:34-43 `for frame in inspect.stack()`;
-     `jaxtyping._decorator._check_dataclass_annotations = _check_dataclass_annotations`}"""
+    are the same, bit for bit. Every other class keeps its check. Once a process."""
     import jaxtyping._decorator as decorator
     from openpi.models import model as _model  # imports array_typing, whose check is put in place first
 
@@ -408,9 +397,7 @@ def _loading(model):
 
 
 def _openpis_check(exc: ValueError):
-    """openpi's check_pytree_equality's words in `exc`, the first few of them; None for any other error.
-    {openpi src/openpi/shared/array_typing.py:71 `"PyTrees have different structure:\\n"`; :84
-     `raise ValueError(f"Shape mismatch at {jax.tree_util.keystr(kp)}: expected {x.shape}, got {y.shape}")`}"""
+    """openpi's check_pytree_equality's words in `exc`, the first few of them; None for any other error."""
     text = str(exc)
     if not text.startswith(("PyTrees have different structure", "Shape mismatch at")):
         return None
@@ -451,9 +438,7 @@ def _layers_apart() -> None:
     another, each on weights of its own, where the model was loaded apart. flax.linen itself, and every other module's
     nn, are left as they are: another flax model of the process runs as before. Once a process. Their own nn.scan is
     looked up each time a model is traced - linen runs `setup` again - so it stays in place for good: put back after
-    loading, a batch size traced later would loop over the stacks again, which the params no longer are.
-    {openpi src/openpi/models/gemma.py:365-376 `self.layers = nn.scan(block_cls, ..., length=self.configs[0].depth)`;
-     src/openpi/models/siglip.py:133-140 `x, scan_out = nn.scan(block, ..., length=self.depth)(name="encoderblock",`}"""
+    loading, a batch size traced later would loop over the stacks again, which the params no longer are."""
     import flax.linen as linen
     from openpi.models import gemma, siglip
 
@@ -586,9 +571,7 @@ def _all_layers_loaded(model, split: list) -> None:
     """Every layer of each stack the checkpoint holds and the model reads is in the model loaded. openpi's load keeps
     only the params its model has a place for (remove_extra_params), so a checkpoint of more layers than its config's
     would lose the rest without a word, where openpi's own loading refuses it, its stack the longer: OpenpiMismatch. A
-    param the model has no place for at all is left out, as openpi leaves it out.
-    {openpi src/openpi/models/model.py:238-239 `params = ocp.transform_utils.intersect_trees(state.to_pure_dict(),
-     params)`; `at.check_pytree_equality(expected=state.to_pure_dict(), got=params, check_shapes=True, ...)`}"""
+    param the model has no place for at all is left out, as openpi leaves it out."""
     from flax import nnx, traverse_util
 
     have = set(traverse_util.flatten_dict(nnx.state(model).to_pure_dict()))
@@ -696,9 +679,7 @@ def _loaded_params(load, path):
     (sequence_ai.engine.load), each array put on this process's devices as restore_params puts it (replicated), in
     openpi's tree. A file packed from the checkpoint itself (load.pack_from) names its arrays as orbax holds them -
     under the checkpoint's items, of which restore_params reads "params", and each ending in "value" in a training
-    state's checkpoint, which restore_params takes away: so are they here. {openpi src/openpi/models/model.py:311
-    `sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())`; :315 `item = {"params":
-    metadata["params"]}`; :330 `if all(kp[-1] == "value" for kp in flat_params):`}"""
+    state's checkpoint, which restore_params takes away: so are they here."""
     import jax
     from flax import traverse_util
 

@@ -32,8 +32,7 @@ WRITTEN = (ARM_PY.replace("import seq\n", "import sequence_ai\n").replace("@seq.
 
 
 def test_an_arm_written_with_sequence_ai_is_checked_and_runs_from_its_folder(tmp_path, robot_here):  # noqa: F811
-    """The arm is checked, packed and run from its folder with no key; red where sequence_ai hands on no seq names:
-    the push check refuses it, sequence_ai has no attribute 'arm'."""
+    """The arm is checked, packed and run from its folder with no key: sequence_ai hands on the seq names it uses."""
     assert not re.search(r"\bseq\b", WRITTEN)               # nothing of seq's name left in it
     written = write_arm(tmp_path / "my_s1_user" / "arm", "my-s1-user", arm_py=WRITTEN)
     with pytest.warns(UserWarning, match="running the local folder"):     # told once, as for any local folder

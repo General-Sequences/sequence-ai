@@ -21,6 +21,7 @@ from typing import Any, Optional
 import httpx
 
 from . import proxy as _proxy
+from .outside import MEASURE_HEADER
 from .rid import HEADER as RID_HEADER
 
 DEFAULT_BASE_URL = "https://api.generalsequences.com"
@@ -473,7 +474,12 @@ class Transport:
             raise not_the_platform(r.status_code, text=r.text, headers=r.headers)
         if r.status_code < 300 or _by_the_platform(r):
             self.answered = True
-        return self._unwrap(r)
+        try:
+            return self._unwrap(r)
+        except Unavailable as exc:
+
+            exc.measure = r.headers.get(MEASURE_HEADER)
+            raise
 
     @staticmethod
     def _unwrap(r: httpx.Response) -> dict[str, Any]:

@@ -9,7 +9,7 @@ is. After a 7 from `sequence deploy`, run `sequence policy status <name>` first:
 | 3 | no key, or a wrong one: the user sets `SEQUENCES_API_KEY` |
 | 4 | nothing has that name |
 | 5 | the deployment failed, is stopped, or is being built: `sequence policy status <name>` |
-| 6 | money: no card on file, or a limit reached. The message says which; the user fixes it in the console |
+| 6 | money: the balance cannot pay for this - the user adds credit on the console's Billing page - or a deployment's budget, the account's daily cap or a key's credit limit is reached. The message says which |
 | 7 | not now: no GPU free yet, or no answer in time |
 
 ## Before the build

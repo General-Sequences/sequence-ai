@@ -109,12 +109,15 @@ class PermissionDenied(SequencesError):
 
 class OutOfCredit(SequencesError):
     """
-    402. `code == "insufficient_credit"`: this month's usage reached the plan's monthly limit (it resets on
-    the 1st), or the key's own credit limit is reached - the detail says which; `code == "budget_exhausted"`: the
-    deployment's own monthly budget is. An account with no card on file is refused 402 before any use, in the
-    platform's words: every feature needs a card on file, and the free credit is still spent first once one is
-    added (on the console's Billing page) - a CardRequired, `code == "card_required"`, which is an OutOfCredit; so
-    is one whose card on file cannot be used (declined, not a credit card, or one its bank asks to confirm).
+    402. `code == "insufficient_credit"`: your balance cannot pay for this: add credit on the console's Billing page.
+    Billing is prepaid: you add credit, from $5, and what you use is taken from your balance by the second. The
+    platform says it as "Your credit is used up - add credit on the Billing page", or, to an account with no credit
+    card that gets the free credit, "Your credit is used up - add a credit card on the Billing page to get $5 of free
+    credit every month, or add credit there". A GPU starts only when your balance covers an hour of it and of the GPUs
+    already running, at their cards' prices, CPU and memory billed on top; otherwise it is refused with the same code,
+    saying how much more it needs. The same code says the account's daily cap is reached, which resets at 00:00 UTC, or
+    the key's own credit limit is - the detail says which; `code == "budget_exhausted"`: the deployment's own monthly
+    budget is. A CardRequired, `code == "card_required"`, is an OutOfCredit too.
 
     Distinct from AuthError because the remedy is different and so is the urgency: the key is
     fine, the account simply cannot pay for the next call. A control loop should stop and
@@ -126,12 +129,10 @@ class OutOfCredit(SequencesError):
 
 class CardRequired(OutOfCredit):
     """
-    402, `code == "card_required"`: the account has no card on file, or the one on file cannot be used - its bank
-    declined it, it is not a credit card (only credit cards are accepted), or its bank asks you to confirm it - and
-    every feature needs one; its free credit is still spent first once one is added, replaced or confirmed (on the
-    console's Billing page). An OutOfCredit, so code that holds on one holds on this too.
-
-
+    402, `code == "card_required"`: only for contract accounts - past the account's credits, the card on file is not
+    a credit card. Replace it with a credit card on the console's Billing page, or add credit there for model calls
+    and storage. An account that adds credit first is refused for money with `insufficient_credit`. `CardRequired` is an
+    `OutOfCredit`, so code that catches either keeps working.
     """
 
     default_code = "card_required"

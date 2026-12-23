@@ -257,6 +257,18 @@
       "default": null,
       "title": "Details"
     },
+    "fits": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Fits"
+    },
     "group": {
       "anyOf": [
         {
@@ -388,5 +400,5 @@
   ],
   "title": "PingAnswer",
   "type": "object",
-  "x-contract-version": "0.5.76"
+  "x-contract-version": "0.5.77"
 }

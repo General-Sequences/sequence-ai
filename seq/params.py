@@ -5,8 +5,8 @@ typed int / float / bool / str, or list[float] (a list of numbers: a crop's corn
     @seq.infer
     def infer(self, obs, *, replan_steps: int = 5): ...
 
-Deploying sends each one's type, default and bounds (seq.Range, seq.OneOf); the deployment's defaults (`seq policy set`)
-set them, never an act, and the platform refuses a value of another type or outside its bounds.
+Deploying sends each one's type, default and bounds (seq.Range, seq.OneOf); the deployment's defaults (`sequence policy
+set`) set them, never an act, and the platform refuses a value of another type or outside its bounds.
 """
 from __future__ import annotations
 

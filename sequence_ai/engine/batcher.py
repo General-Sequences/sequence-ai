@@ -30,8 +30,8 @@ its requests' key, so a request waits only as long as its own robot's chunk leav
 
 WHY the open batch keeps accumulating while the model is busy, and is dispatched as soon as it is free: calls that
 arrive during a forward pass would wait for it anyway, so they wait together and are served in one forward pass instead
-of one each. When the batch was cut every `wait_ms` instead, calls that reached the server over tens of milliseconds
-made a series of small batches queued behind each other.
+of one each. Cut every `wait_ms` instead, calls that reach the server over tens of milliseconds make a series of small
+batches queued behind each other.
 WHY only the sizes listed: a model is traced, compiled or graphed for the shapes it has seen, and a batch of a size it
 has not seen is a new shape. The waiting calls are dispatched in the largest listed size they fill, in arrival order,
 and the remainder is dispatched the same way: 3 calls with sizes [1, 2, 4] are dispatched as 2, then 1. So 1 is always

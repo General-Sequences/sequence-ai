@@ -208,7 +208,7 @@ class Warm:
 
     def tick(self) -> bool:
         """One iteration: send a ping when one is due. Returns whether the pings continue. A `ping()` that returns False
-        sent nothing (the connection was busy, or its ping yielded to a request: link.py) and is not counted."""
+        sent nothing (the connection was busy, or its ping yielded to a request) and is not counted."""
         if not self.due():
             return True
         try:
@@ -221,8 +221,8 @@ class Warm:
         return True
 
     def check_in(self, seconds: float) -> None:
-        """Have the next iteration come `seconds` from now, if that is sooner than its turn: a ping left out for now
-        (link.py's that yields to a request) is asked about again by the time it may no longer wait."""
+        """Have the next iteration come `seconds` from now, if that is sooner than its turn: a ping left out for now, as
+        one that yields to a request, is asked about again by the time it may no longer wait."""
         self._sooner = self._clock() + max(0.0, seconds)
 
     def _wait(self) -> float:

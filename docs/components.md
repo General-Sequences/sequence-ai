@@ -80,9 +80,9 @@ text, and `frames.image_size(data)` reads a frame's width and height from its he
 `frames.decode(data)` turns that JPEG, or a PNG, back into the array, and returns an array it is given unchanged. It
 opens no other format, since a picture comes over the network. It runs `frames.screen(raw)` first, which a server's
 own decoder can run too: it decodes nothing, hands back the bytes a decoder may be given - without Exif, text and
-other metadata - and raises `frames.PictureRefused` for a picture of more than 64 MiB or 89,478,485 pixels, an
-animated PNG, one cut short, a lossless, arithmetic-coded or hierarchical JPEG, or not a JPEG or PNG, its `reason`
-saying which.
+other metadata - and raises `frames.PictureRefused` for a picture of more than 64 MiB or 89,478,485 pixels, a JPEG of
+more than 100 scans, an animated PNG, one cut short, a lossless, arithmetic-coded or hierarchical JPEG, or not a JPEG
+or PNG, its `reason` saying which.
 
 `python examples/components/frames.py` printed:
 

@@ -1,13 +1,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-A server started again in the middle of an episode has none of what its policy kept of it: an act answered there was
-from a state that began part way, and its robot was told nothing - an observe function that keeps each observation had
-the newest alone, a count of acts began again, under the same episode. So the episode of a policy that keeps one - by
-an observe function, its hook or its plans, or handed its seq.Episode - is refused there (409 episode_lost), and its
-robot goes on in a new episode, the newest observation its first, saying so. A policy that reads the newest observation
-alone goes on as it was. {sequence-ai 0.67.0, a server on this machine started again before act 3: "{'seen': [3]}"
-where [0, 1, 2, 3] was kept, "'act number': 1" for its 4th; no warning}
+A server started again in the middle of an episode has none of what its policy kept of it: an act answered there would
+be from a state that began part way, its robot told nothing - an observe function that keeps each observation has the
+newest alone, a count of acts begins again, under the same episode. So the episode of a policy that keeps one - by an
+observe function, its hook or its plans, or handed its seq.Episode - is refused there (409 episode_lost), and its robot
+goes on in a new episode, the newest observation its first, saying so. A policy that reads the newest observation alone
+goes on as it was.
 
 What must not be taken for it: a robot back on the server it was on, after a few seconds or half a minute; an episode
 whose first observations were left out, the first of them 0; one its server forgot after 300 s with no post or act,
@@ -322,10 +321,8 @@ def test_which_policies_keep_their_episodes():
 
 def test_an_act_that_reads_the_robot_goes_on_once_its_server_killed_under_it_is_back():
     """connect(observe=): the server is gone at an act and back 1.5 s later. The act waits for it, reads the robot once
-    it serves, and is answered from that read - not raised at once, its wait to RUN_WAIT_S not spent, which ended the
-    loop /docs/run/ writes: with the server killed and started again 5 s later, an act raised after 0.1 s "its network
-    held this act for 0.1 s; a new observation is needed before acting; act() read the robot again once after a wait
-    already"."""
+    it serves, and is answered from that read - not raised at once with its wait to RUN_WAIT_S unspent, which would end
+    the loop /docs/run/ writes."""
     reads: list = []
 
     def read_user():

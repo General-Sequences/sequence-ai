@@ -1168,11 +1168,14 @@ class App:
     async def _no_seat(self, scope) -> Optional[str]:
         """Why the robot a ping names (X-Seq-Session) would not be seated now - none, for a robot seated, one a seat is
         free for, a ping that names no robot, or a server that seats none. It only looks (_Fleet.admit's `look`): the
-        robot's first act takes the seat."""
+        robot's first act takes the seat. It looks by the round trip the ping says (X-Seq-Outside-Ms, read as an act's
+        is: _said), at slack.ROUND_TRIP_MS where it says none: the robot's first act is seated by its own, and a robot
+        nearer than the default may fit where one at it would not."""
         robot = _robot(scope) if self._fleet is not None and self._fleet.seating is not None else None
         if robot is None:
             return None
-        return await self._fleet.admit(robot, None, look=True)
+        outside = slack.outside_ms(_header(scope, _OUTSIDE).decode("latin-1"))
+        return await self._fleet.admit(robot, outside, look=True)
 
     async def _act(self, scope, receive, send) -> None:
         declared = _header(scope, b"content-length")

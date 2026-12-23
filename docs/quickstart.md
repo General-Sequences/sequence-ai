@@ -208,8 +208,8 @@ moves when every answer is that slow.
 
 `policy_user.move(command_user)` checks each row before `move_user()` writes it: seven numbers, each finite, within
 `low` and `high`, and within `max_step` of the row written before it, the first measured from `reset()`. A row that
-fails is not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, the
-loop ends holding the arm, and nothing is written until `policy_user.reset(<where the arm reads now>)`.
+fails is not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, and
+the loop ends, holding the arm. Look at the arm, then run it again.
 
 `connect(observe=read_obs_user)` lets each `act()` read the robot on the calling thread. After a wait it can read once
 more. If the wait reaches its limit or the picture ages out, `act()` raises `sequence_ai.errors.Unavailable` and hands

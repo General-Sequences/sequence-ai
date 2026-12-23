@@ -20,8 +20,9 @@ robot connects and then never acts.
 WHY strict: a proxy's refusal can be the network's policy (403) or a sign-in it wants (407), and a request it let
 through and whose server did not answer (502, 504) is not helped by going around it; so each of those is said, with
 how to go around it where the user means to (NO_PROXY), never worked around - a worker's port 8080, which many company
-proxies refuse (Squid's stock rules allow CONNECT to 443 alone), included. One exception: a proxy variable left set for
-a proxy on this machine that is not running (Clash closed) - commands and streams go directly.
+proxies refuse (Squid's stock rules allow CONNECT to 443 alone), included: its robot asks the same proxy for the
+worker's port 443, where it has one (worker_addresses). One exception: a proxy variable left set for a proxy on this
+machine that is not running (Clash closed) - commands and streams go directly.
 WHY no SOCKS: httpx needs socksio for it, a dependency a robot's install does without; a SOCKS proxy that is the one a
 connection would use is said as such, and one that is not (Clash's all_proxy beside its https_proxy) is never read -
 httpx alone builds a transport for every proxy variable at once and raises ImportError for an unused SOCKS one.
@@ -54,6 +55,8 @@ _HEAD_MOST = 32 * 1024
 
 SYSTEM = "this machine's proxy settings"
 
+_AROUND = "set NO_PROXY=* for this robot's process to make its connections directly"
+
 
 ALWAYS_DIRECT = True
 
@@ -66,11 +69,14 @@ _said: set = set()
 class ProxyFailed(ConnectionError):
     """A connection a proxy did not make, or one this package cannot make through the proxy that applies: its text the
     sentence the user is told - the proxy (no user or password in it), the variable it came from, the step, what to
-    do; `proxy` the proxy it is of. A ConnectionError, so whatever handles a connection that failed handles this one."""
+    do; `proxy` the proxy it is of; `met` the sentence with no host or port in it, nor a word to ask for that port
+    alone: for a worker tried on more than one (worker_link). A ConnectionError, so whatever handles a connection that
+    failed handles this one."""
 
-    def __init__(self, text: str, proxy: "Optional[Proxy]" = None) -> None:
+    def __init__(self, text: str, proxy: "Optional[Proxy]" = None, met: Optional[str] = None) -> None:
         super().__init__(text)
         self.proxy = proxy
+        self.met = met or text
 
 
 @dataclasses.dataclass(frozen=True)
@@ -328,9 +334,9 @@ def proxy_for(url: str) -> Optional[Proxy]:
     proxy = _parsed(*picked)
     if proxy.scheme != "http":
         kind = "a SOCKS proxy" if proxy.scheme.startswith("socks") else f"a proxy reached over {proxy.scheme}://"
-        raise ProxyFailed(f"{_where(proxy)} is {kind}, which sequence-ai does not use: set {_variable(proxy, scheme)} "
-                          "to the proxy's http:// address (Clash, V2Ray and most VPN clients serve one beside it), or "
-                          f"name {host} in NO_PROXY to go there directly", proxy)
+        said = (f"{_where(proxy)} is {kind}, which sequence-ai does not use: set {_variable(proxy, scheme)} "
+                "to the proxy's http:// address (Clash, V2Ray and most VPN clients serve one beside it), or ")
+        raise ProxyFailed(f"{said}name {host} in NO_PROXY to go there directly", proxy, said + _AROUND)
     if not _listens(proxy):
         _say_once(("dead", proxy.url), f"{_where(proxy)} is set, but nothing listens there on this machine: "
                                        f"connecting directly - start the proxy, or {_unset(proxy)}")
@@ -422,8 +428,7 @@ def refused(proxy: Proxy, status: int, reason: str, target: str, port: int, aske
         return (f"{head}: it asks for a sign-in - put the user and password in its address, "
                 f"{_variable(proxy, 'https')}=http://USER:PASSWORD@{proxy.shown.split('://', 1)[1]}")
 
-    around = (f"name {host} in NO_PROXY to go there directly" if host else
-              "set NO_PROXY=* for this robot's process to make its connections directly")
+    around = f"name {host} in NO_PROXY to go there directly" if host else _AROUND
     if status == 403 and port != 443:
 
         return (f"{head}: many company proxies let port 443 alone through - ask your network admin to allow CONNECT "
@@ -659,8 +664,10 @@ def connect(host: str, port: int, timeout_s: float, *, scheme: str = "https",
         if 200 <= status < 300:
             sock.settimeout(timeout_s)
             return sock
-        raise ProxyFailed(refused(proxy, status, reason, f"port {port}", port, headers.get("proxy-authenticate", "")),
-                          proxy)
+        said = refused(proxy, status, reason, f"port {port}", port, headers.get("proxy-authenticate", ""))
+        met = (f"{_where(proxy)} refused CONNECT ({f'{status} {reason}'.strip()}) - where this network lets it out "
+               f"directly, {_AROUND}" if status == 403 else said.replace(f" to port {port}", ""))
+        raise ProxyFailed(said, proxy, met)
     try:
         return _open(host, port, max(0.001, deadline - time.monotonic()), bind)
     except OSError:

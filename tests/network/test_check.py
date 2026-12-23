@@ -24,7 +24,7 @@ import pytest
 
 pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
-pytest.importorskip("sequence_ai.base")         # the robot's stream: serve() takes it where sequence-base is installed
+pytest.importorskip("sequence_ai.base")         # the robot's stream: serve() takes it where the contract imports
 
 from sequence_ai import check  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402

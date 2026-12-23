@@ -30,6 +30,7 @@ guarantee, with the graph itself replaced by a fake (`capture`), so they run wit
 from __future__ import annotations
 
 import contextlib
+import re
 import threading
 import time
 import warnings
@@ -40,6 +41,9 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from sequence_ai.engine import cuda_graphs  # noqa: E402
+
+# what a capture says, whole: how long it took is the machine's to say
+_CAPTURED = re.compile(r"cuda graphs: captured head for a new shape in \d+\.\d s")
 
 
 class _Fake:
@@ -88,7 +92,7 @@ def test_a_shapes_first_call_runs_in_eager_mode_and_its_kept_graph_serves_later_
     assert torch.equal(g(x), x * 2) and g.inner.calls == 2                # eager run, then the graph's check of it
     assert torch.equal(g(x + 1), (x + 1) * 2)
     assert len(_Fake.made) == 1 and _Fake.made[0].replays == 2 and g.inner.calls == 3
-    assert said == ["cuda graphs: captured head for a new shape in 0.0 s"]
+    assert len(said) == 1 and _CAPTURED.fullmatch(said[0]), said
 
 
 def test_a_graph_whose_output_differs_leaves_its_shape_in_eager_mode_reported_once():
@@ -133,8 +137,7 @@ def test_each_shape_is_captured_separately_and_an_argument_no_graph_is_keyed_on_
 @pytest.mark.parametrize("whole", [False, True])
 def test_a_call_keeps_its_most_graphs_and_each_new_shape_past_them_runs_in_eager_mode_said_once(whole):
     """A call given more shapes than the graphs it keeps (MOST_GRAPHS): each new one past them runs in eager mode,
-    neither captured nor checked, said once for them all; the graphs it kept go on answering their shapes.
-    [fails before: every new shape was captured and kept, without end]"""
+    neither captured nor checked, said once for them all; the graphs it kept go on answering their shapes."""
     said: list = []
     _Fake.made = []
     g = cuda_graphs.Graphed(_Double(), "head", say=said.append, capture=_fake, bound=whole)
@@ -164,9 +167,7 @@ def test_a_shape_whose_capture_fails_or_differs_counts_toward_its_calls_most_gra
     """A call whose captures fail, or whose graphs answer otherwise than eager mode, tries MOST_GRAPHS shapes at the
     most, as a call that keeps their graphs does: each new shape past them runs in eager mode, never captured, said
     once for them all, and none of them is kept in `eager`. Its report says the shapes' own reason first, which
-    optimize gives for keeping no graph.
-    [fails before: only the graphs kept counted, so a call whose captures all failed tried each new shape, without
-    end]"""
+    optimize gives for keeping no graph."""
     said: list = []
     tried: list = []
 
@@ -209,9 +210,7 @@ class _ReadsBack(_Double):
 def test_a_shape_refused_before_its_capture_counts_toward_its_calls_most_graphs(kind, monkeypatch):
     """A call given new shapes it never captures - a tensor on the CPU among its inputs, or a read of the GPU back that
     the checks' sync check finds - judges MOST_GRAPHS of them at the most, as a call whose captures fail does: each new
-    shape past them runs in eager mode, said once for them all, and none of them is kept in `eager`.
-    [fails before: a refused shape was not counted, so a call given new shapes on the CPU kept each in `eager` and
-    said each, without end]"""
+    shape past them runs in eager mode, said once for them all, and none of them is kept in `eager`."""
     said: list = []
     if kind == "syncs":
         from tests.engine.test_graph_syncs import _syncs_checked
@@ -285,8 +284,7 @@ def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copi
     """Under torch.autocast a float32 weight is cast once and its copy kept until the autocast exits, which frees it: a
     graph that read the copies would replay whatever came to hold that memory. _Graph, inside an autocast whose copies
     the eager run before it made, reads the weights and its own inputs alone, and leaves autocast's cache as it was -
-    after a capture that fails too. [fails before the cache was turned off: under no_grad on every torch, under
-    inference_mode before 2.11]"""
+    after a capture that fails too."""
     model = torch.nn.Sequential(*(torch.nn.Linear(16, 16) for _ in range(4)))
     x = torch.randn(2, 16)
     storages = {t.untyped_storage()._cdata for t in model.parameters()}
@@ -317,7 +315,7 @@ def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copi
 
 def test_a_graph_captured_in_one_autocast_precision_never_answers_in_another():
     """The key holds the precision CUDA's autocast casts to, or that it is off: one shape in bf16, in fp16 and without
-    autocast is three shapes. [fails before the key held it: bf16's graph answered for fp16]"""
+    autocast is three shapes."""
     if not hasattr(torch, "get_autocast_dtype"):
         pytest.skip("this torch names no autocast by its device (before 2.4)")
     on, dtype = torch.is_autocast_enabled("cuda"), torch.get_autocast_dtype("cuda")
@@ -348,8 +346,7 @@ class _Pooled(_Fake):
 def test_a_graph_is_captured_into_the_memory_of_its_modules_kept_graphs_and_never_of_one_that_is_gone(whole):
     """torch refuses a pool whose graphs are gone. A whole call's first graph is gone before its second is captured,
     and one that differed or failed is gone too: none of them hands its pool on, a kept one does - but not after a
-    capture into it failed, which torch 2.11 and 2.12 go on recording into. [fails before: a whole call's second
-    capture was given the first one's pool, and any next one a dropped graph's]"""
+    capture into it failed, which torch 2.11 and 2.12 go on recording into."""
     _Pooled.given, fails = [], {"differs": set(), "raises": set()}
 
     def capture(inner, args, kwargs, pool):
@@ -378,8 +375,7 @@ def test_a_graph_is_captured_into_the_memory_of_its_modules_kept_graphs_and_neve
 def test_a_capture_that_fails_leaves_the_process_as_it_was(cuda_names, monkeypatch, ended):
     """Where a capture fails, torch raises as the capture ends: before it returns to the stream the process was on, and
     before its allocator stops recording (torch 2.12 and earlier; `ended`: a later torch, whose allocator is not
-    recording). Both are put back, the graph kept, the capture's own error raised, and another captured after it.
-    [fails before: nothing was put back]"""
+    recording). Both are put back, the graph kept, the capture's own error raised, and another captured after it."""
     done: list = []
 
     class Stream:
@@ -468,9 +464,7 @@ class _Recorded(_Fake):
 @pytest.mark.parametrize("threads", [1, 4])
 def test_after_a_capture_that_fails_every_call_is_eager_modes_and_other_modules_are_captured(monkeypatch, threads):
     """A module whose every capture fails, beside one whose do not, called from one thread or several at once: each
-    call answers as eager mode does, on the stream its thread was on, and the other module's shapes are captured.
-    [fails before: the first capture that failed left its thread on the capture's stream and the allocator recording,
-    so nothing was captured after it]"""
+    call answers as eager mode does, on the stream its thread was on, and the other module's shapes are captured."""
     cuda = _Cuda()
     for name in ("current_stream", "set_stream", "graph"):
         monkeypatch.setattr(torch.cuda, name, getattr(cuda, name))
@@ -573,8 +567,7 @@ def _fake(inner, args, kwargs, pool):
 
 
 def test_a_module_is_graphed_where_the_policy_holds_it_the_same_object_of_its_own_class():
-    """[fails before: the module was replaced by a wrapper of another class: `type(model.step)` was GraphedModule,
-    its state_dict's keys under `inner.`]"""
+    """`type(model.step)` stays the policy's own class, and its state_dict keeps its keys: no wrapper in its place."""
     policy, said, fired = _Policy(), [], []
     assert list(cuda_graphs.modules_of(policy)) == ["_policy.model"]
     model = policy._policy.model
@@ -843,8 +836,7 @@ def test_a_shape_first_called_inside_the_policys_own_capture_runs_its_forward_an
                                                                                                      whole):
     """A shape a graphed module is first called with while the policy captures a graph of its own: its original forward
     runs once, its kernels that capture's own, answering as the module with nothing graphed does; nothing is captured
-    or judged there, and the shape is captured as ever once that capture is over.
-    [fails before: a graph of its own was captured inside the policy's capture]"""
+    or judged there, and the shape is captured as ever once that capture is over."""
     policy, said = _PolicysCapture(monkeypatch), []
     _Fake.made = []
     g = cuda_graphs.Graphed(_Double(), "head", say=said.append, capture=_fake, bound=whole)
@@ -854,14 +846,14 @@ def test_a_shape_first_called_inside_the_policys_own_capture_runs_its_forward_an
     assert said == [] and not _Fake.made and not g.graphs and not g.eager      # nothing captured, nothing judged
     assert torch.equal(got, _Double()(x)) and g.inner.calls == 1
     g(x)                                                                       # that capture over: captured as ever
-    assert len(g.graphs) == 1 and said == ["cuda graphs: captured head for a new shape in 0.0 s"]
+    assert len(g.graphs) == 1
+    assert len(said) == 1 and _CAPTURED.fullmatch(said[0]), said
 
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_a_kept_graph_is_never_replayed_inside_the_policys_own_capture(monkeypatch, whole):
     """A shape whose graph is kept, called while the policy captures a graph of its own: its original forward runs, and
-    its graph is not replayed there; outside that capture it is replayed as ever.
-    [fails before: its graph was replayed inside the policy's capture]"""
+    its graph is not replayed there; outside that capture it is replayed as ever."""
     policy = _PolicysCapture(monkeypatch)
     _Fake.made = []
     g = cuda_graphs.Graphed(_Double(), "head", say=lambda line: None, capture=_fake, bound=whole)
@@ -951,9 +943,8 @@ def _empty():
 
 
 def test_a_module_that_runs_on_the_cpu_goes_on_answering_each_frame_by_its_own(cuda_names):
-    """Its sample's frames are zeros, as most samples' are: every run checked answers alike, whatever a graph replays.
-    [fails before: cuda_graphs on, "the same outputs, bit for bit, on 8 runs", and frames of ones and fives answered
-    [0.0, 0.0] as the zeros were]"""
+    """Its sample's frames are zeros, as most samples' are: every run checked answers alike, whatever a graph
+    replays."""
     from sequence_ai.engine import optimize
 
     def frames(left, right):
@@ -1040,8 +1031,7 @@ class _Parts(torch.nn.Module):
 
 def test_what_computes_nothing_on_the_gpu_is_no_candidate():
     """On a machine with a GPU ("meta" in its place): of a run's modules and methods, those that return something
-    computed there alone. [fails before: the module on the CPU, the expert with no tokens and the dropout were
-    candidates, and the method on the CPU a whole call to try]"""
+    computed there alone."""
     model = _Parts()
 
     def run():
@@ -1076,11 +1066,10 @@ def test_a_model_left_on_the_cpu_of_a_machine_with_a_gpu_is_told_so(monkeypatch)
     assert fast.report["on"] == []
 
 
-# ── an input expand() made (sequence-ai issue 5 on GitHub) ────────────────────────────────────────────────────────────
+# ── an input expand() made ────────────────────────────────────────────────────────────────────────────────────────────
 # Its strides are 0 along each expanded axis, its elements there one memory location: a graph's buffer for it keeps
-# those strides over one slice of storage, which alone each replay copies. Before, the buffer took those strides over
-# storage of its full size, and the copy into it failed - the issue's report printed "(0, 1) 0 failed", in either way
-# of capturing.
+# those strides over one slice of storage, which alone each replay copies. A copy into a buffer with those strides over
+# storage of its full size fails, in either way of capturing.
 
 def _replays_on_cpu(inner, args, kwargs, pool):
     """_Graph itself on the CPU (cuda_names), its replay doing what a CUDA graph's does: its call's kernels run again
@@ -1111,10 +1100,8 @@ class _ReadsStrides(torch.nn.Module):
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_an_expanded_input_is_captured_with_its_strides_and_replayed_as_eager_mode_answers(cuda_names, whole):
-    """The issue's input, (1, 4) expanded to (3, 4): captured - its buffer the input's strides, (0, 1), over one slice
-    of storage, 4 values - and each later call replayed, answering as eager mode does, byte for byte, in either way of
-    capturing. [fails before: its capture failed - "more than one element of the written-to tensor refers to a single
-    memory location" - and its shape ran in eager mode for good]"""
+    """An input (1, 4) expanded to (3, 4): captured - its buffer the input's strides, (0, 1), over one slice of storage,
+    4 values - and each later call replayed, answering as eager mode does, byte for byte, in either way of capturing."""
     said: list = []
     graphed = cuda_graphs.Graphed(_AddOne(), "step", say=said.append, capture=_replays_on_cpu, bound=whole)
     with torch.inference_mode():
@@ -1131,10 +1118,9 @@ def test_an_expanded_input_is_captured_with_its_strides_and_replayed_as_eager_mo
 
 @pytest.mark.parametrize("whole", [False, True])
 def test_a_module_that_reads_its_inputs_strides_answers_on_replay_as_in_eager_mode(cuda_names, whole):
-    """The issue's module that reads its input's strides, captured on expanded zeros and replayed on expanded ones:
-    ones, as eager mode answers, in either way of capturing - it was captured on the strides eager mode reads. A dense
-    copy of the input (clone) captures it reading other strides: zeros alike, so kept, then twos. [fails before: its
-    capture failed; fails with a dense copy: 2 instead of 1]"""
+    """A module that reads its input's strides, captured on expanded zeros and replayed on expanded ones: ones, as eager
+    mode answers, in either way of capturing - it is captured on the strides eager mode reads. A dense copy of the input
+    (clone) would capture it reading other strides: zeros alike, so kept, then twos."""
     graphed = cuda_graphs.Graphed(_ReadsStrides(), "step", say=lambda line: None, capture=_replays_on_cpu, bound=whole)
     zeros, ones = (torch.full((1, 4), value).expand(3, 4) for value in (0.0, 1.0))
     with torch.inference_mode():
@@ -1144,9 +1130,8 @@ def test_a_module_that_reads_its_inputs_strides_answers_on_replay_as_in_eager_mo
 
 
 def test_a_dense_input_of_an_expanded_ones_size_is_a_shape_of_its_own_as_before(cuda_names):
-    """A dense input the size of the expanded one: a shape of its own, as before (its key holds its strides), its buffer
-    its own strides over storage of its own size, and each answered as eager mode answers. [fails before: the expanded
-    one's capture failed, so one shape]"""
+    """A dense input the size of the expanded one: a shape of its own (its key holds its strides), its buffer its own
+    strides over storage of its own size, and each answered as eager mode answers."""
     graphed = cuda_graphs.Graphed(_AddOne(), "step", say=lambda line: None, capture=_replays_on_cpu)
     with torch.inference_mode():
         for value in (0.0, 5.0):
@@ -1167,9 +1152,8 @@ def test_a_dense_input_of_an_expanded_ones_size_is_a_shape_of_its_own_as_before(
 ], ids=["leading", "middle", "dense", "transposed", "size-one"])
 def test_a_buffer_keeps_its_inputs_strides_and_copies_what_it_holds(make, axes):
     """A graph's buffer (_static) has its input's shape and strides: along each expanded axis (`axes`) one slice of
-    storage, and otherwise storage of its own size, as before; a replay's input of the same key, the same strides, is
-    copied into it (_copy_into) whole. [fails before: the leading and the middle one - the copy into the buffer refused;
-    the dense, the transposed and the size-one pass before as after]"""
+    storage, and otherwise storage of its own size; a replay's input of the same key, the same strides, is copied into
+    it (_copy_into) whole."""
     value = make(0.0)
     buffer = cuda_graphs._static(value)
     assert buffer.shape == value.shape and buffer.stride() == value.stride() and torch.equal(buffer, value)

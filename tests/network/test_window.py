@@ -173,8 +173,7 @@ def test_a_ping_that_raises_stops_the_pings_and_a_real_thread_pings_until_closed
 def test_a_ping_that_raised_is_restarted_by_the_next_send_and_the_failure_is_counted():
     """A ping that raises ends the warm thread (the connection looked dead) and is counted in pings_failed, and the
     thread forgets itself; a later used() - a send that got through, so the connection recovered - starts a fresh
-    thread that pings again, rather than leaving the connection never pinged (the keep-warm benefit, silently lost
-    before: the thread stayed a dead object and used() never restarted it)."""
+    thread that pings again, rather than leaving the connection never pinged."""
     fail_cleared, pinged = threading.Event(), threading.Event()
 
     def ping():

@@ -29,8 +29,8 @@ pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="an arm runs 
 
 
 class _Platform:
-    """/v1/arms as the gateway of 0.71.4 answers it - an arm its newest content, its scope said, its package by sha256 -
-    or, `old`, as one of before (a version, no scope). An account's arms by its key ("Bearer sk-a": account a), the
+    """/v1/arms as the gateway answers it - an arm its newest content, its scope said, its package by sha256 - or,
+    `old`, as an earlier one did (a version, no scope). An account's arms by its key ("Bearer sk-a": account a), the
     platform's own (`official`) with no key; each request kept with its key."""
 
     KEYS = {"Bearer sk-a": "a", "Bearer sk-b": "b"}

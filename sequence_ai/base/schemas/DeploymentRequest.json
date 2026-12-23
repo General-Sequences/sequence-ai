@@ -1046,5 +1046,5 @@
   ],
   "title": "DeploymentRequest",
   "type": "object",
-  "x-contract-version": "0.5.76"
+  "x-contract-version": "0.5.77"
 }

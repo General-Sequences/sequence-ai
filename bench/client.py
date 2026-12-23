@@ -107,7 +107,7 @@ def tcp_info(sock):
     Anywhere else: None.
 
     WHY the platform and not the name decides: a Mac's Python can define socket.TCP_INFO as well (0x200, for Apple's
-    own struct tcp_info, another layout), and read as Linux's it gave a window of 0 and a growing threshold on every
+    own struct tcp_info, another layout), and read as Linux's it gives a window of 0 and a growing threshold on every
     upload."""
     if sys.platform.startswith("linux") and hasattr(socket, "TCP_INFO"):
         raw = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 160)

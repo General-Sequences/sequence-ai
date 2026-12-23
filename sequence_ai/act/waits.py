@@ -32,10 +32,9 @@ def _not_open_said(missed: Any) -> str:
     port = getattr(missed, "port", None)
     if port is not None:
         met = missed.failed or f"its connection was still in its TCP connect after {missed.waited_s:.1f} s"
-        return (f"The platform answered, but this machine did not reach its worker, on port {port}: {met}. A firewall "
-                f"or a proxy may stop this machine's connections to port {port}: ask your network admin to let "
-                f"WebSocket (wss) connections out to port {port}, or run the robot on a network that reaches it. The "
-                "first act connects again.")
+        return (f"The platform answered, but this machine did not reach its worker, on {missed.ports}: {met}. A "
+                f"firewall or a proxy may stop this machine's connections to {missed.ports}: ask your network admin to "
+                f"{missed.asks}, or run the robot on a network that reaches it. The first act connects again.")
     lead = "The policy is ready, but "
     if missed.stage == "connect":
         if missed.failed is None:
@@ -221,6 +220,7 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
     is said too, and no word to act again, as acting again on that network meets the same.
     details["words"]: the same, with no seconds in them, for a loop that says why it holds its arm (waited())."""
     port =(exc.details or {}).get("worker_port")
+    ports = " or ".join(f"port {p}" for p in (exc.details or {}).get("worker_ports", [port]))
     if server is not None and _nothing_there(exc, server):
         what, back = f"no server answered at {server}", "it runs again"
         words = f"no server answers at {server}"
@@ -230,20 +230,20 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
         words = "the platform answered, but its worker no longer answers this machine"
     elif port is not None and exc.details.get("port_stopped"):
 
-        words = f"the platform answered, but this machine's network does not let it reach its worker, on port {port}"
+        words = f"the platform answered, but this machine's network does not let it reach its worker, on {ports}"
         took = f", for {tried_s:.0f} s" if tried_s >= 0.5 else ""
         return Unavailable(
-            f"the platform answered, but this machine's network did not let it reach its worker, on port {port}{took} "
+            f"the platform answered, but this machine's network did not let it reach its worker, on {ports}{took} "
             f"({exc.message}): hold the arm still - on this network every act meets the same until it lets this "
-            f"machine's connections out to port {port}",
+            f"machine's connections out to {ports}",
             status=exc.status, retryable=True, request_id=exc.request_id,
             details={**exc.details, "reason": "network", "tried_s": round(tried_s, 1),
                      "words": f"{words}: {exc.hint}" if exc.hint else words},
             hint=exc.hint)
     elif port is not None:
-        what = f"the platform answered, but this machine's network did not reach its worker, on port {port}"
+        what = f"the platform answered, but this machine's network did not reach its worker, on {ports}"
         back = "it is reached"
-        words = f"the platform answered, but this machine's network does not reach its worker, on port {port}"
+        words = f"the platform answered, but this machine's network does not reach its worker, on {ports}"
     else:
         where = f"the server at {server}" if server else "the platform"
         what, back = f"this machine's network did not reach {where}", "the network is back"

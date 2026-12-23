@@ -24,12 +24,9 @@ def _id_for(name: Any) -> str:
     InvalidRequest for a name no worker would take with them - never cut, which could make two names one.
     WHY its own each time it is opened: a server keeps an episode by its id, each observation by its number, and one
     whose number it has is one sent again. Under the name alone, a program started again - one that ended without
-    close(), or was killed - had its observations from 0 taken for the last program's, and its acts answered from the
-    last one of those until its numbers passed them; a second robot of that name acted on the first one's; all 200.
-
-
-
-    """
+    close(), or was killed - would have its observations from 0 taken for the last program's, and its acts answered from
+    the last one of those until its numbers pass them; a second robot of that name would act on the first one's; all
+    200."""
     if not isinstance(name, str) or not 1 <= len(name) <= _NAME_MOST:
         raise InvalidRequest(f"episode_id is a name of 1 to {_NAME_MOST} characters, not "
                              + (f"one of {len(name)}" if isinstance(name, str) else f"{name!r:.80}"))
@@ -40,7 +37,7 @@ class _Episodes:
     """A Policy's episodes, for `Policy` (the module's docstring)."""
 
     def _episode_for(self, episode_id: str | None) -> str:
-        """The id of the episode a call goes under (L0): the one open under the name `episode_id`, or whose id that is -
+        """The id of the episode a call goes under: the one open under the name `episode_id`, or whose id that is -
         opened now under the name where none is (_id_for), and this handle's current episode from now on - else the
         current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
         observations reach the policy's observe method, in order, before the act that follows them, with no episode
@@ -94,9 +91,8 @@ class _Episodes:
                         robot.play(policy.act())
                 policy.end_episode()
 
-        WHY: a loop of act() calls had no way to end its episode, and a policy of one copy held it until the
-        worker's idle time ran out: the next episode's first act waited for it.
-"""
+        WHY: a loop of act() calls has no other way to end its episode, and a policy of one copy would hold it until the
+        worker's idle time runs out: the next episode's first act would wait for it."""
         with self._episode_lock:
             episode = ((self._open_as(episode_id) or episode_id) if episode_id
                        else self._episode or getattr(self._t, "open_episode", None))
@@ -122,7 +118,6 @@ class _Episodes:
         pace = getattr(self, "_pace", None)
         if pace is not None:
             pace.ended()
-
 
 
         self._playing_ends, self._playing_shift = None, 0.0

@@ -1,15 +1,16 @@
 """
-`seq` — the open command line: start from a template (`sequence init`), serve a policy from this machine's GPU (`sequence serve`)
-and download a template's weights (`sequence weights get`). sequence-cloud, GS's client for its platform, adds the
-platform's commands - deploy, policy, gpu, account and the rest - to this same `seq` through the `seq.commands`
-entry point (sequence_ai/_core/plugins.py): this file parses argv, runs its own three commands and hands every other to
-it - a shell command's own words (split), whether it prints JSON (json_ok), your clock (prepare), the run (dispatch)
-and a failure's report (report); the command tree is seq/cli_parser.py, which it mounts its commands on (register).
+`sequence` — the open command line: start from a template (`sequence init`), serve a policy from this machine's GPU
+(`sequence serve`) and download a template's weights (`sequence weights get`). sequence-cloud, GS's client for its
+platform, adds the platform's commands - deploy, policy, gpu, account and the rest - to this same command through the
+`seq.commands` entry point (sequence_ai/_core/plugins.py): this file parses argv, runs its own three commands and hands
+every other to it - a shell command's own words (split), whether it prints JSON (json_ok), your clock (prepare), the run
+(dispatch) and a failure's report (report); the command tree is seq/cli_parser.py, which it mounts its commands on
+(register).
 
-WHY running `seq` is import-deterministic where `python -c` is not: a console script's `sys.path[0]` is the
+WHY running `sequence` is import-deterministic where `python -c` is not: a console script's `sys.path[0]` is the
 launcher directory, so the current directory is never prepended to the path. `python -c` prepends the cwd, so
 running it from a checkout that ships a top-level `sequence_ai/base/` shadows the installed one — the exact trap a
-monorepo dev hits. `seq` sidesteps it: the user types `sequence deploy` / `sequence policy` / `sequence secret`, never `python -c`.
+monorepo dev hits. `sequence` sidesteps it: the user types `sequence deploy`, never `python -c`.
 """
 from __future__ import annotations
 
@@ -523,7 +524,7 @@ def _init_own_arm(name: str, dest: Path, base_url: str | None) -> bool:
     print(f"wrote {dest}/ from the arm {official}" + (f"; its arm.py names it {mine}" if mine else ""))
     readme = " and its README.md says what to change" if (dest / "README.md").exists() else ""
     print(f"next: `sequence arm check {dest}` checks it{readme}")
-    print(f'a robot connects with the folder, connect(..., arm="{here}")'
+    print(f'a robot connects with the folder, connect(..., arm="{here}", move=..., limits=...)'
           + (f', or push it (sequence arm push {dest}) and connect with arm="{mine}"' if mine else
              f" - name it your own in its arm.py before a push: the name {official} is the platform's"))
     return True
@@ -545,7 +546,7 @@ def _init_arm(template: str, dest: Path, base_url: str | None) -> None:
     here = here if dest.is_absolute() else f"./{here}"
     print(f"wrote {dest}/arm/ ({official}, the arm {template} is made for"
           + (f"; its arm.py names it {mine}" if mine else "") + ")")
-    print(f'a robot connects with it as it is, nothing to push: connect(..., arm="{official}")')
+    print(f'a robot connects with it as it is, nothing to push: connect(..., arm="{official}", move=..., limits=...)')
     print(f'changed it? connect with the folder, arm="{here}"'
           + (f", or push it (sequence arm push {dest}/arm) and connect with arm=\"{mine}\"" if mine else
              f" - name it your own in its arm.py before a push: the name {official} is the platform's"))

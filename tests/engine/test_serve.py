@@ -6,8 +6,8 @@ serve() and its app (sequence_ai/engine/serve.py), reached as a robot reaches it
 the policy on one thread of its own, one call at a time, or on a batch of the observations waiting; /ping answered
 while the policy runs, and 503 until the warm-up on the example is done; what every response says the server is; the
 token; a body over the limit or one that does not read, a policy that raises or returns what cannot be sent; torch and
-JAX outputs as numpy; the listening sockets; and the server on a real port. serve() needs sequence-base (Python 3.10 or
-later): skipped where it is not installed.
+JAX outputs as numpy; the listening sockets; and the server on a real port. serve() needs the contract, sequence_ai.base
+(Python 3.10 or later): skipped where it does not import.
 
     python -m pytest -q tests/engine/test_serve.py
 """
@@ -29,7 +29,7 @@ from sequence_ai.engine import serve as serving
 from sequence_ai.engine.serve import App
 from sequence_ai.network import msgpack_io
 
-pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs the contract
 
 # what a robot's requests carry: its observations in msgpack, its act in JSON, the act's answer asked for in msgpack
 _OBSERVE = [("Content-Type", msgpack_io.MEDIA_TYPE)]

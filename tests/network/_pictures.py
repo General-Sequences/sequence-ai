@@ -150,6 +150,52 @@ def lossless_jpeg(width: int = 1024, height: int = 768) -> bytes:
     return b"\xff\xd8" + frame + table + scan + bytes((width * height + 7) // 8) + b"\xff\xd9"
 
 
+def scan_starts(jpeg: bytes) -> list[int]:
+    """Where each scan of `jpeg` - as an encoder writes one, no fill bytes in it - starts: its SOS segments."""
+    starts, i = [], 2
+    while jpeg[i + 1] != 0xD9:
+        if jpeg[i + 1] == 0xDA:
+            starts.append(i)
+        i += 2 + int.from_bytes(jpeg[i + 2:i + 4], "big")
+        while jpeg[i] != 0xFF or jpeg[i + 1] == 0x00 or 0xD0 <= jpeg[i + 1] <= 0xD7:     # after an SOS, its data
+            i += 1
+    return starts
+
+
+def rescanned(jpeg: bytes, count: int) -> bytes:
+    """`jpeg` made `count` scans long: its first scan again and again right after itself, before any that refines it, so
+    each time it decodes to the coefficients it did and the picture is the same."""
+    starts = scan_starts(jpeg)
+    first, second = starts[:2]
+    return jpeg[:second] + jpeg[first:second] * (count - len(starts)) + jpeg[second:]
+
+
+def a_component_a_scan(grey: bytes) -> bytes:
+    """A baseline colour JPEG with one scan for each of its three components, as `cjpeg -scans` writes one, each the
+    image data of `grey` (a grey JPEG as Pillow writes it). libjpeg decodes every scan of one like this, and keeps only
+    the first of a baseline JPEG whose first scan has all of its components."""
+    at, end = _frame_header(grey)
+    (scan,) = scan_starts(grey)
+    data = grey[scan + 2 + int.from_bytes(grey[scan + 2:scan + 4], "big"):-2]
+    frame = grey[at + 4:at + 9] + bytes((3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0))   # its precision and size, then three
+    scans = b"".join(segment(0xDA, bytes((1, component, 0, 0, 63, 0))) + data for component in (1, 2, 3))
+    return grey[:at] + segment(0xC0, frame) + grey[end:scan] + scans + b"\xff\xd9"
+
+
+def scans_behind_a_reserved_marker(jpeg: bytes, hidden: bytes) -> bytes:
+    """
+    Two progressive JPEGs of one size, with restart markers, made one: `jpeg` up to the last restart of its first scan,
+    then FF 05 - a marker the standard reserves - and two bytes that read as a length reaching over the rest of that
+    scan and every scan of `hidden`, then its end. libjpeg, at a restart, skips FF 05 alone to look for the next marker,
+    so it decodes them all and the picture is `hidden`'s; a walk that took the length would see one scan.
+    """
+    first, second = scan_starts(jpeg)[:2]
+    restart = max(jpeg.rfind(bytes((0xFF, 0xD0 + n)), first, second) for n in range(8))
+    frame = hidden.index(b"\xff\xc2")                            # its tables and scans follow its frame header
+    after = jpeg[restart:second] + hidden[frame + 2 + int.from_bytes(hidden[frame + 2:frame + 4], "big"):-2]
+    return jpeg[:restart] + b"\xff\x05" + (len(after) + 2).to_bytes(2, "big") + after + b"\xff\xd9"
+
+
 def advisories(jpeg: bytes) -> dict[str, bytes]:
     """`jpeg` (a JPEG with no JFIF segment) carrying what each public advisory crafts, in the segments Pillow parses
     inside Image.open: an Exif or MPF directory of 2,000 tags over the same bytes (CVE-2026-128066), and 1 MB of Exif

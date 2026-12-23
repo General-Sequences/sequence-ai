@@ -85,13 +85,18 @@ def _data_uri(source: Any) -> str:
     if isinstance(source, (bytes, bytearray, memoryview)):
         raw = bytes(source)
         return f"data:{_sniff(raw)};base64,{base64.b64encode(raw).decode()}"
+    if isinstance(source, os.PathLike):
+        raise InvalidRequest(f"image(): no file at {os.fspath(source)!r}")
     if isinstance(source, str):
 
+
         try:
-            head = base64.b64decode(source[:64] + "=" * (-len(source[:64]) % 4), validate=False)
-        except (binascii.Error, ValueError):
-            raise InvalidRequest("image(): a string must be a file path, base64, or a data: URI") from None
-        return f"data:{_sniff(head)};base64,{source}"
+            mime = _sniff(base64.b64decode(source[:64] + "=" * (-len(source[:64]) % 4), validate=False))
+        except (binascii.Error, ValueError, InvalidRequest):
+            said = source if len(source) <= 200 else source[:80] + "..."
+            raise InvalidRequest(f"image(): {said!r} is no file here, and not the base64 of a PNG, JPEG, WebP or GIF "
+                                 "image") from None
+        return f"data:{mime};base64,{source}"
 
 
     from .._core.encode import _to_image, encode

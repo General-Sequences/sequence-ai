@@ -19,7 +19,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs the contract
 
 import sequence_ai  # noqa: E402
 from sequence_ai.engine.serve import ROOM_FORMAT, App  # noqa: E402

@@ -26,8 +26,7 @@ the generator where eager mode left it.
 WHY captured from its own kernels, never compiled: a graph replays the same kernels that eager mode ran, so its outputs
 are eager mode's; torch.compile's fusion changes the order of the arithmetic and so the outputs (GR00T N1.7 on an L4:
 inductor 1.45x faster, its outputs 0.0051 apart on average), and its own graph mode did not help (1.00x). Measured on
-that model and GPU: its DiT captured this way, 224 -> 146 ms an act (2026-11-01), the same outputs on inputs it was
-not captured on;
+that model and GPU: its DiT captured this way, 224 -> 146 ms an act, the same outputs on inputs it was not captured on;
 torch.compile(backend="cudagraphs") 225 ms.
 WHY every new shape is checked against eager mode where it is captured: a graph is correct for the inputs it was
 captured on, and may not be for others; and a shape first seen while serving (a new prompt's length, another batch size)
@@ -130,7 +129,7 @@ _LOCAL = threading.local()
 # The graphs whose captures failed (_recording), kept for as long as the process runs (module notes).
 _FAILED: list = []
 # The whole graphs (Graphed's `bound`) whose replays draw from the GPU's generator's state: dropped together should a
-# capture on that state fail (_repair).
+# capture on that state fail (_drop_bound).
 _BOUND: "weakref.WeakSet" = weakref.WeakSet()
 
 
@@ -231,14 +230,13 @@ def _static(value):
     """A separate buffer for `value`, with its strides: a graph's inputs, into which each replay's inputs are copied
     (_copy_into). An expanded tensor's (_expanded) keeps its zero strides over storage of one slice along each such
     axis, and that slice alone is copied: the module reads the buffer as it reads the input in eager mode, of the same
-    shape and strides. Any other tensor's buffer is storage of its own size, as before.
-    WHY one slice: over storage of its full size, the copy into it wrote many elements to one location, which torch
-    refuses ("more than one element of the written-to tensor refers to a single memory location") - every expanded
-    input's capture failed, and its shape ran in eager mode for good. WHY its own strides, never a dense copy (clone):
-    a module that reads its input's strides would be captured on others than eager mode's, and answer differently on
-    replay - one that multiplied by 1 where stride(0) is 0 and by 2 otherwise, captured on expanded zeros, returned 2
-    for expanded ones, where eager mode returns 1 (sequence-ai issue 5 on GitHub). Held by
-    tests/engine/test_cuda_graphs.py."""
+    shape and strides. Any other tensor's buffer is storage of its own size.
+    WHY one slice: over storage of its full size, the copy into it would write many elements to one location, which
+    torch refuses ("more than one element of the written-to tensor refers to a single memory location") - every
+    expanded input's capture would fail, and its shape run in eager mode for good. WHY its own strides, never a dense
+    copy (clone): a module that reads its input's strides would be captured on others than eager mode's, and answer
+    differently on replay - one that multiplies by 1 where stride(0) is 0 and by 2 otherwise, captured on expanded
+    zeros, would return 2 for expanded ones, where eager mode returns 1."""
     import torch
 
     if isinstance(value, torch.Tensor):

@@ -119,10 +119,9 @@ class _GraphsItself(torch.nn.Module):
 
 @pytest.mark.parametrize("refuses", ["record", "time"])
 def test_calls_inside_a_capture_of_the_policy_s_own_are_counted_and_not_timed(monkeypatch, refuses):
-    """Red, then green. A model that captures its denoiser itself, timed over three runs: no event is recorded on the
-    stream under capture, the denoiser's call there is counted with no time, and the calls outside it are timed as
-    ever. (Red before: an event recorded in the capture - CUDA refused its record, or its elapsed time after, with
-    AcceleratorError: CUDA error: invalid argument.)"""
+    """A model that captures its denoiser itself, timed over three runs: no event is recorded on the stream under
+    capture, where CUDA refuses its record, or its elapsed time after; the denoiser's call there is counted with no
+    time, and the calls outside it are timed as ever."""
     cuda = _Cuda(monkeypatch, refuses)
     model = _GraphsItself(cuda).eval()
     census = cuda_graphs.Census({"model": model}, gpu="")
@@ -141,9 +140,8 @@ def test_calls_inside_a_capture_of_the_policy_s_own_are_counted_and_not_timed(mo
 
 @pytest.mark.parametrize("refuses", ["record", "time"])
 def test_a_policy_that_captures_a_graph_of_its_own_is_tried(monkeypatch, refuses):
-    """Red, then green. Such a policy, checked: it is tried - never "not tried - the policy raised on an observation
-    with nothing turned on". (Red before: the check's events in its capture, refused by CUDA, said as the policy's
-    error.)"""
+    """Such a policy, checked: it is tried - never "not tried - the policy raised on an observation with nothing turned
+    on"."""
     cuda = _Cuda(monkeypatch, refuses)
     model = _GraphsItself(cuda).eval()
 
@@ -158,9 +156,8 @@ def test_a_policy_that_captures_a_graph_of_its_own_is_tried(monkeypatch, refuses
 
 
 def test_the_check_s_own_timing_raising_is_said_as_the_check_s_and_not_the_policy_s(monkeypatch):
-    """Red, then green. CUDA refuses the check's timing itself (every elapsed time): the policy answers each act with
-    the timing taken out, so nothing is tried and the reason says the check's own timing raised - never that the policy
-    did. (Red before: "the policy raised on an observation with nothing turned on: AcceleratorError: ...".)"""
+    """CUDA refuses the check's timing itself (every elapsed time): the policy answers each act with the timing taken
+    out, so nothing is tried and the reason says the check's own timing raised - never that the policy did."""
     _Cuda(monkeypatch, broken=True)
     said: list = []
     fast = optimize(_policy_of(_Flow().eval()), _examples(), capture=_Replay, say=said.append)
@@ -187,9 +184,8 @@ class _Hooked(torch.nn.Module):
 
 
 def test_a_policy_that_raises_only_while_the_check_times_it_is_said_so():
-    """Red, then green. A policy that raises only with the check's hooks on its modules answers the same acts with them
-    taken out: nothing is tried, and the reason says it raised only while the check timed it. (Red before: said as
-    the policy raising on an observation with nothing turned on.)"""
+    """A policy that raises only with the check's hooks on its modules answers the same acts with them taken out:
+    nothing is tried, and the reason says it raised only while the check timed it."""
     model = _Hooked().eval()
 
     def policy(observation):
@@ -226,11 +222,10 @@ FIX = "make its first try answer as the later ones do - what it sets up the firs
 
 
 def test_a_policy_that_raises_on_its_first_call_alone_has_its_checks_begun_again_and_its_speed_ups_tried():
-    """Red, then green. A policy whose first call alone raises - nothing of the check's has any part in it - answers
-    the same acts played again, with the check's timing and without it: its checks begin again from the first act and
-    its speed-ups are tried, CUDA graphs kept on its denoiser. The error is said as the policy's, never the check's,
-    with its line and what to change, and the report keeps it and its traceback. (Red before: nothing tried, "not tried
-    - the policy raised the first time it played these acts".)"""
+    """A policy whose first call alone raises - nothing of the check's has any part in it - answers the same acts played
+    again, with the check's timing and without it: its checks begin again from the first act and its speed-ups are
+    tried, CUDA graphs kept on its denoiser. The error is said as the policy's, never the check's, with its line and
+    what to change, and the report keeps it and its traceback."""
     model, calls = _Flow().eval(), []
 
     def policy(observation):
@@ -253,12 +248,10 @@ def test_a_policy_that_raises_on_its_first_call_alone_has_its_checks_begun_again
 
 
 def test_a_policy_whose_first_error_is_at_its_third_act_has_its_checks_begun_again_with_none_of_that_pass_kept():
-    """Red, then green. A policy that answers its first two acts, raises at its third alone and answers every act after:
-    its checks begin again from the first act, keeping none of the outputs the pass that raised gave before it - each
-    run is compared with its own outputs alone -, so its speed-ups are tried, CUDA graphs kept on its denoiser, and the
-    report keeps its first error. (Red where the pass begun again follows that pass's two outputs: its first runs are
-    then compared with the outputs of others, and the reason says "its outputs (actions) differ from one eager run to
-    the next with the same random state, ...".)"""
+    """A policy that answers its first two acts, raises at its third alone and answers every act after: its checks begin
+    again from the first act, keeping none of the outputs the pass that raised gave before it - each run is compared
+    with its own outputs alone -, so its speed-ups are tried, CUDA graphs kept on its denoiser, and the report keeps
+    its first error."""
     model, calls = _Flow().eval(), []
 
     def policy(observation):
@@ -276,11 +269,9 @@ def test_a_policy_whose_first_error_is_at_its_third_act_has_its_checks_begun_aga
 
 
 def test_a_model_that_runs_otherwise_while_hooked_has_its_checks_begun_again_held_to_its_outputs_with_nothing_on():
-    """Red, then green. A policy whose first call alone raises, its denoiser taking another path while anything hooks
-    it (test_optimize._Shy): its checks begin again from the first act, and there too eager mode's outputs are those of
-    runs with nothing of the check's on - its speed-ups tried, CUDA graphs kept on its denoiser. (Red before: its
-    outputs said to differ from one eager run to the next, as the pass that counted its calls was held as eager
-    mode's.)"""
+    """A policy whose first call alone raises, its denoiser taking another path while anything hooks it
+    (test_optimize._Shy): its checks begin again from the first act, and there too eager mode's outputs are those of
+    runs with nothing of the check's on - its speed-ups tried, CUDA graphs kept on its denoiser."""
     model, calls = _shy_flow(), []
 
     def policy(observation):
@@ -298,11 +289,10 @@ def test_a_model_that_runs_otherwise_while_hooked_has_its_checks_begun_again_hel
 
 
 def test_a_policy_whose_first_try_raises_again_once_its_checks_began_again_is_not_tried():
-    """Red, then green. A policy that raises the first time it is given each observation, and answers it each time
-    after: its checks begin again from the first act once, and where it raises so again there - its first try at the
-    next observation - nothing is tried, the reason saying its checks were begun again once already, with what it
-    raised then; the report keeps the first error too. (Red before: nothing tried at its first error, which no part of
-    the report kept apart.)"""
+    """A policy that raises the first time it is given each observation, and answers it each time after: its checks
+    begin again from the first act once, and where it raises so again there - its first try at the next observation -
+    nothing is tried, the reason saying its checks were begun again once already, with what it raised then; the report
+    keeps the first error too."""
     model, seen = _Flow().eval(), set()
 
     def policy(observation):
@@ -326,11 +316,10 @@ def test_a_policy_whose_first_try_raises_again_once_its_checks_began_again_is_no
 
 
 def test_the_check_s_timing_raising_as_the_acts_are_played_again_is_said_by_what_it_raised(monkeypatch):
-    """Red, then green. A policy whose first call alone raises, with no part of the check's in it, its acts then played
-    again with the check's timing on as CUDA refuses that timing: nothing is tried, and the reason says the check's own
-    timing raised and what it raised then - never the policy's first error, which the timing had no part in; the report
-    keeps that traceback. (Red before: "the check's own timing of the policy's modules raised, and the policy answered
-    the same acts without it: RuntimeError: lazy init failed on first call".)"""
+    """A policy whose first call alone raises, with no part of the check's in it, its acts then played again with the
+    check's timing on as CUDA refuses that timing: nothing is tried, and the reason says the check's own timing raised
+    and what it raised then - never the policy's first error, which the timing had no part in; the report keeps that
+    traceback."""
     _Cuda(monkeypatch, broken=True)
     model = _Lazy().eval()
 
@@ -348,9 +337,9 @@ def test_the_check_s_timing_raising_as_the_acts_are_played_again_is_said_by_what
 
 
 def test_a_frame_of_seq_s_own_is_never_the_policy_s():
-    """Red, then green. Where an error was raised is said by the policy's own frame: never one of seq's, the command
-    line's package that comes with sequence_ai and serves the policy (on a platform's worker its folder is no installed
-    package's) - the line said is the policy's that called it. (Red before: "seq/serve_local.py:2".)"""
+    """Where an error was raised is said by the policy's own frame: never one of seq's, the command line's package that
+    comes with sequence_ai and serves the policy (on a platform's worker its folder is no installed package's) - the
+    line said is the policy's that called it."""
     import os
 
     # seq brings in sequence_ai.base, which raises on Python 3.9 by design: skipped there, as the
@@ -457,10 +446,9 @@ class _Head(torch.nn.Module):
 
 
 def test_a_policy_s_own_error_is_the_policy_s_with_its_file_and_line_and_whole_traceback():
-    """Red, then green. A policy that raises in torch's own code - its model given a state it was not made for -
-    raises again with nothing of the check's on: the policy's error, said with the line of the policy's own code it was
-    raised from (the innermost frame of its own, before torch's), and the report keeps the whole traceback. (Red
-    before: no file or line, no traceback.)"""
+    """A policy that raises in torch's own code - its model given a state it was not made for - raises again with
+    nothing of the check's on: the policy's error, said with the line of the policy's own code it was raised from (the
+    innermost frame of its own, before torch's), and the report keeps the whole traceback."""
     model = _Head().eval()
 
     def policy(observation):
@@ -483,9 +471,9 @@ def test_a_policy_s_own_error_is_the_policy_s_with_its_file_and_line_and_whole_t
 
 
 def test_torch_s_help_after_a_cuda_error_is_left_out_of_a_reason_and_the_error_s_name_kept():
-    """Red, then green. What torch adds after every CUDA error - where to look its name up, that kernel errors may be
-    reported later, CUDA_LAUNCH_BLOCKING, TORCH_USE_CUDA_DSA - is no part of a reason: left out, the error's name kept
-    after CUDA's words. (Red before: "... Search for `cudaErrorInvalidValue' in https://docs.nvidia.com/... for…".)"""
+    """What torch adds after every CUDA error - where to look its name up, that kernel errors may be reported later,
+    CUDA_LAUNCH_BLOCKING, TORCH_USE_CUDA_DSA - is no part of a reason: left out, the error's name kept after CUDA's
+    words."""
     assert cuda_graphs._error(AcceleratorError(INVALID)) == INVALID_SAID
     assert cuda_graphs._error(AcceleratorError(INVALID), 160) == INVALID_SAID
     plain = "CUDA error: out of memory\nFor debugging consider passing CUDA_LAUNCH_BLOCKING=1."

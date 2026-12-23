@@ -514,16 +514,17 @@ def check_card_split(gpu: Any, concurrency: Any) -> None:
 
 def check_gpu(gpu: Any) -> str:
     """The card a deployment runs on (`sequence deploy --gpu`, deployment_request(gpu=)): one card type, "TYPE:N" for N of
-    one type, or "cpu" - one card a deployment, which a start waits for and never switches from
-. A list was a fallback order until a deployment ran on its
-    first card alone; it is refused in words that say how to write it."""
+    one type, or "cpu" for no card - "none", the platform's other word for it, is given back as "cpu", the one its price,
+    its max GPUs and its build's plan read. A list is refused in words that say how to write it: a deployment runs on one
+    card, which a start waits for and never switches from."""
     if gpu is None or (isinstance(gpu, str) and not gpu.strip()):
         raise PolicyDefinitionError('a deployment needs its card: gpu="L4" ("H100:2" is two of one type, "cpu" none)')
     if isinstance(gpu, (list, tuple)):
         first = str(gpu[0]) if gpu else "L4"
         raise PolicyDefinitionError(f'gpu takes one card, not a list: write "{first}", the card it runs on ("H100:2" '
                                     'is two of one type, "cpu" none)')
-    return str(gpu).strip()
+    card = str(gpu).strip()
+    return "cpu" if card.lower() in ("cpu", "none") else card
 
 
 def one_worker(gpu: str) -> int | None:

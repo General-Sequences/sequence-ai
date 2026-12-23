@@ -88,8 +88,9 @@ if TYPE_CHECKING:
 
 _SAID_ARMS: set = set()
 
-_MOVE_HOW = ("hand each step to policy.move(step), connecting with move= (the function that writes your motors) and "
-             "limits=: each step is checked from the one written before it, and one that fails is not written")
+_MOVE_HOW = ("take guards out of its arm.py and hand each step to policy.move(step), connecting with move= (the function "
+             "that writes your motors) and limits=: each step is checked from the one written before it, and one that "
+             "fails is not written")
 
 
 def _unchecked(arm: Any) -> None:

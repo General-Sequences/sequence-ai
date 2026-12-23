@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-serve()'s token where none is given: as `seq serve` makes one, one made as it starts and printed whole in the line
+serve()'s token where none is given: as `sequence serve` makes one, one made as it starts and printed whole in the line
 that says how a robot connects - unless $SEQ_SERVE_TOKEN gives one, token="" says none, or the server listens on this
 machine's loopback alone, which only this machine reaches. Only the rank that serves the robots makes one. Each test
 runs serve() to the point where it serves, on a server that answers one ping through the app and returns: its
@@ -19,10 +19,10 @@ import pytest
 
 from sequence_ai.engine import serve as serving
 
-pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs the contract
 
-# the line seq serve prints too, after what it serves: the address a robot on this machine reaches - every address of
-# it served, its loopback - and the token whole, to be pasted as it is; the line after it says how a robot on another
+# the line sequence serve prints too, after what it serves: the address a robot on this machine reaches - every address
+# of it served, its loopback - and the token whole, to be pasted as it is; the line after it says how a robot on another
 # machine connects
 LINE = re.compile(r'a robot on this machine connects with sequence_ai\.connect\("http://127\.0\.0\.1:(\d+)", '
                   r'token="([A-Za-z0-9_-]{20,})"\)')

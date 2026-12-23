@@ -351,8 +351,9 @@ def connect(
                 machine, written as a path - "./my_policy_user/arm": a "/", or a "." or "~" first, or a Path - run as it
                 is at this connect with no push and no key: checked as `sequence arm push` checks it, a copy of it made
                 then is what runs, and the robot is told once that it runs a local folder; its connect's report says
-                {name, sha256, "local": true}. A class is never taken: its folder is. None: what the robot hands over
-                goes as it is
+                {name, sha256, "local": true}. A class is never taken: its folder is. One of the platform's arms changes
+                no step and checks none: limits= is the check, and a robot that gives none is told so once. None: what
+                the robot hands over goes as it is
     language_model
                 which language model one of the platform's robot-use agents runs on for this robot: "claude-opus-5-5"
                 (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
@@ -393,8 +394,9 @@ def connect(
                 "max_step" - one number, or one for each. Each step then holds one number at each cell low declares,
                 each within its low and high, and within its max_step of the step written before it - or of
                 policy.reset(at), which says where the arm reads now and is called before the first move() where
-                max_step is declared. A key of a step that holds no number ("thinking") goes as it is. Needs move=;
-                None: only that every number is finite
+                max_step is declared. A key of a step that holds no number ("thinking") goes as it is. With one of the
+                platform's arms, nothing else holds a step to its joints' limits. Needs move=; None: only that every
+                number is finite
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
                 the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
                 a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
@@ -434,6 +436,8 @@ def connect(
         from .arms.robot import read_ref
 
         read_ref(arm)
+
+    unlimited = (arm, (model, *more), move is not None) if arm is not None and limits is None else None
     if lines is not None:
         lines = _lines_of(lines, address="://" in model)
     from ._core.marked_observe import PICTURES, say_pictures
@@ -463,7 +467,7 @@ def connect(
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                                   on_stale=on_stale, on_resume=on_resume,
                                   arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
-                      observe, wait, gate)
+                      observe, wait, gate, unlimited)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -484,7 +488,7 @@ def connect(
 
 
                               **({"language_model": language_model} if language_model is not None else {})),
-                  observe, wait, gate)
+                  observe, wait, gate, unlimited)
 
 
 def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: str | None) -> None:
@@ -524,14 +528,15 @@ def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: st
                 details={"reason": "robot_agent", "model": agent})
 
 
-def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None) -> Any:
+def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
+           unlimited: tuple | None = None) -> Any:
     """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
     takes none of these): act() reading the robot with `observe`; move() writing through `gate` - the one gate of each
-    handle one connect() made, as they drive one robot's motors; and, `wait`, the policy waited for until it is
-    ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
-    then is raised: nothing is left open for a handle the robot never got.
-    
-"""
+    handle one connect() made, as they drive one robot's motors; `unlimited`, (arm=, the policies, whether move= was
+    given) as the robot wrote them where it gave no limits=: told where nothing checks that arm's steps (arms.unlimited);
+    and, `wait`, the policy waited for until it is ready (Policy._connect_wait). Whatever ends that wait - its bound,
+    Ctrl-C, an error - closes the connection first, then is raised: nothing is left open for a handle the robot never
+    got."""
     handles = policy if isinstance(policy, tuple) else (policy,)
     try:
         if observe is not None:
@@ -547,6 +552,14 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
                     raise InvalidRequest(f"move= is move()'s, and this connection's handle ({type(handle).__name__}) "
                                          "has no move()")
                 through(gate)
+            if getattr(handles[0], "arm", None) is not None:
+                from .arms.unlimited import guards_too
+
+                guards_too(handles[0].arm)
+        if unlimited is not None:
+            from .arms.unlimited import say
+
+            say(getattr(handles[0], "arm", None), *unlimited)
         if wait:
             waits = getattr(policy, "_connect_wait", None) or getattr(policy, "wait_until_ready", None)
             if waits is not None:

@@ -14,3 +14,10 @@ SWITCHED = "X-Seq-Switched"
 ACT_FORMATS = "X-Seq-Act-Formats"
 LEAVING = "X-Seq-Leaving"
 STREAM_THROUGH = "X-Seq-Stream-Through"
+
+
+SEATED = "X-Seq-Seated"
+
+
+MEASURE = "X-Seq-Measure"
+

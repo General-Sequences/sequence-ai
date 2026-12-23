@@ -289,8 +289,8 @@ class _KeptSeat:
         next act renews at once, which seats the robot again or puts it in line. Unreached: nothing changes; the seat
         lasts its seat_ttl_s and the keepalive tries again soon (_keep_alive). A kept seat's answer may say its worker is
         leaving (`rotate`, as a renewal does): the robot is told once and moves at its next episode boundary. What it
-        came to - "kept", "gone",
-        "unreached" or "off" (none asked for, or its seat is going back: _reseat). Never raises."""
+        came to - "kept", "gone", "unreached" or "off" (none asked for, or the robot gave its seat back itself: _reseat,
+        close(), its program's end). Never raises."""
         given_back = self._given_back
         if not self._seat_kept or self._reseating:
             return "off"
@@ -304,7 +304,9 @@ class _KeptSeat:
         if not isinstance(body, dict):
             return "unreached"
         if body.get("held") is False:
-            if self._given_back != given_back:
+            if self._given_back != given_back or not self._give_back.alive:
+
+
                 return "off"
             serving = body.get("version")
             with self._lock:

@@ -24,6 +24,7 @@ from ..errors import AuthError, CertPinError, InvalidRequest, StreamRefused
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import proxy as _proxy
+from . import worker_addresses as _addresses
 from . import worker_stream as _stream
 from .transport import Transport
 
@@ -67,6 +68,18 @@ def why_not_opened(exc: BaseException) -> str:
     if isinstance(exc, OSError):
         return "the worker could not be reached"
     return f"opening it failed with {type(exc).__name__}"
+
+
+def why_none_opened(met: Any) -> str:
+    """What stopped each of a worker's addresses (NoneOpened.met), by its port - one reason of several said once."""
+    said: dict = {}
+    for address, why in met:
+        what = ("a certificate other than its worker's was shown: a proxy or firewall on the way inspects TLS"
+                if isinstance(why, CertPinError) else
+                "this network's DNS did not find its name" if isinstance(why, socket.gaierror) else
+                why.met if isinstance(why, _proxy.ProxyFailed) else why_not_opened(why))
+        said.setdefault(what, []).append(f"port {_addresses.port_of(address)}")
+    return "; ".join(f"on {' and '.join(ports)}, {what}" for what, ports in said.items())
 
 
 def _built_before() -> InvalidRequest:
@@ -154,9 +167,9 @@ class StreamLink:
     def _ensure_stream(self) -> None:
         """Open the robot's stream to this worker in the background (worker_stream.open_stream), unless one is open or
         opening: its TCP connect, TLS handshake and upgrade, with the robot's Authorization and session, within
-        OPEN_TRIES_S a try. What it opened to says what the worker takes (_learn_formats); what stopped it is kept
-        (_stream_error, _warm_failed) for the request that waits for it (_route). On its way as an act is
-        (_on_its_way): a close() meanwhile closes the stream once it ended."""
+        OPEN_TRIES_S a try, at the first of its addresses to open (_open_addresses). What it opened to says what the
+        worker takes (_learn_formats); what stopped it is kept (_stream_error, _warm_failed) for the request that waits
+        for it (_route). On its way as an act is (_on_its_way): a close() meanwhile closes the stream once it ended."""
         with self._sends:
             if (self._closed or self._given_up or (self._stream is not None and self._stream.alive)
                     or (self._stream_opening is not None and not self._stream_opening.is_set())):
@@ -178,15 +191,14 @@ class StreamLink:
                     if getattr(self, "_lines", None):
                         stream = self._open_lines(headers, max(0.001, bound), quiet_s, trace)
                     else:
-                        stream = _stream.open_stream(self._base, self._verify, headers, timeout_s=max(0.001, bound),
-                                                     options=self._stream_options,
-                                                     quiet_s=quiet_s, on_quiet=on_quiet, trace=trace)
+                        stream = self._open_addresses(headers, max(0.001, bound), quiet_s, on_quiet, trace)
                 except Exception as exc:
                     took = time.monotonic() - began
-                    if isinstance(exc, (TimeoutError, socket.timeout)) and bound < left and not self._closed:
+                    ran_out = isinstance(exc, (TimeoutError, socket.timeout)) or getattr(exc, "ran_out", False)
+                    if ran_out and bound < left and not self._closed:
                         continue
                     self._stream_error = (exc if isinstance(exc, CertPinError)
-                                          else _refused(exc, self._base, self._verify)
+                                          else _refused(exc, self._at, self._verify)
                                           if isinstance(exc, _stream.StreamRefused)
                                           else CertPinError("worker certificate is not valid for the name it was "
                                                             "given; refusing to connect") if _gone_cert(exc) else None)
@@ -199,11 +211,15 @@ class StreamLink:
             said = stream.said.get("x-seq-act-formats")
             if _stream.FORMAT not in {part.strip().lower() for part in (said or "").split(",")}:
                 stream.close()
-                self._stream_error = _no_worker(self._base, self._verify) or _built_before()
+                self._stream_error = _no_worker(self._at, self._verify) or _built_before()
                 self._warm_failed = str(self._stream_error)
                 _log.debug("the connection to its worker: its stream did not open: %s", self._warm_failed)
                 return
             self._learn_formats(said)
+            if len(self._addresses) > 1:
+
+                trace = self._warm_trace
+                asked = trace.began("connect_tcp") or asked
 
 
 
@@ -231,6 +247,81 @@ class StreamLink:
 
         threading.Thread(target=run, daemon=True, name="seq-stream-open").start()
 
+    def _open_addresses(self, headers: dict, timeout_s: float, quiet_s: Optional[float],
+                        on_quiet: Optional[Callable[[], None]], trace: Any, bind: Optional[str] = None,
+                        base: Optional[str] = None) -> Any:
+        """The robot's stream at its worker's address (`base`: a line's own) - or, of several, at the first to open
+        (worker_addresses.first_open), which its connections go by from here (_go_by). Of one it was never open at, the
+        platform is asked for another where this machine's network stops it (`ask`). `trace`: this try's (_warm_trace),
+        left as the one that says how it went - None for a line's beside the first (_open_lines)."""
+        def open_at(address: str, bound: float, told: Any) -> Any:
+            return _stream.open_stream(address, self._verify, headers, timeout_s=bound, options=self._stream_options,
+                                       quiet_s=quiet_s, on_quiet=on_quiet, trace=told, bind=bind)
+
+        before, ask = self._opened_at.get(bind), self.ask
+        if len(self._addresses) == 1 and (ask is None or before is not None):
+            stream = open_at(base or self._base, timeout_s, trace)
+            self._opened_at[bind] = self._base
+            return stream
+        order = ([before, *(a for a in self._addresses if a != before)] if before is not None else
+                 _addresses.in_order(self._addresses, bind))
+        known = before == self._base or _addresses.let_through(self._base, bind)
+        traces = {order[0]: trace if trace is not None else self._new_trace()}
+
+        def open_one(address: str, bound: float, over: threading.Event, further: Callable[[], None]) -> Any:
+            mine = traces.setdefault(address, self._new_trace())
+
+            def told(event: str, info: Any) -> None:
+                if event == "connection.start_tls.started" and over.is_set():
+                    raise _stream.StreamClosed("another of its worker's addresses opened first")
+                mine(event, info)
+                further()
+
+            try:
+                return open_at(address, bound, told)
+            except _stream.StreamRefused:
+                if not over.is_set():
+                    self._go_by(address)
+                raise
+
+        def failed(address: str, why: Exception, by: str) -> None:
+
+            if address == self._base and traces[address].stopped_in() is not None:
+                _addresses.say_stopped(address, why, by, known)
+
+        def stopped(address: str) -> bool:
+            return traces[address].stopped_in() == "tcp"
+
+        def named() -> list:
+            return [address for address in self._addresses if address not in order]
+
+        def more() -> Optional[list]:
+            if not stopped(order[0]):
+                return None
+            if not named() and not ask(self):
+                self.ask = None
+                return named() or None
+            return named()
+
+        try:
+            address, stream = _addresses.first_open(order, open_one, timeout_s, failed, uplink=bind,
+                                                    again=before is not None, stopped=stopped,
+                                                    more=more if len(order) == 1 and ask is not None else None)
+        except _addresses.NoneOpened as exc:
+            if trace is not None:
+
+                self._warm_trace = next((t for t in traces.values() if t.ms("start_tls") is not None), trace)
+            pins = [why for _, why in exc.met if isinstance(why, CertPinError)]
+            if len(pins) == len(exc.met):
+                raise CertPinError(f"{pins[0].message}: {_addresses.domain_said(self._addresses[1])}") from None
+            exc.args = (why_none_opened(exc.met),)
+            raise
+        self._go_by(address)
+        self._opened_at[bind] = address
+        if trace is not None:
+            self._warm_trace = traces[address]
+        return stream
+
     def _open_lines(self, headers: dict, timeout_s: float, quiet_s: Optional[float], trace: Any) -> Any:
         """The robot's stream over each of its lines (lines_stream.LinesStream): a stream by each, its connection bound
         to the line's interface - to the line's own address of the server, where `lines` gives one -, a line gone silent
@@ -242,10 +333,10 @@ class StreamLink:
         to = dict(lines) if isinstance(lines, dict) else {}
 
         def open_line(name: str, bound: float, on_quiet: Callable[[], None]) -> "_stream.WorkerStream":
-            return _stream.open_stream((to.get(name) or self._base).rstrip("/"), self._verify, headers,
-                                       timeout_s=max(0.001, bound), options=self._stream_options,
-                                       quiet_s=quiet_s, on_quiet=on_quiet if quiet_s is not None else None,
-                                       trace=trace if name == names[0] else None, bind=name)
+            return self._open_addresses(headers, max(0.001, bound), quiet_s,
+                                        on_quiet if quiet_s is not None else None,
+                                        trace if name == names[0] else None, bind=name,
+                                        base=(to.get(name) or self._base).rstrip("/"))
 
         return _lines.LinesStream(names, open_line, timeout_s=timeout_s)
 

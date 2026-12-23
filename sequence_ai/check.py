@@ -7,7 +7,7 @@ What is on, and what is not, between this machine and a policy server: run it on
     python -m sequence_ai.check http://<gpu>:8000 --token "$TOKEN" --observation observation.npz
     python -m sequence_ai.check https://<gpu>:8000 --token "$TOKEN" --fingerprint <its SHA-256>   # sequence serve --tls
     python -m sequence_ai.check my_policy_user --observation observation.npz      # a deployment on GS's platform
-    sequence check http://<gpu>:8000                                                    # the same, on `seq`
+    sequence check http://<gpu>:8000                                                    # the same, as a command
 
 It reaches the server as a robot does - sequence_ai.connect(url, token=...), then wait_until_ready() - and each line is
 one thing that changes how long the robot waits for its answers, marked `ok` (on), `no` (off: the line says how to turn
@@ -17,6 +17,8 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
                         id, how long it has run, policy, the speed-ups it kept) - a server that says nothing of it
                         may be another program at that address; and whether it takes the robot's stream
                         (x-seq-stream/3 in X-Seq-Act-Formats), which connect() sends observations and acts on
+    ports               a deployment alone, its worker reached on two ports: which of them this machine's network lets
+                        through, and which the robot's stream goes by
     round trip          pings on a kept connection, and a TCP connect, timed: the network's own part, which the
                         pings in inference are held to
     send window         whether the robot's connection keeps its send window through its pauses between acts, so an
@@ -282,12 +284,37 @@ def _not_ready(url: str, wait_s: float, status: int | None, token: str | None) -
                                + (f"its ping's answer is {status}" if status is not None else "nothing answered"))
 
 
-def _worker_of(policy: Any) -> "tuple[Optional[str], Any]":
-    """Where the robot's connection reaches its worker once wait_until_ready() opened it: the worker's address and how
-    its certificate is checked (the fingerprint the platform pinned) - (None, True) while it holds none. Never said: a
-    deployment's worker is named by its deployment alone."""
+def _worker_of(policy: Any) -> "tuple[Optional[str], Any, tuple]":
+    """Where the robot's connection reaches its worker once wait_until_ready() opened it: the address it goes by, how
+    the worker's certificate is checked (the fingerprint the platform pinned), and every address the worker answers on -
+    (None, True, ()) while it holds none. Never said: a deployment's worker is named by its deployment alone."""
     worker = getattr(getattr(policy, "_t", None), "_worker", None)
-    return getattr(worker, "_base", None), (getattr(worker, "_verify", None) or True)
+    return getattr(worker, "_at", None), (getattr(worker, "_verify", None) or True), getattr(worker, "_addresses", ())
+
+
+def _ports_row(goes_by: str, addresses: tuple, verify: Any) -> Row:
+    """Each of a deployment's worker's ports, opened from here as the robot's stream opens it - its TCP connect, through
+    the proxy its address has, then TLS and the pinned certificate: what this machine's network lets through."""
+    from ._core import proxy, worker_addresses
+    from ._core.worker_link import why_none_opened
+
+    met = []
+    for address in addresses:
+        host = urlsplit(address).hostname or ""
+        try:
+            with proxy.connect(host, worker_addresses.port_of(address), 5.0) as raw:
+                verify.wrap_socket(raw, server_hostname=host).close()
+        except Exception as e:
+            met.append((address, e))
+    why = why_none_opened(met)
+    if len(met) == len(addresses):
+        return Row("no", "ports", f"its worker was not reached from here: {why} - ask your network admin to "
+                                  f"{worker_addresses.asks(addresses)}")
+    said = f"the robot's stream goes by port {worker_addresses.port_of(goes_by)}"
+    if met:
+        return Row("ok", "ports", f"{said}: {why}")
+    return Row("ok", "ports", f"{said}; this machine's network lets "
+                              + " and ".join(f"port {worker_addresses.port_of(a)}" for a in addresses) + " through")
 
 
 def _unsaid(text: str, url: Optional[str]) -> str:
@@ -367,9 +394,13 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         if name is not None:
 
 
-            url, verify = _worker_of(policy)
+            url, verify, addresses = _worker_of(policy)
             if url is None:
                 return [Row("no", "server", f"{name} is ready, and its connection holds no worker")], 2
+            if len(addresses) > 1:
+                rows.append(_ports_row(url, addresses, verify))
+                if rows[0].status == "no":
+                    return rows, 2
 
 
 

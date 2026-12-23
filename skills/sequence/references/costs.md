@@ -48,8 +48,13 @@ mean to keep. Never stop or delete what you did not start.
 
 ## When money is the error
 
+Billing is prepaid: the user adds credit, from $5, and what they use is taken from their balance by the second. When
+their balance reaches $0, their GPUs shut down and new work is refused; a robot in the middle of an episode finishes it
+first, for at most 15 minutes, and then stops. A GPU starts only when their balance covers an hour of it and of the GPUs
+already running, at their cards' prices, CPU and memory billed on top. Credit they add is not refunded.
+
 | It says | The user |
 |---|---|
-| `card_required` | adds a credit card on the console's Billing page. Their free credit is still spent first. Or run it on a GPU of their own: `sequence serve <folder>` |
-| `insufficient_credit` | is at this month's limit, or owes a bill: the message says which, and when it resets |
+| `insufficient_credit` | adds credit on the console's Billing page: their balance cannot pay for this. With no credit card on their account, the message says one added there gets them $5 of free credit every month. Or run it on a GPU of their own: `sequence serve <folder>`. The same code says the account's daily cap is reached, which resets at 00:00 UTC, or a key's own credit limit is: the message says which |
+| `card_required` | is on a contract: replaces the card on file with a credit card on the console's Billing page |
 | `budget_exhausted` | set that budget: raises it, or removes it with `budget.monthly_usd=` |

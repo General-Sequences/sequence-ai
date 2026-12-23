@@ -28,8 +28,7 @@ class Model:
                       `version` its one version, `usage` the command; it has no endpoint.
 
     A robot policy has no entry: it runs as its own deployment, and what it reads and returns is its own, not a
-    catalogue row.
-    """
+    catalogue row."""
 
     id: str
     endpoint: str
@@ -86,7 +85,6 @@ def _catalogue(api_key: str | None, base_url: str | None) -> dict[str, Model]:
         for m in models:
             by_id[m.short_id] = m
             by_id[m.id] = m
-
 
 
 

@@ -286,6 +286,9 @@ class PingAnswer(BaseModel):
 
     change: Optional[WorkerChange] = None
 
+
+    fits: Optional[bool] = None
+
     @field_validator("arm", mode="before")
     @classmethod
     def _arm_checked(cls, v: Any) -> Any:

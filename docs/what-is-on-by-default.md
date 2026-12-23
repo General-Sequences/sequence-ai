@@ -54,7 +54,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
-| Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
+| Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it. With one of General Sequences' arms and no `limits=`, you are told once, with the line to add | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,

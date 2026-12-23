@@ -19,8 +19,8 @@ shorter at an episode's start, and a model compiled for fixed shapes takes one s
 may lack a camera masks it the same way, True where real.
 
 WHY a picture is never padded, nor stacked with one of another type: a policy reads all of it, as it reads one act's
-alone. Its first axis is its height or its channels, never time: padded, the shorter of two pictures of one width was
-handed to the model with black rows under it, and one of three channels with an empty fourth, with no error. And a
+alone. Its first axis is its height or its channels, never time: padded, the shorter of two pictures of one width would
+be handed to the model with black rows under it, and one of three channels with an empty fourth, with no error. And a
 policy tells by its type what a picture's values are - uint8's are divided by 255, uint16's depth is in millimeters -
 and stacking it with a picture of another type changes the type and not the values. Acts that do not stack are answered
 apart, each as it is alone (RegisteredAdapter._apart).

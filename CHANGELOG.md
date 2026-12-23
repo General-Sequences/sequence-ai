@@ -3,6 +3,27 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.77.0 — 2026-12-23
+
+A robot whose network blocks port 8080 now connects on port 443 by itself, errors say what to write, and one of the platform's arms connected without `limits=` says that nothing checks its steps.
+
+### Added
+
+- On a network that blocks a worker's port 8080, a robot connects on port 443 by itself and says so once.
+- `connect()` says once, with the line to write, that a platform arm's steps go unchecked without `limits=`, or to take out its `guards` where you give `move=`.
+
+### Changed
+
+- Errors say what to write, such as where to add credit, `--gpu cpu` for no card, or the arm's name you likely meant.
+
+### Upgrading
+
+`sequence account` goes by prepaid billing: what is left to spend, whether your balance is under your low balance
+alert, and why auto top-up was turned off.
+
+`frames.decode` and `frames.screen` refuse a JPEG of more than 100 scans before decoding it, `reason` `"scans"`. A
+camera writes one scan and a progressive JPEG about ten, so pictures from cameras and encoders need no change.
+
 ## 0.76.0 — 2026-12-22
 
 The `seq` command and perception policies are removed, each step can be checked before it reaches your motors, and pictures are checked for format and size before they are decoded.

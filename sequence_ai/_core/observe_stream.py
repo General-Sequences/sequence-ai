@@ -15,32 +15,25 @@ act waits for them (no_room, settled) → ones the worker refuses for good are n
 out (`skipped`), so no act waits for them, and no act of their episode is answered until it ends (refusals,
 direct_observe._raise_refused).
 
-WHY nothing is left out for want of room: an act answered after one was read the newest its worker had kept - a robot's
-newest 1799 of 60 s at 30 Hz, its act's 1024, with a warning alone - and a policy that keeps each observation had a gap
-in its state. What waits is no more than was kept already: everything since the last served act is (below). WHY an
-episode with one refused for good is answered no more: its acts would read the one before it, as long as no later one
-was kept.
- 
-. Until then a refused frame was left out and its episode went on, its video from a forced
-keyframe: that keyframe is still what a stream that lost frames for good goes on from.
+WHY nothing is left out for want of room: an act would then be answered from an observation older than the robot's
+newest, with a warning alone, and a policy that keeps each observation would have a gap in its state. What waits is no
+more than is kept anyway: everything since the last served act is (below). WHY an episode with one refused for good is
+answered no more: its acts would read the one before it, as long as no later one was kept. A stream that lost frames for
+good goes on from a forced keyframe.
 
 WHY several posts on their way at once: one at a time, a frame made while a post is on its way waits for that post's
 answer - a round trip - before it goes, and every frame does once the round trip passes the frame interval.
-
 WHY an episode's first post goes alone: the worker counts an episode whole from the first number it is sent - a robot
 moved to it sends what it kept since its last served act - so a later post of it that came first would have it count
-from there and drop those before; once that first post is
-answered the worker knows where the episode begins. A post that did not land, and a resend, make the next post of the
-episode go alone again: the worker may be another one (restarted).
+from there and drop those before; once that first post is answered the worker knows where the episode begins. A post
+that did not land, and a resend, make the next post of the episode go alone again: the worker may be another one
+(restarted).
 WHY an episode whose frames hold video posts as any other, several at once: its worker drops the frames after a refused
-or missing one up to the next keyframe, its episode going on, and the robot forces that keyframe as the refusal comes back (marked_observe.left_out), so about one round trip of
-frames goes.
-
+or missing one up to the next keyframe, its episode going on, and the robot forces that keyframe as the refusal comes
+back (marked_observe.left_out), so about one round trip of frames goes.
 WHY a frame handed again as it is goes once: a stream to another worker posts what the one before kept - the same
-frames. Handed while the first went, the second
-was dropped as the first was answered; handed after, it went again, saying the robot switched after an act there was
-answered (tests/test_standby.py, 8 of 10 once that first post went on an open connection).
-
+frames. Handed while the first is on its way, the second is dropped as the first is answered; handed after, it would go
+again and say the robot switched after an act there was answered.
 WHY everything since the last served act is kept, not only what the worker has not said it has: a worker that restarts,
 or another one after a reconnect, has none of them, and the next act's frames must still be whole there.
 WHY packed when handed over: what msgpack cannot carry is refused to the robot's own call, as an act's inputs are, and
@@ -62,15 +55,12 @@ from . import msgpack_io as _msgpack
 
 
 
-
 RESUME_FORMAT = "x-seq-resume/1"
 
 
 
 
-
 SWITCHED_HEADER = "X-Seq-Switched"
-
 
 
 
@@ -86,10 +76,7 @@ PATH = "/observe"
 
 
 
-
 MAX_BATCH, VIDEO_POST_BYTES = 64, 64 * 1024
-
-
 
 
 
@@ -103,8 +90,6 @@ RETRY_S, RETRY_CAP_S = 0.05, 2.0
 
 
 ROOM_RETRY_CAP_S = 0.25
-
-
 
 
 
@@ -138,7 +123,6 @@ MAX_POST_ITEMS, MAX_POST_BYTES = 4096, 2 * MAX_STREAM_BYTES
 
 ASK_GAP_S = 0.02
 FRAMES_OVER_LIMIT = "frames_over_limit"
-
 
 
 KEEP_SERVED_S = 5.0
@@ -251,8 +235,7 @@ def _refused(exc: BaseException) -> bool:
     body it cannot read - which no later try changes, as opposed to one that did not land or a busy or restarting
     worker. Never what opening the stream to it met - a network that lets no WebSocket through, something else
     answering at its address, a certificate that is not its own: no worker has seen the post, which goes again, and the
-    act that needs it meets and says the same.
-"""
+    act that needs it meets and says the same."""
     return (isinstance(exc, SequencesError) and exc.status is not None and not exc.retryable
             and not isinstance(exc, (AuthError, StreamRefused)))
 
@@ -271,9 +254,8 @@ def _room_waits(size: int) -> tuple[float, float]:
     first, and at most, as that doubles each time it refuses again - of one that does not say whether it has room
     (ROOM_FORMAT). It goes up for nothing while the policy reads nothing - 60 to 100 s as it starts, or as long as its
     robot runs - and what it waits past the room coming, its robot waits too. At first, what it takes at 5 MB/s; at
-    most, at 100 KB/s, 5 s at most, or at 500 KB/s where that is longer, 20 s at most.
-    
-"""
+    most, at 100 KB/s, 5 s at most, or at 500 KB/s where that is longer, 20 s at most. A fixed short wait would send
+    large observations up several times over while the policy is busy."""
     return max(RETRY_S, size / 5e6), max(ROOM_RETRY_CAP_S, min(size / 100e3, 5.0), min(size / 500e3, 20.0))
 
 
@@ -491,17 +473,14 @@ class ObserveStream:
         kept, when it names one already forgotten) goes again, ahead of what is waiting, its first post alone - the
         worker may begin the episode anew from it; returns once those under `before`, the act's own number, are posted,
         or False when that took past `timeout_s`, or the worker has no room for some (no_room), which the act's next try
-        waits for. Never once all are: with a camera on a thread of its own there is always one more.
-
-
+        waits for. Never once all are: with a camera on a thread of its own there is always one more, and the act would
+        spend its whole bound here.
         `block`: the worker has `first`, and lacks a block that names (lacks_block) - a server started again since the
         robot last counted what it holds, or one that let the episode's blocks go for others'. Those it took whole are
         not sent again: the ones with blocks are, each block with the first of them, and none is left out for a newer
         one (_newest) - the worker has it already, as it cannot read it, and would go on refusing every act from it.
         WHY none of it waits for room: it may be that block alone the worker waits for, with all the room it has held by
-        what came after.
-
-"""
+        what came after."""
         with self._cv:
             kept, got = self._kept.get(episode, {}), self._got.get(episode, set())
             again = sorted((s, v) for s, v in kept.items() if s >= first) or sorted(kept.items())
@@ -513,7 +492,6 @@ class ObserveStream:
             waiting = [(s, v) for s, v in self._pending.get(episode, []) if s not in resent]
             self._pending[episode] = [*again, *waiting]
             got.difference_update(resent)
-
 
 
 
@@ -557,8 +535,8 @@ class ObserveStream:
     def no_room(self, episode: Optional[str]) -> Optional[str]:
         """Why the worker had no room for observations of `episode` that it has not taken since - None once it has
         taken each of those, whatever the robot has handed over after them: an act after them waits for them (settled),
-        and none does once they are in.
-"""
+        and none does once they are in. Told by everything waiting, which a camera on a thread of its own never leaves
+        empty, each act after a backlog would wait for nothing."""
         with self._cv:
             return self._full.get(episode, (None, 0))[0]
 
@@ -735,9 +713,7 @@ class ObserveStream:
         observations whole (_whole_of), and at once, as that takes none of the room they lacked: a worker that makes no
         room for blocks would refuse them for good, and the episode's go whole from then on; one that does may have none
         till it has read what waits for them.
-        WHY one alone: as many went as the line took, so all that waited went up again each time and was refused - 205
-        MB in 10 s of a robot that made 6.
-"""
+        WHY one alone: with as many as the line takes, all that waits goes up again each time and is refused."""
         if getattr(exc, "status", None) != 413 or episode not in self._pending:
             return False
         frames, now = sum(f is not None for _, f in batch), time.monotonic()
@@ -791,7 +767,7 @@ class ObserveStream:
     def _said_room(self, episode: str, room: Optional[bool]) -> None:
         """What its worker said of its room for the next of `episode` (from the stream's thread): that goes, or is asked
         of again in a moment. None - it gave no answer: that goes as a try, once its wait is over, as of one that does
-        not say. Asked again instead, it never went at all."""
+        not say; asked again instead, it might never go at all."""
         with self._cv:
             if episode in self._full:
                 if room is False:
@@ -928,8 +904,7 @@ class ObserveStream:
         latest observation alone (latest): a frame a newer one stood behind before it was posted is none it reads - its
         number goes as left out, so no act waits for it, and it is kept as left out for a worker that asks for it again.
         Only frames not yet posted: one on its way, or posted, goes as it is - nor one its worker has and cannot read
-        (_unreadable).
-"""
+        (_unreadable)."""
         framed = [s for s, f in batch if f is not None]
         stale = set(framed[:-1]) - self._unreadable.get(episode, set())
         if not stale:
@@ -950,16 +925,12 @@ class ObserveStream:
         on. Past that no worker takes them whole, and each handed over more than waits.FRESH_S before the newest goes,
         as direct_observe._Held trims what is held while no worker is there. Not one on its way, nor one its worker
         cannot read, nor any of an episode whose frames hold video: the frames after one are decoded from it.
-        WHY: its server gone with the connection to it still standing - an act that gave up does not end that - a robot's
-        camera went on into this queue, posted to nothing: 30 Hz of 640x480 kept 1.3 GB after 50 s, and grew till the
-        server was back.
-
-        WHY none of a policy that reads each while they fit: it reads every frame, and the frames handed over while its
-        line to the worker it was on was cut for longer than FRESH_S, left out, ended the episode the worker still held.
-        
-
-
-"""
+        WHY: with a server gone and the connection to it still standing - an act that gave up does not end that - a
+        robot's camera goes on into this queue, posted to nothing: 30 Hz of 640x480 is 1.3 GB after 50 s, and grows till
+        the server is back.
+        WHY none of a policy that reads each while they fit: it reads every frame, and leaving out the frames handed
+        over while its line to the worker was cut for longer than FRESH_S would end the episode the worker still
+        holds."""
         from ..act import waits
 
         if not self._lost and time.monotonic() - self._landed_at <= waits.FRESH_S:
@@ -968,8 +939,6 @@ class ObserveStream:
         unreadable = self._unreadable.get(episode, set())
         framed = [s for s, f in self._pending.get(episode, ()) if f is not None and s not in flying]
         if self._video is not None and self._video(episode):
-
-
 
 
 
@@ -1017,8 +986,7 @@ class ObserveStream:
         has not read (_unread) fit what a worker keeps of an episode, KEPT_FRAMES and KEPT_BYTES (under self._cv): each
         frame as its worker counts it, the blocks that go with it too (_weigh).
         WHY the blocks: a large array - a float32 depth picture, a point cloud, cameras stacked as (N, H, W, 3) - goes as
-        blocks beside its frame, a few bytes; counted by the frame alone, KEPT_BYTES held nothing of it, and 953 frames
-        of 240x320 float32 depth (293 MB) waited where FRESH_S kept 151 (46 MB)."""
+        blocks beside its frame, a few bytes: counted by the frame alone, KEPT_BYTES would hold nothing of it."""
         here = [(s, f) for s, f in self._pending.get(episode, ()) if f is not None]
         size = sum(self._weigh(episode, here).values())
         return (len(self._unread.get(episode, ())) + len(here) <= KEPT_FRAMES
@@ -1135,7 +1103,6 @@ class ObserveStream:
                 full = self._room is not None and not self._room(0.0)
                 if not full:
                     episode, batch, alone = picked
-
 
 
                     if episode in self._whole:

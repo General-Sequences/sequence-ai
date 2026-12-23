@@ -237,7 +237,8 @@ def cast_around(fn: Callable, dtype: Any, to: Any = None) -> Callable:
     """`fn` with its floating-point inputs cast to `to` (default float16) and its floating-point outputs cast to
     `dtype`: the forward that runs a copy in another dtype (dtype_copy) in place of a module of `dtype`. Tensors are
     cast inside lists, tuples, named tuples, dicts and a model's output objects (any mutable mapping, cast in place):
-    SmolVLA's vision model returns one, whose float16 hidden state reached the next layer uncast and was refused."""
+    SmolVLA's vision model returns one, whose float16 hidden state would else reach the next layer uncast and be
+    refused."""
     import torch
 
     to = to or torch.float16

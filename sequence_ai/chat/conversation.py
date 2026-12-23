@@ -91,7 +91,6 @@ class Conversation:
             turn["tool_calls"] = result.tool_calls
 
 
-
         for key in ("reasoning", "reasoning_details"):
             if result.message.get(key):
                 turn[key] = result.message[key]

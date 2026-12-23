@@ -7,7 +7,7 @@ turn, waits for what the first call started, and prints, as JSON: the batch size
 ended, those it was traced at in all, whether it started anything, and each call's answers.
 
 openpi is stood in for by what infer_batch reads, its model jitted as openpi's nnx_utils.module_jit jits one: deep
-enough that JAX keeps its program. {openpi src/openpi/shared/nnx_utils.py `return jitted_fn(state, *args, **kwargs)`}
+enough that JAX keeps its program.
 """
 import importlib.util
 import json

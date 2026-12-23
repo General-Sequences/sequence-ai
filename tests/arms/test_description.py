@@ -87,10 +87,10 @@ def _with(camera: dict, **changed) -> dict:
 
 
 def test_without_cameras_a_description_is_the_bytes_it_was_and_with_them_format_two(tmp_path):
-    """No cameras: format 1 as it was before cameras were said, byte for byte (its JSON's sha256 at b249911c). Cameras
-    given: format 2 - format 1's keys and numbers, then `cameras`, each as its author gave it - its size, its pinhole
-    intrinsics, the link it is fixed to and where its lens is on it - whole numbers and floats as JSON writes them, a
-    quaternion rounded by its author made unit."""
+    """No cameras: format 1, byte for byte (its JSON's sha256 below). Cameras given: format 2 - format 1's keys and
+    numbers, then `cameras`, each as its author gave it - its size, its pinhole intrinsics, the link it is fixed to and
+    where its lens is on it - whole numbers and floats as JSON writes them, a quaternion rounded by its author made
+    unit."""
     folder = write_arm(tmp_path / "s1")
     before = seq.robot_description(folder / "robot.urdf", effectors=EFFECTORS)
     assert hashlib.sha256(json.dumps(before).encode()).hexdigest() == \

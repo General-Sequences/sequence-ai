@@ -1076,8 +1076,8 @@ def test_a_robots_first_request_in_the_batch_is_due_by_its_own_deadline_and_the_
     3.3 ms late. B's request is due by its own deadline, as any request is (its buffer less its RTT: 0.427), so F still
     goes first, alone, out at 0.1, and N1 and B as a batch of two, out at 0.22. A first request is never put past its
     own deadline and margin for it: B 200 ms away (due 0.267, out at 0.22 behind F's batch, short of the margin) keeps
-    the whole batch, as N2 does where a far robot is dispatched separately only if the requests after it stay in time.
-    The numbers are those of sequence-ai issue 4 on GitHub, where the batch of three went as one."""
+    the whole batch, as N2 does where a far robot is dispatched separately only if the requests after it stay in
+    time."""
     al = _open_at_0({"N1": 40.0, "F": 330.0})
     assert al.split(["N1", "F"], 0.0, [1, 2, 3], free=False) == [1]
     al.arrived("B", 0.0, outside_ms=40.0)                                          # its first request: no dry_at
@@ -1208,13 +1208,12 @@ def _n1_then_f(n1_ms: float = 40.0, f_after: float = 0.03) -> slack.Aligner:
 
 def test_a_near_batch_waits_for_a_far_request_due_that_would_be_late_behind_it_and_lets_it_go_first():
     """N1's request at 0 (out by 0.427) and F's, due at 0.03 (out by 0.167: 137 ms of its own, a batch of one 100 ms).
-    Dispatched at once, N1's batch runs until 0.1: F's request waits for it, runs alone and is out at 0.2, 33 ms late,
-    as 2,016 of F's 6,748 responses were in a simulated hour of the two and a third robot. N1's batch waits for it, past
-    when it is due by at most F's tolerance and never more than one control step; F then goes first (split), out at
-    0.13, and N1 after it, out at 0.23, still with the margin before its own deadline. No wait for a far request that
-    comes after N1's batch is out (F 200 ms behind N1), nor where N1 could not go after F and keep its own deadline
-    (230 ms away); and asked again before F comes, the batch waits no more than a control step each time, and never
-    past when F is due and its tolerance (half a step here)."""
+    Dispatched at once, N1's batch runs until 0.1: F's request waits for it, runs alone and is out at 0.2, 33 ms late.
+    N1's batch waits for it, past when it is due by at most F's tolerance and never more than one control step; F then
+    goes first (split), out at 0.13, and N1 after it, out at 0.23, still with the margin before its own deadline. No
+    wait for a far request that comes after N1's batch is out (F 200 ms behind N1), nor where N1 could not go after F
+    and keep its own deadline (230 ms away); and asked again before F comes, the batch waits no more than a control
+    step each time, and never past when F is due and its tolerance (half a step here)."""
     al = _n1_then_f()
     hold = al.hold_s(["N1"], 0.0)
     assert 0.03 <= hold <= AT_15["step_s"] + 1e-9, hold
@@ -1437,7 +1436,7 @@ def test_where_its_policy_sets_a_wait_a_first_request_waits_for_the_seated_robot
 def test_of_two_robots_that_start_together_the_first_to_ask_waits_for_the_other_to_take_its_seat():
     """a's first request is in before anything of b's, so b is not admitted yet: a's waits by its policy's wait for a
     robot to take the replica's free seat, and once b's is beside it every seat's robot is in the batch, and it goes at
-    once - though a batch of eight was timed. [fails before: a's request dispatched alone, b's behind it]"""
+    once - though a batch of eight was timed."""
     seated = ["a"]
     al, held = _first_held(1.7, seated, seats=2)
     assert held == pytest.approx(1.7 - TRIP - FORWARD[2] / 1000 - MARGIN)

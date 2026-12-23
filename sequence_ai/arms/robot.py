@@ -40,7 +40,7 @@ import stat
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
 from ..errors import (
@@ -276,18 +276,26 @@ def _whole(folder: Path, sha: str) -> bool:
         return False
 
 
-# The reason the platform gives an arm it does not hand a request with no key (its details' "reason"): the name is
-# none of the platform's own arms.
+# The reasons the platform gives a name it has no arm by (its details' "reason"): asked with no key, none of its own
+# arms; asked with one, none of the account's either.
 _NOT_THE_PLATFORMS = "arm_needs_key"
+NO_ARM = (_NOT_THE_PLATFORMS, "unknown_arm")
+_LISTED = "`sequence arm ls` lists them all"
+# What a robot with no key is told of its account's own arm, by what was asked (no_arm's `doing`): what the key is set
+# for, and the hint where no name is close.
+_WITH_KEY = {
+    "connect": ("for its first download: this machine keeps it then, and its robots run it with no key and no network",
+                "set SEQUENCES_API_KEY once, connect, and connect after it with no key"),
+    "pull": ("to pull it", "set SEQUENCES_API_KEY, then pull it again"),
+    "show": ("to show it", "set SEQUENCES_API_KEY, then show it again")}
 
 
-def _platform_arms(transport: Any) -> list:
-    """The names of the arms a robot may be handed (GET /v1/arms): with no key the platform's own alone, the list
-    `sequence init --list` shows anyone, and with a key its account's beside them - for a "did you mean" only, never to
-    refuse a name: an arm the platform adds after this SDK is one it hands all the same. Empty when they cannot be
-    read: no suggestion then."""
+def _platform_arms(get: Callable[[str], Any]) -> list:
+    """The names of the arms a robot may be handed (GET /v1/arms, read by `get`): with no key the platform's own alone,
+    and with a key its account's beside them - for a "did you mean" only, never to refuse a name: an arm the platform
+    adds after this SDK is one it hands all the same. Empty when they cannot be read: no suggestion then."""
     try:
-        said = transport.get("/v1/arms")
+        said = get("/v1/arms")
     except Exception:  # noqa: BLE001 - a suggestion that cannot be had is no error of the robot's
         return []
     arms = said.get("arms") if isinstance(said, dict) else None
@@ -295,53 +303,43 @@ def _platform_arms(transport: Any) -> list:
     return [a["name"] for a in arms or [] if isinstance(a, dict) and isinstance(a.get("name"), str)]
 
 
-def _no_key(ref: str, exc: Exception, pulled: bool = False, name: Optional[str] = None,
-            platform: Optional[list] = None) -> SequencesError:
-    """What a robot with no key is told of an arm the platform does not hand it. First what is wrong with the name:
-    where the platform said it is none of its own arms, that, and the closest of its arms' names (`platform`, `name`
-    the one asked for) as "did you mean" - a typo is the likelier cause - else where they are listed; then the key: an
-    arm of the account's is downloaded with its key, once - kept on this machine then, its robots run it with no key
-    and no network; `pulled`, what a pull with no key is told: the key pulls it. The platform's status, request id and
-    reason go with it.
-    A NotFound where the platform said the name is none of its arms, as the same name asked with a key is; an
-    AuthError for any other refusal.
-    WHY: a mistyped name was told "with no key the platform hands a robot its own arms alone" first, the name's being
-    none of them in parentheses after it, and no "did you mean", which a mistyped command gets. And it was an
-    AuthError, so code that caught one took a mistyped name for a missing key, while the same name asked with a key
-    was a NotFound: the platform found no arm by that name, and no key makes one."""
+def no_arm(name: str, exc: Exception, get: Callable[[str], Any], doing: str) -> SequencesError:
+    """What is told of an arm the platform did not hand over, the same words wherever its name was typed - `doing`:
+    "connect" (connect(arm=)), "pull", "show" (`sequence arm <doing>`). First what is wrong with the name: where the
+    platform said it has no arm by it (NO_ARM), the closest of the names its refusal lists, else of those `get` lists
+    (_platform_arms), as "did you mean" - a typo is the likelier cause -, and `sequence arm ls`, which lists them all.
+    Asked with no key, then the key: an arm of the account's is read with it - by a robot once, kept on this machine
+    then. The platform's status, request id and reason go with it.
+    A NotFound where the platform has no arm by the name, asked with a key or with none: no key makes one; an AuthError
+    for any other refusal of a request with no key."""
     import difflib
 
     said = getattr(exc, "message", None) or str(exc)
     details = getattr(exc, "details", None) or {}
-    # how the key fixes it, in the words it always had: code and docs that quote them still find them
-    then = ("to pull it" if pulled else
-            "for its first download: this machine keeps it then, and its robots run it with no key and no network")
-    # the closest names among the platform's arms, as a mistyped command's are found (seq/cli_parser.py _meant)
-    meant = difflib.get_close_matches(name or ref, platform or [], n=2, cutoff=0.6)
-    none = details.get("reason") == _NOT_THE_PLATFORMS
+    given = {"status": getattr(exc, "status", None), "request_id": getattr(exc, "request_id", None), "details": details}
+    none = details.get("reason") in NO_ARM
+    names: list = []
     if none:
-        # the platform said the name is none of its arms: that first, then what to try
-        lead = f"arm={ref!r} is not one of the platform's arms"
-        lead += (f" - did you mean {' or '.join(f'arm={m!r}' for m in meant)}?" if meant else
-                 " (`sequence init --list` lists them)")
-    else:
-        # another refusal: the platform's own words, and a name close to one of its arms all the same
-        lead = f"arm={ref!r}: the platform did not hand this arm to a robot with no key ({said})"
-        lead += f" - did you mean {' or '.join(f'arm={m!r}' for m in meant)}?" if meant else ""
-    # a question ends its own sentence; anything else is ended here
-    lead += " " if lead.endswith("?") else ". "
-    # a name that is none of the platform's arms is a NotFound, as it is asked with a key, whatever status it came with
-    said_as = NotFound if none else AuthError
-    return said_as(f"{lead}With no key a robot is handed the platform's own arms alone, and an arm of your "
-                   f"account's is read with its key: set SEQUENCES_API_KEY (or pass api_key=) {then}",
-                   # a NotFound's own code too (not_found): `sequence`'s exit code is the code's row, 4 as with a key,
-                   # where the platform's unauthenticated made it 3 - the status stays the platform's
-                   status=getattr(exc, "status", None), code=None if none else getattr(exc, "code", None),
-                   retryable=False,
-                   request_id=getattr(exc, "request_id", None), details=details,
-                   hint=(f"if you meant arm={meant[0]!r}, {'pull' if pulled else 'connect with'} that name"
-                         if meant else "set SEQUENCES_API_KEY, then pull it again" if pulled else
-                         "set SEQUENCES_API_KEY once, connect, and connect after it with no key"))
+        # the refusal's own first: a key that runs policies alone, as a robot's often does, is refused the list
+        listed = details.get("arms")
+        names = listed if isinstance(listed, list) else _platform_arms(get)
+    # the closest names, as a mistyped command's are found (seq/cli_parser.py _meant) - never the name refused, which a
+    # list read after the refusal may hold
+    close = difflib.get_close_matches(name, [n for n in names if isinstance(n, str) and n != name], n=2, cutoff=0.6)
+    meant = f" - did you mean {' or '.join(f'arm={m!r}' for m in close)}?" if close else ""
+    if isinstance(exc, NotFound):                           # asked with a key: the platform's own words list the names
+        return NotFound(f"arm={name!r} is none of your account's arms or the platform's{meant}" if meant else said,
+                        hint=_LISTED, **given)
+    lead = (f"arm={name!r} is not one of the platform's arms{meant or ' (`sequence arm ls` lists them).'}" if none else
+            f"arm={name!r}: the platform did not hand this arm to a robot with no key ({said}).")
+    # how the key fixes it, in the words it always had: code and docs that quote them still find them
+    then, again = _WITH_KEY[doing]
+    # a NotFound's own code too (not_found): `sequence`'s exit code is the code's row, 4 as with a key, where the
+    # platform's unauthenticated made it 3 - the status stays the platform's
+    said_as, code = (NotFound, None) if none else (AuthError, getattr(exc, "code", None))
+    return said_as(f"{lead} With no key a robot is handed the platform's own arms alone, and an arm of your account's "
+                   f"is read with its key: set SEQUENCES_API_KEY (or pass api_key=) {then}",
+                   code=code, retryable=False, hint=_LISTED if meant else again, **given)
 
 
 class RobotArm:
@@ -351,7 +349,7 @@ class RobotArm:
     raise is raised to the robot's code as they raised it."""
 
     def __init__(self, name: str, sha256: str, folder: Path, instance: Any, module: Any = None,
-                 local: Optional[Path] = None) -> None:
+                 local: Optional[Path] = None, official: bool = False) -> None:
         self.name = name
         self.sha256 = sha256
         self.folder = folder
@@ -359,6 +357,8 @@ class RobotArm:
         # the folder of this machine it was made from, as that folder was at its connect (connect(arm="./...")): None
         # for an arm by its name
         self.local = local
+        # whether it is one of the platform's own arms, not an account's
+        self.official = official
         # the module of arm.py this robot runs: the classes it raises are its own - the ones the robot's code imports
         # of a copy of it, byte for byte (sequence_ai.arms.shared)
         self.module = module if module is not None else sys.modules.get(type(instance).__module__)
@@ -523,7 +523,7 @@ def _unreached(exc: BaseException) -> bool:
 
 
 def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], timeout_s: Optional[float],
-            env: str, pulled: bool = False) -> Tuple[str, Path, str]:
+            env: str, doing: str = "connect") -> Tuple[str, Path, str]:
     """(sha256, folder, scope) of the newest content of `name` the platform holds for this robot - asked with its key
     where there is one, with none otherwise, the platform answering its own arms alone - its package downloaded and
     checked by its sha256 where this machine keeps no whole copy of it. Nothing noted: the caller says which copy
@@ -539,22 +539,12 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
         except (AuthError, PermissionDenied) as exc:
             if key:
                 raise
-            # the name none of the platform's arms: their names, asked the same way with no key, for a "did you mean"
-            mine = (getattr(exc, "details", None) or {}).get("reason") == _NOT_THE_PLATFORMS
-            raise _no_key(ref, exc, pulled, name, _platform_arms(transport) if mine else []) from exc
+            raise no_arm(name, exc, transport.get, doing) from exc
         except NotFound as exc:
-            # a name of none of the key's account's arms or the platform's: the closest of them first, as a mistyped
-            # command is told, where the platform's answer lists every one
-            import difflib
-
-            meant = difflib.get_close_matches(name, _platform_arms(transport), n=2, cutoff=0.6)
-            if not meant:
+            # a 404 that is not of the arm's name, an address that is no platform's: as it came
+            if (exc.details or {}).get("reason") not in NO_ARM:
                 raise
-            raise NotFound(f"arm={ref!r} is none of your account's arms or the platform's - did you mean "
-                           f"{' or '.join(f'arm={m!r}' for m in meant)}?", status=exc.status, code=exc.code,
-                           request_id=exc.request_id, details=exc.details,
-                           hint=f"if you meant arm={meant[0]!r}, {'pull' if pulled else 'connect with'} that name; "
-                                f"`sequence init --list` lists the platform's") from exc
+            raise no_arm(name, exc, transport.get, doing) from exc
         sha, url, size, scope, owner = _said_of(said, name)
         # none said, a gateway of before: the platform's own, else the key's account as the platform said it to this
         # machine before, else the key's mark
@@ -564,7 +554,10 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
         # downloaded again in its place - only once the download is checked, never run in between
         if not _whole(folder, sha):
             data = _download(transport.base_url, key, url, size, timeout_s)
-            from .package import pack  # noqa: F401 - the same module unpack checks the bytes with
+            if hashlib.sha256(data).hexdigest() != sha:
+                raise InternalError("the arm package's bytes differ from those the platform recorded for this version: "
+                                    "it is not the package that was pushed, and is not unpacked",
+                                    hint="report this error to General Sequences")
             shutil.rmtree(folder, ignore_errors=True)
             unpack(data, sha, folder)
         return sha, folder, scope
@@ -584,8 +577,8 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
     for more than one account and no key says whose; MissingPackage on Python 3.9, where an arm's arm.py cannot import
     seq; NotFound for an arm the platform does not have - with no key, any name that is none of the platform's own
     arms, an account's arm before its first download with its key among them; AuthError where the platform refuses a
-    robot with no key otherwise; the platform's other errors; ValueError where the package is not
-    the bytes its sha256 says; SeqAuthoringError where its arm.py does not import or names another arm; and whatever its
+    robot with no key otherwise; the platform's other errors, InternalError where the package is not the bytes its
+    sha256 says among them; SeqAuthoringError where its arm.py does not import or names another arm; and whatever its
     class raises as it is made.
     A folder of this machine, written as a path (folder_of), is run as it is at this connect (_local): InvalidRequest
     where it is no folder - never taken for a name - and SeqAuthoringError where the push's check refuses it."""
@@ -605,7 +598,7 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
     for scope in ([known, "platform"] if key and known else [] if key else [known]):
         kept = _copy(env, scope, name) if scope else None
         if kept is not None:
-            return _made(name, *kept)
+            return _made(name, *kept, official=scope == "platform")
     try:
         sha, folder, scope = _newest(ref, name, key, base_url, timeout_s, env)
     except SequencesError as exc:
@@ -614,16 +607,16 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
         kept = _copy(env, scope, name) if scope else None
         if kept is None:
             raise
-        return _made(name, *kept)
+        return _made(name, *kept, official=scope == "platform")
     if key and scope != "platform":
         _remember(env, key, scope)
     # a copy this machine keeps under that scope (a key it had not seen, of an account it keeps the arm for): that
     # copy runs, never the newest in its place
     kept = _copy(env, scope, name)
-    if kept is not None:
-        return _made(name, *kept)
-    _note(env, scope, name, sha, folder)
-    return _made(name, sha, folder)
+    if kept is None:
+        _note(env, scope, name, sha, folder)
+        kept = sha, folder
+    return _made(name, *kept, official=scope == "platform")
 
 
 def pull(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = None,
@@ -634,7 +627,7 @@ def pull(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
     Raises as load() asks the platform."""
     name = parse(ref)
     env, key = _env(base_url), _key(api_key)
-    sha, folder, scope = _newest(ref, name, key, base_url, timeout_s, env, pulled=True)
+    sha, folder, scope = _newest(ref, name, key, base_url, timeout_s, env, "pull")
     if key and scope != "platform":
         _remember(env, key, scope)
     was = _copy(env, scope, name)
@@ -777,10 +770,10 @@ def _local(ref: Any, folder: Path) -> RobotArm:
     return arm
 
 
-def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None) -> RobotArm:
+def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None, official: bool = False) -> RobotArm:
     """The arm in `folder` - `name`, the package `sha` - imported and its @seq.arm class made with no arguments;
-    `source`, the folder of this machine it was copied from at its connect (_local). InvalidRequest where its arm.py
-    names another arm."""
+    `source`, the folder of this machine it was copied from at its connect (_local); `official`, one of the platform's
+    own. InvalidRequest where its arm.py names another arm."""
     from seq.arm import ARM_ATTR
 
     from .check import _imported
@@ -801,4 +794,4 @@ def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None) -> R
                              "class says")
     # from now on the robot's import of this arm's files, or of a copy of them, is handed these modules
     share(name, sha, folder, module, home, own)
-    return RobotArm(name, sha, folder, cls(), module=module, local=source)
+    return RobotArm(name, sha, folder, cls(), module=module, local=source, official=official)

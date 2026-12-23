@@ -6,9 +6,9 @@ every executor down; or the thread was shut down - stops, and says it stopped fo
 failed on the example, and serve() has no policy error to raise. What the policy itself raises on the example is the
 policy's, even one worded as such a refusal is.
 
-WHY: a script that ran serve() on a thread and was stopped by Ctrl+C while its server warmed up was told "the policy
-failed on the example (RuntimeError: cannot schedule new futures after interpreter shutdown): stopping" - the policy
-blamed for Python's own exit.
+WHY: a script that runs serve() on a thread and is stopped by Ctrl+C while its server warms up would else be told "the
+policy failed on the example (RuntimeError: cannot schedule new futures after interpreter shutdown): stopping" - the
+policy blamed for Python's own exit.
 
     python -m pytest -q tests/engine/test_serve_warm_up_stopped.py
 """
@@ -24,7 +24,7 @@ import time
 
 import pytest
 
-pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs sequence-base
+pytest.importorskip("sequence_ai.base")         # serve() takes each robot's stream, which needs the contract
 
 from sequence_ai.engine.serve import FAILED_SAID_S, App  # noqa: E402
 
@@ -46,7 +46,6 @@ def _warmed(policy, stopped: list | None = None) -> App:
 
 @pytest.mark.parametrize("stopped", ["python exiting", "its thread shut down"])
 def test_a_warm_up_its_thread_no_longer_takes_stops_and_says_so(stopped, monkeypatch, caplog):
-    """[fails before: "the policy failed on the example (RuntimeError: cannot schedule new futures after ...)"]"""
     calls = []
 
     def policy_user(observation_user):
@@ -72,7 +71,6 @@ def test_a_warm_up_its_thread_no_longer_takes_stops_and_says_so(stopped, monkeyp
     said = [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
     assert app.failure is None and app._state != "failed", said
     # the server stops with it: serve() on a thread of its own returns, and a program whose main thread ended ends
-    # [fails before: a serve() thread that is no daemon still served, warming up, 20 s after the program's main left]
     assert stopped == [True], said
     assert not any("failed on the example" in s for s in said), said
     assert any(s.startswith("warm-up stopped: this server's threads take no more calls (cannot schedule new futures "
@@ -92,8 +90,8 @@ def test_what_the_policy_raises_on_the_example_is_still_the_policys(caplog):
 
 def test_a_thread_its_executor_could_not_start_is_no_stopped_warm_up(monkeypatch, caplog):
     """A submit refused for anything but a shut-down executor - a thread it could not start, as a container's pids limit
-    makes it - fails the warm-up as any error does, and stops its server: never taken for Python exiting, which left
-    the server warming up for good. [fails before: state 'starting', no failure, the server never stopped]"""
+    makes it - fails the warm-up as any error does, and stops its server: never taken for Python exiting, which would
+    leave the server warming up for good."""
     apps: list[App] = []
     original = App.__init__
 
@@ -132,7 +130,7 @@ async def _get(app: App, path: str) -> tuple:
 def test_a_policy_thread_the_system_would_not_start_is_said_as_that_not_as_the_policys(monkeypatch, caplog):
     """The thread the policy runs on, refused by the system before the policy ever ran - a container's pids limit -
     is said as that and how to give it one, in the log and on /ping; the policy is not said to have failed, and the
-    server stops. [fails before: "the policy failed on the example (RuntimeError: can't start new thread)"]"""
+    server stops."""
     def refused(self):   # what ThreadPoolExecutor.submit hits where the system starts no thread: Thread.start raises
         raise RuntimeError("can't start new thread")
 
@@ -174,9 +172,7 @@ def test_rank_0_whose_wait_for_its_ranks_gets_no_thread_stops_as_a_server_alone_
     """Rank 0 of a group of ranks first waits for the others to join, on a thread of the event loop's own, before the
     policy runs at all. Where the system starts no thread for that wait - a container's pids limit - the warm-up fails
     saying so, /ping says it, and the server stops, as where the policy's own thread is refused; where Python is
-    exiting, the warm-up stops and says that, and the server with it. The policy is blamed in neither, nor the ranks.
-    Red where that wait's refusals are not caught: the warm-up ended in the error, read by nothing, and /ping said
-    "waiting for its ranks" until the server was killed."""
+    exiting, the warm-up stops and says that, and the server with it. The policy is blamed in neither, nor the ranks."""
     from sequence_ai.engine import ranks
 
     monkeypatch.setenv("WORLD_SIZE", "2")         # rank 0 of two, as torchrun says it
@@ -225,8 +221,7 @@ def test_rank_0_whose_wait_for_its_ranks_gets_no_thread_stops_as_a_server_alone_
 def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start():
     """A server whose process the system starts no thread for once it serves - every Thread.start refused, as in a
     container whose pids limit it reached - stops FAILED_SAID_S after its warm-up failed, and serve() raises why: its
-    stop needs no thread of its own. [fails before: its stop was a threading.Timer, refused in turn ("Task exception
-    was never retrieved"), and the server served on until killed - 75 s in docker run --pids-limit 5]"""
+    stop needs no thread of its own (a threading.Timer would be refused in turn)."""
     script = textwrap.dedent("""
         import threading
         from sequence_ai.engine.serve import serve

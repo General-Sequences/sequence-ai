@@ -34,12 +34,7 @@ _CATALOGUE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?:/[A-Za-z0-9][A-
 def name_or_id(value: object) -> str:
     """A policy's name, or a catalogue id as models() gives one, as one value of a query string: quoted whole, so an id's
     '/' stays inside the value and never reaches the path; anything else is InvalidRequest before any request is made.
-    The platform takes a robot-use agent by its id as by its name, and
-    connect()'s own help says its id works too; the ready poll alone refused it here.
-    
-
-
-"""
+    The platform takes a robot-use agent by its id as by its name, and connect()'s own help says its id works too."""
     if isinstance(value, str) and (_SEGMENT.fullmatch(value) or _CATALOGUE_ID.fullmatch(value)):
         return quote(value, safe="")
     raise InvalidRequest(f"{value!r} is not a name: a name is letters, digits, '.', '_' or '-', starting with a letter "

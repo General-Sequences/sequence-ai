@@ -83,8 +83,6 @@ from sequence_ai.base.contract.changes import (
 from sequence_ai.base.contract.connect import Lease
 
 
-
-
 from sequence_ai.base.contract.accounts import (
     BootstrapResponse,
     SecretCreateRequest,
