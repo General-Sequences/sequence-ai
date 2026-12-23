@@ -27,7 +27,6 @@ back without importing `seq`.
 """
 from __future__ import annotations
 
-from seq import safety
 from seq._partial import (
     infer,
     observe,
@@ -74,7 +73,6 @@ from sequence_ai.base.contract import (
 __all__ = [
     "PolicyDefinitionError",
     "SeqAuthoringError",
-    "safety",
     "Camera",
     "Episode",
     "policy",

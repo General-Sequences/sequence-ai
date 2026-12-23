@@ -65,8 +65,6 @@ __all__ = [
     "PolicyRegistration",
     "CHUNK_NAMES",
     "check_chunk_lens",
-    "check_perception",
-    "PERCEPTION_IS",
     "ARMS_MAX",
     "check_arm",
 ]
@@ -402,10 +400,6 @@ MAX_WAIT_FOR_BATCH_IS = ("How long, in seconds, a robot waits for an answer from
                          "share a batch with other robots' (@seq.concurrent). Set, a copy's robots are seated by this wait; "
                          "unset, by the steps left of the answer a robot plays when it asks for the next")
 
-PERCEPTION_IS = ("Whether the policy is a perception policy: its act function answers what it saw in a frame (depth, a "
-                 "class map, masks, boxes, words) with sequence_ai.perception, which its robots' act() reads back - "
-                 "never an action chunk")
-
 
 class PolicySpec(BaseModel):
     """What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs
@@ -473,11 +467,6 @@ class PolicySpec(BaseModel):
 
     planner: PlannerSpec | None = None
 
-
-
-
-    perception: bool | None = Field(default=None, description=PERCEPTION_IS)
-
     @field_validator("weights")
     @classmethod
     def _weights_scheme(cls, v: str | None) -> str | None:
@@ -514,26 +503,6 @@ class PolicySpec(BaseModel):
             if said:
                 raise ValueError(f"a planner answers no act, so it declares no {', '.join(said)}")
         return self
-
-    @model_validator(mode="after")
-    def _perception_answers_no_chunk(self) -> "PolicySpec":
-        check_perception(self.perception, self.action_chunk_valid_len, self.action_chunk_replan_at, self.planner)
-        return self
-
-
-def check_perception(perception: bool | None, valid_len: int | None, replan_at: int | None, planner: Any) -> None:
-    """A perception policy answers what it saw, one frame an act: no action chunk to declare the steps of, and no act of
-    a planner's."""
-    if not perception:
-        return
-    said = [name for name, value in (("action_chunk_valid_len", valid_len), ("action_chunk_replan_at", replan_at))
-            if value is not None]
-    if said:
-        raise ValueError(f"a perception policy answers what it saw in a frame, no action chunk, so it declares no "
-                         f"{', '.join(said)}: hz is the frames a second its robots send, and max_wait_for_batch how "
-                         "long a worker holds one frame's act to batch it with other robots'")
-    if planner is not None:
-        raise ValueError("a planner answers no act, so it is no perception policy")
 
 
 def check_chunk_lens(valid_len: int | None, replan_at: int | None) -> None:

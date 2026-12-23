@@ -18,6 +18,19 @@
       "default": null,
       "title": "Kind"
     },
+    "measured": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Measured"
+    },
     "on": {
       "items": {
         "type": "string"
@@ -82,5 +95,5 @@
   ],
   "title": "SpeedupsState",
   "type": "object",
-  "x-contract-version": "0.5.74"
+  "x-contract-version": "0.5.76"
 }

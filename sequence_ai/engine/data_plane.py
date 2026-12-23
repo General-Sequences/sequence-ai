@@ -45,11 +45,10 @@ import traceback
 import urllib.parse
 from typing import Any, Callable, Optional
 
-from sequence_ai.base.codec import blocks as _blocks
 from sequence_ai.base.codec import compressed as _compressed
-from sequence_ai.base.constants.limits import MAX_STREAM_BYTES
+from sequence_ai.base.constants.limits import MAX_POST_BYTES
 from sequence_ai.base.contract.errors import ERRORS, ErrorBody, ErrorCode
-from sequence_ai.base.contract.observe import FRAMES_MISSING, FRAMES_OVER_LIMIT, ObserveRequest
+from sequence_ai.base.contract.observe import FRAMES_MISSING, FRAMES_OVER_LIMIT, POST_TOO_LARGE, ObserveRequest
 
 from ..network import msgpack_io
 from . import obs_format, record
@@ -72,9 +71,13 @@ _TRACEBACK_MOST = 16000
 # which serve and call the policy, and the standard library's between them (a thread pool's, asyncio's) - less the
 # site-packages an interpreter keeps inside its standard library's folder (uv's and a system Python's), where a
 # policy's own package may be installed. A policy's traceback starts at the first frame past them (_policy_traceback).
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_OURS = tuple(os.path.join(_ROOT, package) + os.sep for package in ("sequence_ai", "seq"))
-_STDLIB = tuple({os.path.abspath(sysconfig.get_paths()[key]) + os.sep for key in ("stdlib", "platstdlib")})
+# Each path matched both as named and resolved: Homebrew names its stdlib by an opt/ link and runs it from Cellar/;
+# conda and stow keep a real stdlib folder of a link to each file, whose frames match only as named.
+_SPELLINGS = (os.path.abspath, os.path.realpath)
+_ROOTS = {os.path.dirname(os.path.dirname(os.path.dirname(spelled(__file__)))) for spelled in _SPELLINGS}
+_OURS = tuple(os.path.join(root, package) + os.sep for root in _ROOTS for package in ("sequence_ai", "seq"))
+_STDLIB = tuple({spelled(sysconfig.get_paths()[key]) + os.sep
+                 for key in ("stdlib", "platstdlib") for spelled in _SPELLINGS})
 _INSTALLED = tuple(f"{os.sep}{folder}{os.sep}" for folder in ("site-packages", "dist-packages"))
 # What a question of room names (DataPlane.room): an episode by its id, as long as a post's may be, and numbers.
 _EPISODE_ID_MOST, _NUMBER = 256, re.compile(r"[0-9]{1,18}")
@@ -185,10 +188,8 @@ def _none_of_the_policys(filename: str) -> bool:
     in its folder, or no file (<string>, <frozen importlib._bootstrap>)."""
     if not filename or filename.startswith("<"):
         return True
-    path = os.path.abspath(filename)
-    if path.startswith(_OURS):
-        return True
-    return path.startswith(_STDLIB) and not any(folder in path for folder in _INSTALLED)
+    return any(path.startswith(_OURS) or (path.startswith(_STDLIB) and not any(folder in path for folder in _INSTALLED))
+               for path in {spelled(filename) for spelled in _SPELLINGS})
 
 def say_failed(episode_id: str, error: BaseException) -> None:
     """An episode's observation that failed, said once in the server's log as it fails, `error` being what each act of
@@ -211,11 +212,9 @@ class _Copy:
 
     takes_latest = True          # its act reads its episode's newest frame alone (serve.App's X-Seq-Act-Formats)
 
-    def __init__(self, on_frame: Optional[Callable[[str, int, Any], None]] = None, *, numbered: bool = False) -> None:
+    def __init__(self, on_frame: Optional[Callable[[str, int, Any], None]] = None) -> None:
         self.on_frame = on_frame
-        # `numbered`: a perception policy's - each frame it keeps says its number (obs_format.Observed)
-        self._observed = obs_format.Observed(numbered=numbered)
-        self._numbered = numbered
+        self._observed = obs_format.Observed()
         self._failed = FailedEpisodes(obs_format.EPISODES_KEPT)       # episode -> (its frame that failed, why)
         self._thread = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence_ai-decode")
 
@@ -231,7 +230,7 @@ class _Copy:
             if self.on_frame is not None:
                 self.on_frame(episode_id, seq, inputs)
             try:
-                reserved = record.reserved_refused(inputs, perception=self._numbered)
+                reserved = record.reserved_refused(inputs)
                 if reserved:
                     raise ConversionError(reserved, "reserved_key")
                 read = await loop.run_in_executor(self._thread, self._observed.take, episode_id, seq, inputs)
@@ -278,8 +277,8 @@ class DataPlane:
               StreamStore.forward hands them; latest(episode_id); end(episode_id) - one that keeps each episode's newest
               observation unless given (a policy with an observe function of its own brings its own)
     on_frame  told (episode, seq, frame) of each frame as the robot sent it, in order: the recorder's
-    numbered  a perception policy's: each frame the copy it makes keeps says its number (obs_format.Observed) - a copy
-              given brings its own
+    most      what a post's compressed items may turn back into in all (compressed.expand_post): serve()'s limit, what
+              it takes as a body, so compressed a post holds no more than sent as it is
 
     Each robot's episodes are its own, whatever it names them: `robot`, the session its request names, "" for none, and
     what its episode is kept under (kept_id) - `whose` says the robot and its id for each of those kept.
@@ -288,9 +287,10 @@ class DataPlane:
     _WHOSE_MOST = 4096           # episodes `whose` knows
 
     def __init__(self, *, store: Optional[StreamStore] = None, copy: Any = None,
-                 on_frame: Optional[Callable[[str, int, Any], None]] = None, numbered: bool = False) -> None:
+                 on_frame: Optional[Callable[[str, int, Any], None]] = None, most: int = MAX_POST_BYTES) -> None:
         self._known: "collections.OrderedDict[str, tuple]" = collections.OrderedDict()
-        self.copy = copy if copy is not None else _Copy(on_frame=on_frame, numbered=numbered)
+        self._most = most
+        self.copy = copy if copy is not None else _Copy(on_frame=on_frame)
         self.store = store if store is not None else StreamStore(
             every=lambda: not getattr(self.copy, "takes_latest", True))
 
@@ -309,27 +309,20 @@ class DataPlane:
 
     async def observe(self, raw: bytes, content_type: str, *, robot: str = "") -> int:
         """POST /observe: a post of one episode's observations kept and forwarded; how far its episode is whole.
-        Refused 400 (invalid_request) for a body that does not read, whose episode, where the body says which, answers
-        no act until it ends; 413 (payload_too_large, frames_over_limit) for an episode or a server past what it
-        keeps."""
-        body = None
+        Refused 400 (invalid_request) for a body that does not read, whose episode, where the body says which,
+        answers no act until it ends; 413 (payload_too_large) post_too_large for one holding more compressed than a
+        post may (compressed.past_post_limits), its episode whole, and frames_over_limit for an episode or a server
+        past what it keeps."""
+        body = post = None
         try:
             body = msgpack_io.unpack(raw) if content_type == msgpack_io.MEDIA_TYPE else json.loads(raw)
             post = ObserveRequest.model_validate(body)
-            grew = 0
-            frames = []
-            for f in post.frames:
-                inputs, more = _compressed.expand(f.inputs, limit=MAX_STREAM_BYTES)
-                frames.append((f.seq, inputs))
-                grew += more
-            contents = {}
-            for bid, value in post.blocks.items():
-                content, more = _compressed.expand(value, limit=MAX_STREAM_BYTES)
-                if len(bid) != _blocks.ID_BYTES or not isinstance(content, (bytes, bytearray)):
-                    raise ValueError(f"a block is {_blocks.ID_BYTES} bytes of id and the bytes it holds")
-                contents[bytes(bid)] = bytes(content)
-                grew += more
+            frames, contents, grew = _compressed.expand_post(post, most=self._most)
         except Exception as e:  # noqa: BLE001 - MsgpackError, JSON's, pydantic's, CompressedError: it does not read
+            if isinstance(e, _compressed.CompressedError) and post is not None and \
+                    _compressed.past_post_limits(post, most=self._most):
+                # nothing of it kept: an SDK sends its observations again in posts of half as many
+                raise Refused(ErrorCode.PAYLOAD_TOO_LARGE, str(e)[:500], details={"reason": POST_TOO_LARGE}) from None
             why = f"the observations do not read: {e}"[:500]
             episode = body.get("episode_id") if isinstance(body, dict) else None
             if episode and isinstance(episode, str):

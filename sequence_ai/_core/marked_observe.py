@@ -720,26 +720,6 @@ def pictures_qp(conn: Any) -> Optional[int]:
     return marks.qp if marks is not None else None
 
 
-def picture_bytes_of(conn: Any) -> "Callable[[Any], int]":
-    """A function giving an unmarked camera picture's bytes as observe() would send it on `conn`: a keyframe at its QP
-    where this machine encodes (pictures="keyframes", or "auto" past level 0), else the lossless pack (_lossless). For
-    the slow-line note's estimate alone (line_share): each call encodes the picture anew, and counts the second
-    keyframe, since the first carries x264's SEI and no later one does."""
-    pictures = getattr(conn, "pictures", DEFAULT_PICTURES)
-    marks = conn.__dict__.get("_marked")
-    level = marks.line.level if marks is not None and marks.line is not None else 0
-    if pictures not in ("keyframes", "auto") or (pictures == "auto" and level <= 0) or not _can_encode():
-        return lambda picture: len(_lossless(picture)["data"])
-
-    def sends(picture: Any) -> int:
-        encoder = _codec().encoder("video", picture=True)
-        if pictures == "auto":
-            encoder.at(AUTO_QPS[min(level, len(AUTO_QPS)) - 1])
-        encoder.encode(picture)
-        return len(encoder.encode(picture)["data"])
-    return sends
-
-
 def kept_back(conn: Any, inputs: Any) -> Shown:
     """An observation that goes later, or never (direct_observe._keep_back): what H.264 carries of it copied as it is,
     encoded only once it goes, and the rest packed now - so what cannot be sent is refused to the robot's own call, and

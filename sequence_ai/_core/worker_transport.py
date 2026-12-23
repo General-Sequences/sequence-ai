@@ -24,7 +24,6 @@ from typing import Any, Callable, Optional
 import httpx
 
 from ..errors import CertPinError, SequencesError, StreamRefused, Unavailable
-from ..perception import READS, READS_HEADER
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import outside as _outside
@@ -300,6 +299,8 @@ class _WorkerTransport(StreamLink):
         self._verify, self._stream_options = verify, options
         self._stream: Optional[_stream.WorkerStream] = None
         self._stream_opening: Optional[threading.Event] = None
+
+        self.on_open: Optional[Callable[["_WorkerTransport"], None]] = None
         self._given_up = False
 
         self._stream_error: Optional[Exception] = None
@@ -741,9 +742,7 @@ class _WorkerTransport(StreamLink):
         """Whether this worker answers /ping now, on the robot's stream to it - what keeps a standby's stream open between
         the acts it serves none of (DirectConnection._keep_standby). Never raises."""
         try:
-
-
-            r = self._client.get("/ping", timeout=timeout_s, headers={READS_HEADER: READS})
+            r = self._client.get("/ping", timeout=timeout_s)
             self._learn(r)
             return r.status_code < 400
         except Exception:
@@ -766,10 +765,7 @@ class _WorkerTransport(StreamLink):
         answered it (`answered`, a worker that runs an act once by its request id) - None when it does not say."""
         try:
             bound = budget_s if budget_s is not None else min(_ALIVE_PROBE_S, max(0.5, waited_s))
-
-
-            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound,
-                                                    headers={READS_HEADER: READS})
+            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound)
             said = pong.json() if pong.status_code == 200 else None
         except Exception:
             return False, None, None

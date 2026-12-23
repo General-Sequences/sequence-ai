@@ -289,6 +289,28 @@ class _ObservationStream:
             raise ValueError(f"it is {_act_size.size_words(size)}, and a server takes at most "
                              f"{_act_size.size_words(_observe.LARGEST_BYTES)} of one")
 
+    @staticmethod
+    def _fits_a_post(packed: bytes, contents: dict) -> None:
+        """ValueError for an observation packed so that no post can carry it (observe_stream.MAX_POST_ITEMS,
+        MAX_POST_BYTES): what its worker turns back - its own compressed items (observe_stream.items_in) and the
+        contents of its blocks, each counted as one, as the stream counts them - past what a post holds or turns back
+        into, or one item past what a worker turns back of one."""
+        sizes = [len(c) for c in contents.values()]
+        count, total, most = _observe.items_in(packed)
+        count, total, most = count + len(sizes), total + sum(sizes), max([most, *sizes])
+        if count > _observe.MAX_POST_ITEMS:
+            raise ValueError(f"it holds {count} items that go compressed - each camera picture, and each large array, "
+                             f"bytes or text - and a post takes at most {_observe.MAX_POST_ITEMS}: send fewer of them "
+                             "in one observation")
+        if total > _observe.MAX_POST_BYTES:
+            raise ValueError(f"its items that go compressed come to {_act_size.size_words(total)} as they are, and a "
+                             f"post takes at most {_act_size.size_words(_observe.MAX_POST_BYTES)}: send fewer or "
+                             "smaller ones in one observation")
+        if most > _observe.MAX_STREAM_BYTES:
+            raise ValueError(f"one of its items that go compressed is {_act_size.size_words(most)} as it is, and a "
+                             f"worker turns back at most {_act_size.size_words(_observe.MAX_STREAM_BYTES)} of one: "
+                             "send it smaller")
+
     def _unwritten(self, worker: Any) -> "tuple[int, Optional[float]]":
         """The bytes of the observations not queued on the robot's stream yet, and when the oldest of all it has to write
         was handed over - None where nothing waits."""
@@ -391,7 +413,9 @@ class _ObservationStream:
         try:
 
             packed, marks = _marked.packed(self, inputs, episode_id, cut)
-            self._fits(len(packed) + (sum(len(c) for c in cut.last[1].values()) if cut is not None and cut.last else 0))
+            contents = cut.last[1] if cut is not None and cut.last else {}
+            self._fits(len(packed) + sum(len(c) for c in contents.values()))
+            self._fits_a_post(packed, contents)
         except Exception as exc:
 
             _marked.unsent(self, episode_id)

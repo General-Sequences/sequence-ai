@@ -59,18 +59,13 @@ class Record:
 # What a key of the server's starts with: seq.observations, seq.actions, seq.plans and any it adds. An observation
 # holding one would read as the server's.
 RESERVED_PREFIX = "seq."
-# ... but a perception policy's robot stamps its frames under the contract's CAPTURED_KEY, restated here as
-# RESERVED_PREFIX is (tests/test_perception.py holds the two alike).
-CAPTURED_KEY = "seq.captured_at"
 
 
-def reserved_refused(value: Any, *, perception: bool = False) -> str | None:
-    """Why an observation cannot be taken, holding a top-level key of the platform's, or None. A perception policy's
-    takes CAPTURED_KEY, which observe(captured_at=) writes; FRAME_KEY, its worker's, is refused as any other."""
+def reserved_refused(value: Any) -> str | None:
+    """Why an observation cannot be taken, holding a top-level key of the platform's, or None."""
     if isinstance(value, dict):
         for key in value:
-            if (isinstance(key, str) and key.startswith(RESERVED_PREFIX)
-                    and not (perception and key == CAPTURED_KEY)):
+            if isinstance(key, str) and key.startswith(RESERVED_PREFIX):
                 return (f'"{key}" is the platform\'s: keys that start with "{RESERVED_PREFIX}" cannot be observed, '
                         "so name it something else")
     return None

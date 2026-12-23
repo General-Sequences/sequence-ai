@@ -3,16 +3,17 @@ sequence_ai: SequenceLink, open source. Serve a robot policy from a GPU, and con
 
 A policy is a class with @seq.policy, @seq.sample and @seq.infer, which `sequence serve` serves from a GPU. On the robot,
 connect() opens one connection to it and hands back a Policy: your robot hands it what it observes (observe), asks for
-the next action chunk when your own code says so (act), and plays the chunk its own way, at its own rate.
+the next action chunk when your own code says so (act), and plays the chunk its own way, at its own rate - each step
+checked before it is written to the motors (move).
 
     import sequence_ai
 
-    with sequence_ai.connect("http://your-gpu:8000", token="...") as policy_user:   # where `sequence serve` runs
+    with sequence_ai.connect("http://your-gpu:8000", token="...", move=robot_user.apply) as policy_user:
         policy_user.wait_until_ready()                                 # once, before the robot moves
         policy_user.observe(observation_user)                          # as the robot makes it; never blocks
         actions_user = policy_user.act()["actions"]                    # the next chunk; its first dimension is time
         for step_user in actions_user:                                 # played by your code, at your rate
-            robot_user.apply(step_user)
+            policy_user.move(step_user)                                # checked, then robot_user.apply(step_user)
 
 Two brains, one string between them
 A VLM looks at a snapshot, decides *what* to do next, and says it in a sentence. This package is
@@ -43,14 +44,14 @@ And `interrupt()` cuts through an act waiting on a starting worker or a slow ans
 latency is never a property of the service (see Policy.interrupt).
 
 Safety
-An action returned by any model is model output, not a safe robot command. This library does
-not check joint limits, reachability, collisions, velocity, or anything else. Bounds
-checking and an e-stop belong between this library and your motors. connect(on_stale=) is told
-the moment the arm runs out of answer, so that you can hold it; it is no emergency stop, which stays physical.
+An action returned by any model is model output, not a safe robot command. move(step) checks each step before it is
+written to the motors - every number finite, and what connect(limits=) declares: its shape, each value's low and high,
+how far it moves in one step - writes nothing it refuses, and nothing after it until reset(at). Reachability,
+collisions and velocity are not checked, and an e-stop stays physical. connect(on_stale=) is told the moment the arm
+runs out of answer, so that you can hold it.
 
 ── On GS's platform ──────────────────────────────────────────────────
-A deployment by its name - connect("my_policy_user") - models - chat() with one of them, and computer vision among them,
-cv (`from sequence_ai import cv`) - your account, GPUs,
+A deployment by its name - connect("my_policy_user") - models - chat() with one of them - your account, GPUs,
 billing and usage are sequence-cloud's, GS's client for its platform, which `pip install sequence-ai` installs with it
 on every machine one of its wheels installs on (`sequence doctor` says whether this is one), your key in
 SEQUENCES_API_KEY. A server of your own - connect("http://..."), chat(server=...) - is this package's, on any machine.
@@ -103,6 +104,7 @@ from .errors import (
     PermissionDenied,
     PolicyError,
     SequencesError,
+    StepRefused,
     StreamRefused,
     Unavailable,
     from_response,
@@ -156,7 +158,6 @@ if TYPE_CHECKING:
         from seq import registration as registration
         from seq import reset as reset
         from seq import robot_description as robot_description
-        from seq import safety as safety
         from seq import sample as sample
         from seq import shutdown as shutdown
 
@@ -207,6 +208,7 @@ __all__ = [
     "InternalError",
     "CertPinError",
     "StreamRefused",
+    "StepRefused",
     "MissingPackage",
     "from_response",
 ]
@@ -214,7 +216,6 @@ __all__ = [
 
 _CLOUD_NAMES = frozenset((
         "record", "models", "account", "gpu", "gpus", "billing", "usage", "fleet", "decide", "DecideResult", "Model",
-        "cv",
         "GpuBadRequest", "GpuOverLimit", "GpuNoCard", "DEFAULT_BASE_URL", "Transport",
 ))
 
@@ -227,7 +228,7 @@ _CLOUD_NAMES = frozenset((
 
 
 _SEQ_NAMES = frozenset((
-    "PolicyDefinitionError", "SeqAuthoringError", "safety", "Camera", "Episode", "policy", "container_policy",
+    "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
     "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "arm", "robot_description",
     "Image", "Volume", "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted",
     "DeploymentState", "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
@@ -285,6 +286,8 @@ def connect(
     arm: str | os.PathLike[str] | None = None,
     language_model: str | None = None,
     observe: Callable[[], Any] | None = None,
+    move: Callable[[Any], Any] | None = None,
+    limits: dict[str, Any] | None = None,
     wait: bool = True,
 ) -> Policy | Any:
     """
@@ -377,6 +380,21 @@ def connect(
                 between acts, for a policy that reads every step. The platform's robot-use agents, which think a step
                 for up to 30 s, take none yet: connect() refuses one (InvalidRequest). None: act() goes on what
                 observe() handed over, as ever
+    move        the function that writes one step to your motors - arm_user.move_to - which policy.move(step) calls,
+                once, on the thread that called it, with the step as it was handed, after checking it: every number
+                finite, and what limits= declares. A step that fails is not written: move() raises StepRefused saying
+                which number is off and by how much, and every move() after it raises StepRefused until
+                policy.reset(at). What the function raises is raised as it is, never tried again, and stops move() the
+                same way. Nothing calls it but move(): no thread of the SDK's, no timer. With arm=, a step is what the
+                arm's action() hands back; without, a row of the policy's answer. None: no move()
+    limits      what the motors take, for move() to check each step against, kept on this machine: a dict of "unit"
+                ("rad", "deg", ... - one for every number, or one for each), "low" and "high" - one number for each
+                number of a step, shaped as a step - and, where a value may move only so far from one step to the next,
+                "max_step" - one number, or one for each. Each step then holds one number at each cell low declares,
+                each within its low and high, and within its max_step of the step written before it - or of
+                policy.reset(at), which says where the arm reads now and is called before the first move() where
+                max_step is declared. A key of a step that holds no number ("thinking") goes as it is. Needs move=;
+                None: only that every number is finite
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
                 the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
                 a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
@@ -405,6 +423,11 @@ def connect(
 
         raise InvalidRequest(f"observe= is the function act() reads the robot with - one that returns the observation, "
                              f"as observe() takes it - not {type(observe).__name__}")
+    gate = None
+    if move is not None or limits is not None:
+        from .act.gate import gate_of
+
+        gate = gate_of(move, limits)
     if arm is not None:
 
 
@@ -440,7 +463,7 @@ def connect(
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                                   on_stale=on_stale, on_resume=on_resume,
                                   arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
-                      observe, wait)
+                      observe, wait, gate)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -461,7 +484,7 @@ def connect(
 
 
                               **({"language_model": language_model} if language_model is not None else {})),
-                  observe, wait)
+                  observe, wait, gate)
 
 
 def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: str | None) -> None:
@@ -501,13 +524,15 @@ def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: st
                 details={"reason": "robot_agent", "model": agent})
 
 
-def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool) -> Any:
+def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None) -> Any:
     """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
-    takes neither of these): act() reading the robot with `observe`, and, `wait`, the policy waited for until it is
+    takes none of these): act() reading the robot with `observe`; move() writing through `gate` - the one gate of each
+    handle one connect() made, as they drive one robot's motors; and, `wait`, the policy waited for until it is
     ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
     then is raised: nothing is left open for a handle the robot never got.
     
 """
+    handles = policy if isinstance(policy, tuple) else (policy,)
     try:
         if observe is not None:
             chain = getattr(policy, "_chain", None)
@@ -515,14 +540,22 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool) -> Any:
                 raise InvalidRequest(f"observe= is act()'s, and this connection's handle ({type(policy).__name__}) "
                                      "has no act() that reads the robot")
             chain(observe)
+        if gate is not None:
+            for handle in handles:
+                through = getattr(handle, "_move_through", None)
+                if through is None:
+                    raise InvalidRequest(f"move= is move()'s, and this connection's handle ({type(handle).__name__}) "
+                                         "has no move()")
+                through(gate)
         if wait:
             waits = getattr(policy, "_connect_wait", None) or getattr(policy, "wait_until_ready", None)
             if waits is not None:
                 waits()
     except BaseException:
-        close = getattr(policy, "close", None)
-        if close is not None:
-            close()
+        for handle in handles:
+            close = getattr(handle, "close", None)
+            if close is not None:
+                close()
         raise
     return policy
 
@@ -771,8 +804,7 @@ def __getattr__(name: str) -> Any:
         return value
 
 
-
-    if name in ("network", "engine", "act", "markers", "perception"):
+    if name in ("network", "engine", "act", "markers"):
         return importlib.import_module(f".{name}", __name__)
 
 

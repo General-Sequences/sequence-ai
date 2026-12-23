@@ -122,7 +122,7 @@ def end_open() -> None:
     no connection and no thread made, which Python allows no more as it ends (3.12). Best effort, never raises.
     WHY: its seat goes back as it ends, but its episodes would not end, so a policy of one copy would keep the robot's
     next program waiting until the episode had had no act for 300 s - and a robot that gives its episode the same name
-    each time would be answered from the last program's observations (act/policy._id_for)."""
+    each time would be answered from the last program's observations (act/episodes._id_for)."""
     until = time.monotonic() + _END_OPEN_S
     asked: list = []
     for conn in list(_LIVE):

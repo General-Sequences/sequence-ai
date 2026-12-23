@@ -21,6 +21,8 @@ Server side (the GPU), for a uvicorn server:
     ping            a server-side ping, so the robot's connection is not left idle while the server's event loop
                     is free: the options to pass, or websockets' own server with them (ping.serve)
     frames.decode   a picture sent as JPEG, back into the array its policy reads
+    frames.screen   a picture from the network checked before a decoder of yours is given it: its limits, one picture,
+                    whole, without its metadata
 
 Both sides:
     msgpack_io      observations and responses as msgpack, numpy arrays as their raw data; reads openpi's layout too

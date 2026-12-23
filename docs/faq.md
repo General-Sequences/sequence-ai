@@ -143,16 +143,21 @@ network's way out is through it. This machine's own addresses (`localhost`, `127
 - `sequence doctor` says which proxy reaches the platform, and `sequence check <deployment>` which way a robot's stream
   goes.
 
-### `... the proxy http://... (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through ...`
+### `the platform answered, but this machine's network did not let it reach its worker, on port 8080 ...`
 
-A robot's stream to its worker, `sequence policy shell` and `sequence connect` reach the worker at port 8080, and
-through a proxy they ask it to `CONNECT` there. Many company proxies let port 443 alone through. Ask your network admin
-to allow `CONNECT` to port 8080: the workers' addresses change with each machine, so it is the port that is allowed,
-not an address. Nothing goes around the proxy by itself: where your network lets connections out directly,
-`NO_PROXY=*` in the robot's process makes them directly.
+A robot reaches the platform at port 443 and its worker at port 8080, on one WebSocket (wss); `sequence policy shell`
+and `sequence connect` reach the worker there too. Many company networks let port 443 alone out: a proxy that allows
+`CONNECT` to 443 alone, as Squid's stock rules do, or a firewall that drops or refuses the rest, where the words in
+brackets say the stream did not open in time or the worker could not be reached. Ask your network admin to let
+connections out to port 8080 - through a proxy, `CONNECT` to port 8080: the workers' addresses change with each
+machine, so it is the port that is allowed, not an address - or run the robot on a network that reaches it. Until
+then `connect()` and `wait_until_ready()` warn with the port and what to let through, and `act()` raises `Unavailable`
+(`details["reason"]` `"network"`, `details["worker_port"]` `8080`): acting again on that network meets the same.
+Nothing goes around a proxy by itself: where your network lets connections out directly, `NO_PROXY=*` in the robot's
+process makes them directly.
 
 ```text
-sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not reach its worker, on port 8080 for 3 s (worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through - ask your network admin to allow CONNECT to port 8080, or, where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still, and once it is reached call observe() and act() on this same policy again - it connects again by itself (hint: a firewall or a proxy may stop this machine's connections to port 8080: let WebSocket (wss) connections out to port 8080, or run the robot on a network that reaches it; in the robot's loop, catch sequence_ai.errors.Unavailable, hold the arm and go on to the next step, as the docs' loop does)
+sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080, for 6 s (worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through - ask your network admin to allow CONNECT to port 8080, or, where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 (hint: a firewall or a proxy may stop this machine's connections to port 8080: ask your network admin to let WebSocket (wss) connections out to port 8080, or run the robot on a network that reaches it)
 ```
 
 ## Sending and reading
@@ -287,6 +292,25 @@ It begins with it. Each episode a robot opens under a name gets characters of it
 adds a mark of the robot after that, so two robots that use the same name, or a program that starts again, never share
 an episode. Never compare `episode.id` for equality: `episode.id == "left-arm"` is never true. `end_episode()` returns
 the id the episode went under, the one `episode.id` begins with.
+
+### `StepRefused: not moved: ...`
+
+`policy.move(step)` wrote nothing: the step had a number that is NaN or infinite, or broke what `connect(limits=)`
+declares. The message says which number is off and by how much. Every `move()` after it raises `StepRefused` too and
+writes nothing, until `policy.reset(at)` with where the arm reads now, called once you have looked at the arm. A motor
+holding position stays at the last target written to it; one driven by velocity keeps going, so stop it in your own
+`except`.
+
+```text
+sequence_ai.errors.StepRefused: not moved: joints[3] would move 0.42 rad from the step written before it (0.31 to 0.73), 0.32 over its max_step 0.1. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
+sequence_ai.errors.StepRefused: not moved: joints[1] is 85.9, 84.15 over its high 1.75 rad - in degrees? 85.9 degrees is 1.499 rad. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
+sequence_ai.errors.StepRefused: not moved: step[0][0] has no cell in limits=: limits= declares 6 numbers, and this step has 60 - 10 steps of 6: move() takes one at a time. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
+sequence_ai.errors.StepRefused: not moved: limits= declares max_step, and nothing says yet where the arm is to measure this step from: call policy.reset(<where the arm reads now>) before the first move().
+```
+
+`details["reason"]` is `"nan"`, `"shape"`, `"range"`, `"max_step"` or `"stopped"`, and `details["cell"]` names the
+number. Where the function you gave `connect(move=)` raised, that error is raised as it is, and each `move()` after it
+raises `StepRefused` with `details["reason"]` `"stopped"` until `policy.reset(at)`: where the motors went is not known.
 
 ## On the server
 

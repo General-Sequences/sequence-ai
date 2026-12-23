@@ -11,7 +11,7 @@ Upstream trigger  - a caller, once per request (unlike act, there is no loop her
 Downstream effect - POST `<server>/chat/completions`; sequence-cloud's chat (POST /v1/chat) for a model of the
                     platform's, or MissingPackage saying what this machine lacks for it; or a local InvalidRequest
 
-WHY a model of the platform's goes to sequence-cloud: a name of the platform's - connect("name"), models(), cv - is
+WHY a model of the platform's goes to sequence-cloud: a name of the platform's - connect("name"), models() - is
 sequence-cloud's, an address of your own the open package's, and chat() with a model of the platform's goes as they go,
 sequence-cloud carrying it and sequence_ai saying it.
 
@@ -73,10 +73,8 @@ def chat(
     takes images, use a content block list and build the image block with `sequence_ai.image(...)`
     (a file path, bytes, a PIL image or numpy array): `content=[{"type": "text", "text": "..."},
     sequence_ai.image("frame.jpg")]`. That produces the `{"type": "image_url", ...}` block with an
-    inline data URI. A file link of the platform's - `cv.upload_file()`'s, or a picture a vision model's
-    output links to - goes in the block as it is (`sequence_ai.image(link)`): the platform reads it and
-    sends the model the picture. Any other URL is not fetched, and is refused. Which models accept
-    images is up to each model, so the SDK does not gate it.
+    inline data URI. A URL is not fetched, and is refused. Which models accept images is up to each
+    model, so the SDK does not gate it.
 
     - `tools` / `tool_choice` — functions the model may call; `tool_choice` is "auto" | "none" |
       "required" or `{"type": "function", "function": {"name": ...}}` to force one. The model

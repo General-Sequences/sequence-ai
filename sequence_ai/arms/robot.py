@@ -391,7 +391,7 @@ class RobotArm:
 
     def checked(self, step: Any, state: Any, episode: Any = None) -> Any:
         """One step as the robot sends it, `step`: the arm's checked(step, state, episode=episode), `state` the raw
-        observation the robot last handed `episode` - its guards from the step it sent before in that episode."""
+        observation the robot last handed `episode` - its guards from the step it wrote before in that episode."""
         return self.instance.checked(step, state, episode=episode)
 
     def __repr__(self) -> str:
@@ -470,10 +470,16 @@ def _download(base: str, key: Optional[str], url: str, size: Optional[int], time
                 got = bytearray()
                 for chunk in r.iter_bytes():
                     got += chunk
-                    # past the size the platform said: never read to the end of whatever answered
+                    # past the size the platform said: never read to the end of whatever answered. No address raised
+                    # (it is the platform's storage), nor a push as the remedy: the same folder is the same version
+                    if len(got) > most and most != size:
+                        raise InternalError(f"the arm package is more than {most} bytes, the most read of one whose "
+                                            "size the platform does not say: not read on",
+                                            hint="report this error to General Sequences")
                     if len(got) > most:
-                        raise InternalError(f"the arm package at {urlsplit(at).path} is more than the {most} bytes "
-                                            "the platform said it is: not read on")
+                        raise InternalError(f"the arm package is more than the {most} bytes the platform recorded for "
+                                            "this version: it is not the package that was pushed, and is not read on",
+                                            hint="report this error to General Sequences")
                 return bytes(got)
         except httpx.TransportError as exc:
             raise InternalError(f"the arm package could not be downloaded: {error_text(exc)}") from exc

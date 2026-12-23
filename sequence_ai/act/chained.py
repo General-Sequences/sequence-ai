@@ -324,14 +324,20 @@ class _Chained:
     def _overdue(self, recaptured: bool) -> _Overdue | None:
         """For the wait on an act's answer (waits._Waits._watched), asked each turn of it: where the act is past its one
         deadline with no answer back - FRESH_S from when it began, its wait for the call before it counted in,
-        or, read again after a wait, from that read - what to raise in its place (no_answer_in_time); else None, and the
-        wait goes on."""
+        or, read again after a wait, from that read - what to raise in its place (no_answer_in_time, or, where this
+        machine's network does not let the robot reach its worker's port, that: DirectConnection.port_stopped); else
+        None, and the wait goes on."""
         if self._captured_at is None:
             return None
         now = time.monotonic()
         began = self._captured_at if recaptured or self._act_began is None else min(self._act_began, self._captured_at)
         if now - began <= _waits.FRESH_S:
             return None
+
+        stopped = getattr(self._t, "port_stopped", None)
+        unreached = stopped() if stopped is not None else None
+        if unreached is not None:
+            return _Overdue(self._unreached(unreached, now - began))
         waited = 0.0 if recaptured else self._waited_before
         return _Overdue(no_answer_in_time(now - self._captured_at, recaptured, waited, now - began))
 

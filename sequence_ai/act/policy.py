@@ -37,14 +37,10 @@ worker or a slow answer — the stop latency is never the service's.
 from __future__ import annotations
 
 import atexit
-import logging
-import secrets
-import string
 import sys
 import math
 import threading
 import time
-import uuid
 import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -53,7 +49,6 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import httpx
 
-from .. import perception as _perception
 from .._core.capacity import card_out_said as _card_out_said
 from .._core.capacity import default_queue_notice as _default_queue_notice
 from .._core.capacity import runs_too as _runs_too
@@ -62,14 +57,12 @@ from .._core import direct as _direct
 from .._core import gil as _gil
 from .._core import marked_observe as _marked
 from .._core import seat as _seat
-from .._core import line_share as _line
 from .._core.late import LateAnswers, wait_steps
 from .._core.pace import Pace
 from .._core.heartbeat import Heartbeat
 from .._core.stale import Stale, StaleState, StaleWatch
 from .._core.transport import Transport
 from .._core.rid import new_rid
-from .._core.names import name_or_id
 from .._core.warn import warn
 from .._core.reporting import (
     OUTCOME_ERROR,
@@ -79,97 +72,46 @@ from .._core.reporting import (
     Reporter,
     error_of,
 )
-from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, START_WAIT_S, Interrupted, _StartWait, _Waits, _gpu_said,
+from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, Interrupted, _StartWait, _Waits, _gpu_said,
                     _network, _span)
 from .chained import _Chained, _Overdue
+from .episodes import _NAMES_KEPT, _Episodes
+from .gate import _Moving
+from .ready import _Ready, _default_warming_notice, _stage_words
 from .._core.latency_stats import LatencyStats, now_us
 from ..errors import NOT_THE_PLATFORM, InvalidRequest, SequencesError, Unavailable
-from .types import Ready
 
 if TYPE_CHECKING:
     from ..arms.robot import RobotArm
 
 
 
-_OWN, _OWN_LEN = string.ascii_lowercase + string.digits, 12
-_NAME_MOST = 256 - 1 - _OWN_LEN
-
-_NAMES_KEPT = 256
-
-_log = logging.getLogger("sequence_ai")
-
-
-_FRAMES_KEPT = 256
-
-
-
-
 _SAID_ARMS: set = set()
-_GUARDS_DOC = "https://generalsequences.com/docs/arms/#arm-guards"
 
-
-SAY_WAITED_S = 30.0
+_MOVE_HOW = ("hand each step to policy.move(step), connecting with move= (the function that writes your motors) and "
+             "limits=: each step is checked from the one written before it, and one that fails is not written")
 
 
 def _unchecked(arm: Any) -> None:
-    """Said once a process, at an arm's second act, where its arm.py lists guards and its loop never called checked()."""
+    """Said once a process, at an arm's second act, where its arm.py lists guards and its loop sends act()'s steps with
+    neither checked() nor move()."""
     if not arm.guarded or not arm.checks or "unchecked" in _SAID_ARMS:
         return
     _SAID_ARMS.add("unchecked")
-    warn(f"{arm.name} lists guards: send each step through policy.checked(step) as your robot sends it - act() holds "
-         "an answer to them as it comes, from where the arm reads then, and a step your loop sends after skipping rows "
-         f"or holding still is not measured from the one before it ({_GUARDS_DOC})")
+    warn(f"{arm.name} lists guards, and act() holds an answer to them as it comes, from where the arm reads then: a "
+         f"step your loop sends after skipping rows or holding still is not measured from the one before it - {_MOVE_HOW}")
 
 
 def _old_arm(arm: Any) -> None:
-    """Said once a process, where checked() is called on an arm whose guards cannot check a step as it is sent."""
+    """Said once a process, where checked() is called on an arm whose guards cannot check a step as it is written."""
     if "old" in _SAID_ARMS:
         return
     _SAID_ARMS.add("old")
-    how = ("copy urdf_arm.py and guards.py from a new `sequence init` of the arm it was made from into its folder"
-           if arm.local is not None else f"`sequence arm pull {arm.name}` takes its newest")
-    warn(f"{arm.name}'s urdf_arm.py is from before policy.checked(): its guards hold each answer as act() hands it back, "
-         f"and each step goes as it is - {how} ({_GUARDS_DOC})")
+    warn(f"{arm.name} lists guards, and its urdf_arm.py checks no step as your loop writes it: checked() hands each "
+         f"step back as it is - {_MOVE_HOW}")
 
 
 _COST_FRESH_S = 2.0
-
-
-def _id_for(name: Any) -> str:
-    """The id of an episode opened under `name`, the robot's own: the name, "-" and random characters of its own.
-    InvalidRequest for a name no worker would take with them - never cut, which could make two names one.
-    WHY its own each time it is opened: a server keeps an episode by its id, each observation by its number, and one
-    whose number it has is one sent again. Under the name alone, a program started again - one that ended without
-    close(), or was killed - had its observations from 0 taken for the last program's, and its acts answered from the
-    last one of those until its numbers passed them; a second robot of that name acted on the first one's; all 200.
-
-
-
-    """
-    if not isinstance(name, str) or not 1 <= len(name) <= _NAME_MOST:
-        raise InvalidRequest(f"episode_id is a name of 1 to {_NAME_MOST} characters, not "
-                             + (f"one of {len(name)}" if isinstance(name, str) else f"{name!r:.80}"))
-    return f"{name}-{''.join(secrets.choice(_OWN) for _ in range(_OWN_LEN))}"
-
-
-def _default_warming_notice(waited_s: float, retry_s: float) -> None:
-    """Say that a wait is happening, in the caller's terms rather than the wire's.
-
-    WHY this is not `warnings.warn`: a warning reads as "you did something questionable", and
-    a cold start is neither the caller's fault nor a mistake. It is also emitted once per
-    Python warning registry by default, so the second and later notices during a
-    twenty-minute wait vanish -- exactly when a human most needs to see that something is
-    still happening.
-
-    It says that the machine is being started, and no time at all: not how long is left - the
-    platform sends no estimate of a cold start, only when to ask again (`retry_s`, 2 s), and printed
-    as "about 2s to go" that read as nearly done for the whole of a 139 s wait - nor how long it has
-    been, a number of seconds the user's rule keeps off everything a user reads; each line again
-    says it is still going. On stderr, because a robot's program writes its own data to stdout.
-
-
-    """
-    print(f"[sequences] {_NO_STAGE}", file=sys.stderr, flush=True)
 
 
 
@@ -195,38 +137,6 @@ def _unanswered(exc: Unavailable) -> bool:
 
         return False
     return isinstance(exc.__cause__, httpx.TransportError) or exc.status in (502, 503, 504)
-
-
-
-
-
-
-
-
-
-_STAGE_WORDS = {"card": "getting the closest GPU available",
-                "boot": "starting up the GPU",
-                "files": "fetching the model's image and weights",
-                "loading": "loading the model"}
-_CPU_STAGE_WORDS = {"card": "getting the closest machine available",
-                    "boot": "starting up the machine"}
-_SLOW = ", slower than its start usually takes"
-
-
-
-_NO_STAGE = "starting the machine for the model, which can take minutes"
-_MINUTES = ", which can take minutes"
-
-
-def _stage_words(said: dict) -> str | None:
-    """Where the start a ready poll's answer stands for is (its `stage`), in its words - a deployment on CPU's (`cpu`)
-    without the word GPU -, slower than its start usually takes where the platform says it is past it; None where it
-    names no stage."""
-    stage = said.get("stage")
-    if not isinstance(stage, str) or not stage:
-        return None
-    words = (_CPU_STAGE_WORDS if said.get("cpu") else {}).get(stage) or _STAGE_WORDS.get(stage, stage)
-    return words + (_SLOW if said.get("eta_unknown") == "past_expected" else "")
 
 
 
@@ -261,7 +171,7 @@ _seat.on_ending(_end_reports)
 atexit.register(_end_reports, "exit")
 
 
-class Policy(_Waits, _Chained):
+class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
     """
     A handle on one model, holding one live connection.
 
@@ -292,16 +202,6 @@ class Policy(_Waits, _Chained):
         self._handed_at: OrderedDict[str, float] = OrderedDict()
 
 
-        self._frames: OrderedDict[str, OrderedDict[int, float]] = OrderedDict()
-        self._delivered: OrderedDict[str, int] = OrderedDict()
-
-        self._last_rid: str | None = None
-
-
-        self._line_share = _line.LineShare()
-        self._noted: tuple | None = None
-
-
 
         self._latency = LatencyStats(counters=["acts", "observations"], latencies=["act_us", "worker_us", "network_us"])
 
@@ -321,6 +221,7 @@ class Policy(_Waits, _Chained):
         self._playing_shift = 0.0
 
         self._left_shift: float | None = 0.0
+
 
 
         self._checks = False
@@ -475,102 +376,7 @@ class Policy(_Waits, _Chained):
         if rep is not None:
             rep.record(metrics.to_report())
 
-    def _episode_for(self, episode_id: str | None) -> str:
-        """The id of the episode a call goes under (L0): the one open under the name `episode_id`, or whose id that is -
-        opened now under the name where none is (_id_for), and this handle's current episode from now on - else the
-        current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
-        observations reach the policy's observe method, in order, before the act that follows them, with no episode
-        named."""
-        with self._episode_lock:
-            if episode_id is not None:
-                opened = self._open_as(episode_id)
-                if opened is None:
-                    opened = _id_for(episode_id)
-                    self._named[episode_id], self._names[opened] = opened, episode_id
-                self._episode = opened
-            elif self._episode is None:
-                opened = self._episode = uuid.uuid4().hex
-                self._named[opened] = self._names[opened] = opened
-            return self._episode
-
-    def _open_as(self, episode_id: Any) -> str | None:
-        """Under _episode_lock: the id of the open episode the robot calls `episode_id`, or whose id that is - what
-        label() returns and on_stale says, of one it did not name."""
-        if not isinstance(episode_id, str):
-            return None
-        if episode_id in self._named:
-            return self._named[episode_id]
-        return episode_id if self._named.get(self._names.get(episode_id, "")) == episode_id else None
-
-    def _id_of(self, episode_id: str) -> str:
-        """The id of the episode the robot calls `episode_id`: the open one, else the last it called so, of those still
-        known (_NAMES_KEPT) - else `episode_id` itself, an id."""
-        with self._episode_lock:
-            return (self._open_as(episode_id)
-                    or next((i for i, name in reversed(self._names.items()) if name == episode_id), episode_id))
-
-    def _name_of(self, episode: str | None) -> str | None:
-        """What the robot calls the episode of id `episode`: the name it gave it, else the id."""
-        with self._episode_lock:
-            return self._names.get(episode, episode) if episode is not None else None
-
-    def end_episode(self, episode_id: str | None = None) -> str | None:
-        """End an episode on its worker now - this handle's current one (the one its observe() and act() calls go under
-        when they name none, or the last they named), unless `episode_id` names another; the next call opens a new one -
-        so a policy that keeps an episode's state frees it at once (its end runs) and its copy is free for the robot's
-        next episode. close() ends the one left open.
-        Returns the id it ended - its name first, where the robot gave it one; after a reset (its copy stopped, the
-        robot moved) the new one it went on under - which its policy's episode.id begins with; None when none was open.
-        Never raises.
-
-            for episode in episodes:
-                for obs in episode.observations():
-                    policy.observe(obs)
-                    if time_to_act():
-                        robot.play(policy.act())
-                policy.end_episode()
-
-        WHY: a loop of act() calls had no way to end its episode, and a policy of one copy held it until the
-        worker's idle time ran out: the next episode's first act waited for it.
-"""
-        with self._episode_lock:
-            episode = ((self._open_as(episode_id) or episode_id) if episode_id
-                       else self._episode or getattr(self._t, "open_episode", None))
-
-            getattr(self, "_raw", {}).pop(episode, None)
-            getattr(self, "_handed_at", {}).pop(episode, None)
-            getattr(self, "_frames", {}).pop(episode, None)
-            getattr(self, "_delivered", {}).pop(episode, None)
-            if episode_id is None or episode == self._episode:
-
-                self._episode = None
-
-            name = self._names.get(episode) if episode else None
-            if name is not None and self._named.get(name) == episode:
-                del self._named[name]
-            while len(self._names) > _NAMES_KEPT + len(self._named):
-                self._names.pop(next(i for i, n in self._names.items() if self._named.get(n) != i))
-
-        late = getattr(self, "_late", None)
-        if late is not None:
-            late.end_run("episode_end")
-        stale = getattr(self, "_stale", None)
-        if stale is not None:
-            stale.ended()
-        pace = getattr(self, "_pace", None)
-        if pace is not None:
-            pace.ended()
-
-
-
-        self._playing_ends, self._playing_shift = None, 0.0
-        end = getattr(self._t, "end_episode", None)
-        if not episode or end is None:
-            return None
-        self._mark_episode_cost()
-        return end(episode) or episode
-
-    def observe(self, inputs: Any, *, episode_id: str | None = None, captured_at: Any = None) -> int:
+    def observe(self, inputs: Any, *, episode_id: str | None = None) -> int:
         """Hand one observation to the policy as the robot makes it, and get its number in the episode at once. Every
         input goes through observe(); act() carries none.
 
@@ -602,10 +408,6 @@ class Policy(_Waits, _Chained):
         - opened by the first observe() or act() after none was, or after end_episode() - which the next act() goes
         under too. The episode opened under a name is its own: its id, and its policy's episode.id, begins with the name
         and goes on with characters of its own, so another program or robot of that name never acts on its observations.
-
-        `captured_at`: for a perception policy (sequence_ai.perception), the robot's own stamp of the frame, a number by
-        any clock of the robot's; it comes back as given on the result of that frame (PerceptionResult.captured_at),
-        and nothing in this library reads it. Refused (InvalidRequest) for any other policy and for inputs not a dict.
 
         WHY: an act was the only upload, so every frame between two acts waited for the next one - 24 frames, 1.3 MB and
         a read p50 of 425 ms from a robot at home."""
@@ -645,10 +447,6 @@ class Policy(_Waits, _Chained):
             if time.monotonic() - handed > FRESH_S and left is not None:
 
                 return left(episode, time.monotonic() - began, time.monotonic() - handed)
-        if captured_at is not None:
-
-
-            inputs = self._stamped(inputs, captured_at)
         self._beat_start()
         try:
             number = observe(inputs, episode)
@@ -662,110 +460,8 @@ class Policy(_Waits, _Chained):
             self._handed_at.move_to_end(episode)
             while len(self._handed_at) > _NAMES_KEPT:
                 self._handed_at.popitem(last=False)
-            if isinstance(number, int) and self.perception:
-
-                frames = self._frames.setdefault(episode, OrderedDict())
-                frames[number] = handed
-                while len(frames) > _FRAMES_KEPT:
-                    frames.popitem(last=False)
-                self._frames.move_to_end(episode)
-                while len(self._frames) > _NAMES_KEPT:
-                    self._frames.popitem(last=False)
-        if self.perception:
-
-            self._line_share.observed(inputs)
         self._latency.count("observations")
         return number
-
-    def _stamped(self, inputs: Any, captured_at: Any) -> Any:
-        """`inputs` with the robot's own stamp of the frame under perception.CAPTURED_KEY: a number, for a perception
-        policy's inputs, which are a dict - InvalidRequest, in words, for anything else."""
-        if not self.perception:
-            raise InvalidRequest("observe(captured_at=...) goes to a perception policy (@seq.policy(perception=True)), "
-                                 f"whose results carry it back; {self.model} is none")
-        if isinstance(captured_at, bool) or not isinstance(captured_at, (int, float)):
-            raise InvalidRequest(f"observe(captured_at=...) is the robot's own stamp of the frame, a number - not "
-                                 f"{captured_at!r}")
-        if not isinstance(inputs, dict):
-            raise InvalidRequest(f"observe(captured_at=...) goes beside the keys of a dict, and these inputs are a "
-                                 f"{type(inputs).__name__}")
-        return {**inputs, _perception.CAPTURED_KEY: captured_at}
-
-    def ready(self) -> Ready:
-        """
-        Is the model loaded and able to serve? Returns `(ready, eta_seconds)` - a `Ready`, which also says, once a
-        worker serves, the card it runs on (`card`) and what that card costs an hour (`gpu_usd_per_hour`; its CPU and
-        memory are billed on top: `usd_per_hour` has them in).
-
-        Does not block, does not need an observation, and the poll is not billed. Polling starts nothing: a poll only
-        looks at what this robot holds. While it holds nothing - no seat, no worker starting for it, no place in line -
-        `ready` is False and the answer says `cold` (its `status`), and `wait_until_ready()` then connects: that seats
-        the robot on a running worker with room, or starts a worker for it on the closest GPU available - or puts
-        it in line. A worker started for it is
-        billed from the moment its machine has its GPU, its start included.
-
-        Poll it every few seconds - as `wait_until_ready()` does (`poll_s`, 5 s). Each poll is one request on your key's
-        requests a minute (600 on Starter; the other plans: https://generalsequences.com/pricing/), which every robot on
-        the key shares, with its connects and keepalives; acts go to the worker and do not count. A robot polling every
-        0.5 s spends 120 of them a minute: five such robots fill Starter's, and the key's requests are refused (429)
-        until the minute rolls on.
-
-        While a worker's start is getting its GPU it is (False, None), and the returned Ready's eta_unknown is
-        "waiting_for_card", since how long that takes is not known in advance. Once it has its GPU, eta counts down to
-        when the start should serve, and only ever down. A deployment on CPU does the same, with a machine in place of
-        the GPU. Past what its start should take it is None and `eta_unknown` is "past_expected"; where the platform has
-        no estimate it is a typical cold start, 120 s. The `stage` of GET /v1/act/ready's answer says where the start
-        is: "card", "boot", "files" or "loading".
-
-        The answer is for this robot: while it waits in line - put there by its connect, its deployment holding its
-        `max_gpus` with every slot taken, or its `max_robots` connected - `ready` is False though a worker is up. The returned `Ready` then says where
-        it stands: `queued` is True and `queue_position` its place; its body's `seat_note` says when the seats it waits
-        for come back. A poll takes no seat: in line, the robot's connect asks for one at the line's pace (the answer's
-        `retry_after_s`: 1 s at the head of the line, 5 s behind it), and says why it waits and about how long - as
-        `wait_until_ready()` and `act()` do.
-
-        A seat follows the Policy that holds it: given back the moment that Policy closes (`close()`, the end of a
-        `with`) or its process exits or is told to end (SIGTERM, SIGHUP), and within 60 s of a crash; while the Policy
-        is open it is kept by a background keepalive, and a seat holds its worker, billed as it runs, whether or not the
-        robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. One of the
-        platform's robot-use agents ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
-        account while it runs, and refuses the acts after it until end_episode() starts another. Its worker's
-        `idle_timeout` runs from when the robot goes. So is what its connect gives this robot before its first act - its
-        seat, the worker started
-        for it, its place in line, which its polls keep - so a robot that gives up waiting frees them at once, or within
-        60 s when it is killed. A robot whose seat went takes one again at its next act, or waits in line.
-        """
-        body = self._ready_body()
-        return Ready(bool(body.get("ready")), body.get("eta_s"), body.get("card"), body)
-
-    def _ready_body(self) -> dict:
-        """The raw `/v1/act/ready` answer: {ready, eta_s, status}, status being `building` (the image is
-        still being built — no worker can start yet), `starting` (the worker it holds a place on is booting), `ready`
-        (it holds a seat on a running worker), `queued` (this robot waits in line for a slot: `queue_position`, and
-        `retry_after_s` for when its connect asks again), or `cold` (it holds nothing: its connect places it, which
-        wait_until_ready() sends - a poll only looks, and starts nothing). A starting answer says how long a robot stays
-        in line for its card (`start_wait_s`), which no start is held to. It names this robot's session, so the
-        platform answers for this robot: a
-        deployment that holds its max_gpus with every slot taken, or has its max_robots connected, is not ready for it
-        though a worker is up.
-        
-"""
-        self._assert_open()
-        session = getattr(self._t, "session", None)
-
-        query = f"model={name_or_id(self._model)}" + (f"&session={session}" if session else "")
-        try:
-            return self._t.get(f"/v1/act/ready?{query}")
-        except Unavailable as exc:
-            if exc.status != 429:
-                raise
-
-
-            raise Unavailable(
-                f"{exc.message} - ready() polls count against the key's requests a minute, with every robot's on "
-                "the key: poll every few seconds, as wait_until_ready() does (every 5 s), or at the line's "
-                "retry_after_s", status=exc.status, code=exc.code, body=exc.body, details=exc.details,
-                retry_after_s=exc.retry_after_s, request_id=exc.request_id, hint=exc.hint) from exc
 
     def _say_queued(self, position: Any, eta_s: Any, waited_s: float, reason: Any, note: Any = None,
                     details: Any = None) -> None:
@@ -800,86 +496,6 @@ class Policy(_Waits, _Chained):
             _default_queue_notice(position, eta_s, waited_s, reason, details=details)
             return
         self._on_queue(position, eta_s, waited_s, reason)
-
-    def wait_until_ready(self, timeout_s: float | None = None, poll_s: float = 5.0) -> float:
-        """
-        Block until the model can serve. Returns the seconds spent waiting.
-
-        **Call this before your control loop, not inside it.** Loading pi0.5 on an L4 takes
-        117-125 s for a worker that reads its deployment's compile cache - what a robot waking a
-        scaled-to-zero deployment waits for; the first worker, the build check `sequence deploy` waits
-        for, compiles and takes 275-363 s - and a chunk's execution budget is 533 ms, so a cold
-        first `act()` is hundreds of times the budget it lives in, and there is no way for the
-        loop to tell that apart from a slow model, because both arrive as one long request.
-        
-
-
-
-
-        before — the loop's first iteration absorbs the cold start and the timing is unreadable
-        after  — connecting is its own phase; every iteration after it measures the model
-
-            policy.wait_until_ready()        # once, before the robot needs to move
-            while running:
-                policy.observe(observe())
-                for step in policy.act().steps:
-                    robot.step(step)
-
-        It places the robot itself: its polls only look, and while one says the robot holds nothing (`cold`) it
-        connects - at most once every `poll_s` - which seats the robot on a running worker with room, starts a worker
-        for it on the closest GPU available, or puts it in line. In line, its connect asks for a seat again at the
-        line's pace (the answer's `retry_after_s`), saying where it stands and why (`on_queue`), until it is seated or
-        the platform's queue_timeout_s ends the line; while a worker starts for it, or its version builds, it only
-        polls, every `poll_s` - sooner while a worker starts, when the platform's answer says so (`retry_after_s`), as
-        when it is nearly up.
-
-        Once it is seated, the connection to the worker is opened before it returns - the TLS handshake done and the
-        worker's certificate checked - so an act sent at once waits for neither, and from then on the robot holds its
-        place on the worker as a first act would have given it. That takes at most the connection's own timeout
-        (connect(timeout_s=), 30 s by default). A connection that fails, or is still opening then, does not hold it: a
-        warning says so, and the first act connects or opens its own.
-
-        With connect(pictures="keyframes") or "auto" - not "exact", the default, whose pictures go as they are, through
-        no encoder - the encoders a camera picture may load - sequence_ai.base's
-        codec, PyAV and its H.264 encoder - load meanwhile, on a thread of their own, and this returns once they have
-        (within `timeout_s`; past it, the first picture waits for the rest): their first load after an install takes
-        seconds - 10-21 s on a Mac, while macOS checks each library PyAV brings - which the robot's first act would
-        wait for otherwise (marked_observe.warm). Not where a server of your own says its robots send no video (its
-        /ping's "video": its policy's example holds no camera picture): nothing loaded, nothing waited for. Where it
-        said nothing yet, they load at once, as before. A wait for them past a second is said on stderr, once.
-
-        A server of your own (connect("http://...")) is asked its GET /ping every half second, naming this robot: one
-        that seats its robots (sequence serve of a policy that declares hz) is not ready for it while it has no seat
-        for it - a robot it seats gives its seat up as it closes, at the end of its `with` - and at the bound the wait
-        raises Unavailable, reason not_seated, with the server's why. Its first act takes the seat. While nothing
-        answers there, a line on stderr says so after 3 s, and again every 15 s: the address, and that Ctrl-C stops the
-        wait. Not for a Policy opened with an on_warming= of its own, which hears a wait's notices in their place.
-
-        Interruptible: `interrupt()` during the wait raises out of it rather than making the
-        caller sit through the remaining poll interval — a cold start is long enough that a stop
-        issued inside one has to take effect inside it too.
-
-        `timeout_s` bounds the wait from its start. Unset, the policy's `startup_timeout_s` (connect()) bounds it, in
-        line or not, as it bounds an act's. With neither - or startup_timeout_s=0, which has an act raise at once
-        rather than wait, not this wait the robot asked for - it lasts 1800 s from its start, as the platform names no
-        deadline for a start; a line lasts until the platform's queue_timeout_s ends it.
-        """
-        return self._wait_ready(timeout_s, poll_s)
-
-    def _connect_wait(self) -> float:
-        """connect()'s own wait (wait=True, its default), before it hands the robot its Policy: wait_until_ready()'s,
-        within the policy's startup_timeout_s where it set one, else START_WAIT_S - the platform's wait for a start's
-        card - saying every SAY_WAITED_S how long it has waited and how long it may; past it, Unavailable as
-        wait_until_ready() gives up, its bound named. Ctrl-C stops it, and connect() closes the connection.
-        WHY: a loop that never called wait_until_ready() met a cold start at its first act, and raised.
-
- """
-        say = SAY_WAITED_S if self._on_warming is _default_warming_notice else None
-        if self._startup_timeout_s:
-            return self._wait_ready(self._startup_timeout_s, named="startup_timeout_s", say_every_s=say)
-        named = (f"connect's wait, {START_WAIT_S:.0f} s at most - startup_timeout_s= waits longer for a policy that "
-                 "starts slower")
-        return self._wait_ready(START_WAIT_S, named=named, say_every_s=say)
 
     def _wait_ready(self, timeout_s: float | None, poll_s: float = 5.0, *, named: str | None = None,
                     say_every_s: float | None = None) -> float:
@@ -925,26 +541,6 @@ class Policy(_Waits, _Chained):
         finally:
             over.set()
         return time.monotonic() - began
-
-    def _say_loading(self, loading: threading.Event, over: threading.Event) -> None:
-        """A line on stderr once the encoders (marked_observe.warm) have loaded for marked_observe.SAY_LOADING_AFTER_S
-        and are not loaded yet, unless the wait for them is `over` by then: what the robot waits for, and on a Mac why
-        (marked_observe.loading_words). Not to a program with an on_warming= of its own, which took a wait's notices
-        over, as the own server's are (waits._own_wait_said).
-        WHY counted from the load's start, on a thread of its own: dlopen holds the GIL, so the robot's ready poll waits
-        on the load behind it, and a second counted from the wait for the encoders alone came after most of the wait -
-        a first run of the quickstart's robot.py waited 4.12 s and said nothing. And the first run after PyAV is
-        installed waited 13-21 s with nothing on the screen, which a reader took for a hang.
- 
-"""
-        if self._on_warming is not _default_warming_notice:
-            return
-
-        def say() -> None:
-            if not loading.wait(_marked.SAY_LOADING_AFTER_S) and not over.is_set():
-                print(f"[sequences] {_marked.loading_words()}", file=sys.stderr, flush=True)
-
-        threading.Thread(target=say, daemon=True, name="seq-encoders-said").start()
 
     def _wait_loaded(self, loading: threading.Event, deadline: float | None) -> None:
         """wait_until_ready()'s wait for the picture encoders (marked_observe.warm) once the model is ready, to the wait's
@@ -1130,8 +726,7 @@ class Policy(_Waits, _Chained):
             if self._interrupt.wait(wait):
                 raise Interrupted()
 
-    def act(self, *, episode_id: str | None = None, seed: int | None = None,
-            max_age_s: float | None = None) -> Any:
+    def act(self, *, episode_id: str | None = None, seed: int | None = None) -> Any:
         """
         One act: the policy's act function called, and what it returned - as it returned it.
 
@@ -1163,19 +758,10 @@ class Policy(_Waits, _Chained):
         refuses or drops a key of an answer.
 
 
-        A perception policy's answer (@seq.policy(perception=True), sequence_ai.perception) comes back read: a
-        PerceptionResult, its items by name (a depth map a float32 array, decoded when first read), with `frame`, the
-        number observe() gave the frame it answers, `observed_at` and `age_s` by this machine's monotonic clock, and
-        `late`: whether that frame was older than `max_age_s` seconds when act() handed it over (None without
-        max_age_s). A late result is still handed over, marked, as the newest the robot knows; a result of a frame older
-        than one already handed over (a retry's, come back late) is None. A robot of a batch whose frame its policy did
-        not answer raises PolicyError, in its policy's words; an answer this sequence-ai cannot read raises
-        PerceptionDecodeError (UnsupportedEnvelopeVersionError for a newer version), with `.raw`, the answer as it came.
-        Any other policy's answer is handed over as it came; max_age_s changes nothing of it.
-
-        ⚠️ What comes back is model output, not a safe robot command. Nothing in this
-        library checks joint limits, reachability, collisions, or whether the step is safe at
-        the robot's current velocity. Validate before you actuate.
+        ⚠️ What comes back is model output, not a safe robot command, and act() checks none of it. move(step) checks
+        each step before your motors are written - every number finite, and what connect(limits=) declares: its shape,
+        each value's low and high, how far it moves in one step - and nothing else: reachability, collisions and
+        whether a step is safe at the robot's current velocity stay yours.
 
         A worker that is starting - the first, or one starting because the robot's last one ended - is waited out:
         within the policy's
@@ -1204,10 +790,6 @@ class Policy(_Waits, _Chained):
 
         stale = self._interrupt.is_set()
         self._assert_open()
-        if max_age_s is not None and (isinstance(max_age_s, bool) or not isinstance(max_age_s, (int, float))
-                                      or not max_age_s > 0):
-            raise InvalidRequest(f"act(max_age_s=...) is how old a perception result's frame may be, in seconds above 0 "
-                                 f"- not {max_age_s!r}")
         self._beat_start()
         with self._driving("act"):
 
@@ -1226,9 +808,6 @@ class Policy(_Waits, _Chained):
 
                 asked_at = self._read_before_act(options["episode_id"], self._act_wait())
             answer = self._answer(options, asked_at=asked_at)
-            if _perception.is_answer(answer) and self.perception:
-
-                return self._perceived(options["episode_id"], answer, max_age_s)
             arm = getattr(self, "_arm", None)
             if arm is None:
                 return answer
@@ -1238,7 +817,7 @@ class Policy(_Waits, _Chained):
                 state = self._raw.get(options["episode_id"])
             steps = arm.action(answer, state)
             self._arm_acts += 1
-            if self._arm_acts == 2 and not self._checks:
+            if self._arm_acts == 2 and not self._checks and self._gate is None:
                 _unchecked(arm)
             return steps
 
@@ -1288,7 +867,10 @@ class Policy(_Waits, _Chained):
         /v1/act/model-calls, read again at most every 2 s), of it the episode under way's, "episode_cost_usd", and the
         last ended one's, "last_episode_cost_usd" (each end_episode() marks the number then) - none of them where the
         platform does not say it, as for a server of the robot's own.
-"""
+
+        Connected with move= (connect(move=)), "steps": the steps move() wrote, refused and saw a write of raise; why
+        it is stopped ("nan", "shape", "range", "max_step", "write"), None while steps go; the last step written; and
+        the last refused, with its reason and its message. Kept on the robot alone: none of it goes to the platform."""
         out = self._latency.snapshot()
         usd = self._model_calls_usd()
         if usd is not None:
@@ -1308,38 +890,10 @@ class Policy(_Waits, _Chained):
             stream = getattr(getattr(self._t, "_worker", None), "_stream", None)
             each = getattr(stream, "stats", None)
             out["lines"] = each() if callable(each) else [{"line": name, "open": False} for name in names]
+        gate = self._gate
+        if gate is not None:
+            out["steps"] = gate.stats()
         return out
-
-    def _say_stage(self, said: Any, wait: Any = None) -> None:
-        """Where a start this robot waits for is, said on stderr a line as it changes and no time in it: what the
-        platform's answer says of it - its worker's own stage (gpu.stage: "loading", "warming up" ...), else the
-        start's (stage), else that its version builds or its machine starts - the same words on an act's, an observe()'s
-        and wait_until_ready()'s waits; a wait of its own (`wait`) says its first line again.
-
-
-        A wait's first line that names a stage of its start says how long such a wait is, in words and with no
-        number - ", which can take minutes" (_MINUTES) -, as its line with no stage always did; its next lines say the
-        stage alone.
-        WHY: once the platform named each stage on an act's wait too, its first line had no word of how long it is,
-        where "starting the machine for the model, which can take minutes" had said it.
-
-        
-
-"""
-        if getattr(self, "_stage_wait", None) is not wait:
-            self._stage_wait, self._stage_said = wait, None
-        d = said if isinstance(said, dict) else {}
-        gpu = d.get("gpu") if isinstance(d.get("gpu"), dict) else {}
-        own = gpu.get("stage")
-        words = ("its version is building" if d.get("status") == "building"
-                 else _STAGE_WORDS.get(own, own) if isinstance(own, str) and own
-                 else _stage_words(d) or _NO_STAGE)
-        if words != getattr(self, "_stage_said", None):
-
-            first = (getattr(self, "_stage_said", None) is None and words not in (_NO_STAGE, "its version is building")
-                     and not words.endswith(_SLOW))
-            self._stage_said = words
-            print(f"[sequences] {self._model}: {words}{_MINUTES if first else ''}", file=sys.stderr, flush=True)
 
     def _model_calls_usd(self, *, fresh: bool = False) -> float | None:
         """What this connection's model calls have cost the account so far, as the platform says it (GET
@@ -1474,61 +1028,8 @@ class Policy(_Waits, _Chained):
 
     def _took(self, body: dict) -> None:
         """An answer on its way to act()'s caller: its perf kept (_last_perf) - each try was reported as it went
-        (_predict_raw) - and its request's id, which a perception result and its errors carry."""
+        (_predict_raw)."""
         self._last_perf = body.get("perf") if isinstance(body.get("perf"), dict) else {}
-        rid = body.get("request_id")
-        self._last_rid = rid if isinstance(rid, str) else None
-
-    def _perceived(self, episode: str, answer: dict, max_age_s: float | None) -> Any:
-        """A perception policy's answer as act() hands it over: read (perception._received), its age from when observe()
-        was handed its frame - or None where that frame is older than one a result was already handed over of (a
-        retry's or a reconnect's answer, come back late)."""
-        now = time.monotonic()
-        with self._episode_lock:
-            frames = dict(self._frames.get(episode) or {})
-        result = _perception._received(answer, observed_at=frames.get, max_age_s=max_age_s, now=now,
-                                       request_id=self._last_rid)
-        self._said_line(answer)
-        with self._episode_lock:
-            last = self._delivered.get(episode)
-            if result.frame is not None and last is not None and result.frame < last:
-                behind = True
-            else:
-                behind = False
-                if result.frame is not None:
-                    self._delivered[episode] = result.frame
-                    self._delivered.move_to_end(episode)
-                    while len(self._delivered) > _NAMES_KEPT:
-                        self._delivered.popitem(last=False)
-        if behind:
-            if not getattr(self, "_said_behind", False):
-                self._said_behind = True
-                warn(f"act() dropped a result of frame {result.frame}: one of frame {last}, a newer frame, was already "
-                     "handed over (a retry's answer, come back late) - act() returns None for it", line=False)
-            return None
-        return result
-
-    def _said_line(self, answer: dict) -> None:
-        """This act's time on the line, its answer read: told to the session's LineShare with the bytes its
-        observation went up as and its answer came down as, and what it says - once a session - warned and logged.
-        Nothing for an act _note_outside did not count (the first after a connect, one that waited for its worker)."""
-        noted, self._noted = self._noted, None
-        if noted is None:
-            return
-        worker = getattr(self._t, "_worker", None)
-        ping = getattr(getattr(worker, "outside", None), "ping_ms", None)
-        up = getattr(getattr(self._t, "_observation_sizes", None), "last", None)
-        said = self._line_share.acted(noted[0], noted[1], ping, up, _line.answer_bytes(answer), self.hz,
-                                      _marked.picture_bytes_of(self._t))
-        if said is not None:
-            warn(said, line=False)
-            _log.info("%s", said)
-
-    @property
-    def perception(self) -> bool:
-        """Whether the policy is a perception policy, as its server declared it (@seq.policy(perception=True)): act()
-        then hands back a PerceptionResult (sequence_ai.perception). False before this handle has connected."""
-        return bool((getattr(self._t, "_plays", None) or {}).get("perception"))
 
     def _split(self, metrics: CallMetrics) -> None:
         """An answered act's time split for stats(): its worker's own (its answer's handler_ms, from the act's last byte
@@ -1556,9 +1057,6 @@ class Policy(_Waits, _Chained):
             return
         note(metrics.total_ms - float(handler))
         _marked.acted(self._t, metrics.total_ms, metrics.perf)
-        if self.perception:
-
-            self._noted = (metrics.total_ms, metrics.perf)
 
     def _predict_raw(self, options: dict[str, Any]) -> dict:
         """act() (a call, L0): one /act carrying {seed, episode_id, params} - no data: every input goes through
@@ -1734,15 +1232,16 @@ class Policy(_Waits, _Chained):
 
     def checked(self, step: Any) -> Any:
         """
-        One step as your robot sends it to its motors, held to its arm's guards again - from the step it sent before:
+        One step as your robot writes it to its motors, held to its arm's guards again - from the step it wrote before:
 
             arm_user.move_to(policy_user.checked(rows_user[row_user]))
 
         act() holds each answer to the guards in arm.py as it comes, from where the robot reads then. A loop that goes on
-        from the row the arm has reached sends a row they never measured from the one it sent before - rules.max_step
+        from the row the arm has reached writes a row they never measured from the one it wrote before - rules.max_step
         let its first step jump the rows it skipped - and a step they hold came back where the robot read, which an arm
         whose servos sag under its weight sank to at every answer. Through checked(), each step is measured from the one
-        sent before, a step held stays where the robot was sent, and none goes more than 0.5 rad from where it reads.
+        written before, a step held stays at the target written before, and none goes more than 0.5 rad from where it
+        reads.
         With no arm, or one whose arm.py lists no guards, the step as it is. (sequence_ai.arms; urdf_arm.py's checked)
 
 

@@ -19,13 +19,17 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-__all__ = ["FRAMES_MISSING", "FRAMES_OVER_LIMIT", "ObserveFrame", "ObserveRequest", "ObserveResponse"]
+__all__ = ["FRAMES_MISSING", "FRAMES_OVER_LIMIT", "POST_TOO_LARGE", "ObserveFrame", "ObserveRequest",
+           "ObserveResponse"]
 
 
 
 
 FRAMES_MISSING = "frames_missing"
 FRAMES_OVER_LIMIT = "frames_over_limit"
+
+
+POST_TOO_LARGE = "post_too_large"
 
 
 class ObserveFrame(BaseModel):

@@ -106,15 +106,48 @@ def exif_behind_a_jpg0_marker(jpeg: bytes) -> bytes:
     return inserted(jpeg, b"\xff\xf0" + (len(exif) + 2).to_bytes(2, "big") + exif)
 
 
-def dhp_jpeg(width: int, height: int) -> bytes:
-    """An 8 x 8 JPEG with a DHP segment (FF DE) after its frame header that declares `width` x `height`: Pillow reads
-    DHP with its frame-header reader, and keeps that size."""
-    jpeg = saved(gradient(size=(8, 8)), "JPEG")
+def _frame_header(jpeg: bytes) -> tuple[int, int]:
+    """Where `jpeg`'s frame header (SOF0, as Pillow writes it) starts, and where it ends."""
     at = jpeg.index(b"\xff\xc0")
-    end = at + 2 + int.from_bytes(jpeg[at + 2:at + 4], "big")
+    return at, at + 2 + int.from_bytes(jpeg[at + 2:at + 4], "big")
+
+
+def jpeg_declaring(width: int, height: int) -> bytes:
+    """An 8 x 8 JPEG whose frame header (SOF0) declares `width` x `height`: its image data is still the 8 x 8 one."""
+    jpeg = saved(gradient(size=(8, 8)), "JPEG")
+    at, _ = _frame_header(jpeg)
+    return jpeg[:at + 5] + struct.pack(">HH", height, width) + jpeg[at + 9:]   # past marker, length and precision
+
+
+def jpeg_of_two_frame_headers(width: int, height: int) -> bytes:
+    """An 8 x 8 JPEG with a second frame header (SOF0) after its first that declares `width` x `height`: Pillow reads
+    both, and keeps the size of the last."""
+    jpeg = saved(gradient(size=(8, 8)), "JPEG")
+    at, end = _frame_header(jpeg)
     frame = bytearray(jpeg[at + 4:end])
     frame[1:5] = struct.pack(">HH", height, width)               # its height, then its width, after the precision
-    return jpeg[:end] + segment(0xDE, bytes(frame)) + jpeg[end:]
+    return jpeg[:end] + segment(0xC0, bytes(frame)) + jpeg[end:]
+
+
+def of_kind(jpeg: bytes, marker: int) -> bytes:
+    """`jpeg` (baseline, as Pillow writes it) with its frame header's marker made `marker`: a JPEG that says it is of
+    another kind - lossless, arithmetic-coded, hierarchical - before its image data, which is not."""
+    at, _ = _frame_header(jpeg)
+    return jpeg[:at + 1] + bytes((marker,)) + jpeg[at + 2:]
+
+
+def lossless_jpeg(width: int = 1024, height: int = 768) -> bytes:
+    """
+    A lossless JPEG (SOF3) of `width` x `height` grey pixels, all 128, written here byte by byte as no writer of
+    Pillow's writes one: predictor 1, each pixel's difference from it 0, coded as the one 1-bit code of its Huffman
+    table - a bit a pixel, all zeros. 98,353 bytes at 1024 x 768. Pillow 12.3.0's thumbnail() of one, to half its
+    size or less, writes past its memory: the process dies (SIGSEGV, SIGBUS or SIGTRAP), or raises OSError, run to run
+    (CVE-2026-112403); decoded at its own size, it decodes.
+    """
+    frame = segment(0xC3, struct.pack(">BHHB", 8, height, width, 1) + bytes((1, 0x11, 0)))
+    table = segment(0xC4, bytes((0x00, 1)) + bytes(15) + bytes((0,)))   # DC table 0: one code of length 1, for 0
+    scan = segment(0xDA, bytes((1, 1, 0x00, 1, 0, 0)))                  # one component, table 0, predictor 1
+    return b"\xff\xd8" + frame + table + scan + bytes((width * height + 7) // 8) + b"\xff\xd9"
 
 
 def advisories(jpeg: bytes) -> dict[str, bytes]:
@@ -155,6 +188,30 @@ def png_headers(*sizes: tuple[int, int]) -> bytes:
     Pillow keeps the size of the last IHDR before the image data."""
     headers = b"".join(_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) for w, h in sizes)
     return b"\x89PNG\r\n\x1a\n" + headers + _chunk(b"IDAT", zlib.compress(bytes(4))) + _chunk(b"IEND", b"")
+
+
+def animated(png: bytes) -> bytes:
+    """`png` as an animated PNG of one frame, its own image data: an acTL and the frame's fcTL after its IHDR, as
+    Pillow's APNG writer puts them. Pillow opens it as an APNG and decodes the picture."""
+    width, height = struct.unpack(">II", png[16:24])
+    frame = struct.pack(">IIIIIHHBB", 0, width, height, 0, 0, 1, 1, 0, 0)  # sequence 0, the whole picture, delay 1/1
+    return png[:33] + _chunk(b"acTL", struct.pack(">II", 1, 0)) + _chunk(b"fcTL", frame) + png[33:]
+
+
+def padded(png: bytes, size: int) -> bytes:
+    """`png` made `size` bytes long by a private ancillary chunk of zeros after its IHDR: a picture of that many bytes
+    whose pixels are `png`'s."""
+    return png[:33] + _chunk(b"prVt", bytes(size - len(png) - 12)) + png[33:]
+
+
+def without_end(picture: bytes) -> bytes:
+    """`picture` - a JPEG or a PNG as Pillow writes them - without its last marker or chunk: a JPEG's EOI, a PNG's IEND.
+    Its image data is whole: Pillow alone decodes it to the picture."""
+    if picture[:2] == b"\xff\xd8":
+        assert picture[-2:] == b"\xff\xd9"
+        return picture[:-2]
+    assert picture[-12:] == _chunk(b"IEND", b"")
+    return picture[:-12]
 
 
 def cleared_apng(width: int, height: int) -> bytes:

@@ -36,7 +36,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python does the same, but asks for none where it listens on this machine alone, `host="127.0.0.1"`) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
 | TLS | Off: plain HTTP | `sequence serve --tls` (`serve(tls=True)`): HTTPS on a certificate made once for you and kept in `~/.config/sequence-ai/tls`; it prints the certificate's SHA-256 fingerprint, which the robot passes to `connect()` |
 | Idle connections | Kept open 5 minutes | always on |
-| Size | A request's body, or a message of a robot's stream, up to 64 MB | `limit=` |
+| Size | A request's body, or a message of a robot's stream, up to 128 MiB, as on the platform; what a post's compressed pictures turn back into, as much | `limit=` |
 
 ## On the robot: `connect()`
 
@@ -54,10 +54,11 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
 | Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
+| Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=`, `timeout_s=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
+`pictures=`, `timeout_s=`, `observe=`, `move=`, `limits=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
 
 ## Check what is on
 

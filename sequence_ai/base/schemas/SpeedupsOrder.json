@@ -21,6 +21,11 @@
       "title": "Limit S",
       "type": "number"
     },
+    "remeasure": {
+      "default": false,
+      "title": "Remeasure",
+      "type": "boolean"
+    },
     "switches": {
       "anyOf": [
         {
@@ -41,5 +46,5 @@
   ],
   "title": "SpeedupsOrder",
   "type": "object",
-  "x-contract-version": "0.5.74"
+  "x-contract-version": "0.5.76"
 }

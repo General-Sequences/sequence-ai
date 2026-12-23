@@ -369,6 +369,76 @@ def test_a_frame_of_seq_s_own_is_never_the_policy_s():
     assert cuda_graphs._raised_at(raised) == f"{cuda_graphs._shown(__file__)}:{called}"
 
 
+def _linked(link, folder) -> str:
+    """`link`, made a link to `folder` (its own links resolved): the same files by another path."""
+    import os
+
+    link.symlink_to(os.path.realpath(folder), target_is_directory=True)
+    return str(link)
+
+
+def test_where_python_names_its_standard_librarys_folder_by_a_link_its_frames_are_never_the_policys(
+        tmp_path, monkeypatch):
+    """Homebrew's Python names its standard library's folder by its opt/ link (sysconfig) and runs its modules from the
+    Cellar/ folder the link points to: what json's code raised, called by the policy, is said at the policy's line."""
+    import json
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    named = {key: _linked(tmp_path / key, paths[key]) for key in ("stdlib", "platstdlib")}
+    monkeypatch.setattr(sysconfig, "get_paths", lambda *args, **kwargs: {**paths, **named})
+    try:
+        json.loads("not json")                               # json's code, called by the policy
+    except ValueError as exc:
+        raised = exc
+    called = _line_of("# json's code, called by the policy")
+    assert cuda_graphs._raised_at(raised) == f"{cuda_graphs._shown(__file__)}:{called}"
+
+
+def test_a_standard_library_module_run_from_a_link_to_its_folder_is_never_the_policys(tmp_path):
+    """json's decoder run from a link to the standard library's folder, its frames' file the link's path, is Python's
+    own all the same: what it raised, called by the policy, is said at the policy's line."""
+    import importlib.util
+    import os
+    import sysconfig
+
+    stdlib = _linked(tmp_path / "stdlib", sysconfig.get_paths()["stdlib"])
+    spec = importlib.util.spec_from_file_location("_decoder_by_a_link", os.path.join(stdlib, "json", "decoder.py"))
+    decoder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(decoder)
+    try:
+        decoder.JSONDecoder().decode("not json")             # json's code by a link, called by the policy
+    except ValueError as exc:
+        raised = exc
+    called = _line_of("# json's code by a link, called by the policy")
+    assert cuda_graphs._raised_at(raised) == f"{cuda_graphs._shown(__file__)}:{called}"
+
+
+def test_a_standard_library_folder_of_links_to_each_of_its_files_holds_pythons_own_frames(tmp_path, monkeypatch):
+    """A standard library's folder that holds a link to each of its files, as conda and stow make one: its frames'
+    files are the folder's by their path as named, so what json's code there raised, called by the policy, is said at
+    the policy's line."""
+    import importlib.util
+    import os
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    stdlib = tmp_path / "stdlib"
+    (stdlib / "json").mkdir(parents=True)
+    (stdlib / "json" / "decoder.py").symlink_to(os.path.join(os.path.realpath(paths["stdlib"]), "json", "decoder.py"))
+    monkeypatch.setattr(sysconfig, "get_paths",
+                        lambda *args, **kwargs: {**paths, "stdlib": str(stdlib), "platstdlib": str(stdlib)})
+    spec = importlib.util.spec_from_file_location("_decoder_by_its_own_link", str(stdlib / "json" / "decoder.py"))
+    decoder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(decoder)
+    try:
+        decoder.JSONDecoder().decode("not json")             # json's code in a folder of links, called by the policy
+    except ValueError as exc:
+        raised = exc
+    called = _line_of("# json's code in a folder of links, called by the policy")
+    assert cuda_graphs._raised_at(raised) == f"{cuda_graphs._shown(__file__)}:{called}"
+
+
 def _line_of(mark: str) -> int:
     """The line of this file that holds `mark`."""
     with open(__file__, encoding="utf-8") as f:

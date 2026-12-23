@@ -202,15 +202,3 @@ def test_decode_reads_an_mpo_as_its_first_picture_whatever_its_label_says(monkey
     with pytest.raises(ValueError, match="not a JPEG or PNG image"):
         decode("data:image/jpeg;base64," + base64.b64encode(tiff).decode())
     assert entered == []
-
-
-def test_decode_refuses_more_pixels_than_pillows_limit_before_reading_them(monkeypatch):
-    """A picture whose header declares more pixels than Pillow's MAX_IMAGE_PIXELS is refused before it is decoded, with
-    ValueError as every picture decode does not take - Pillow alone only warns below twice the limit. The limit is
-    read when the picture comes: a server that set it to None turned it off."""
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 10_000)
-    assert decode(pictures.black_png(100, 100)).shape == (100, 100, 3)
-    with pytest.raises(ValueError, match="pixels"):
-        decode(pictures.black_png(101, 100))
-    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", None)
-    assert decode(pictures.black_png(101, 100)).shape == (100, 101, 3)

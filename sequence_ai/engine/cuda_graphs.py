@@ -548,16 +548,19 @@ def _raised_at(exc: BaseException) -> Optional[str]:
     import sysconfig
     import traceback
 
-    theirs = {os.path.dirname(module.__file__)
+    # each path matched both as named and resolved: Homebrew names its stdlib by an opt/ link and runs it from
+    # Cellar/; conda and stow keep a real stdlib folder of a link to each file, whose frames match only as named
+    spellings = (os.path.abspath, os.path.realpath)
+    theirs = {os.path.dirname(spelled(module.__file__))
               for module in (sys.modules.get(name) for name in ("sequence_ai", "seq", "sequence_cloud", "torch"))
-              if module is not None and getattr(module, "__file__", None)}
-    theirs |= {sysconfig.get_paths()[name] for name in ("stdlib", "platstdlib")}
+              if module is not None and getattr(module, "__file__", None) for spelled in spellings}
+    theirs |= {spelled(sysconfig.get_paths()[name]) for name in ("stdlib", "platstdlib") for spelled in spellings}
     theirs_ = tuple(os.path.join(path, "") for path in theirs)
 
     def own(filename: str) -> bool:
         parts = filename.replace("\\", "/").split("/")
-        return not (filename.startswith("<") or filename.startswith(theirs_) or "site-packages" in parts
-                    or "dist-packages" in parts)
+        return not (filename.startswith("<") or any(spelled(filename).startswith(theirs_) for spelled in spellings)
+                    or "site-packages" in parts or "dist-packages" in parts)
 
     chain, seen, one = [], set(), exc
     while one is not None and id(one) not in seen:

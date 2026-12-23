@@ -21,8 +21,8 @@ from typing import Any
 class Model:
     """One entry of `models()`: everything on the platform a user can start from, told apart by `kind`.
 
-    kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "chat",
-                      "decide" or "cv" (computer vision), the rest of the row (pricing, supported_parameters, ...) is
+    kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "act" (a
+                      robot-use agent), "chat" or "decide", the rest of the row (pricing, supported_parameters, ...) is
                       in `raw`.
     kind="template" — a starting point for `sequence init <name>` (GET /v1/templates): `template_kind` is "policy",
                       `version` its one version, `usage` the command; it has no endpoint.
@@ -43,8 +43,7 @@ class Model:
 
     @property
     def short_id(self) -> str:
-        """`gpt-6-luna` rather than `accounts/sequences/models/gpt-6-luna`, and a vision model's whole name, what
-        cv.run() takes: `meta/sam-3-1/image-rle` (a template's id is its name already)."""
+        """`gpt-6-luna` rather than `accounts/sequences/models/gpt-6-luna` (a template's id is its name already)."""
         named = re.match(r"accounts/[^/]+/models/(.+)", self.id)
         return named.group(1) if named else self.id.rsplit("/", 1)[-1]
 

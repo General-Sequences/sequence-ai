@@ -15,9 +15,15 @@ episodes' state from what its observe function was handed.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import itertools
 import json
+import os
+import subprocess
+import sys
+import sysconfig
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +32,7 @@ pytest.importorskip("sequence_ai.base")         # serve() takes each robot's str
 from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.base.codec import marked  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402
+from sequence_ai.engine.data_plane import Refused  # noqa: E402
 from sequence_ai.engine.failed import FailedEpisodes  # noqa: E402
 from sequence_ai.engine.obs_format import EPISODES_KEPT  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
@@ -35,9 +42,8 @@ from tests.engine.test_episodes import _copy  # noqa: E402
 from tests.engine.test_serve import _ACT, _OBSERVE, _request, _run  # noqa: E402
 
 _EPISODES = itertools.count()
-# a Depth item of a version past both this reads (a depth stream's VERSION, a perception depth item's PERCEIVED_DEPTH),
-# which says so; and one without its dtype, which breaks its decoder
-UNREADABLE = {marked.MARK: "depth", "v": marked.PERCEIVED_DEPTH + 1}
+# a Depth item of a version this does not read, which says so; and one without its dtype, which breaks its decoder
+UNREADABLE = {marked.MARK: "depth", "v": marked.VERSION + 1}
 BROKEN = {marked.MARK: "depth", "v": marked.VERSION, "codec": "zstd-xor", "shape": [2, 2], "data": b""}
 
 
@@ -207,6 +213,96 @@ def test_an_answer_that_cannot_be_sent_is_a_500_with_its_reason():
     status, refused = _asked("function", [{"do_user": "answer what cannot be sent", "x_user": 1}])
     assert (status, refused["code"], refused["details"]) == (500, "policy_error", {"reason": "msgpack"})
     assert refused["detail"].startswith("the policy's answer cannot go back as msgpack: ")
+
+
+# ── a policy's traceback where a folder of Python's files is reached by a link ─────────────────────────────────────
+# the SDK's folder: sequence_ai/, seq/ and tests/
+ROOT = Path(__file__).resolve().parents[2]
+# serve()'s traceback of a function that raised, and the file sequence_ai was imported from
+_SERVED = """
+import json
+import sequence_ai
+from tests.engine.test_serve_refusals import _asked
+status, refused = _asked("function", [{"do_user": "raise a built-in", "x_user": 1}])
+assert status == 500, refused
+print(json.dumps([refused["details"]["exception"]["traceback"], sequence_ai.__file__]))
+"""
+
+
+def _linked(link: Path, folder: "str | Path") -> str:
+    """`link`, made a link to `folder` (its own links resolved): the same files by another path."""
+    link.symlink_to(os.path.realpath(folder), target_is_directory=True)
+    return str(link)
+
+
+def _named_by(folders: dict) -> str:
+    """Code that has sysconfig name the standard library's folders `folders`, before sequence-ai is imported."""
+    return ("import sysconfig\n_paths = sysconfig.get_paths\n"
+            f"sysconfig.get_paths = lambda *a, **k: {{**_paths(*a, **k), **{folders!r}}}\n")
+
+
+def _in_its_own_python(tmp_path: Path, code: str, sdk: "str | Path" = ROOT):
+    """What `code` prints last, as JSON, run in a Python of its own with the SDK imported from `sdk`."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(sdk), os.environ.get("PYTHONPATH")]))}
+    ran = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True, text=True,
+                         timeout=120)
+    assert ran.returncode == 0, ran.stderr[-2000:]
+    return json.loads(ran.stdout.strip().splitlines()[-1])
+
+
+def test_the_standard_librarys_frames_are_hidden_where_python_names_its_folder_by_a_link(tmp_path):
+    """Homebrew's Python names its standard library's folder by its opt/ link (sysconfig) and runs its modules from the
+    Cellar/ folder the link points to: the thread pool's and asyncio's frames that called the policy are hidden all the
+    same, and so are this package's after them."""
+    paths = sysconfig.get_paths()
+    named = {key: _linked(tmp_path / key, paths[key]) for key in ("stdlib", "platstdlib")}
+    tb, _ = _in_its_own_python(tmp_path, _named_by(named) + _SERVED)
+    # the policy's frames alone, from its first on
+    assert "test_serve_refusals.py" in tb.splitlines()[1] and "/sequence_ai/" not in tb.replace("\\", "/"), tb
+
+
+def test_a_standard_library_folder_of_links_to_each_of_its_files_holds_its_frames(tmp_path):
+    """A standard library's folder that holds a link to each of its files, as conda and stow make one: a thread pool
+    run from there is the standard library's by its path as named, and the traceback begins at the policy's frame."""
+    stdlib = tmp_path / "stdlib"
+    (stdlib / "concurrent" / "futures").mkdir(parents=True)
+    pool = stdlib / "concurrent" / "futures" / "thread.py"
+    pool.symlink_to(Path(os.path.realpath(sysconfig.get_paths()["stdlib"])) / "concurrent" / "futures" / "thread.py")
+    tb = _in_its_own_python(tmp_path, _named_by({"stdlib": str(stdlib), "platstdlib": str(stdlib)}) + f"""
+import importlib.util, json
+from sequence_ai.engine.data_plane import Refused
+from tests.engine.test_serve_refusals import _do
+spec = importlib.util.spec_from_file_location("_pool_in_a_folder_of_links", {str(pool)!r})
+pool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(pool)
+with pool.ThreadPoolExecutor(max_workers=1) as threads:
+    raised = threads.submit(_do, "raise a built-in", 1).exception()
+print(json.dumps(Refused.of(raised).details["exception"]["traceback"]))
+""")
+    assert "test_serve_refusals.py" in tb.splitlines()[1] and "thread.py" not in tb, tb
+
+
+def test_the_standard_librarys_frames_are_hidden_where_its_modules_are_run_from_a_link_to_its_folder(tmp_path):
+    """A thread pool run from a link to the standard library's folder, its frames' file the link's path, is the
+    standard library's all the same: the traceback begins at the policy's frame it called."""
+    stdlib = _linked(tmp_path / "stdlib", sysconfig.get_paths()["stdlib"])
+    spec = importlib.util.spec_from_file_location("_pool_by_a_link",
+                                                  os.path.join(stdlib, "concurrent", "futures", "thread.py"))
+    pool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pool)
+    with pool.ThreadPoolExecutor(max_workers=1) as threads:
+        raised = threads.submit(_do, "raise a built-in", 1).exception()
+    tb = Refused.of(raised).details["exception"]["traceback"]
+    assert tb.splitlines()[1].lstrip().startswith(f'File "{__file__}"') and "thread.py" not in tb, tb
+
+
+def test_this_packages_frames_are_hidden_where_it_is_imported_through_a_link(tmp_path):
+    """sequence-ai imported from a folder by a link to it - macOS's /tmp, a home folder's link to a shared one - runs
+    its files by the link's path: its frames are hidden all the same."""
+    sdk = _linked(tmp_path / "sdk", ROOT)
+    tb, imported = _in_its_own_python(tmp_path, _SERVED, sdk=sdk)
+    assert imported.startswith(sdk + os.sep), imported              # run from the link, or this holds nothing
+    assert "test_serve_refusals.py" in tb.splitlines()[1] and "/sequence_ai/" not in tb.replace("\\", "/"), tb
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -3,6 +3,62 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.76.0 — 2026-12-22
+
+The `seq` command and perception policies are removed, each step can be checked before it reaches your motors, and pictures are checked for format and size before they are decoded.
+
+### Removed
+
+- The `seq` command is removed, so write `sequence` in its place, and perception policies are no longer offered.
+
+### Added
+
+- With `connect(move=..., limits=...)`, `policy.move(step)` writes a step to your motors only within those limits, and past them raises `StepRefused` saying which number is off, then writes nothing until `policy.reset(at)`.
+
+### Changed
+
+- Pictures are checked for format and size before they are decoded, and observations too many for one request are sent in several.
+
+### Upgrading
+
+`pip install -U sequence-ai` no longer installs `seq`, so the machine's own `seq` answers it: where a script or
+Dockerfile runs `seq <command>`, write `sequence <command>`, or `python -m seq <command>`.
+
+Computer vision is removed from the platform: `@seq.policy(perception=True)`, `sequence_ai.perception`,
+`observe(captured_at=)`, `act(max_age_s=)`, `serve(perception=)`, `sequence_ai.cv` and `sequence models --endpoint cv`
+are gone, and chat takes no `/v1/files/` link: send a picture inline as base64. A `sequence-ai` older than 0.76.0 gets
+the platform's 410 for each: "Perception policies were removed from the platform." for a perception policy's deploy,
+"Computer vision was removed from the platform." for `cv`, and "File uploads were removed from the platform: send a
+picture to chat inline as base64." for an upload. An action policy, its deploy and its robots need no change.
+
+`seq.safety` and `sequence_ai.safety` are removed, `clip` and `limit_step` with them: they changed a step's numbers.
+Declare what your motors take in `connect(..., limits=...)` (`unit`, `low`, `high` and, if you like, `max_step`) and
+hand each step to `policy.move(step)`, which refuses a step that is off rather than change it. After a refusal,
+`policy.reset(at)` says where the arm is, and steps are written again.
+
+`frames.decode` refuses, before decoding it, a picture of more than 64 MiB or 89,478,485 pixels whatever
+`PIL.Image.MAX_IMAGE_PIXELS` is, an animated PNG, one cut short of its end, and a lossless, arithmetic-coded or
+hierarchical JPEG; a `sequence_ai.Video` frame of more than 89,478,485 pixels is refused before it is decoded. Send a
+baseline or progressive JPEG, or a PNG, of that many pixels or fewer. `frames.screen(raw)` runs the same checks before
+a decoder of yours: it returns the bytes to decode, without their metadata, or raises `frames.PictureRefused`, its
+`reason` saying which check failed.
+
+On a network that lets port 443 alone out, `act()` raises `Unavailable` with `details["reason"]` `"network"`, saying
+the network stops the worker's port 8080 and what to ask your network admin for, where it said `"waited"` and that its
+observation grew too old.
+
+`sequence serve` takes a request of up to 128 MiB, where it took 64 MiB: as much as an observation post may hold once
+its pictures are expanded.
+
+An observation post now holds at most 4096 compressed items (a camera picture, or a large array, bytes or text), and
+128 MiB once they are turned back. This release sends its observations in posts that fit, and `observe()` refuses an
+observation that holds more alone, saying what it holds and what a post takes. `sequence serve` answers a post past
+either with HTTP 413 `post_too_large` and keeps its episode going: a robot on 0.75.0 sends those observations again in
+posts of half as many on its own.
+
+`sequence serve` no longer answers an act with HTTP 500 when its robot came back after a pause, or its stream closed,
+while the act waited for its observation: the act keeps its robot's seat until it is answered.
+
 ## 0.75.0 — 2026-12-20
 
 Perception policies share a GPU among robots, `seq.robot_description()` takes camera calibration, idle workers try speed-ups that keep answers the same, and platform models are called robot-use agents.

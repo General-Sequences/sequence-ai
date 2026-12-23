@@ -69,21 +69,6 @@ _CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu a
 
 
 
-_REMOVED = {
-    "robots": "Robots and their keys were removed from the platform: connect to a policy with your account's API key.",
-    "recording": "Recording was removed from the platform.",
-    "follow": "GPU follow was removed from the platform: set the addresses a GPU lets in with its allow list "
-              "(PUT /v1/gpus/{id}/allow).",
-}
-
-
-
-_GONE = {"robot": "robots", "record": "recording", "gpu follow": "follow", "gpu follow-token": "follow"}
-
-
-
-
-
 
 
 _KEY_NOW = ("set SEQUENCES_API_KEY to a key made in the console (https://app.generalsequences.com/): every call is sent "
@@ -194,10 +179,6 @@ class _Parser(argparse.ArgumentParser):
     def _check_value(self, action: argparse.Action, value: Any) -> None:
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
             typed = f"{self.prog[len(PROG):]} {value}".strip()
-            gone = _GONE.get(typed)
-            if gone is not None:
-
-                self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {_REMOVED[gone]}\n")
             removed = _replaced(typed)
             if removed:
 

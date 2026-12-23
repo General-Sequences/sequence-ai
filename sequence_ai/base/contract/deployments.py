@@ -26,7 +26,6 @@ from sequence_ai.base.contract.accounts import SecretRef
 from sequence_ai.base.contract.planner import PlannerSpec
 from sequence_ai.base.contract.policy import (
     MAX_WAIT_FOR_BATCH_IS,
-    PERCEPTION_IS,
     ArmRef,
     ArmRefs,
     Concurrency,
@@ -36,7 +35,6 @@ from sequence_ai.base.contract.policy import (
     _arm_fields_gone,
     check_arm,
     check_chunk_lens,
-    check_perception,
 )
 
 __all__ = [
@@ -225,9 +223,6 @@ class DeploymentPolicy(BaseModel):
 
     planner: PlannerSpec | None = None
 
-
-    perception: bool | None = Field(default=None, description=PERCEPTION_IS)
-
     @model_validator(mode="after")
     def _planner_answers_no_act(self) -> "DeploymentPolicy":
         if self.planner is not None:
@@ -242,8 +237,6 @@ class DeploymentPolicy(BaseModel):
     @model_validator(mode="after")
     def _plays_what_it_holds(self) -> "DeploymentPolicy":
         check_chunk_lens(self.action_chunk_valid_len, self.action_chunk_replan_at)
-
-        check_perception(self.perception, self.action_chunk_valid_len, self.action_chunk_replan_at, self.planner)
         return self
 
     @field_validator("arm", mode="before")

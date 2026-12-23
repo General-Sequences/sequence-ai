@@ -1,7 +1,7 @@
 """
 Proxies: which one each connection this package opens goes through - the platform's REST, a robot's stream to its
 worker, a terminal, a tunnel, a download - by one rule (proxy_for), and the two ways through one: httpx's own for a
-request (transport, async_transport, client), a CONNECT tunnel for a socket (connect).
+request (transport, client), a CONNECT tunnel for a socket (connect).
 
 In one sentence: a URL → the proxy for its scheme from the environment alone (https_proxy, then HTTPS_PROXY, for
 https://; http_proxy, HTTP_PROXY for http://; then all_proxy, ALL_PROXY) → none for a host NO_PROXY names, for this
@@ -544,53 +544,12 @@ class _Routed(httpx.BaseTransport):
             made.close()
 
 
-class _AsyncRouted(httpx.AsyncBaseTransport):
-    """_Routed for an httpx.AsyncClient (sequence-cloud's CV calls): the same rule, its transports async ones."""
-
-    def __init__(self, make: Callable[..., Any], options: dict) -> None:
-        self._make, self._options = make, options
-        self._kept: Dict[Optional[str], Any] = {}
-        self._lock = threading.Lock()
-
-    def _for(self, proxy: Optional[Proxy]) -> Any:
-        key = proxy.url if proxy is not None else None
-        with self._lock:
-            made = self._kept.get(key)
-            if made is None:
-                made = self._kept[key] = _made(self._make, self._options, proxy)
-            return made
-
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        try:
-            proxy = proxy_for(str(request.url))
-        except ProxyFailed as exc:
-            raise _marked(httpx.ProxyError(str(exc), request=request), exc.proxy) from None
-        try:
-            return await self._for(proxy).handle_async_request(request)
-        except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
-            said = _said_as(proxy, exc, request.url)
-            if said is None:
-                raise
-            raise _marked(type(exc)(said, request=request), proxy) from exc
-
-    async def aclose(self) -> None:
-        with self._lock:
-            kept, self._kept = list(self._kept.values()), {}
-        for made in kept:
-            await made.aclose()
-
-
 def transport(make: Optional[Callable[..., Any]] = None, **options: Any) -> httpx.BaseTransport:
     """A client's transport that finds each request's way by the module's rule: `options` httpx.HTTPTransport's
     (verify, limits, local_address, socket_options…), `make` what makes each underlying transport (httpx.HTTPTransport;
     network.bind's for a robot's interface). Given to a client, it stops httpx reading the proxy variables itself, so
     this rule is the only one."""
     return _Routed(make or httpx.HTTPTransport, options)
-
-
-def async_transport(make: Optional[Callable[..., Any]] = None, **options: Any) -> httpx.AsyncBaseTransport:
-    """transport() for an httpx.AsyncClient."""
-    return _AsyncRouted(make or httpx.AsyncHTTPTransport, options)
 
 
 

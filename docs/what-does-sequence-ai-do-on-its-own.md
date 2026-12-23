@@ -12,13 +12,12 @@ a test named after each line holds it.
 | `connect()` waits for its policy to be ready | 600 s, or `startup_timeout_s` where you set it; a line on stderr every 30 s says how long it has waited and how long it may | `Unavailable`, saying what it waited for. Ctrl-C stops the wait and closes the connection; `connect(..., wait=False)` returns at once |
 | With `connect(observe=)`, `act()` reads the robot | Once as each act goes, on the thread that calls `act()`; once more after a wait in the act, never twice | The wait's `Unavailable` (details.reason `"waited"`), saying it read the robot again once already |
 | With `connect(observe=)`, `act()` waits for the call before it to end, where that one still runs (an act it gave up on): it reads the robot only after | Within the act's 5 s, counted from when it began | `Unavailable` (details.reason `"waited"`, held_by `"previous_call"`): the robot not read, nothing asked |
+| With `connect(move=)`, `move(step)` checks each step before your function writes it | Every number finite; with `limits=`, one number at each cell it declares (a key that holds no number, such as a robot-use agent's `"thinking"`, goes as it is), each within its `low` and `high`, and within `max_step` of the step written before it, the first measured from `reset(at)` | `StepRefused`, saying which number is off and by how much: nothing written, and every `move()` after it refused until `reset(at)` |
 | With `connect(observe=)`, `act()` waits for its answer | Until 5 s after the act began, its wait for the call before it counted in; or after its last read, where it read the robot again after a wait | `Unavailable` (details.reason `"waited"`), saying the answer has not come back; one that comes after goes to no act |
 | Once the robot runs, an act waits for its worker: one starting in place of the last, a place in line, its connection made again, room on it | 30 s an act, or `startup_timeout_s` if you set it lower; the policy's own time on an answer is not cut | `Unavailable`, naming the time limit when it ends the wait |
 | With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28 and still behind, you are told once that smaller pictures, or fewer a second, would keep up |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
 | A policy with `@seq.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried; nothing is queued behind it, nothing left out |
-| A perception policy's result of a frame older than one `act()` already returned, such as a retry's answer that arrived late | Every such result | `act()` returns `None`, so the robot never steps back to an older picture |
-| With a perception policy, `act()` measures how much of each round trip is spent on the line | Said once a connection, where over its last 10 acts the line takes half the round trip or more and 50 ms or more, and the robot gets fewer answers a second than its policy runs at | A warning and a line on the `sequence_ai` log, with what it measured and what would make it faster; nothing it sends changes |
 | An act reconnects to its worker after a failed try or a lost connection | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
 
 A first act, before the robot has moved, waits out a start as `wait_until_ready()` does: within `startup_timeout_s`,
@@ -40,7 +39,9 @@ picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Co
   comes after is handed to no act. Without
   `observe=`, sequence-ai bounds only its own waits: a picture that a wait (a start, a line, a dropped network) left
   more than 5 s old is never answered from, but the time your policy takes to answer is not in the 5 s, so leaving
-  `observe=` out is no faster way to be safe. Either way `act()` raises `Unavailable`, details.reason `"waited"`.
+  `observe=` out is no faster way to be safe. Either way `act()` raises `Unavailable`, details.reason `"waited"` -
+  or `"network"` where it waited for a worker whose port this machine's network does not let it reach, said with the
+  port and what to let through.
 - **It never calls the function you give `connect(observe=)` on a thread of its own.** Only the thread that calls
   `act()` calls it, one call at a time, so a camera or a motor bus that is not safe from two threads needs nothing more.
 - **It never turns what that function raises into `Unavailable`.** It is raised as it is: a loop that acts again at an
@@ -56,6 +57,12 @@ picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Co
 - **It never takes back a step your policy computed.** An answer it does not hand back, too old or no longer waited
   for, was computed all the same: a policy that keeps state between steps (a recurrent one, or one that keeps a chunk
   of rows of its own) has moved on by that step, so an answer not handed back is not as if it was never asked.
+- **It never changes a step, and never writes one on its own.** `move()` hands the function you gave `connect(move=)`
+  the very step it was given, once, on the thread that called it: no thread of its own, no timer, no value clipped or
+  smoothed. A step it refuses is replaced by nothing: a motor holding position stays at the last target written to it,
+  and one driven by velocity keeps going, so stop it in your own `except`.
+- **It never tries a write again.** What your function raises is raised as it is, and `move()` writes nothing more
+  until `reset(at)`: where the motors went is not known.
 - **It never stops your robot.** What it holds to is no answer to a picture more than 5 s old, not a robot that stops:
   an arm driven by velocities or torques keeps its last command when no new one comes, so stop it in your own
   `except` or give the robot a watchdog that stops it when its commands stop.
@@ -71,6 +78,9 @@ picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Co
   stuck, or one that hands back a frame it kept. Said once.
 - A loop that observes once before each act as well as `connect(observe=)`: each step goes twice. Said once; a loop that
   observes every step between acts, for a policy that reads every one, is not told.
+- The step that stops `move()` - refused, or its write raised - in the log `sequence_ai.move` at WARNING, once until
+  `reset(at)`: each `move()` refused while it stays stopped, and each step it writes, at DEBUG. `stats()["steps"]`
+  counts them and keeps the last of each. Both stay on the robot.
 
 ## Reading the robot on a thread of your own
 
@@ -138,6 +148,14 @@ sequence-ai's own tests, each named after what it holds:
 - Your robot is yours to stop:
   `test_page_at_its_limit_act_hands_back_nothing_and_an_arm_on_velocities_keeps_its_last_command_till_your_except`
 - Robot-use agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
+- Sending a step: `test_a_step_within_its_limits_is_written_once_as_it_was_handed_and_move_hands_back_what_the_write_returned`,
+  `test_nan_or_inf_is_never_written_with_or_without_limits`,
+  `test_after_a_refusal_every_move_is_refused_until_reset_and_the_next_step_is_measured_from_reset`,
+  `test_what_the_write_raises_is_raised_as_it_is_never_tried_again_and_nothing_is_sent_till_reset`,
+  `test_two_threads_moving_at_once_are_written_one_at_a_time_each_on_its_own_thread`,
+  `test_a_key_that_holds_no_number_goes_as_it_is`,
+  `test_what_was_sent_and_refused_is_kept_on_the_robot_alone_in_stats_and_its_log`,
+  `test_the_step_that_stops_move_is_a_warning_and_each_move_while_stopped_a_debug_line_till_reset`
 - Waits once the robot runs: `test_page_once_the_robot_runs_an_act_waits_30_s_at_most`,
   `test_page_an_act_names_the_shorter_startup_timeout_s`,
   `test_page_an_acts_tries_make_its_connection_again_at_most_10_times_in_any_60_s`,

@@ -126,7 +126,15 @@ KEPT_FRAMES, KEPT_BYTES = 960, 60 * 1024 * 1024
 ROOM_ASK_S, ROOM_ANSWER_S, ASK_AGAIN_BYTES = 0.25, 5.0, 1024 * 1024
 
 
-LARGEST_BYTES = 64 * 1024 * 1024 - 64 * 1024
+
+MAX_STREAM_BYTES = 64 * 1024 * 1024
+LARGEST_BYTES = MAX_STREAM_BYTES - 64 * 1024
+
+
+
+
+
+MAX_POST_ITEMS, MAX_POST_BYTES = 4096, 2 * MAX_STREAM_BYTES
 
 ASK_GAP_S = 0.02
 FRAMES_OVER_LIMIT = "frames_over_limit"
@@ -156,6 +164,74 @@ def packed(inputs: Any) -> bytes:
 def frame(seq: int, inputs: bytes) -> bytes:
     """One ObserveFrame, {"seq", "inputs"}, as msgpack - `inputs` already packed (packed())."""
     return b"\x82" + _msgpack.pack("seq") + _msgpack.pack(seq) + _msgpack.pack("inputs") + inputs
+
+
+def items_in(packed_frame: bytes) -> "tuple[int, int, int]":
+    """The compressed items a packed frame or observation holds as its worker counts them before it turns any back
+    (sequence_ai.base codec.compressed.expand_post) - in maps and arrays at any depth, never inside a marked item: how
+    many, the bytes their maps say they hold, and the most one does. Read off its msgpack: nothing of it is copied."""
+    if _COMPRESSED_ITEM not in packed_frame:
+        return 0, 0, 0
+    found = [0, 0, 0]
+    _skim(memoryview(packed_frame), 0, found)
+    return found[0], found[1], found[2]
+
+
+
+
+_SKIP = {0xC0: 0, 0xC2: 0, 0xC3: 0, 0xCA: 4, 0xCB: 8, 0xCC: 1, 0xCD: 2, 0xCE: 4, 0xCF: 8, 0xD0: 1, 0xD1: 2, 0xD2: 4,
+         0xD3: 8, 0xD4: 2, 0xD5: 3, 0xD6: 5, 0xD7: 9, 0xD8: 17}
+_LENGTH = {0xC4: (">B", 0), 0xC5: (">H", 0), 0xC6: (">I", 0), 0xD9: (">B", 0), 0xDA: (">H", 0), 0xDB: (">I", 0),
+           0xC7: (">B", 1), 0xC8: (">H", 1), 0xC9: (">I", 1)}
+_COUNT = {0xDC: ">H", 0xDD: ">I", 0xDE: ">H", 0xDF: ">I"}
+_UINT = {0xCC: ">B", 0xCD: ">H", 0xCE: ">I", 0xCF: ">Q"}
+
+
+_MARK_KEY, _N_KEY, _COMPRESSED = b"\xa7__seq__", b"\xa1n", b"\xaacompressed"
+
+_COMPRESSED_ITEM = _MARK_KEY + _COMPRESSED
+_MARKED = (b"\xa5video", b"\xa5depth", b"\xa7tactile")
+
+
+def _skim(data: memoryview, at: int, found: list) -> int:
+    """Where the msgpack value at `at` of `data` ends, each compressed item in it counted into `found` (items_in)."""
+    code = data[at]
+    at += 1
+    if code <= 0x7F or code >= 0xE0:
+        return at
+    if 0xA0 <= code <= 0xBF:
+        return at + (code & 0x1F)
+    if code in _SKIP:
+        return at + _SKIP[code]
+    if code in _LENGTH:
+        fmt, extra = _LENGTH[code]
+        return at + struct.calcsize(fmt) + extra + struct.unpack_from(fmt, data, at)[0]
+    if code in _COUNT:
+        n, at = struct.unpack_from(_COUNT[code], data, at)[0], at + struct.calcsize(_COUNT[code])
+    else:
+        n = code & 0x0F
+    if 0x90 <= code <= 0x9F or code in (0xDC, 0xDD):
+        for _ in range(n):
+            at = _skim(data, at, found)
+        return at
+    inner, mark, said = [0, 0, 0], None, None
+    for _ in range(n):
+        key = at
+        value = at = _skim(data, at, inner)
+        at = _skim(data, at, inner)
+        if data[key:value] == _MARK_KEY:
+            mark = bytes(data[value:at])
+        elif data[key:value] == _N_KEY:
+            code = data[value]
+            said = code if code <= 0x7F else (struct.unpack_from(_UINT[code], data, value + 1)[0]
+                                              if code in _UINT else None)
+    if mark == _COMPRESSED:
+        found[0] += 1
+        found[1] += said or 0
+        found[2] = max(found[2], said or 0)
+    elif mark not in _MARKED:
+        found[0], found[1], found[2] = found[0] + inner[0], found[1] + inner[1], max(found[2], inner[2])
+    return at
 
 
 def _body(episode: str, batch: list[tuple[int, Optional[bytes]]], blocks: Optional[dict] = None) -> bytes:
@@ -280,6 +356,8 @@ class ObserveStream:
         self._flying_bytes: dict[str, dict[int, int]] = {}
         self._sizes: dict[str, dict[int, int]] = {}
 
+        self._items: dict[str, dict[int, tuple[int, int, int]]] = {}
+
 
         self._got: dict[str, set[int]] = {}
 
@@ -345,12 +423,13 @@ class ObserveStream:
         if self._on_put is not None:
 
             self._on_put(len(packed_frame) + (sum(len(c) for c in blocks[1].values()) if blocks else 0))
+        items = items_in(packed_frame)
         with self._cv:
             if self._kept.get(episode, {}).get(seq) == packed_frame and (
                     seq in self._got.get(episode, ()) or any(s == seq for s, _ in self._pending.get(episode, ()))):
                 return
             self._leave_out(episode, left_out)
-            self._queue(episode, seq, packed_frame, blocks, size)
+            self._queue(episode, seq, packed_frame, blocks, size, items)
             self._trim(episode)
             self._cv.notify_all()
 
@@ -366,14 +445,25 @@ class ObserveStream:
         self.dropped += len(numbers)
 
     def _queue(self, episode: str, seq: int, packed_frame: Optional[bytes], blocks: Optional[tuple] = None,
-               size: Optional[int] = None) -> None:
+               size: Optional[int] = None, items: Optional[tuple] = None) -> None:
         self._kept.setdefault(episode, {})[seq] = packed_frame
+        self._count_items(episode, seq, packed_frame, items)
         if size is not None:
             self._sizes.setdefault(episode, {})[seq] = size
         if blocks is not None:
             self._infos.setdefault(episode, {})[seq] = blocks
         self._handed.setdefault(episode, {})[seq] = time.monotonic()
         self._pending.setdefault(episode, []).append((seq, packed_frame))
+
+    def _count_items(self, episode: str, seq: int, packed_frame: Optional[bytes],
+                     items: Optional[tuple] = None) -> None:
+        """What `packed_frame`, numbered `seq` of `episode`, holds compressed (items_in), kept while it does - `items`
+        where it was counted already (under self._cv)."""
+        found = (0, 0, 0) if packed_frame is None else items if items is not None else items_in(packed_frame)
+        if found[0]:
+            self._items.setdefault(episode, {})[seq] = found
+        else:
+            self._items.get(episode, {}).pop(seq, None)
 
     def served(self, episode: str, seq: int) -> None:
         """An act numbered `seq` was served: what came before it, and it, is the worker's to forget - and ours once it
@@ -387,12 +477,14 @@ class ObserveStream:
                 old = time.monotonic() - self._keep.s
                 got = self._got.get(episode, set())
                 infos, sizes = self._infos.get(episode, {}), self._sizes.get(episode, {})
+                items = self._items.get(episode, {})
                 for s in [s for s in kept if s <= seq and handed.get(s, 0.0) <= old]:
                     del kept[s]
                     handed.pop(s, None)
                     got.discard(s)
                     infos.pop(s, None)
                     sizes.pop(s, None)
+                    items.pop(s, None)
 
     def resend(self, episode: str, first: int, timeout_s: float, before: int, *, block: bool = False) -> bool:
         """The worker named `first` the first observation it is missing: every one kept from there (from the oldest
@@ -501,6 +593,7 @@ class ObserveStream:
             self._flying.pop(old, None)
             self._flying_bytes.pop(old, None)
             self._sizes.setdefault(new, {}).update(self._sizes.pop(old, {}))
+            self._items.setdefault(new, {}).update(self._items.pop(old, {}))
             self._got.pop(old, None)
             self._open.difference_update((old, new))
 
@@ -569,6 +662,7 @@ class ObserveStream:
             self._flying.pop(episode, None)
             self._flying_bytes.pop(episode, None)
             self._sizes.pop(episode, None)
+            self._items.pop(episode, None)
             self._got.pop(episode, None)
             self._open.discard(episode)
             self._no_longer_full(episode)
@@ -746,16 +840,21 @@ class ObserveStream:
     def _weigh(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> dict[int, int]:
         """Each of `batch`'s bytes as its worker counts them (under self._cv): its frame, and the contents of the blocks
         that go with it (_carries)."""
+        return {s: own + sum(contents) for s, (own, contents) in self._going(episode, batch).items()}
+
+    def _going(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> "dict[int, tuple[int, list[int]]]":
+        """Each of `batch`'s frame's bytes as its worker counts them, and the bytes of each block's content that goes
+        with it (_carries) - or in it, where it goes whole (_whole_of) (under self._cv)."""
         infos, sizes = self._infos.get(episode, {}), self._sizes.get(episode, {})
         count = self._retention[episode].copy() if episode in self._retention else _blocks.Held()
         counted, out = self._counted.get(episode, ()), {}
         for s, f in batch:
-            out[s] = 0 if f is None else sizes.get(s, len(f))
+            out[s] = (0 if f is None else sizes.get(s, len(f)), [])
             if f is not None and s in infos:
                 used, contents, _ = infos[s]
                 whole = self._goes_whole(episode, s)
                 held = () if whole or s in counted else count.held()
-                out[s] += sum(len(contents[b]) for b in used if b not in held)
+                out[s][1].extend(len(contents[b]) for b in used if b not in held)
                 if not whole:
                     count.use({b: len(contents[b]) for b in used})
         return out
@@ -776,6 +875,7 @@ class ObserveStream:
                 sizes = self._sizes.setdefault(episode, {})
                 sizes[s] = sizes.get(s, len(f)) + sum(map(len, contents.values()))
                 f = frame(s, self._as_whole(f[len(head):], contents))
+                self._count_items(episode, s, f)
                 if s in self._kept.get(episode, {}):
                     self._kept[episode][s] = f
             out.append((s, f))
@@ -786,15 +886,24 @@ class ObserveStream:
     def _fitting(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> list[tuple[int, Optional[bytes]]]:
         """The start of `batch` that may go now (under self._cv), with what is on its way of the episode
         (_most_on_way) - none where that has no room for its first - and an observation larger than that with nothing
-        on its way, as one post; of one whose frames hold video, VIDEO_POST_BYTES of it, or one observation."""
+        on its way, as one post; of one whose frames hold video, VIDEO_POST_BYTES of it, or one observation; and what
+        one post may hold compressed (MAX_POST_ITEMS, MAX_POST_BYTES), each block that goes with it counted as a
+        compressed item, as it is where that pays, or one observation (observe() refuses one past that alone)."""
         on_way = self._flying_bytes.get(episode, {})
-        weights, total, flying, size = self._weigh(episode, batch), sum(on_way.values()), bool(on_way), 0
+        going, total, flying, size = self._going(episode, batch), sum(on_way.values()), bool(on_way), 0
         video = len(batch) > 1 and self._video is not None and self._video(episode)
-        for n, (s, _) in enumerate(batch):
-            total, size = total + weights[s], size + weights[s]
+        counted, items, held = self._items.get(episode, {}), 0, 0
+        for n, (s, f) in enumerate(batch):
+            own, contents = going[s]
+            weight = own + sum(contents)
+            total, size = total + weight, size + weight
             if (n or flying) and total > self._most_on_way(episode, total, len(on_way) + n + 1):
                 return batch[:n]
-            if video and size > VIDEO_POST_BYTES and size > weights[s]:
+            if video and size > VIDEO_POST_BYTES and size > weight:
+                return batch[:n]
+            many, turned, _ = counted.get(s, (0, 0, 0)) if f is not None else (0, 0, 0)
+            items, held = items + many + len(contents), held + turned + sum(contents)
+            if n and (items > MAX_POST_ITEMS or held > MAX_POST_BYTES):
                 return batch[:n]
         return batch
 
@@ -887,11 +996,13 @@ class ObserveStream:
     def _drop(self, episode: str, numbers: set[int]) -> None:
         """Frames `numbers` of `episode`, waiting here, left out and their bytes let go (under self._cv, _trim)."""
         kept, infos, sizes = self._kept.get(episode, {}), self._infos.get(episode, {}), self._sizes.get(episode, {})
+        items = self._items.get(episode, {})
         for s in numbers:
             if s in kept:
                 kept[s] = None
             infos.pop(s, None)
             sizes.pop(s, None)
+            items.pop(s, None)
         self._pending[episode] = [(s, None if s in numbers else f) for s, f in self._pending[episode]]
         self.dropped += len(numbers)
 

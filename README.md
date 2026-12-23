@@ -151,6 +151,9 @@ with sequence_ai.connect("http://127.0.0.1:8000", token="...") as policy_user:
 In [your robot loop](docs/quickstart.md#5-run-the-robots-loop), call `act()` and send the rows at the cadence your
 robot needs. Pass `connect(..., observe=read_obs_user)` to read the robot at each act. At its wait limit, `act()`
 raises `sequence_ai.errors.Unavailable` and returns no rows. Your code decides how to hold and when to try again.
+Pass `connect(..., move=move_user, limits=limits_user)` and hand each row to `policy_user.move(row_user)`: a row
+outside your arm's limits is not written, and `move()` raises `sequence_ai.errors.StepRefused` saying which joint is
+off and by how much.
 
 The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (`action_chunk_valid_len`), and asks for
 the next chunk at step 5 (`action_chunk_replan_at`). A policy that serves robots in batches (`@seq.concurrent`) and is too
@@ -365,13 +368,8 @@ tools/           writes llms-full.txt
   - [What do the network components save, measured with the tools in this repository?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md)
   - [How do the components compare with openpi's remote inference and LeRobot's?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/comparison.md)
   - [What does each network component do?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/components.md)
-- Perception: depth, masks, boxes and words
-  - [How do I run a depth, segmentation or detection model as a policy?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-depth-segmentation-or-detection-as-a-policy.md)
-  - [How is a perception answer laid out, byte for byte?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/perception-answer-format.md)
 - Language models
   - [How do I use an LLM with my own OpenRouter key?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-an-llm-with-my-own-openrouter-key.md)
-- Computer vision
-  - [How do I find an object in a picture or a video?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-find-an-object-in-a-picture-or-a-video.md)
 - A GPU near your robot
   - [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)
 - [FAQ: errors you may see, and what to do next](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md)

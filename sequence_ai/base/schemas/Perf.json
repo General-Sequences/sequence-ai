@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "What an act took in the worker, each in ms, None where it was not measured: handler_ms, from its first byte read\nto its answer made (its body's upload in it, the answer's packing not), which a robot takes off its own time to know\nwhat it spent outside; inference_ms, its replica's call; queue_wait_ms, waiting for a free replica; batch_wait_ms,\nwaiting for its batch to leave; batch_size, the acts answered in the same call; frame_wait_ms, a perception\npolicy's alone (contract 0.5.74), how long the act waited for its observations to come, which its robot tells the\nline's time by (sequence_ai/_core/line_share.py). A second send's is the first's.",
+  "description": "What an act took in the worker, each in ms, None where it was not measured: handler_ms, from its first byte read\nto its answer made (its body's upload in it, the answer's packing not), which a robot takes off its own time to know\nwhat it spent outside; inference_ms, its replica's call; queue_wait_ms, waiting for a free replica; batch_wait_ms,\nwaiting for its batch to leave; batch_size, the acts answered in the same call. A second send's is the first's.",
   "properties": {
     "batch_size": {
       "anyOf": [
@@ -49,18 +49,6 @@
       ],
       "default": null,
       "title": "Decode Ms"
-    },
-    "frame_wait_ms": {
-      "anyOf": [
-        {
-          "type": "number"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "title": "Frame Wait Ms"
     },
     "handler_ms": {
       "anyOf": [
@@ -188,5 +176,5 @@
   },
   "title": "Perf",
   "type": "object",
-  "x-contract-version": "0.5.74"
+  "x-contract-version": "0.5.76"
 }

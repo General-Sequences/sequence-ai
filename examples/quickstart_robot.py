@@ -13,6 +13,8 @@ from sequence_ai.errors import Unavailable
 url_user = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
 joints_user = np.zeros(7, dtype=np.float32)
 frames_user = itertools.count()                         # the pretend camera's frame numbers: 0, 1, 2, ...
+# what your arm's joints take: move() writes no row outside low and high, nor one that moves a joint past max_step
+limits_user = {"unit": "rad", "low": [-3.14] * 7, "high": [3.14] * 7, "max_step": 0.1}
 
 
 def read_obs_user():
@@ -23,7 +25,7 @@ def read_obs_user():
 
 
 def move_user(command_user):
-    """Send a joint target at your robot's cadence. The pretend arm moves there immediately."""
+    """Write a joint target to your motors: move() calls it with each row it checked. The pretend arm moves there."""
     joints_user[:] = command_user
     print("joints", " ".join(f"{joint_user:.2f}" for joint_user in joints_user))
 
@@ -36,7 +38,8 @@ def hold_user():
 # Acts in a row that may reach their wait limit before the loop stops.
 tries_user = 10
 
-with sequence_ai.connect(url_user, observe=read_obs_user) as policy_user:
+with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits=limits_user) as policy_user:
+    policy_user.reset(joints_user)                      # where the arm is: the first row is measured from here
     try:
         played_user, again_user, failed_user = 0, False, 0
         while played_user < 45:
@@ -63,7 +66,7 @@ with sequence_ai.connect(url_user, observe=read_obs_user) as policy_user:
             # This loop chooses how many rows to use before asking again and when to send them.
             count_user = min(policy_user.action_chunk_replan_at, len(rows_user), 45 - played_user)
             for command_user in rows_user[:count_user]:
-                move_user(command_user)
+                policy_user.move(command_user)          # checked, then move_user(command_user)
                 time.sleep(1 / policy_user.hz)
             played_user += count_user
     finally:

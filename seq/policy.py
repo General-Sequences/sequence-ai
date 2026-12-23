@@ -41,9 +41,6 @@ _ALLOWED_KWARGS = frozenset({
     "max_wait_for_batch",
 
 
-    "perception",
-
-
 
 
 
@@ -185,10 +182,6 @@ PLAYS_HOW = ("@seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_
 
 
 HZ_NEEDED = f"@seq.policy needs hz=, the steps a second its answers play at: {PLAYS_HOW}"
-
-PERCEPTION_HZ_NEEDED = ("@seq.policy(perception=True) needs hz=, the frames a second its robots send: "
-                        "@seq.policy(perception=True, hz=10) - and no action chunk, which a perception policy has "
-                        "none of")
 
 
 def _reject_bad_kwarg_names(kwargs: dict[str, Any], *, made_in: str | None = None) -> None:
@@ -342,7 +335,7 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
 
         _reject_bad_kwarg_names(kwargs, made_in=sys._getframe(1).f_globals.get("__file__"))
         if "hz" not in kwargs:
-            raise PolicyDefinitionError(PERCEPTION_HZ_NEEDED if kwargs.get("perception") else HZ_NEEDED)
+            raise PolicyDefinitionError(HZ_NEEDED)
         bad = None
     except PolicyDefinitionError as exc:
         if not keeping():

@@ -37,7 +37,6 @@ from ..errors import (
     from_response,
     not_the_platform,
 )
-from .. import perception as _perception
 
 
 
@@ -309,9 +308,6 @@ class Transport:
 
 
                 "User-Agent": f"sequence-ai-python/{_version()}",
-
-
-                _perception.READS_HEADER: _perception.READS,
             },
 
 

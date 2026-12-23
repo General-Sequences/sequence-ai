@@ -53,14 +53,11 @@ def image(source: Any, *, detail: str | None = None) -> dict[str, Any]:
       - the raw bytes of such an image,
       - a PIL image or a numpy array — scaled down to 640 px on its long edge when larger (CHAT_MAX_EDGE: a
         language model has its own size limits), then encoded to JPEG,
-      - an existing base64 string or `data:image/...;base64,` URI — passed through,
-      - a file link of General Sequences, `https://<api>/v1/files/...` — what `cv.upload_file()` returns, and
-        the pictures a vision model's output links to — passed through as it is: the platform reads it and
-        sends the model the picture, so it is not downloaded here first.
+      - an existing base64 string or `data:image/...;base64,` URI — passed through.
 
-    Any other URL raises InvalidRequest: the platform does not fetch addresses, and a model that receives
-    an image it cannot read drops it silently, so only an inline image or a link of the platform's own
-    reliably arrives. `detail` ("low" / "high" / "auto") is forwarded for the models that support it.
+    A URL raises InvalidRequest: the platform does not fetch addresses, and a model that receives an image
+    it cannot read drops it silently, so only an inline image reliably arrives. `detail` ("low" / "high" /
+    "auto") is forwarded for the models that support it.
     """
     url = _data_uri(source)
     block: dict[str, Any] = {"type": "image_url", "image_url": {"url": url}}
@@ -69,28 +66,18 @@ def image(source: Any, *, detail: str | None = None) -> dict[str, Any]:
     return block
 
 
-
-
-
-FILE_LINK_PATH = "/v1/files/"
-
-
 def _data_uri(source: Any) -> str:
-    """What an image block's url is for `source` (image()'s list): a data URI, or a file link of the platform's as it
-    came; InvalidRequest for any other URL, and for what is no PNG, JPEG, WebP or GIF."""
+    """What an image block's url is for `source` (image()'s list): a data URI; InvalidRequest for a URL, and for what is
+    no PNG, JPEG, WebP or GIF."""
     if isinstance(source, str) and source.startswith("data:image/"):
         return source
 
 
-
     if isinstance(source, str) and _web_address(source):
-        if _path(source).startswith(FILE_LINK_PATH):
-            return source
         raise InvalidRequest(
             f"image(): {source[:200]!r} is a web address, which is not fetched. Pass the picture itself - a file path, "
-            "bytes, a PIL image or a numpy array - or a file link of General Sequences (cv.upload_file()'s, or a "
-            "picture a vision model's output links to); to send a picture from elsewhere, download it first, or "
-            "upload it with cv.upload_file()")
+            "bytes, base64, a data: URI, a PIL image or a numpy array; to send a picture from elsewhere, download it "
+            "first")
     if isinstance(source, (str, os.PathLike)) and os.path.isfile(source):
         with open(source, "rb") as f:
             raw = f.read()
@@ -127,14 +114,6 @@ def _web_address(source: str) -> bool:
         return urlsplit(source).scheme.lower() in ("http", "https")
     except ValueError:
         return source[:8].lower().startswith(("http://", "https://"))
-
-
-def _path(address: str) -> str:
-    """An address's path, "" for one that cannot be read - which is then no link of the platform's either."""
-    try:
-        return urlsplit(address).path
-    except ValueError:
-        return ""
 
 
 

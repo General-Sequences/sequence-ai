@@ -21,7 +21,8 @@ WHY decompressed as the post comes, at the parent: the stream, Field data and th
 frames as it comes, and each must keep the robot's data, not the wire's.
 
     wire = compress(frame, "zstd")                       # a reference encoder (the SDK has its own, with its rule)
-    value, grew = expand(post_inputs, limit=64 << 20)    # the worker, as a post comes
+    value, grew = expand(post_inputs, limit=64 << 20)    # one value
+    frames, contents, grew = expand_post(post)           # the worker, as a post comes: within what a post may hold
 """
 from __future__ import annotations
 
@@ -29,8 +30,10 @@ import zlib
 from typing import Any
 
 from sequence_ai.base.codec.marked import MARK, is_marked
+from sequence_ai.base.constants.limits import MAX_POST_BYTES, MAX_POST_ITEMS, MAX_STREAM_BYTES
 
-__all__ = ["CODECS", "KIND", "VERSION", "CompressedError", "compress", "expand", "holds", "is_compressed"]
+__all__ = ["CODECS", "KIND", "VERSION", "CompressedError", "compress", "expand", "expand_post", "holds",
+           "is_compressed", "past_post_limits"]
 
 KIND = "compressed"
 VERSION = 1
@@ -119,7 +122,7 @@ def _raw(item: dict, limit: int) -> bytes:
             raw = _zstd()[1](bytes(data), n)
         else:
             d = zlib.decompressobj()
-            raw = d.decompress(bytes(data), n)
+            raw = d.decompress(bytes(data), max(n, 1))
             if d.unconsumed_tail or not d.eof:
                 raise CompressedError(f"a zlib item that holds more than the {n} bytes it says")
     except CompressedError:
@@ -171,6 +174,93 @@ def expand(value: Any, *, limit: int) -> "tuple[Any, int]":
         return v
 
     return walk(value), grew[0]
+
+
+def expand_post(post: Any, *, limit: int = MAX_STREAM_BYTES, most: int = MAX_POST_BYTES,
+                items: int = MAX_POST_ITEMS) -> "tuple[list, dict, int]":
+    """A post's observations (sequence_ai.base.contract.observe.ObserveRequest) with every compressed item in them - its
+    frames' inputs, then its blocks' contents - turned back (expand): [(seq, inputs), ...] in order, {block id: its
+    bytes}, and how many bytes that added. Each item may turn back into `limit` bytes, and the post's `items` of them
+    into `most` in all: CompressedError at the first past either, or that says it holds 0, before any of the post is
+    decompressed, by what each map says it holds - expand() refuses one that holds other. ValueError for a block that
+    is not ID_BYTES of id and the bytes it holds."""
+    from sequence_ai.base.codec.blocks import ID_BYTES
+
+    held = [0, 0]
+
+    def count(v: Any, where: str) -> None:
+        if isinstance(v, dict):
+            if is_compressed(v):
+                n = v.get("n")
+                held[0] += 1
+
+                held[1] += n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= limit else 0
+                if held[0] > items:
+                    raise CompressedError(f"compressed item {held[0]} of the post ({where}'s) is past the {items} a "
+                                          "post may hold: its sender put more in one post than a worker takes - "
+                                          "sequence-ai 0.76.0 and later split their posts to fit on their own: pip "
+                                          "install -U sequence-ai")
+
+
+                if n == 0 and not isinstance(n, bool):
+                    raise CompressedError(f"compressed item {held[0]} of the post ({where}'s) says it holds 0 bytes: "
+                                          f"one holds 1 to {limit}")
+                if held[1] > most:
+                    raise CompressedError(f"compressed item {held[0]} of the post ({where}'s) turns its items back "
+                                          f"into {held[1]} bytes, past the {most} a post's may come to: its sender "
+                                          "put more in one post than a worker takes - sequence-ai 0.76.0 and later "
+                                          "split their posts to fit on their own: pip install -U sequence-ai")
+            elif not is_marked(v):
+                for x in v.values():
+                    count(x, where)
+        elif isinstance(v, list):
+            for x in v:
+                count(x, where)
+
+    for f in post.frames:
+        count(f.inputs, f"observation {f.seq}")
+    for value in post.blocks.values():
+        count(value, "a block")
+    frames, contents, grew = [], {}, 0
+    for f in post.frames:
+        inputs, more = expand(f.inputs, limit=limit)
+        frames.append((f.seq, inputs))
+        grew += more
+    for bid, value in post.blocks.items():
+        content, more = expand(value, limit=limit)
+        if len(bid) != ID_BYTES or not isinstance(content, (bytes, bytearray)):
+            raise ValueError(f"a block is {ID_BYTES} bytes of id and the bytes it holds")
+        contents[bytes(bid)] = bytes(content)
+        grew += more
+    return frames, contents, grew
+
+
+def past_post_limits(post: Any, *, limit: int = MAX_STREAM_BYTES, most: int = MAX_POST_BYTES,
+                     items: int = MAX_POST_ITEMS) -> bool:
+    """Whether `post` holds over `items` compressed items, or ones whose maps say they come to over `most` bytes, each
+    counted as expand_post counts it. WHY apart: expand_post raises the one CompressedError for these and for an item
+    that says it holds 0, and a post past them is answered 413 (POST_TOO_LARGE), its episode whole, where one that does
+    not read is answered 400."""
+    held = [0, 0]
+
+    def count(v: Any) -> None:
+        if isinstance(v, dict):
+            if is_compressed(v):
+                n = v.get("n")
+                held[0] += 1
+                held[1] += n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= limit else 0
+            elif not is_marked(v):
+                for x in v.values():
+                    count(x)
+        elif isinstance(v, list):
+            for x in v:
+                count(x)
+
+    for f in post.frames:
+        count(f.inputs)
+    for value in post.blocks.values():
+        count(value)
+    return held[0] > items or held[1] > most
 
 
 def holds(value: Any) -> bool:

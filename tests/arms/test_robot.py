@@ -245,6 +245,33 @@ def test_more_bytes_than_the_version_says_are_not_read_on(tmp_path, platform):
         robot.load("s1-user", base_url=platform.url)
 
 
+def test_a_package_past_its_size_names_nothing_of_where_it_was_redirected(tmp_path, platform):
+    # the platform redirects a package to its storage: the robot is told what to do, never where that is
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    platform.elsewhere = True
+    platform.said["s1-user"] = {"bytes": 10}
+    with pytest.raises(InternalError, match="more than the 10 bytes") as raised:
+        robot.load("s1-user", base_url=platform.url)
+    said = str(raised.value)
+    assert "/arms/s1-user/" not in said and urlsplit(platform.files.url).netloc not in said
+    # a push of the same folder is the same version and leaves the platform's copy as it is: never the remedy
+    assert "report this error to General Sequences" in said and "push" not in raised.value.hint
+
+
+def test_past_the_most_read_where_the_platform_says_no_size_names_no_size_nor_where(tmp_path, platform, monkeypatch):
+    # a gateway that says no size: the download stops at the most read (1 GiB; 10 here), never said as a size the
+    # platform recorded, nor where it was redirected
+    monkeypatch.setattr(robot, "_MOST_BYTES", 10)
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    platform.elsewhere = True
+    platform.said["s1-user"] = {"bytes": None}
+    with pytest.raises(InternalError, match="more than 10 bytes, the most read of one whose size") as raised:
+        robot.load("s1-user", base_url=platform.url)
+    said = str(raised.value)
+    assert "recorded" not in said and "/arms/s1-user/" not in said and urlsplit(platform.files.url).netloc not in said
+    assert "report this error to General Sequences" in said
+
+
 def test_an_arm_with_no_package_says_to_push_it_again(tmp_path, platform):
     platform.push("old-user", write_arm(tmp_path / "old"))
     platform.said["old-user"] = {"package_url": None, "bytes": None, "hardware": None}

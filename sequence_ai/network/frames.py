@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import re
 import struct
 from typing import Any
 
@@ -104,13 +105,14 @@ def decode(picture: Any) -> Any:
     JPEG's values are close to those of the frame it was made from, not equal to them (DEFAULT_JPEG_QUALITY has how
     close).
 
-    What the bytes are decides, not a data: URI's label: they are read from their header before Pillow is given them,
-    and opened with Pillow's JPEG and PNG readers alone. A JPEG's application segments before its image data are taken
-    out but APP0 (JFIF) and APP14 (Adobe) - Exif, XMP, ICC profiles, MPF, which Pillow parses as it opens a picture and
-    never decodes with - so the pixels are the same, and a JPEG of several pictures (MPO) gives its first. Raises
-    ValueError for text or bytes that are not a JPEG or PNG image Pillow can read, and for a picture whose header
-    declares more pixels than PIL.Image.MAX_IMAGE_PIXELS, before any is decoded (a server that sets it to None turns
-    this off).
+    What the bytes are decides, not a data: URI's label: screen() reads them before Pillow is given them, and they are
+    opened with Pillow's JPEG and PNG readers alone. A JPEG's application segments before its image data are taken out
+    but APP0 (JFIF) and APP14 (Adobe) - Exif, XMP, ICC profiles, MPF, which Pillow parses as it opens a picture and
+    never decodes with - and a PNG's chunks but the five its pixels are decoded from, so the pixels are the same, and a
+    JPEG of several pictures (MPO) gives its first. Raises ValueError for text or bytes that are not a JPEG or PNG
+    image Pillow can read; before any is decoded, PictureRefused (a ValueError, its `reason` the check) for one of more
+    than MAX_STREAM_BYTES, a header declaring more than MAX_PICTURE_PIXELS, an animated PNG, one cut short, a lossless,
+    arithmetic-coded or hierarchical JPEG.
     """
     if isinstance(picture, str):
         text = picture.partition(",")[2] if picture.startswith("data:") else picture
@@ -129,13 +131,7 @@ def decode(picture: Any) -> Any:
         raise ImportError("decoding a picture requires numpy and Pillow, one of which is missing or broken: "
                           "pip install numpy pillow") from e
 
-    # the header first, with the limit as the server has it now; then the two readers alone
-    try:
-        raw = _screened(raw, DECODED_FORMATS, Image.MAX_IMAGE_PIXELS)
-    except _TooManyPixels as e:
-        raise ValueError(str(e)) from e
-    except ValueError as e:
-        raise ValueError(f"not a JPEG or PNG image that Pillow can read: {e}") from e
+    raw = screen(raw, formats=DECODED_FORMATS)                # then the two readers alone
     try:
         with Image.open(io.BytesIO(raw), formats=DECODED_FORMATS) as img:
             # decoded here, where Pillow raises for a picture cut short: numpy before 1.23 ignored an error raised in
@@ -223,107 +219,245 @@ def resize_image(frame: Any, width: int, height: int, *, mode: str, filter: str)
 # readers it tries, not what the JPEG reader does inside Image.open - it parses an MPF segment's TIFF directory and
 # makes a JPEG of two pictures an MPO, and, when no JFIF density is given, parses the Exif segment's directory for
 # the dpi. Pillow before 13.0.0 lets a crafted directory there hold N times its segment (CVE-2026-128066) or copy
-# the data once per repeated Exif marker (CVE-2026-96643). Taking those segments out first, from the header alone,
-# protects every Pillow, and reading the size there refuses a picture over Pillow's pixel limit before Pillow holds
-# its pixels.
-# sequence_ai.base.codec.image has the same two, byte for byte: this module imports nothing but the standard library
-# at module scope, so it can be copied out on its own.
-class _TooManyPixels(ValueError):
-    """A picture whose header declares more pixels than the limit it is read under."""
+# the data once per repeated Exif marker (CVE-2026-96643), and fills an animated PNG's whole canvas inside Image.open
+# (GHSA-5xm2-6676-qcp9). screen() reads a picture without Pillow and hands on only what its pixels are decoded from,
+# which protects every Pillow, and refuses one past its limits before Pillow holds a pixel of it.
+# sequence_ai.base.codec.image has the same, byte for byte - PictureRefused, screen and its walks, and their constants -
+# and takes MAX_STREAM_BYTES from sequence_ai.base.constants.limits: this module imports nothing but the standard
+# library at module scope, so it can be copied out on its own.
+
+# The most a picture from the network may be. Its bytes: the limit on one item of an observation, MAX_STREAM_BYTES of
+# sequence_ai.base.constants.limits, restated as its number - this module imports nothing outside the standard
+# library. Its pixels, fixed here: Pillow's Image.MAX_IMAGE_PIXELS can be set to None.
+MAX_STREAM_BYTES = 64 * 1024 * 1024
+MAX_PICTURE_PIXELS = 89_478_485                                    # Pillow's own default limit
+_PNG_KEPT = (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND")          # all Pillow decodes a PNG's pixels from
+_ANIMATED = (b"acTL", b"fcTL", b"fdAT")                            # an APNG's frames
+# A walk of a PNG's chunks or a JPEG's markers stops here: a picture has tens, and 64 MiB of empty ones would keep
+# Python busy for seconds.
+_MOST_CHUNKS = 65536
+_MOST_SEGMENTS = 4096
+# A JPEG's kinds: baseline, extended and progressive (SOF0-2) are taken. The others - lossless, arithmetic-coded,
+# hierarchical - and a hierarchical one's DHP and EXP are refused: cameras write none, libjpeg decodes them with code of
+# their own, and Pillow 12.3.0 writes past its memory reducing a lossless one, as thumbnail() and draft() do
+# (CVE-2026-112403).
+_SOF_TAKEN = (0xC0, 0xC1, 0xC2)
+_SOF_REFUSED = {0xC3: "lossless", 0xC5: "hierarchical", 0xC6: "hierarchical progressive",
+                0xC7: "hierarchical lossless", 0xC9: "arithmetic-coded", 0xCA: "arithmetic-coded progressive",
+                0xCB: "arithmetic-coded lossless", 0xCC: "arithmetic-coded", 0xCD: "hierarchical arithmetic-coded",
+                0xCE: "hierarchical arithmetic-coded progressive", 0xCF: "hierarchical arithmetic-coded lossless",
+                0xDE: "hierarchical", 0xDF: "hierarchical"}
+_FILL = re.compile(rb"\xff+")
+# Where a JPEG's scan data may end, as libjpeg finds it: FF, then neither 00 (FF 00 is a byte of the data) nor RST0-7
+# (the data goes on after a restart). Fill bytes after the FF are skipped by _end_of_image, not repeated here: re would
+# read a long run of them again from each one, its length squared.
+_NEXT_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7]")
 
 
-def _screened(raw: bytes, formats: tuple[str, ...], max_pixels: int | None) -> bytes:
+class PictureRefused(ValueError):
+    """A picture screen() does not hand on, in words that say what is wrong with it. `reason` names the check: "bytes"
+    or "pixels" (more than MAX_STREAM_BYTES, or a header declaring more than MAX_PICTURE_PIXELS), "format" (not a JPEG
+    or PNG it takes, or not laid out as one), "frames" (an animated PNG) or "cut" (it ends before its end)."""
+
+    def __init__(self, why: str, reason: str) -> None:
+        super().__init__(why)
+        self.reason = reason
+
+    def __reduce__(self):
+        return type(self), (str(self), self.reason)
+
+
+def screen(picture: Any, *, formats: tuple[str, ...] = ("JPEG", "PNG")) -> bytes:
     """
-    `raw`, a picture from the network, as Pillow may be given it - read from its header alone, without Pillow: a PNG
-    as it is; a JPEG rebuilt from the segments read before its image data, every application segment but APP0 (JFIF)
-    and APP14 (Adobe) left out - libjpeg reads those two for what the channels hold - and the bytes Pillow skips
-    between segments left out too. Exif, XMP, ICC profiles, MPF and the rest are parsed by Pillow as it opens a
-    picture and read by neither its decoding nor convert("RGB"): the pixels do not change, and a JPEG of several
-    pictures (MPO) is the JPEG of its first.
+    A JPEG or PNG from the network as a decoder may be given it, read from its bytes without decoding them: what is
+    handed on decodes to the picture's pixels, and holds nothing else a decoder parses. PictureRefused - its `reason`
+    the check, its words what is wrong - for anything else.
 
-    Raises ValueError for anything that is not a JPEG or PNG named in `formats`, or whose header Pillow could not read
-    (it ends before its image data, a marker Pillow has no entry for, a length under 2, no frame header, a PNG whose
-    first chunk is not a whole IHDR), and _TooManyPixels (a ValueError) when any width x height its header declares is
-    over `max_pixels` (None: no limit). Nothing else is refused: what Pillow opens and libjpeg will not decode is left
-    to them, as before.
+        raw = frames.screen(base64.b64decode(data))
+        image = Image.open(io.BytesIO(raw), formats=("JPEG", "PNG"))
 
-    The header is walked as Pillow's JPEG reader walks it, marker by marker as its MARKER table has them: JPG, RST0-7,
-    SOI, EOI and JPG0-13 carry no length, the rest of C0-FE do, bytes between segments and FF 00 are skipped, FF FF is
-    a fill byte. Every frame header is read - SOF0-15 but DHT, JPG and DAC, and DHP, which Pillow reads as one - and
-    every IHDR before a PNG's image data, since Pillow keeps the size of the last; what is handed on is only what was
-    read, so no byte Pillow reads differently reaches it.
+    `picture` is the encoded bytes; `formats` the kinds taken, "JPEG" and "PNG" or one of them. Refused: more than
+    MAX_STREAM_BYTES ("bytes"); a header declaring more than MAX_PICTURE_PIXELS - every JPEG frame header and every
+    PNG header is read, as Pillow keeps the last ("pixels"); an animated PNG ("frames"); a picture that ends before its
+    end, a JPEG's EOI or a PNG's IEND ("cut"); anything that is not a JPEG or a PNG of `formats`, or not laid out as
+    one - a JPEG of a kind but baseline, extended and progressive (lossless, arithmetic-coded, hierarchical), a marker
+    Pillow has no entry for before its image data, a PNG whose first chunk is not its IHDR, with a second one, an
+    unknown critical chunk, its image data in two runs ("format").
+
+    Handed on: a JPEG without its application segments but APP0 (JFIF) and APP14 (Adobe) - libjpeg reads those two for
+    what the channels hold - and without the bytes between its segments; a PNG of its IHDR, PLTE, tRNS, IDAT and IEND
+    chunks; each up to its end, so an MPO's second picture, after the first's EOI, is left out. No decoder reads Exif,
+    XMP, an ICC profile or text for the pixels; a picture without any is handed on byte for byte.
     """
+    if not isinstance(picture, (bytes, bytearray, memoryview)):
+        raise TypeError(f"a picture is screened as its encoded bytes, not {type(picture).__name__}")
+    if not formats or not set(formats) <= {"JPEG", "PNG"}:
+        raise ValueError(f"formats are JPEG and PNG, or one of them: not {formats!r}")
+    if memoryview(picture).nbytes > MAX_STREAM_BYTES:
+        raise PictureRefused(f"a picture of {memoryview(picture).nbytes} bytes, over the limit of {MAX_STREAM_BYTES}: "
+                             "send a smaller one, of fewer pixels or as a JPEG", "bytes")
+    raw = bytes(picture)
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         kind = "PNG"
     elif raw[:3] == b"\xff\xd8\xff":
         kind = "JPEG"
     else:
-        raise ValueError("not a JPEG or PNG image")
+        raise PictureRefused("not a JPEG or PNG image", "format")
     if kind not in formats:
-        raise ValueError(f"a {kind} image, where only {' or '.join(formats)} is taken")
-    sizes = []                                                   # every (width, height) the header declares
-    if kind == "PNG":
-        i = 8
-        while True:                                              # chunk by chunk, as Pillow reads the header
-            if i + 8 > len(raw):
-                raise ValueError("a PNG that ends before its image data")
-            length, chunk = int.from_bytes(raw[i:i + 4], "big"), raw[i + 4:i + 8]
-            if i == 8 and chunk != b"IHDR":
-                raise ValueError("a PNG whose first chunk is not its IHDR")
-            if chunk in (b"IDAT", b"fdAT", b"IEND"):              # where Pillow stops reading the header
-                break
-            if chunk == b"IHDR":
-                if length < 13 or i + 16 > len(raw):              # Pillow refuses an IHDR under 13 bytes
-                    raise ValueError("a PNG whose IHDR is cut short")
-                sizes.append(struct.unpack(">II", raw[i + 8:i + 16]))
-            i += 12 + length                                     # its length, type, data and CRC
-        kept = raw
-    else:
-        pieces, i = [raw[:2]], 2                                 # its start of image, then each segment read
-        while True:
-            i = raw.find(b"\xff", i)                             # bytes between segments: skipped, as by Pillow
-            if i < 0 or i + 1 >= len(raw):
-                raise ValueError("a JPEG that ends before its image data")
-            marker = raw[i + 1]
-            if marker == 0xFF:                                   # a fill byte before a marker
-                i += 1
-                continue
-            if marker == 0x00:                                   # a stuffed zero: skipped too
-                i += 2
-                continue
-            if marker < 0xC0:                                    # no marker of Pillow's: it refuses the header
-                raise ValueError(f"a JPEG with marker {marker:02X} before its image data")
-            if marker == 0xC8 or 0xD0 <= marker <= 0xD9 or 0xF0 <= marker <= 0xFD:
-                pieces.append(raw[i:i + 2])                      # a marker Pillow reads no length for
-                i += 2
-                continue
-            if i + 4 > len(raw):
-                raise ValueError("a JPEG that ends before its image data")
-            length = int.from_bytes(raw[i + 2:i + 4], "big")
-            end = i + 2 + length
-            if length < 2:                                       # Pillow would step over two bytes, not the segment
-                raise ValueError("a JPEG whose segments do not line up")
-            if end > len(raw):
-                raise ValueError("a JPEG that ends before its image data")
-            if marker == 0xDA:                                   # the image data, which libjpeg reads from here on
-                pieces.append(raw[i:])
-                break
-            if (0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC)) or marker == 0xDE:
-                if length < 7:                                   # precision, height and width
-                    raise ValueError("a JPEG whose frame header is cut short")
-                height, width = struct.unpack(">HH", raw[i + 5:i + 9])
-                sizes.append((width, height))
-            if not 0xE1 <= marker <= 0xEF or marker == 0xEE:     # all but APP1-APP13 and APP15 is kept
-                pieces.append(raw[i:end])
-            i = end
-        if not sizes:
-            raise ValueError("a JPEG with no frame header")
-        kept = b"".join(pieces)                                  # nothing skipped or taken out is in it
-    for width, height in sizes:
-        if max_pixels is not None and width * height > max_pixels:
-            raise _TooManyPixels(f"a picture of {width} x {height} pixels, over the limit of {max_pixels} "
-                                 f"(PIL.Image.MAX_IMAGE_PIXELS)")
-    return kept
+        raise PictureRefused(f"a {kind} image, where only {' or '.join(formats)} is taken", "format")
+    return _png_kept(raw) if kind == "PNG" else _jpeg_kept(raw)
+
+
+def _pixels(width: int, height: int) -> None:
+    """PictureRefused for a header that declares more than MAX_PICTURE_PIXELS."""
+    if width * height > MAX_PICTURE_PIXELS:
+        raise PictureRefused(f"a picture of {width} x {height} pixels, over the limit of {MAX_PICTURE_PIXELS}: "
+                             "send it at that many pixels (width x height) or fewer", "pixels")
+
+
+def _png_kept(raw: bytes) -> bytes:
+    """
+    A PNG's IHDR, PLTE, tRNS, IDAT and IEND chunks, each as it is, after its signature; PictureRefused where it is not
+    laid out as the PNG standard has it: its IHDR first and once, a PLTE and a tRNS at most once each and before its
+    image data, its IDAT chunks one after another, an IEND after them, no critical chunk but those. Pillow decodes the
+    image data of the last IHDR before it, and of the first run of IDAT alone.
+    """
+    kept, i, chunks, seen = [raw[:8]], 8, 0, set()
+    data = "before"                                              # its IDAT chunks: still to come, one by one, past
+    while True:
+        chunks += 1
+        if chunks > _MOST_CHUNKS:
+            raise PictureRefused(f"a PNG of more than {_MOST_CHUNKS} chunks", "format")
+        length, chunk = int.from_bytes(raw[i:i + 4], "big"), raw[i + 4:i + 8]
+        end = i + 12 + length                                    # its length, type, data and CRC
+        if i + 8 > len(raw) or end > len(raw):
+            raise PictureRefused("a PNG that ends before " + ("its image data" if data == "before" else "its IEND"),
+                                 "cut")
+        if i == 8 and chunk != b"IHDR":
+            raise PictureRefused("a PNG whose first chunk is not its IHDR", "format")
+        if not chunk.isalpha():
+            raise PictureRefused("a PNG with a chunk whose type is not four letters", "format")
+        if chunk in _ANIMATED:
+            raise PictureRefused("an animated PNG (APNG), where one picture is taken", "frames")
+        if chunk == b"IHDR":
+            if length < 13:                                      # Pillow refuses a shorter one
+                raise PictureRefused("a PNG whose IHDR is cut short", "format")
+            _pixels(*struct.unpack(">II", raw[i + 8:i + 16]))
+        if chunk in seen and chunk in (b"IHDR", b"PLTE", b"tRNS"):
+            raise PictureRefused(f"a PNG with a second {chunk.decode()}", "format")
+        if chunk == b"IDAT":
+            if data == "past":
+                raise PictureRefused("a PNG whose image data (IDAT) is in more than one run", "format")
+            data = "in"
+        elif data == "in":
+            data = "past"
+        if chunk in (b"PLTE", b"tRNS") and data != "before":
+            raise PictureRefused(f"a PNG with its {chunk.decode()} after its image data", "format")
+        if chunk == b"IEND":
+            if data == "before":
+                raise PictureRefused("a PNG with no image data", "format")
+            kept.append(raw[i:end])
+            return b"".join(kept)                                # whatever follows its IEND is left out
+        if chunk[:1].isupper() and chunk not in _PNG_KEPT:
+            raise PictureRefused(f"a PNG with a critical chunk no decoder here reads ({chunk.decode()})", "format")
+        if chunk in _PNG_KEPT:
+            kept.append(raw[i:end])
+        seen.add(chunk)
+        i = end
+
+
+def _jpeg_kept(raw: bytes) -> bytes:
+    """
+    A JPEG rebuilt from the segments read before its image data - every application segment but APP0 (JFIF) and APP14
+    (Adobe) left out, and the bytes Pillow skips between segments left out too - then its image data as it is, up to
+    and with its end of image (EOI); PictureRefused where Pillow could not read its header (it ends before its image
+    data, a marker Pillow has no entry for, a length under 2, no frame header), it is of a kind but baseline, extended
+    and progressive (_SOF_REFUSED), or it has no EOI.
+
+    The header is walked as Pillow's JPEG reader walks it, marker by marker as its MARKER table has them: JPG, RST0-7,
+    SOI, EOI and JPG0-13 carry no length, the rest of C0-FE do, bytes between segments and FF 00 are skipped, FF FF is
+    a fill byte. Its frame headers are SOF0-2 alone, and every one is read, since Pillow keeps the size of the last;
+    what is handed on is only what was read, so no byte Pillow reads differently reaches it. The image data is walked
+    as libjpeg walks it (_end_of_image).
+    """
+    pieces, i, headers, steps = [raw[:2]], 2, 0, 0               # its start of image, then each segment read
+    while True:
+        steps += 1
+        if steps > _MOST_SEGMENTS:
+            raise PictureRefused(f"a JPEG of more than {_MOST_SEGMENTS} segments", "format")
+        i = raw.find(b"\xff", i)                                 # bytes between segments: skipped, as by Pillow
+        if i < 0:
+            raise PictureRefused("a JPEG that ends before its image data", "cut")
+        i = _FILL.match(raw, i).end() - 1                        # fill bytes before a marker: skipped too
+        if i + 1 >= len(raw):
+            raise PictureRefused("a JPEG that ends before its image data", "cut")
+        marker = raw[i + 1]
+        if marker == 0x00:                                       # a stuffed zero: skipped too
+            i += 2
+            continue
+        if marker < 0xC0:                                        # no marker of Pillow's: it refuses the header
+            raise PictureRefused(f"a JPEG with marker {marker:02X} before its image data", "format")
+        if marker in _SOF_REFUSED:
+            raise PictureRefused(f"a {_SOF_REFUSED[marker]} JPEG (its marker FF {marker:02X}), where only baseline, "
+                                 "extended and progressive ones (SOF0, SOF1, SOF2) are taken", "format")
+        if marker == 0xC8 or 0xD0 <= marker <= 0xD9 or 0xF0 <= marker <= 0xFD:
+            pieces.append(raw[i:i + 2])                          # a marker Pillow reads no length for
+            i += 2
+            continue
+        if i + 4 > len(raw):
+            raise PictureRefused("a JPEG that ends before its image data", "cut")
+        length = int.from_bytes(raw[i + 2:i + 4], "big")
+        end = i + 2 + length
+        if length < 2:                                           # Pillow would step over two bytes, not the segment
+            raise PictureRefused("a JPEG whose segments do not line up", "format")
+        if end > len(raw):
+            raise PictureRefused("a JPEG that ends before its image data", "cut")
+        if marker == 0xDA:                                       # the image data, which libjpeg reads from here on
+            if not headers:
+                raise PictureRefused("a JPEG with no frame header", "format")
+            pieces.append(raw[i:_end_of_image(raw, end, steps)])
+            return b"".join(pieces)                              # nothing skipped, taken out or after its EOI is in it
+        if marker in _SOF_TAKEN:
+            if length < 7:                                       # precision, height and width
+                raise PictureRefused("a JPEG whose frame header is cut short", "format")
+            height, width = struct.unpack(">HH", raw[i + 5:i + 9])
+            _pixels(width, height)
+            headers += 1
+        if not 0xE1 <= marker <= 0xEF or marker == 0xEE:         # all but APP1-APP13 and APP15 is kept
+            pieces.append(raw[i:end])
+        i = end
+
+
+def _end_of_image(raw: bytes, i: int, steps: int) -> int:
+    """
+    Just past the EOI of a JPEG whose image data starts at `i`, after its first start-of-scan segment, walked as libjpeg
+    walks it: a scan's data runs to the next marker (_NEXT_MARKER, past any fill bytes), and each marker after it - a
+    segment its length long, TEM none - to the next, the next scan's start among them, until the EOI, where libjpeg
+    stops. Fill bytes before a byte of the data or a restart (FF FF 00, FF FF D0) are the data going on, each counted as
+    a segment. PictureRefused when there is no EOI.
+    """
+    while True:
+        found = _NEXT_MARKER.search(raw, i)                      # past a scan's data, or between two scans
+        if found is None:
+            raise PictureRefused("a JPEG that ends before its end of image (EOI)", "cut")
+        i = _FILL.match(raw, found.start()).end() + 1            # past the FF, its fill bytes and the byte after them
+        if i > len(raw):
+            raise PictureRefused("a JPEG that ends before its end of image (EOI)", "cut")
+        marker = raw[i - 1]
+        if marker == 0xD9:
+            return i
+        steps += 1
+        if steps > _MOST_SEGMENTS:
+            raise PictureRefused(f"a JPEG of more than {_MOST_SEGMENTS} segments", "format")
+        if marker == 0x00 or 0xD0 <= marker <= 0xD7:             # fill before a byte of the data, or a restart
+            continue
+        if marker != 0x01:                                       # TEM alone carries no length
+            if i + 2 > len(raw):
+                raise PictureRefused("a JPEG that ends before its end of image (EOI)", "cut")
+            length = int.from_bytes(raw[i:i + 2], "big")
+            if length < 2:
+                raise PictureRefused("a JPEG whose segments do not line up", "format")
+            i += length                                          # after a start of scan, its data: searched as above
 
 
 def _header_size(raw: bytes) -> tuple[int, int]:

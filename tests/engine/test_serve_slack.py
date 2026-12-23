@@ -7,9 +7,11 @@ each batch size as slack.measure does, and /ping saying how robots play, the rob
 times; a robot seated at its first act - each act the platform's, its observation posted first - one that would be late
 beside the seated refused with why at each act, and none seated by putting a seated one out; robots that report no round
 trip seated while seats are left; an act that names no robot served, unseated; a robot gone giving its seat up, and one
-whose last stream closed giving it up then, or as its act in flight ends; a ping that names a robot with no seat saying
-why; an act held for a robot due before it must go, and the two run as one batch; an episode's end clearing its
-robot's timing, its seat and round trip kept; the platform's own Policy
+whose last stream closed giving it up then, or as its act in flight ends; an act in flight from its admission, its seat
+kept while it waits for its observation - a ping letting the gone go, or its stream closing, meanwhile - and no longer
+than that wait, another robot refused meanwhile with why, and one refused once its robot was seated ending there; a
+ping that names a robot with no seat saying why; an act held for a robot due before it must go, and the two run as one
+batch; an episode's end clearing its robot's timing, its seat and round trip kept; the platform's own Policy
 (connect(url)) naming its robot on every act, saying its round trip and what is left of the answer it plays (none of a
 pause), raising serve()'s words for a robot with no seat, the next robot served at once after the one that held the
 only seat closed, and its wait_until_ready() waiting while it has no seat; and four robots in front of serve()
@@ -77,26 +79,39 @@ async def _request(app: App, method: str, path: str, body: bytes = b"", *, heade
 _SENT: dict = {}                                 # (app, episode): the observations posted, each next act's seq
 
 
-async def _act(app: App, robot=None, outside=None, left=None, *, episode=None):
-    """An act as the platform's client sends it to serve(): its episode's next observation posted (POST /observe),
-    then the act on it (POST /act), both naming its robot, the act its round trip and what is left of its chunk, each
-    if given - the act's (status, headers, body). A robot keeps one episode; an act that names none, one of its own."""
-    pytest.importorskip("sequence_ai.base")
-    headers = [(name, str(value)) for name, value in (("X-Seq-Session", robot), ("X-Seq-Outside-Ms", outside),
-                                                      ("X-Seq-Chunk-Left-Ms", left)) if value is not None]
-    # Keep the caller-selected episode for tests that move a robot to another one.
-    if episode is None:
-        episode = f"episode-{robot}" if robot is not None else f"episode-{len(_SENT)}-{time.perf_counter_ns()}"
-    seq = _SENT.get((id(app), episode), 0)
-    _SENT[(id(app), episode)] = seq + 1
+def _act_headers(robot=None, outside=None, left=None) -> list:
+    """An act's headers as the platform's client sends them: its robot, its round trip and what is left of its chunk,
+    each if given."""
+    return [(name, str(value)) for name, value in (("X-Seq-Session", robot), ("X-Seq-Outside-Ms", outside),
+                                                   ("X-Seq-Chunk-Left-Ms", left)) if value is not None] + [
+        ("Content-Type", "application/json"), ("Accept", msgpack_io.MEDIA_TYPE)]
+
+
+def _call(episode: str, seq: int) -> bytes:
+    return json.dumps({"call": "act", "episode_id": episode, "seq": seq}).encode()
+
+
+async def _observe(app: App, robot, episode: str, seq: int) -> None:
+    """Observation `seq` of `episode` posted (POST /observe), naming its robot."""
     post = json.dumps({"episode_id": episode, "frames": [{"seq": seq, "inputs": OBSERVATION}]}).encode()
     named = [("X-Seq-Session", str(robot))] if robot is not None else []
     status, _, said = await _request(app, "POST", "/observe", post,
                                      headers=[*named, ("Content-Type", "application/json")])
     assert status == 200, said
-    call = json.dumps({"call": "act", "episode_id": episode, "seq": seq + 1}).encode()
-    return await _request(app, "POST", "/act", call, headers=headers + [("Content-Type", "application/json"),
-                                                                      ("Accept", msgpack_io.MEDIA_TYPE)])
+
+
+async def _act(app: App, robot=None, outside=None, left=None, *, episode=None):
+    """An act as the platform's client sends it to serve(): its episode's next observation posted (POST /observe),
+    then the act on it (POST /act), both naming its robot, the act its round trip and what is left of its chunk, each
+    if given - the act's (status, headers, body). A robot keeps one episode; an act that names none, one of its own."""
+    pytest.importorskip("sequence_ai.base")
+    # Keep the caller-selected episode for tests that move a robot to another one.
+    if episode is None:
+        episode = f"episode-{robot}" if robot is not None else f"episode-{len(_SENT)}-{time.perf_counter_ns()}"
+    seq = _SENT.get((id(app), episode), 0)
+    _SENT[(id(app), episode)] = seq + 1
+    await _observe(app, robot, episode, seq)
+    return await _request(app, "POST", "/act", _call(episode, seq + 1), headers=_act_headers(robot, outside, left))
 
 
 def _actions(body: bytes) -> list:
@@ -446,10 +461,131 @@ def test_a_robot_whose_last_stream_closes_gives_its_seat_up_then_or_as_its_act_i
         fleet.done("c")
         assert "c" in fleet.seats
         fleet.seats["d"] = serving._Seat(None, now)                   # acts over HTTP alone: no stream to close
+        fleet.seats["d"].acting = 1
         fleet.done("d")
         assert "d" in fleet.seats
     finally:
         fleet.close()
+
+
+def test_a_robot_back_after_a_pause_keeps_its_seat_while_its_act_waits_for_its_observation():
+    """A seated robot back after a pause longer than gone_s - its next episode's scene loading - has its act admitted at
+    once, and the act waits for its observation: a ping meanwhile, which lets the robots gone go, leaves its seat, as
+    the act is in flight from its admission, and the act is answered once its observation comes."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            first = await _act(app, "r", 20)
+            app._fleet.gone_s = 0.05                                  # in place of its 4 chunks' 3 s
+            await asyncio.sleep(0.1)
+            act = asyncio.ensure_future(_request(app, "POST", "/act", _call("next", 1), headers=_act_headers("r", 20)))
+            await asyncio.sleep(0.05)                                 # admitted: it waits for observation 0
+            said = json.loads((await _request(app, "GET", "/ping"))[2])
+            await _observe(app, "r", "next", 0)
+            return first, said, await act, "r" in app._fleet.seats
+        finally:
+            app.close()
+
+    first, said, (status, _, body), seated = _run(go())
+    assert first[0] == 200 and said["robots"] == 1
+    assert status == 200 and _actions(body) and seated
+
+
+def test_an_act_whose_stream_closes_while_it_waits_for_its_observation_is_answered_and_the_seat_goes_as_it_ends():
+    """An act on its robot's only stream (GET /stream) waits for its observation, and the stream closes: the act runs
+    on, in flight from its admission, and the same act sent again over HTTP by its request id is handed its answer;
+    the seat goes as the act ends, not under it."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            first = await _act(app, "r", 20)
+            inbox: asyncio.Queue = asyncio.Queue()
+            await inbox.put({"type": "websocket.connect"})
+            headers = _act_headers("r", 20) + [("X-Seq-Request-Id", "act-1")]
+            await inbox.put({"type": "websocket.receive", "bytes": msgpack_io.pack(
+                {"i": 1, "m": "POST", "p": "/act", "h": headers, "b": _call("next", 1)})})
+
+            async def send(message):
+                pass
+
+            stream = asyncio.ensure_future(app({"type": "websocket", "path": "/stream",
+                                                "headers": [(b"x-seq-session", b"r")]}, inbox.get, send))
+            await asyncio.sleep(0.05)                                 # admitted: it waits for observation 0
+            await inbox.put({"type": "websocket.disconnect"})
+            await asyncio.wait_for(stream, 5)
+            again = asyncio.ensure_future(_request(app, "POST", "/act", _call("next", 1), headers=headers))
+            await asyncio.sleep(0.05)
+            await _observe(app, "r", "next", 0)
+            return first, await again, "r" in app._fleet.seats
+        finally:
+            app.close()
+
+    first, (status, _, body), seated = _run(go())
+    assert first[0] == 200
+    assert status == 200 and _actions(body) and not seated
+
+
+def test_an_act_refused_once_its_robot_was_seated_is_no_longer_in_flight():
+    """An act refused after its robot was seated - one that carries its data, which goes by POST /observe - ended
+    there: its robot's seat goes gone_s after it, as after any act."""
+    async def go():
+        app = _app()
+        try:
+            await _ready(app)
+            refused = await _request(app, "POST", "/act", json.dumps(
+                {"call": "act", "episode_id": "e", "seq": 1, "inputs": OBSERVATION}).encode(),
+                headers=_act_headers("r", 20))
+            app._fleet.gone_s = 0.05
+            await asyncio.sleep(0.1)
+            return refused, json.loads((await _request(app, "GET", "/ping"))[2])
+        finally:
+            app.close()
+
+    (status, _, body), said = _run(go())
+    assert status == 400 and json.loads(body)["details"]["reason"] == "call" and said["robots"] == 0
+
+
+def test_an_act_whose_stream_closed_keeps_the_seat_no_longer_than_its_wait_for_an_observation_that_never_comes():
+    """An act on its robot's only stream waits for an observation that never comes, and the stream closes: its seat goes
+    as the act's wait for it ends (STREAM_WAIT_S, here 1 s), refused frames_missing - as the same act sent again by
+    its request id is told - and no later. Another robot asking for the one seat meanwhile is refused at once with why,
+    and seated once it goes."""
+    async def go():
+        app = App(stand_in, batch=[1], example=OBSERVATION, **PLAY)    # one seat
+        try:
+            await _ready(app)
+            app._plane.store._wait_s = 1.0
+            first = await _act(app, "r", 20)
+            inbox: asyncio.Queue = asyncio.Queue()
+            await inbox.put({"type": "websocket.connect"})
+            headers = _act_headers("r", 20) + [("X-Seq-Request-Id", "act-1")]
+            await inbox.put({"type": "websocket.receive", "bytes": msgpack_io.pack(
+                {"i": 1, "m": "POST", "p": "/act", "h": headers, "b": _call("next", 1)})})
+
+            async def send(message):
+                pass
+
+            stream = asyncio.ensure_future(app({"type": "websocket", "path": "/stream",
+                                                "headers": [(b"x-seq-session", b"r")]}, inbox.get, send))
+            await asyncio.sleep(0.05)                                 # admitted: it waits for observation 0
+            await inbox.put({"type": "websocket.disconnect"})
+            await asyncio.wait_for(stream, 5)
+            closed, kept = time.perf_counter(), "r" in app._fleet.seats
+            other = await _act(app, "q", 20)
+            again = await _request(app, "POST", "/act", _call("next", 1), headers=headers)
+            gone_in, gone = time.perf_counter() - closed, "r" not in app._fleet.seats
+            return first, other, kept, again, gone_in, gone, await _act(app, "q", 20)
+        finally:
+            app.close()
+
+    first, other, kept, (status, _, body), gone_in, gone, seated = _run(go())
+    assert first[0] == 200 and kept                                   # its act still waits as its stream closes
+    assert other[0] == NOT_SEATED and "already serves 1 robot" in _refusal(other)
+    assert status == 409 and json.loads(body)["details"]["reason"] == "frames_missing"
+    assert gone and gone_in < 1.0 + 1.0                               # by its wait, before gone_s (3 s)
+    assert seated[0] == 200 and _actions(seated[2])
 
 
 def test_a_ping_that_names_a_robot_with_no_seat_and_none_free_says_why_and_any_other_ping_is_answered_as_before():
@@ -572,7 +708,6 @@ def test_an_episodes_end_clears_its_robots_timing_and_keeps_its_seat_and_its_rou
             r1 = aligner._robots["r1"]
             timing = (r1.dry_at, r1.period_s, r1.outside_s)
             held = aligner.hold_s(["r1"], time.perf_counter())
-            app._fleet.done("r1")
             return seated, timing, held
         finally:
             app.close()
@@ -605,7 +740,6 @@ def test_an_episodes_end_that_names_no_robot_clears_the_timing_of_the_robot_whos
             app._fleet.arrived("r1", time.perf_counter(), None, None)
             r1 = aligner._robots["r1"]
             timing = (r1.dry_at, r1.period_s)
-            app._fleet.done("r1")
             return seated, timing
         finally:
             app.close()

@@ -212,6 +212,8 @@ class SpeedupsOrder(BaseModel):
 
     switches: dict[str, Any] | None = None
 
+    remeasure: bool = False
+
     limit_s: float = Field(gt=0, le=SPEEDUPS_LIMIT_S)
 
     @model_validator(mode="after")
@@ -220,6 +222,8 @@ class SpeedupsOrder(BaseModel):
             raise ValueError("a put names the switches it puts in place ({} for none) and tries no episode")
         if self.kind == "try" and self.switches is not None:
             raise ValueError("a try finds its switches itself: send switches with a put")
+        if self.kind == "try" and self.remeasure:
+            raise ValueError("a try times no batch size again: send remeasure with a put")
         return self
 
 
@@ -239,6 +243,9 @@ class SpeedupsState(BaseModel):
     on: list[str] = Field(default_factory=list)
     why: str | None = None
     seconds: float | None = Field(default=None, ge=0)
+
+
+    measured: dict[str, Any] | None = None
 
 
 class RebuildState(BaseModel):

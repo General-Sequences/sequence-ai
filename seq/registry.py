@@ -362,7 +362,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
     for declared, field in (
         ("hz", "hz"), ("action_chunk_valid_len", "action_chunk_valid_len"),
         ("action_chunk_replan_at", "action_chunk_replan_at"), ("max_wait_for_batch", "max_wait_for_batch"),
-        ("arm", "arm"), ("perception", "perception"),
+        ("arm", "arm"),
     ):
         if declared in kw:
             fields[field] = kw[declared]

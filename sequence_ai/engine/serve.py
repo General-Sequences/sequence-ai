@@ -137,12 +137,12 @@ import time
 import urllib.parse
 from typing import Any, Callable, Iterable, Optional
 
+from .._core.observe_stream import MAX_POST_BYTES
 from .._core.outside import HEADER as OUTSIDE_HEADER
 from .._core.outside import LEFT_HEADER
 from .._core.server_token import TOKEN_ENV, token_of
 from ..network import msgpack_io
 from ..network.loop import steps as _steps
-from ..perception import CAPTURED_KEY, FRAME_KEY, framed
 from . import ranks as _ranks
 from . import recorder as _record
 from . import slack, split_trials
@@ -165,7 +165,10 @@ log = logging.getLogger("sequence_ai.serve")
 NO_EXAMPLE = ("no example observation, so the policy is not warmed up and no speed-up is tried: add a @seq.sample "
               "method to the policy")
 
-LIMIT = 64 << 20                  # the most bytes a request's body, and each item in it restored, may hold
+# The most bytes a request's body may hold, and a post's compressed items turned back (engine.data_plane): what a worker
+# of the platform takes, so a robot meets the same here - limits.MAX_POST_BYTES as the robot's stream restates it, as
+# this module is read on Python 3.9, where the contract is not (tests/engine/test_observe_post_bounds.py)
+LIMIT = MAX_POST_BYTES
 KEEP_ALIVE_S = 300                # how long an idle connection is kept open: a robot paused for minutes resumes on it
 RETRY_AFTER_S = 1                 # what a ping during the warm-up says to wait
 FAILED_SAID_S = 3.0               # how long a server whose warm-up failed answers /ping 500, why, before it stops
@@ -208,9 +211,9 @@ COUNT_SWITCH_S = 0.0002
 
 
 class _Seat:
-    """A robot seated (_Fleet): the round trip its acts last reported (None: none yet), its acts in flight, when it
-    was last heard - its latest act's arrival or answer - and whether its last stream closed while an act of it ran,
-    which gives the seat up as that act ends."""
+    """A robot seated (_Fleet): the round trip its acts last reported (None: none yet), its acts in flight (each from
+    its admission to its end: _Fleet.admit, done), when it was last heard - seated, or its latest act's end - and
+    whether its last stream closed while an act of it ran, which gives the seat up as that act ends."""
 
     __slots__ = ("outside", "acting", "heard", "left", "episode")
 
@@ -252,21 +255,25 @@ class _Fleet:
         return await _taken(self._counter, _count, self.seating, robots)
 
     async def admit(self, robot: str, outside: Optional[float], *, look: bool = False) -> Optional[str]:
-        """None once `robot` is seated - now, or at an earlier act; else why it is not, in words its robot is shown. A
-        robot is seated where fewer robots are seated than its largest batch holds and, beside them, it is not over and
-        none of them is put over for it: each by its own round trip (Seating.seat, which takes one that reported none
-        at slack.ROUND_TRIP_MS), in every start their requests can fall in (slack.in_time). With `look`, whether it
-        would be, and nothing seated: a robot's ping (App._ping) only looks, as the platform's ready poll does - its
-        first act takes the seat.
+        """None once `robot` is seated - now, or at an earlier act - its act in flight from here until it ends (done),
+        a look none; else why it is not, in words its robot is shown. A robot is seated where fewer robots are seated
+        than its largest batch holds and, beside them, it is not over and none of them is put over for it: each by its
+        own round trip (Seating.seat, which takes one that reported none at slack.ROUND_TRIP_MS), in every start their
+        requests can fall in (slack.in_time). With `look`, whether it would be, and nothing seated: a robot's ping
+        (App._ping) only looks, as the platform's ready poll does - its first act takes the seat.
         WHY each by its own round trip and not first by the seats: the seats count each robot to come at ROUND_TRIP_MS,
         and a robot nearer than that may fit where they leave none. The platform's workers ask the seats as well, as its
-        gateway sends robots to them by the seats; a robot reaches serve() by itself."""
+        gateway sends robots to them by the seats; a robot reaches serve() by itself.
+        WHY in flight from its admission: the act waits for its observation before it arrives (arrived), and a seat
+        given up meanwhile - let go, or its stream closed - would leave the act no seat to arrive at."""
         if robot in self.seats:
+            self._admitted(robot, look)
             return None
         if self._lock is None:
             self._lock = asyncio.Lock()        # made on the loop that serves: Python 3.9 binds a lock to a loop as made
         async with self._lock:                 # one robot's count at a time: two counted at once would both be seated
             if robot in self.seats:
+                self._admitted(robot, look)
                 return None
             self.let_go(time.perf_counter())
             robots = [(name, seat.outside) for name, seat in self.seats.items()]
@@ -281,10 +288,16 @@ class _Fleet:
             if look:
                 return None
             self.seats[robot] = _Seat(outside, time.perf_counter())
+            self._admitted(robot, look)
             log.info("seated a robot %s (%d seated, %d seats)",
                      "that has reported no round trip yet" if outside is None else "by the round trip it reported",
                      len(self.seats), seats)
             return None
+
+    def _admitted(self, robot: str, look: bool) -> None:
+        """An act of seated `robot` admitted, a look aside: in flight until it ends (done)."""
+        if not look:
+            self.seats[robot].acting += 1
 
     def let_go(self, now: float) -> None:
         """The seats of the robots gone: no act of theirs in flight, and none heard for gone_s. No batch waits for them
@@ -330,7 +343,6 @@ class _Fleet:
         (ended) or it was silent for slack.GONE_PERIODS - so the next act's batch is held by the robot's own round trip,
         not by slack.ROUND_TRIP_MS, where that act reports none."""
         seat, now = self.seats[robot], time.perf_counter()
-        seat.acting, seat.heard = seat.acting + 1, now
         # A new episode starts with no previous timing even when its predecessor's end arrives later.
         if seat.episode is not None and seat.episode != episode:
             self.aligner.left(robot)
@@ -366,8 +378,8 @@ class _Fleet:
             self.aligner.answered([robot], now)
 
     def done(self, robot: str) -> None:
-        """An act of `robot` answered, or failed: no longer in flight - and its seat given up with the last of them,
-        where its last stream closed meanwhile (closed)."""
+        """An act of `robot` admitted (admit) ended - answered, refused or failed: no longer in flight - and its seat
+        given up with the last of them, where its last stream closed meanwhile (closed)."""
         seat = self.seats.get(robot)
         if seat is not None:
             seat.acting, seat.heard = max(0, seat.acting - 1), time.perf_counter()
@@ -485,23 +497,6 @@ def _declared(hz: Any, valid: Any, replan_at: Any, wait_s: Any) -> dict:
     if wait_s is not None:
         said["max_wait_for_batch"] = float(wait_s)
     return said
-
-
-def _older_client(scope) -> Optional[str]:
-    """What a perception policy's server refuses a robot's ping with where its sequence-ai reads no perception answer:
-    a robot's ping (X-Seq-Session) that does not say it reads them (perception.READS_HEADER), or a User-Agent naming an
-    older sequence-ai. None for a robot that reads them and for anything else that pings (a browser, curl, a monitor).
-    A header of its own, as a robot's ping to a server of its own carries httpx's User-Agent, not the SDK's."""
-    from ..perception import READS, READS_HEADER, SINCE, older_than_since
-
-    if READS in _header(scope, READS_HEADER.lower().encode()).decode("latin-1"):
-        return None
-    said = older_than_since(_header(scope, b"user-agent").decode("latin-1"))
-    if said is None and not _header(scope, _SESSION):
-        return None
-    runs = f", and this robot runs sequence-ai {said[0]}" if said is not None else ""
-    return (f"this policy answers perception results - depth, masks, boxes - which sequence-ai {SINCE} or later reads"
-            f"{runs}: pip install -U sequence-ai")
 
 
 def _refused_for(e: BaseException) -> "_Refused":
@@ -650,7 +645,8 @@ class App:
                how long each robot can wait
     token      requests must carry Authorization: Bearer <token>; None or "": no token is asked for
     example    an observation: the warm-up runs the policy on it, and GET /example hands it out
-    limit      the most bytes a request's body, or a message of a robot's stream, may hold
+    limit      the most bytes a request's body, or a message of a robot's stream, may hold, and a post's compressed
+               items turned back
     record     whether it keeps the last minute of the robots' steps in memory for a recorder to read as they come
                (GET /record: engine.recorder)
     examples   observations the speed-ups are checked on during the warm-up (engine.optimize); `example` alone when
@@ -667,17 +663,13 @@ class App:
                seated by it (the module's docstring), with `example` to time the batches. max_wait_for_batch: how long
                a robot waits for an answer at most, in seconds from when it sent its act, which it is held and seated
                by instead
-    perception a perception policy's server (sequence_ai.perception; a @seq.policy(perception=True) copy says so
-               itself), as /ping says: each frame it is handed says its number ("seq.frame"), and a robot on a
-               sequence-ai older than perception.SINCE is refused at its first ping. `hz` is then its robots' frames a
-               second and max_wait_for_batch how long a batch's first act waits for others; no chunk lengths
     """
 
     def __init__(self, policy: Callable[[Any], Any], *, batch: Optional[Iterable[int]] = None,
                  token: Optional[str] = None, example: Any = None, limit: int = LIMIT, record: bool = True,
                  copy: Any = None, hz: Optional[float] = None, action_chunk_valid_len: Optional[int] = None,
                  action_chunk_replan_at: Optional[int] = None, max_wait_for_batch: Optional[float] = None,
-                 perception: bool = False, examples: Optional[list] = None, cuda_graphs: Optional[bool] = None,
+                 examples: Optional[list] = None, cuda_graphs: Optional[bool] = None,
                  whole_graph: Optional[bool] = None, torch_compile: bool = False, fused_kernels: bool = False,
                  tensorrt: bool = False, precision: Optional[str] = None, tolerance: Any = None,
                  cfg_parallel: bool = False, pipeline_parallel: bool = False) -> None:
@@ -692,19 +684,7 @@ class App:
         self._sizes = None if batch is None else sorted({int(n) for n in batch})
         if self._sizes is not None and self._sizes[0] < 1:
             raise ValueError(f"batch sizes {self._sizes}: each is a number of observations, 1 or more")
-        # A perception policy's robots ask an act of each frame and play no chunk, so no playback holds them:
-        # max_wait_for_batch is how long a batch's first act waits for others, never longer for the acts after it.
-        self._perception = bool(perception) or bool(getattr(copy, "perception", False))
-        declared = (getattr(copy, "plays", None) or {}) if copy is not None else {}
-        if self._perception:
-            if action_chunk_valid_len is not None or action_chunk_replan_at is not None:
-                raise ValueError("serve(perception=True) serves a policy that answers what it saw in a frame, no "
-                                 "action chunk: it takes no action_chunk_valid_len or action_chunk_replan_at")
-            for name, value in (("hz", hz), ("max_wait_for_batch", max_wait_for_batch)):
-                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
-                    raise ValueError(f"serve(perception=True): {name} is a number above 0, not {value!r}")
-        played = None if self._perception else _plays(hz, action_chunk_valid_len, action_chunk_replan_at,
-                                                      max_wait_for_batch)
+        played = _plays(hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch)
         if played is not None and example is None:
             raise ValueError("serve() holds and seats robots by the time a batch of each size takes, which its warm-up "
                              "times on the example: pass example=, an observation as a robot sends it")
@@ -715,16 +695,10 @@ class App:
         # (sequence serve of a policy with no @seq.sample to time its batches on, or one that declares hz alone) -
         # each declaration given (_declared), checked where @seq.policy took it (PolicySpec), and none where none is
         self._play_said: Optional[dict] = None
-        if self._perception:
-            # said on /ping: a perception policy, and its hz and max_wait_for_batch, given here or as its copy declares
-            self._play_said = {"perception": True}
-            for name, value in (("hz", hz), ("max_wait_for_batch", max_wait_for_batch)):
-                value = value if value is not None else declared.get(name)
-                if value is not None:
-                    self._play_said[name] = float(value)
-        elif self._fleet is not None:
+        if self._fleet is not None:
             self._play_said = _declared(hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch)
         elif copy is not None:
+            declared = getattr(copy, "plays", None) or {}
             self._play_said = _declared(declared.get("hz"), declared.get("action_chunk_valid_len"),
                                         declared.get("action_chunk_replan_at"),
                                         declared.get("max_wait_for_batch")) or None
@@ -735,11 +709,9 @@ class App:
             aligner, sizes = self._fleet.aligner, list(self._sizes or (1,))
             hold = lambda keys: aligner.hold_s(keys, time.perf_counter())                       # noqa: E731
             first = lambda keys, free: aligner.split(keys, time.perf_counter(), sizes, free)    # noqa: E731
-        # without a robot's time no act waits for another: the batch is what waited while the policy ran - but a
-        # perception policy's batch waits max_wait_for_batch from its first act
-        waits_s = (self._play_said or {}).get("max_wait_for_batch") if self._perception and self._sizes else None
-        self._batcher = Batcher(self._run, sizes=self._sizes or (1,), wait_ms=(waits_s or 0.0) * 1000.0, runners=1,
-                                hold=hold, first=first)
+        # without a robot's time no act waits for another: the batch is what waited while the policy ran
+        self._batcher = Batcher(self._run, sizes=self._sizes or (1,), wait_ms=0.0, runners=1, hold=hold,
+                                first=first)
         self._token = token.encode() if token else None
         self._limit = int(limit)
         if example is None and examples:
@@ -776,7 +748,7 @@ class App:
         # each robot's observations as they are made and its acts after them, on its stream - the platform's data
         # plane (engine.data_plane); the robots' steps for whoever records them, the last minute in memory
         # (engine.recorder)
-        self._plane = _data_plane(copy, numbered=self._perception)
+        self._plane = _data_plane(copy, most=self._limit)
         self._window = _record.Window() if record else None
         if self._window is not None:
             self._plane.copy.on_frame = lambda episode, seq, frame: self._window.observe(
@@ -1153,12 +1125,7 @@ class App:
         return scheme.lower() == b"bearer" and hmac.compare_digest(credential.strip(), self._token or b"")
 
     async def _ping(self, scope, send) -> None:
-        older = _older_client(scope) if self._perception else None
-        if older is not None:
-            # an older sequence-ai would hand its loop these answers undecoded: its connect()'s first ping gets a 500,
-            # a server that will not serve, whose words say what to install
-            await self._respond(send, 500, older.encode())
-        elif self._group is not None and self._group.halted is not None and self._state == "ready":
+        if self._group is not None and self._group.halted is not None and self._state == "ready":
             await self._respond(send, 500, f"this server's ranks serve no more: {self._group.halted}".encode())
         elif self._state == "ready" and (why := await self._no_seat(scope)) is not None:
             # a robot's ready poll (wait_until_ready) where it has no seat and none is free for it: not ready for it,
@@ -1265,9 +1232,9 @@ class App:
         newest observation once the `seq` before it are in; answered {"outputs": what the policy returned}, in msgpack
         where the robot asks for it (Accept), else JSON - or the platform's refusal (ErrorBody). `said`: what the act
         says of its robot (_said), which is seated - or refused unavailable for NOT_SEATED_REASON, with why - before the
-        act waits for its observation. An act that names its request id runs once (_sender): the same act again - on
-        another of the robot's lines, or sent again after its answer was lost - is handed the first's answer, waiting
-        for it while it runs, and for KEPT_S after (_Kept)."""
+        act waits for its observation, and keeps its seat until the act ends. An act that names its request id runs
+        once (_sender): the same act again - on another of the robot's lines, or sent again after its answer was lost -
+        is handed the first's answer, waiting for it while it runs, and for KEPT_S after (_Kept)."""
         sender = _sender(scope)
         if sender is None:
             await self._send_answer(send, await self._act_answer(scope, body, began, said))
@@ -1316,25 +1283,30 @@ class App:
                 raise ValueError("an act's body is a JSON object")
         except ValueError as e:
             return _refusal(_Refused("INVALID_REQUEST", f"the act does not read: {e}", details={"reason": "body"}))
-        episode = call.get("episode_id")
-        robot = _robot(scope) or ""
         if self._group is not None and self._group.halted is not None:   # no rank answers alone: said before it waits
             return _refusal(_Refused("UNAVAILABLE", f"this server's ranks serve no more: {self._group.halted}",
                                      details={"reason": "crashed"}))
-        if said is not None:
-            if self._fleet.seating is None:      # no batch timed yet to seat its robot by: said before it waits
-                return _refusal(self._not_ready())
-            refused = await self._fleet.admit(said[0], said[1])
-            if refused is not None:
-                return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
+        if said is None:
+            return await self._act_on(scope, call, began, None)
+        if self._fleet.seating is None:          # no batch timed yet to seat its robot by: said before it waits
+            return _refusal(self._not_ready())
+        refused = await self._fleet.admit(said[0], said[1])
+        if refused is not None:
+            return _refusal(_Refused("UNAVAILABLE", refused, details={"reason": NOT_SEATED_REASON}))
+        try:
+            return await self._act_on(scope, call, began, said)
+        finally:
+            self._fleet.done(said[0])
+
+    async def _act_on(self, scope, call: dict, began: float, said: Optional[tuple]) -> tuple:
+        """_act_answer's answer to an act that reads, its robot seated where `said` names one: the policy on the act's
+        observation, once that came."""
+        episode = call.get("episode_id")
+        robot = _robot(scope) or ""
         try:
             if call.get("call") == "act" and "inputs" not in call:     # the call alone, as the platform's worker
-                waiting = time.perf_counter()
                 observation = await self._plane.act(episode, call.get("seq"), robot=robot,
                                                     resends=call.get("resends") is True)
-                # a perception policy's perf says this wait (frame_wait_ms): its robot takes it off the handler's time
-                # to tell its time on the line, whether its frame or its act came first
-                frame_wait_s = time.perf_counter() - waiting
                 # its seed (policy.act(seed=...)) goes with it to a policy that takes one, as a platform's worker hands
                 # it on: on the act's handle (episodes._Act), which a plain function, handed its observation, lacks
                 if call.get("seed") is not None and hasattr(observation, "seeded"):
@@ -1347,7 +1319,7 @@ class App:
         wants = msgpack_io.MEDIA_TYPE.encode() in _header(scope, b"accept").lower()
         status, payload, content_type = await self._policy_on(
             observation, robot=robot, episode=episode if isinstance(episode, str) else None, step=call.get("seq"),
-            binary=wants, began=began, said=said, frame_wait_s=frame_wait_s)
+            binary=wants, began=began, said=said)
         return status, payload, content_type, ()
 
     def _not_ready(self) -> "_Refused":
@@ -1384,28 +1356,21 @@ class App:
 
     async def _policy_on(self, observation: Any, *, robot: str = "", episode: Optional[str] = None,
                          step: Optional[int] = None, binary: bool = True,
-                         began: Optional[float] = None, said: Optional[tuple] = None,
-                         frame_wait_s: Optional[float] = None) -> tuple:
+                         began: Optional[float] = None, said: Optional[tuple] = None) -> tuple:
         """The platform's answer to one act, (status, body, its content type): {"outputs": what the policy returned,
         "perf": {"handler_ms" - from the act's last byte (`began`) to its answer, which the robot takes off its round
         trip -, "inference_ms"}}, in msgpack with `binary`, else JSON - or the platform's refusal (ErrorBody). Kept for
         the recorders (engine.recorder) as an act of `robot`'s answered from the observation `step` of `episode` (None:
         one it carried). `said`: what the act says of a robot seated (_said): its act held for others only as long as
-        the answer it plays leaves it (slack.Aligner), from `began`. `frame_wait_s`: how long the act waited for its
-        observations, which only a perception policy's perf says (frame_wait_ms)."""
+        the answer it plays leaves it (slack.Aligner), from `began`."""
         name = None if said is None else said[0]
         if name is not None:
             entered = time.perf_counter() if began is None else began
             self._fleet.arrived(name, entered, said[1], said[2], episode=episode)
-        try:
-            return await self._answered(observation, robot, episode, step, binary, began, name, frame_wait_s)
-        finally:
-            if name is not None:
-                self._fleet.done(name)
+        return await self._answered(observation, robot, episode, step, binary, began, name)
 
     async def _answered(self, observation: Any, robot: str, episode: Optional[str], step: Optional[int],
-                        binary: bool, began: Optional[float], name: Optional[str],
-                        frame_wait_s: Optional[float] = None) -> tuple:
+                        binary: bool, began: Optional[float], name: Optional[str]) -> tuple:
         """_policy_on's answer, the policy run on `observation` in its batch (the robot it is held for: `name`)."""
         try:
             output, model_s, dispatched, size = await self._batcher(observation, key=name)
@@ -1416,15 +1381,9 @@ class App:
         except Exception as e:  # noqa: BLE001 (whatever the policy raised: the robot is told, and the log has where)
             refused = _refused_for(e)
             return refused.status, refused.body(robot), _JSON
-        if self._perception and isinstance(observation, dict):
-            # a plain function's answer that names no frame names the one it was handed (perception.framed); a
-            # @seq.policy copy, handed the act's handle rather than its observation, names it in its adapter
-            output = framed(output, observation.get(FRAME_KEY), observation.get(CAPTURED_KEY))
         perf = {"inference_ms": round(model_s * 1000, 3)}
         if began is not None:
             perf["handler_ms"] = round((time.perf_counter() - began) * 1000, 3)
-        if self._perception and frame_wait_s is not None:
-            perf["frame_wait_ms"] = round(frame_wait_s * 1000, 3)
         answer = {"outputs": output, "perf": perf}
         try:
             payload = msgpack_io.pack(answer) if binary else json.dumps(answer).encode()
@@ -1453,10 +1412,10 @@ class App:
         await send({"type": "http.response.body", "body": body})
 
 
-def _data_plane(copy: Any = None, *, numbered: bool = False) -> Any:
+def _data_plane(copy: Any = None, *, most: int = LIMIT) -> Any:
     """The robots' data plane (engine.data_plane), its frames going to `copy` (engine.episodes.PolicyCopy) where one is
-    given. ImportError on Python 3.9, where the contract sequence_ai.base is not: a robot's stream is the one way a
-    robot reaches the server."""
+    given, a post's compressed items turned back into `most` bytes at most. ImportError on Python 3.9, where the
+    contract sequence_ai.base is not: a robot's stream is the one way a robot reaches the server."""
     try:
         from .data_plane import DataPlane
     except ImportError as missing:
@@ -1466,7 +1425,7 @@ def _data_plane(copy: Any = None, *, numbered: bool = False) -> Any:
         raise ImportError(f"serve() takes each robot's stream, which needs sequence-ai's contract "
                           f"(sequence_ai.base): Python 3.10 or later, where pip install sequence-ai installs pydantic, "
                           f"which the contract is built on ({missing})") from missing
-    return DataPlane(copy=copy, numbered=numbered)
+    return DataPlane(copy=copy, most=most)
 
 
 def _header(scope, name: bytes) -> bytes:
@@ -1587,7 +1546,6 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
           limit: int = LIMIT, log_level: str = "info", record: bool = True, copy: Any = None,
           hz: Optional[float] = None, action_chunk_valid_len: Optional[int] = None,
           action_chunk_replan_at: Optional[int] = None, max_wait_for_batch: Optional[float] = None,
-          perception: bool = False,
           examples: Optional[list] = None, cuda_graphs: Optional[bool] = None, whole_graph: Optional[bool] = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: Optional[str] = None, tolerance: Any = None, cfg_parallel: bool = False,
@@ -1619,7 +1577,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                your own, pinned the same way. False, the default: plain HTTP, nothing encrypted
     example    an observation the policy is run on before /ping says ready, at each batch size, and that GET /example
                hands out (the check command uses it)
-    limit      the most bytes a request's body, or a message of a robot's stream, may hold: 64 MB
+    limit      the most bytes a request's body, or a message of a robot's stream, may hold, and a post's compressed
+               items turned back: 128 MiB
     log_level  uvicorn's and this module's: "info" says where it listens and how the warm-up went
     record     False: the server keeps nothing of the robots' steps for a recorder (GET /record, engine.recorder); else
                the last minute of them, in memory, for network.record to read as they come
@@ -1654,9 +1613,6 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     max_wait_for_batch
                how long a robot waits for an answer at most, in seconds from when it sent its act: its acts are held and
                its robots seated by that instead of what is left of the answer it plays (its actions may run out)
-    perception True: a perception policy's server (sequence_ai.perception): each frame it is handed says its number,
-               its robots' act() reads its answers, a robot on an older sequence-ai is refused at connect, and hz is
-               its robots' frames a second, max_wait_for_batch how long a batch's first act waits; no chunk lengths
 
     Raises what the policy raised on the example, once the server has stopped - a RuntimeError that says so where the
     system would not start a thread of the server's; OSError when the port is taken;
@@ -1681,10 +1637,10 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     pin = _tls.fingerprint(certificate[0]) if certificate else None
     app = App(policy, batch=batch, token=token, example=example, limit=limit, record=record, copy=copy, hz=hz,
               action_chunk_valid_len=action_chunk_valid_len, action_chunk_replan_at=action_chunk_replan_at,
-              max_wait_for_batch=max_wait_for_batch, perception=perception, examples=examples,
-              cuda_graphs=cuda_graphs, whole_graph=whole_graph, torch_compile=torch_compile,
-              fused_kernels=fused_kernels, tensorrt=tensorrt, precision=precision, tolerance=tolerance,
-              cfg_parallel=cfg_parallel, pipeline_parallel=pipeline_parallel)
+              max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
+              whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
+              precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
+              pipeline_parallel=pipeline_parallel)
     if app._group is not None and not app._group.leads:
         _follow(app, log_level)                       # a rank other than 0: no port of robots', rank 0's calls alone
         return

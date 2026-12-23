@@ -267,6 +267,16 @@ class StreamRefused(SequencesError):
     default_code = "stream_refused"
 
 
+class StepRefused(SequencesError):
+    """policy.move(step) wrote nothing: the step had a number that is NaN or infinite, or broke what connect(limits=)
+    declares - its shape, a value's low or high, how far a value moves in one step - or move() was stopped by such a
+    step before, or by a write that raised, and stays stopped until policy.reset(at). `details["reason"]` says which:
+    "nan", "shape", "range", "max_step" or "stopped"; `details["cell"]` which number, where there is one. Raised on the
+    robot, never by a server: no HTTP status. Nothing is written after it until policy.reset(at)."""
+
+    default_code = "step_refused"
+
+
 class CertPinError(SequencesError):
     """
     A worker's TLS certificate did not match the fingerprint the gateway pinned, or no usable

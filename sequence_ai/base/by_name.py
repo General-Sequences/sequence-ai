@@ -34,8 +34,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sequence_ai.base.contract.dataplane import PLATFORM_KEYS
-
 __all__ = ["INFER_PLATFORM", "OBSERVE_PLATFORM", "RESET_GONE", "WAKE_ON", "ByName", "ends", "plan_refused",
            "takes_by_name", "wake_on_refused"]
 
@@ -70,10 +68,6 @@ class ByName:
         if not isinstance(inputs, Mapping):
             raise ValueError(f"{what} takes its inputs by name ({takes}): an act's inputs are a dict of them, and "
                              f"these are a {type(inputs).__name__}")
-        if any(key in inputs for key in PLATFORM_KEYS):
-
-
-            inputs = {key: value for key, value in inputs.items() if key not in PLATFORM_KEYS}
         missing = [n for n in self.required if n not in inputs]
         extra = [k for k in inputs if k not in self.names
                  and not (self.rest and isinstance(k, str) and k not in self.platform)]

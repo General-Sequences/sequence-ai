@@ -517,19 +517,6 @@
           "title": "Name",
           "type": "string"
         },
-        "perception": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Whether the policy is a perception policy: its act function answers what it saw in a frame (depth, a class map, masks, boxes, words) with sequence_ai.perception, which its robots' act() reads back - never an action chunk",
-          "title": "Perception"
-        },
         "planner": {
           "anyOf": [
             {
@@ -692,7 +679,7 @@
       ],
       "title": "SeqFlags",
       "type": "integer",
-      "x-contract-version": "0.5.74",
+      "x-contract-version": "0.5.76",
       "x-flag-names": {
         "CHECK": 65536,
         "INFER": 16,
@@ -805,5 +792,5 @@
   ],
   "title": "PolicyRegistration",
   "type": "object",
-  "x-contract-version": "0.5.74"
+  "x-contract-version": "0.5.76"
 }
