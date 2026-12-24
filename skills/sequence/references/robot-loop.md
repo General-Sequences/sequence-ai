@@ -9,12 +9,21 @@ through `policy_user.observe()` at the steps between acts. Read the action rows 
 them. When `act()` raises `sequence_ai.errors.Unavailable`, the robot's exception handler can hold it and retry when
 appropriate. End each episode with `policy_user.end_episode()`.
 
+To record what the robot does, for a training, connect with `move=move_user, record="./runs_user"` too. Then write each
+row with `policy_user.move(row_user)`, one that a person drove with `policy_user.move(row_user, intervention=True)`, and
+end with `policy_user.end_episode(success=True)`, or `False`. An episode begins with its first `act()`, or with the
+first row a person drove: rows that bring the arm home before it are moved, not recorded. It is a LeRobot dataset on
+the robot's own disk, and needs `pip install 'sequence-ai[data]'` there.
+
 ## Before the arm moves
 
 Tell the user these. You cannot check them:
 
 - An answer is model output. Nothing checks joint limits, reach or collisions: bound each row in `robot_user.step`, go
   slowly the first time, and keep a hand on the e-stop.
+- Cameras swapped, or mounted another way, raise no error: the arm only moves worse. Have them look at `cameras.png`, each
+  camera beside one the policy was trained on, from the template's folder:
+  `sequence_ai.camera_sheet(read_obs_user(), "samples").save("cameras.png")`.
 - Read a few answers first, with the arm off:
 
 ```python

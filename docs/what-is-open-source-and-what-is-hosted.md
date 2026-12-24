@@ -20,7 +20,8 @@ Everything a robot and its GPU run, and what a policy is written with:
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
 - **Training:** `sequence train`, which [trains a policy on your own data](how-do-i-train-a-policy-on-my-own-data.md)
   on a machine of yours, by the `@seq.loss`, `@seq.optimizer` and `@seq.lora` on its class.
-- **Datasets:** `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
+- **Datasets:** `connect(record=)`, which records a robot as a LeRobot dataset on its own disk;
+  `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
   `sequence data export`, which makes a LeRobot dataset of what it saved. `sequence data show` says what a dataset
   holds, and `sequence data label` labels its episodes successes or failures.
 - **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
@@ -38,6 +39,7 @@ What decides where a policy runs, and what it costs:
 - **A GPU near your robot.** The closest GPU available to a place you give. How it is chosen is the service's.
 - **Machines.** Starting, stopping and billing the GPUs you rent or deploy on.
 - **Hosted deployments.** The same policy folder built and served for you, scaled.
+- **Hosted training.** The same `sequence train`, with `--gpu`, on a card there.
 - **Your account.** Keys, limits and billing.
 
 The service's client, `sequence-cloud`, is not in this package: it has the section below.
@@ -54,15 +56,15 @@ or later on macOS, Linux x86_64 and aarch64, and Windows AMD64. Elsewhere sequen
 
 It adds what is called by a name on the platform:
 
-- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name, and `connect(arm=)` with the name of an arm,
-  one of the platform's or one you pushed.
+- `sequence_ai.connect("my_policy_user")`, a hosted deployment by its name.
 - `sequence_ai.models()`, `chat()` with a model the platform serves, and `decide()`.
 - `sequence_ai.account()`, `gpus()`, `billing()`, `usage()` and `fleet()`.
-- The platform's commands - `sequence deploy`, `sequence policy ...`, `sequence gpu ...` and the others
-  `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.
+- The platform's commands - `sequence deploy`, `sequence train --gpu`, `sequence policy ...`, `sequence gpu ...` and the
+  others `sequence --help` lists with it installed - and their functions on `seq`, such as `seq.deploy()`.
 
 What is called at an address of your own is sequence-ai's, on any machine: `connect("http://...", token="...")`,
-`chat(server=...)` and `sequence serve`.
+`chat(server=...)` and `sequence serve`. So is an arm by its name, `connect("http://...", token="...",
+arm="my_arm_user")`: one you pushed is downloaded from the platform with your key, one of the platform's own with none.
 
 **One version for both.** The two are released together under one version, and each requires the other's: sequence-ai
 X.Y.Z requires `sequence-cloud~=X.Y.Z`, and sequence-cloud X.Y.Z requires `sequence-ai~=X.Y.Z`, so pip installs and

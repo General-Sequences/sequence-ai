@@ -78,6 +78,17 @@ def asked_later(ask: Optional[int], slowest: Optional[tuple], replan: Optional[i
             and not (judged and held >= judged))
 
 
+def asked_late_ms(left_ms: float, before_ms: float, before_ahead: bool, hz: float, valid_len: int, replan: int,
+                  moved_ms: float = 0.0) -> float:
+    """How much later than it could its robot's loop asked for an answer: past the step its policy asks at, or past the
+    answer before where that came later - a robot has one act on its way at a time, and that time is the answer's. Its
+    steps are counted from the act before's send, or from its answer where nothing played as that one was asked.
+    `moved_ms`: how much later than that send `left_ms` counts the valid steps from - from when that answer came, or
+    later by how long the arm stood for it (act/policy.py _arm_watched) - so its answer came that much sooner."""
+    step, apart, came = replan / hz * 1000.0, valid_len / hz * 1000.0 - left_ms, before_ms - moved_ms
+    return max(0.0, apart - (max(step, came) if before_ahead else came + step))
+
+
 def _split(ms: float, worker_ms: Optional[float]) -> str:
     """An answer's time, and its worker's part of it where the worker said it (handler_ms)."""
     if worker_ms is None or not 0 <= worker_ms <= ms:
@@ -214,14 +225,18 @@ class LateAnswers:
         self._run: Optional[dict] = None
 
     def answered(self, total_ms: Optional[float], plays: Any, *, counted: bool = True,
-                 worker_ms: Optional[float] = None, left_ms: Optional[float] = None) -> None:
+                 worker_ms: Optional[float] = None, left_ms: Optional[float] = None,
+                 moved_ms: float = 0.0) -> tuple[Optional[float], Optional[float]]:
         """An act answered just now in `total_ms`, its worker's own part `worker_ms` where it said it (handler_ms), its
         policy playing as `plays` says (hz, action_chunk_valid_len, action_chunk_replan_at, as connect answered them);
-        `left_ms` what was left of the answer its robot played as it asked (None: nothing said, a connection's first);
+        `left_ms` what was left of the answer its robot played as it asked (None: nothing said, a connection's first),
+        `moved_ms` of it counted from later than that answer's send (asked_late_ms);
         `counted` False for one that waited for a starting worker or opened its connection - its time is no answer's.
-        Said when SAY_AFTER_S went by since the first late answer."""
+        Said when SAY_AFTER_S went by since the first late answer. Returns the ms it was held to, late past them, and
+        how much later than it could its robot asked for it (asked_late_ms); None where it was held to nothing, or to
+        its policy's max_wait_for_batch, whenever it was asked."""
         if total_ms is None:
-            return
+            return None, None
         now = self._clock()
         before_ms, self._before_ms = self._before_ms, float(total_ms)
 
@@ -287,6 +302,10 @@ class LateAnswers:
             self._report(row)
         if due:
             self._say()
+        if not held or wait_ms is not None:
+            return (wait_ms if held else None), None
+        return float(left_ms), asked_late_ms(float(left_ms), before_ms, before_ahead, float(hz), valid_len,
+                                             plays["action_chunk_replan_at"], moved_ms)
 
     def _count_wait(self, ms: float, worker_ms: Optional[float], wait_ms: float) -> None:
         """A late answer of `ms` past the max_wait_for_batch `wait_ms` (under the lock): counted, the slowest kept."""

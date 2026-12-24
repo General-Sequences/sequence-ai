@@ -3,6 +3,187 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.79.0 — 2026-12-23
+
+Train your policy on the platform, keep and play your datasets there, record your robot as it runs, and have it go on at
+once after a dropped network or a changed worker.
+
+### Added
+
+- `sequence train towels --dataset demos --gpu H100` trains your policy on the platform, and `sequence training` follows it, stops it and goes on with it.
+- `sequence volume put demos ./demos` keeps a LeRobot dataset on the platform, from your machine or Hugging Face, and the console plays its episodes.
+- `connect(record="./runs")` records what your robot saw and did, and the steps a person drove, as a LeRobot dataset on the robot's own disk.
+
+### Upgrading
+
+`sequence-ai` installs in one environment with `lerobot[dataset]`, and with Isaac Sim. Until now pip put an old
+release of one beside the other and said nothing: run `pip install -U sequence-ai "lerobot[dataset]"`, or
+`pip install -U sequence-ai` where Isaac Sim is installed.
+
+A PyTorch policy whose model writes into the dict it is given, to clamp or pad a value for example, answers each new
+observation under its CUDA graphs, where it could go on answering the one its graph was captured on: deploy it again, or
+upgrade where you serve it, to have this. A graph is now also held to the model's own answer the first time what it is
+given differs, and that act takes as long as one without graphs. A graph still sees no change you make to the model
+itself between acts, such as its LoRA adapter: hand that to the call as an argument.
+
+A PyTorch policy that reads its observations as they come runs with every CUDA graph its check kept from the first
+`sequence serve` on. With some lengths of its sample episode, 2, 4 or 5 acts among them, some graphs stayed off until
+the server was started again.
+
+A robot may observe without acting for as long as it likes - while a person has it, or it waits its turn - and act
+after. With a policy that reads every observation, it lost its episode after some 960 camera observations with no
+`act()`, half a minute at 30 Hz. After ten seconds or more without a network, `observe()` and `act()` could be refused
+for good, `reason` `"backlog"`, until it connected again, and even then where its old connection never came back, as
+when a router restarts or the robot joins another Wi-Fi. With your own `sequence serve`, `observe()` now refuses what is
+past 960 observations or 60 MB that wait while the network is out, and the episode goes on with every one it took. On the
+platform, a policy that reads every observation begins a new episode from the newest one, with a warning, after some 5 s
+without a network, as before.
+
+When the network drops silently, a robot is on a new connection to its worker within about three seconds of the network
+being back, most often one, whether it acts or only observes. It waited on the old one, which can stay silent for as
+long again - after 20 s out, it had been 26 s without a policy - or never come back, as when a router restarts.
+
+A robot whose own loop calls `observe()` has control back once the picture its act goes on is 5 s old, also where the
+connection is still opening then - a server that stands still between two acts, a slow way back to it: `act()` raises
+`Unavailable`, `reason` `"waited"`, and the next act waits for that same connection. It waited up to 30 s, and raised
+the same.
+
+A robot whose camera runs on a thread of its own goes on after a reconnect: an observation handed over in that very
+moment was lost, and every act after it refused until `end_episode()`. A `sequence_ai.Video` camera whose picture was
+being encoded then no longer goes missing at the policy for up to a second. On a slow connection, an observation still
+on its way is waited for, and no longer sent a second time, which held the act behind it for as long again.
+
+On a slow connection that drops, the observations that still waited to go up are sent on the next one, and the next act
+is answered. Some counted as received already, and that act raised `Unavailable`: upgrade where you serve your policy to
+have this.
+
+A robot that only observes keeps in its own memory the last five seconds of the camera pictures it sent, or 60 MB of
+them where that is more, not each one since its last `act()`. While its network stays out, it no longer keeps what each
+failed act held.
+
+When a robot moves to another episode without `end_episode()`, the new one starts at once, no longer after about two
+seconds. One told to move to another worker connects there while it still acts, so its next episode starts at once.
+
+A robot whose worker is lost between two episodes is no longer told that its episode was reset.
+
+A robot that asks for each answer while it still plays the one before has `on_stale` called every time its arm stops for
+one, and `policy.stale` and the on-time rate count each stop. Before, where nearly every answer came late, they had the
+first one or two alone. A robot that asks only once its steps ran out is not told of those stops, as before. An
+`on_resume` of yours that raises is written to the log, as `on_stale` is, and `act()` returns its answer.
+
+`connect(timeout_s=)` is how long an act may take, and a connect it needs first. What else a robot asks for waits 30 s at
+most, where a longer `timeout_s` held it as long: an answer lost on its way is asked for again after 30 s.
+
+A robot's wait for room on its worker no longer counts as its network, in `policy.stats()` or in how its next acts are
+batched.
+
+An act whose answer did not come in time says that no answer came and for how long, where it said that this machine's
+network held it: a server that stopped answering looks the same from the robot as a network that dropped. Its
+`details["held_by"]` is `"answer"`, where it was `"network"`: that one is left for a worker's port this machine's
+network lets nothing through to. `details["reason"]` is `"waited"` as before. An act that a server of your own on
+another machine does not answer says so too, not that this machine's network does not reach it.
+
+After your own wait for a policy - `wait_until_ready()`, polling `ready()`, or a pause after an `act()` that raised -
+`act()` was answered from the observation made before the wait, however old, and so was one that waited for a call
+`interrupt()` had stopped to end. Now, where the wait left that observation more than 5 seconds old, `act()` raises
+`Unavailable`, `reason` `"waited"`, until you call `observe()` again. A loop that observes before each act, as the docs'
+loops do, needs no change, nor does one that is slow by itself. An act that waited that long for its pictures to go up on
+a slow connection raises it too. Where your connection takes that long over every observation, a loop that calls
+`observe()` itself is refused only its first two acts, as before. From the third on each is answered, from a picture
+that old, and a warning says how long one takes to go up.
+
+While a server holds as much from its robots as it has room for, it turns more pictures away and the robot sends them
+again. `act()` waited for that however long it took, and was then answered from the picture it had waited with. Now it
+raises `Unavailable`, `reason` `"waited"`, once that picture is 5 seconds old, and says there was no room. A loop that
+holds its arm at an `Unavailable`, observes again and acts needs no change.
+
+A robot that cannot reach `sequence serve` on its own machine is told that no server answers at that address, and no
+longer to check its network. One that waits for a server that takes its connections and answers none is told that the
+server may be stuck, not that it is out of reach.
+
+With the network out, an act of a robot well into its run on the platform waits no longer than a `startup_timeout_s` you
+set under 30 s, where it waited 30 s.
+
+A robot waiting for the platform's database to answer its connect is told that, where it was told that a machine was
+starting.
+
+While its server is gone, a robot whose policy has an `@seq.observe` no longer packs all the observations it keeps again
+at each try to reach it: on a Mac, its memory rose by half as much.
+
+An error from a platform address you set yourself, in your code or from a `sequence` command, names what set it,
+`SEQUENCES_BASE_URL` or `base_url=`, its value with any password masked, and what to set it to. An address with no
+`https://` in front of it, or `http://` to the platform, raises `InvalidRequest` at once, where it raised `Unavailable`
+after its tries.
+
+An address no machine can have, such as `http://a..b:8000` or one with a port past 65535, raises `InvalidRequest` saying
+what is wrong in it - given to `connect()`, to `chat(server=)`, or as the platform's - where it raised Python's
+`UnicodeError` or `ValueError`.
+
+`sequence deploy`, `sequence serve` and `sequence train` name a missing package as pip installs it: `pip install
+opencv-python` for `cv2`. For an import they do not know, they say which one is missing and where to list its package,
+with no `pip install` line.
+
+`sequence serve` says once that your policy returned `None`, which a missing `return` does. It says in one line that a
+port is past 65535, and exits 5 with one line where the machine starts no more threads. What a policy declares wrong,
+such as an `hz` of 0, is named in one line, and `sequence deploy` given a template's name says to `sequence init` it
+first.
+
+For a key the platform refuses, `sequence` says to make one on your Keys page, and which address was asked where
+`SEQUENCES_BASE_URL` names one. A key with a line break or a tab in it is said to have that, not a space.
+
+`sequence --version` prints its version and exits 0 on Python 3.9 too. Each network component works copied alone into a
+project, as the docs say: `window`, `wifi_power`, `ping` and `one_write` needed another file beside them.
+
+The quickstart's loop keeps its steps on time after a sleep that ends late, and stops with a sentence when your policy
+declares no `action_chunk_replan_at`, where it raised a `TypeError`: copy it again, or read the number once before your
+loop and set your own where it is `None`.
+
+`sequence_ai.camera_sheet(read_obs_user(), "samples").save("cameras.png")` puts each of your robot's cameras beside a
+picture its policy was trained on, so two swapped, or one mounted another way, are seen before the arm first moves. The
+templates pi05-droid, gr00t-droid, molmoact2-so101 and molmoact2-yam hold those pictures, in `samples/`; a LeRobot dataset
+of your own can stand in for them. It is made on your machine, and nothing is sent.
+
+The seats that `sequence serve` loses to two slow batches of its largest size come back after ten minutes, where they
+were gone for good: the robots left were too few to fill a batch of that size again and show it was quick. In a server
+of your own, record each forward pass you serve with `Table.ran`, so its slow ones stop counting the same way, and the
+timed ones with `Table.add`.
+
+With `connect(record=)`, `policy.move(step, intervention=True)` marks a step that a person drove, and
+`policy.end_episode(success=True)`, or `False`, labels the episode. `policy.version` says what answers a robot: the
+`policy` by its name, its `version`, `code`, `weights`, `weights_revision` and `settings`. Each episode that
+`connect(record=)` or `sequence data export` writes has the same six in its row of `meta/episodes`, empty where nothing
+says them, as in a recording made before or from a server on an older `sequence-ai`.
+
+Of an episode a person took over, as its frames' `intervention` or `is_intervention` says, `sequence train` learns the
+steps from which they drove a whole chunk, where it learned every step, so a run that 0.78.0 began on such a dataset is
+not gone on with: train it again in another folder. A loss that takes `intervention` or `success` is handed them all.
+What a robot recorded with its arm, `connect(arm=, record=)`, trains with that arm, `--arm`, and needs no `recorded` on
+it.
+
+`sequence volume put` knows a LeRobot folder by its `meta/info.json` and keeps it as a dataset, where it was a checkpoint
+unless you gave `--kind dataset`. A dataset put before has its episodes listed once you put it again. `sequence train`
+leaves out an episode whose `episode_success` is `failure`, as it does one whose `success` is false.
+
+A training is billed for its machine by the second, at the prices `sequence gpus` lists, up to its `--max-usd`, and
+`sequence usage --group kind` has it as `training`. What it learned is a volume, which `sequence deploy --weights` takes.
+
+In the usage the API gives by the hour or the day, `deployments` names the policies whose workers ran in that time and
+nothing else. It named the GPUs you added and earlier benchmarks too: they are in the amounts as before, and
+`--group deployment` still has a line for each.
+
+`sequence data export` leaves out, and names, what of a folder it cannot export, where 0.78.0 stopped at the first such
+file or episode: it reads the folder's `.msgpack` files where it has any, a recording cut short as far as it goes, and
+leaves out an episode with a camera at another size than in most. A folder that an export was stopped in is refused:
+delete it, or name another.
+
+The statistics of `next.done` in a dataset that `sequence data export` writes count the last frame of each episode, where
+they said that none was.
+
+`sequence gpu add --stop-after 2h`, `stop_after_s=` in Python, removes a GPU by itself that long after its billing
+starts, a minute to a day, its disk with it, and `sequence gpu ls` says when. An add that the platform never answered
+says that the GPU may have been added, and be billed, and to look at `sequence gpu ls` before you add it again, where it
+said that the request timed out: `Unavailable`, `details["reason"]` `"gpu_maybe_added"`, not `retryable`.
+
 ## 0.78.0 — 2026-12-23
 
 `sequence train` trains your own policy on your data, `sequence models` lists the policies the platform runs, and a robot goes on acting while the platform is slow or out or its worker stops.

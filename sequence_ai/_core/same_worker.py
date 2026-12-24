@@ -92,10 +92,13 @@ class _SameWorker:
             self._drop_moved()
 
     def _drop_moved(self) -> None:
-        """No act goes to the worker the platform named last (_moved), if any: its connection closed. Under _lock."""
+        """No act goes to the worker the platform named last (_moved), if any: its connection closed - not the one to
+        the worker the robot moved off by itself, which its next answer may name again (_drop_left). Under _lock."""
         dropped, self._moved = self._moved, None
-        if dropped is not None and dropped.made is not None:
-            dropped.made.close()
+        if (dropped is None or dropped.made is None
+                or (self._left is not None and dropped.made is self._left[0])):
+            return
+        dropped.made.close()
 
     def _names_worker(self, body: Any) -> bool:
         """Whether a connect's answer names the worker the robot is on, or was cut from (`gone`): its address, and the
@@ -142,7 +145,7 @@ class _SameWorker:
                 ask.body = self._gateway.post("/v1/act/connect", request,
                                               timeout_s=min(float(self._timeout_s), _RENEW_AHEAD_TIMEOUT_S))
         except Exception as exc:
-            ask.error = exc
+            ask.error = exc.with_traceback(None)
         ask.ms = (time.monotonic() - ask.sent_at) * 1000.0
         with self._lock:
             if ask.renewal:
@@ -176,7 +179,8 @@ class _SameWorker:
 
     def _heard(self, ask: _Ask) -> None:
         """What the platform answered `ask`, taken: the lease of the worker the robot is on now; another worker's
-        connection opened, for the next act to go to (_take_moved); a refusal left for the next act to meet - a
+        connection opened, for the next act to go to (_take_moved) - or the one still open to the worker it moved off
+        by itself, where its seat did not follow it; a refusal left for the next act to meet - a
         renewal's asked again before it goes, a reconnect's with no worker till the platform names one. Under _lock."""
         if ask.n < self._heard_n:
             return
@@ -200,7 +204,9 @@ class _SameWorker:
                 self._heard_to(ask.n)
                 self._connect_answer(ask.body, renew=True, move=False, connect_ms=ask.ms)
             else:
-                ask.made = self._made(ask.body, ask.ms)
+                left = self._left[0] if self._left is not None else None
+                back = left is not None and left.same(ask.body["worker_url"], ask.body["direct_secret"])
+                ask.made = left if back else self._made(ask.body, ask.ms)
                 self._heard_to(ask.n)
                 self._moved = ask
         except Exception as exc:
@@ -254,7 +260,8 @@ class _SameWorker:
         fresh.on_open = lambda worker: (reached(worker), came.put(None))
         fresh.prewarm()
         began = ask_at = time.monotonic()
-        dial_until = began + DIAL_FOR_S
+        until = began + RUN_WAIT_S if self._waits_until is None else self._waits_until
+        dial_until = min(began + DIAL_FOR_S, until)
         ask = same = unsaid = None
         waited = False
         self._connecting = True
@@ -300,7 +307,7 @@ class _SameWorker:
                     return True
                 if fresh.turned_away:
                     stale.turned_away = True
-                standby = self._standby is not None and not self._standby.gone
+                standby = self._failover() is not None and not self._standby.gone
                 if (not fresh._stream_opening.is_set()
                         and time.monotonic() < (began + ASK_AGAIN_S if standby else dial_until)):
                     continue
@@ -313,7 +320,7 @@ class _SameWorker:
                     self._connect_answer(same.body, renew=False, move=False, connect_ms=same.ms)
                     self._traced(trace)
                     return True
-                if ask is not None and time.monotonic() - began < RUN_WAIT_S:
+                if ask is not None and time.monotonic() < until:
                     continue
                 if not stale.turned_away:
                     self._dialable = stale
@@ -334,6 +341,8 @@ class _SameWorker:
             self._connected.notify_all()
             if self._worker is not fresh:
                 fresh.close()
+
+            fresh = ask = same = unsaid = lost = None
 
     def _go_back(self, stale: _WorkerTransport, fresh: _WorkerTransport, trace: ConnectTrace) -> None:
         """The robot goes on on its worker by `fresh`, the connection a dial opened: the same worker holds its episode,
@@ -394,7 +403,8 @@ class _SameWorker:
             f"the platform has not answered this robot for {self._unheard_s() / 60:.0f} min, so whether its worker is "
             f"still its own is not known, and it acts no further: {exc}", status=503, retryable=True,
             details={"reason": "platform_unheard", "unheard_s": round(self._unheard_s())},
-            hint="hold the arm still and act() again: the same policy goes on once the platform answers")
+            hint="hold the arm still, then observe() again and act(): the same policy goes on once the platform "
+                 "answers")
         said.__cause__ = exc
         return said
 

@@ -359,13 +359,14 @@ def from_response(status: int, body: Any = None, *, text: Optional[str] = None,
 NOT_THE_PLATFORM = "not_the_platform"
 
 
-def not_the_platform(status: int, *, text: Optional[str] = None,
-                     headers: Optional[Mapping[str, str]] = None) -> Unavailable:
+def not_the_platform(status: int, *, text: Optional[str] = None, headers: Optional[Mapping[str, str]] = None,
+                     address: Optional[str] = None) -> Unavailable:
     """The error for a non-2xx from the gateway's address that no server of ours wrote - no error body of ours, no
     request id: something between this machine and the platform answered, so the platform has not answered, and a 404
     here says nothing of a deployment. An Unavailable, as a call that never arrived is, its status kept. What answered
     goes in `details` and the sequence_ai logger's INFO, never the message, whose words a user reads: "HTTP <status>",
-    as from_response says a proxy's page.
+    as from_response says a proxy's page. `address`: what to do about the
+    platform's address, where a variable or an argument set it and the platform never answered there.
     
 """
     said = {name: headers.get(name) for name in ("via", "server")} if headers is not None else {}
@@ -373,8 +374,9 @@ def not_the_platform(status: int, *, text: Optional[str] = None,
                                **({"head": text[:80]} if text else {})}
     logging.getLogger("sequence_ai").info("HTTP %s from no server of ours: %s", status, details)
     return Unavailable(f"HTTP {status}", status=status, code="upstream_error", retryable=True, details=details,
-                       body=text, hint="something between this machine and the platform answered, not the platform: it "
-                                       "usually passes; if it goes on, check base_url and this network's proxy")
+                       body=text, hint=f"what answered is not the platform: {address}" if address else
+                       "something between this machine and the platform answered, not the platform: it usually passes; "
+                       "if it goes on, check base_url and this network's proxy")
 
 
 

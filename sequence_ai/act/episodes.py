@@ -42,7 +42,11 @@ class _Episodes:
         current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
         observations reach the policy's observe method, in order, before the act that follows them, with no episode
         named."""
+        recording = getattr(self, "_recording", None)
         with self._episode_lock:
+
+            if recording is not None and not getattr(self._chain_local, "reading", False):
+                recording.acting()
             if episode_id is not None:
                 opened = self._open_as(episode_id)
                 if opened is None:
@@ -75,13 +79,16 @@ class _Episodes:
         with self._episode_lock:
             return self._names.get(episode, episode) if episode is not None else None
 
-    def end_episode(self, episode_id: str | None = None) -> str | None:
+    def end_episode(self, episode_id: str | None = None, *, success: bool | None = None) -> str | None:
         """End an episode on its worker now - this handle's current one (the one its observe() and act() calls go under
         when they name none, or the last they named), unless `episode_id` names another; the next call opens a new one -
         so a policy that keeps an episode's state frees it at once (its end runs) and its copy is free for the robot's
         next episode. close() ends the one left open.
         Returns the id it ended - its name first, where the robot gave it one; after a reset (its copy stopped, the
         robot moved) the new one it went on under - which its policy's episode.id begins with; None when none was open.
+        With connect(record=), the steps moved since its first act() or observe(), or since the first a person drove,
+        are an episode of the recording, labelled by `success`: whether the robot did what it was asked to, or None for
+        no label. Without record=, it does nothing.
         Never raises.
 
             for episode in episodes:
@@ -93,13 +100,18 @@ class _Episodes:
 
         WHY: a loop of act() calls has no other way to end its episode, and a policy of one copy would hold it until the
         worker's idle time runs out: the next episode's first act would wait for it."""
+        recording = getattr(self, "_recording", None)
         with self._episode_lock:
             episode = ((self._open_as(episode_id) or episode_id) if episode_id
                        else self._episode or getattr(self._t, "open_episode", None))
 
             getattr(self, "_raw", {}).pop(episode, None)
             getattr(self, "_handed_at", {}).pop(episode, None)
-            if episode_id is None or episode == self._episode:
+
+            current = episode_id is None or self._episode in (None, episode)
+
+            another = not current and (episode in self._names or episode in self._names.values())
+            if current:
 
                 self._episode = None
 
@@ -108,6 +120,8 @@ class _Episodes:
                 del self._named[name]
             while len(self._names) > _NAMES_KEPT + len(self._named):
                 self._names.pop(next(i for i, n in self._names.items() if self._named.get(n) != i))
+            if recording is not None:
+                recording.end(success, episode_id, another)
 
         late = getattr(self, "_late", None)
         if late is not None:
@@ -120,7 +134,7 @@ class _Episodes:
             pace.ended()
 
 
-        self._playing_ends, self._playing_shift = None, 0.0
+        self._playing_ends = self._playing_took = self._playing_rows = self._playing_again = None
         end = getattr(self._t, "end_episode", None)
         if not episode or end is None:
             return None

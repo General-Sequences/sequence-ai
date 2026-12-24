@@ -34,7 +34,8 @@ class Model_user(nn.Module):
         return hand_user[:, None] + 100 * moved_user
 
 
-@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8)
+@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8,
+            image=seq.Image.debian_slim().uv_pip_install("torch"))         # what GS's platform installs for it
 class PushT_user:
     def __init__(self):
         self.model_user = Model_user().to(DEVICE_user)

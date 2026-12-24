@@ -37,7 +37,7 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
   (`data_plane.py`, `episodes.py`, `stream.py` and the ones they import).
 - `sequence_ai/engine/train.py`, `lerobot.py` and `trained.py` are `sequence train`'s: the run, the dataset it reads
   and the file of weights it writes. `lerobot_check.py` (with `mp4.py`) and `lerobot_writer.py` are `sequence data`'s:
-  what a dataset holds, and a robot's recordings written as one.
+  what a dataset holds, and a robot's recordings written as one, `connect(record=)`'s (`sequence_ai/act/record.py`) too.
 - `bench/`: the tool that measures a link. Standard library only; it imports nothing from the package.
 - `examples/`: `first_action.py` is one action from the toy policy; `quickstart_policy/` and `quickstart_robot.py` are
   the quickstart, a policy served with `sequence serve` and the robot's own loop; `quickstart_batching.py` batches five

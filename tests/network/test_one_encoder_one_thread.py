@@ -172,11 +172,15 @@ while not stop_user.is_set():
             next_user, since_user = pool_user.submit(ask_user), 0
             sent_user = time.monotonic()
         if next_user is not None and (next_user.done() or row_user >= len(rows_user)):
+            waited_user = not next_user.done()
             rows_user, row_user = next_user.result(), since_user
-            if time.monotonic() - sent_user >= len(rows_user) / hz_user:
+            if row_user >= len(rows_user) or time.monotonic() - sent_user >= len(rows_user) / hz_user:
                 policy_user.observe(read_obs_user())           # the arm held: observed again, and asked again
                 rows_user, row_user = ask_user(), 0
-            next_user, tick_user = None, max(tick_user, time.monotonic())
+                waited_user = True
+            next_user = None
+            if waited_user:
+                tick_user = time.monotonic()
     except sequence_ai.errors.Unavailable:
         said_user["unavailable"] += 1                           # hold_user(): the arm still, and the loop goes on
         rows_user, row_user, next_user, tick_user = [], 0, None, time.monotonic() + 1
@@ -185,7 +189,7 @@ while not stop_user.is_set():
         said_user["error"] = f"{type(exc).__name__}: {exc}"[:800]
         break
     row_user, since_user = row_user + 1, since_user + 1       # arm_user.move_to(rows_user[row_user])
-    tick_user += 1 / hz_user
+    tick_user = max(tick_user + 1 / hz_user, time.monotonic())
 policy_user.close()
 print(json.dumps(said_user), flush=True)
 '''

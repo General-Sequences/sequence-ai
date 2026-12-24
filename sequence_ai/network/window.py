@@ -57,7 +57,13 @@ import threading
 import time
 from typing import Callable, Optional
 
-from ._warn import warn
+try:
+    from ._warn import warn
+except ImportError:                  # this file copied alone into a project
+    import warnings
+
+    def warn(message: str) -> None:
+        warnings.warn(message, stacklevel=3)
 
 # the socket option that names a connection's congestion control (Linux; absent elsewhere)
 _TCP_CONGESTION = getattr(socket, "TCP_CONGESTION", None)

@@ -50,7 +50,9 @@ the margin before that.
   keeps the latest 64 forward passes of each size: their p90 is what a batch is taken to last, for waiting decisions
   and on the clock, and their p50 is what it counts for in the load.
   `Served` keeps what a batch took in the server once dispatched, including the handling around the forward pass; a
-  size with 8 answered requests is timed by that.
+  size with 8 answered requests is timed by that. Once a size has run no batch for ten minutes, the slow ones among its
+  last no longer count: those more than 5% past the p90 of its timed runs, and for `Served` past that plus the p90 of
+  the server's own handling. A replica that lost capacity to them has too few robots left to fill a batch of that size.
 - **Capacity, by latency.** A robot fits the largest listed batch size whose batch answers it in time: the batch's
   time, the robot's RTT and 50 ms, within the buffer.
 - **Capacity, on a clock.** A replica runs one batch at a time and robots send on their own clocks, so whether a
@@ -141,7 +143,7 @@ wait_s_user = aligner_user.hold_s(open_requests_user, now_user)
 first_user = aligner_user.split(open_requests_user, now_user, [1, 2, 4], free=False)
 aligner_user.answered(batch_user, now_user)                                             # as a batch's responses leave
 # each forward pass's time, as it is served
-table_user.add(len(batch_user), forward_ms_user)
+table_user.ran(len(batch_user), forward_ms_user)
 ```
 
 `open_requests_user` and `batch_user` are lists of robots, by the names their requests arrive under (strings; a request
@@ -277,6 +279,7 @@ Sequences serves with. It has not been compared with either.
 | `RUNS` | 10 | the timed runs of each size, after one untimed |
 | `SEAT_BAND` | 1.05 | how many times their median the batches are taken to last where `seat_banded` counts the free seats |
 | `SERVED_MIN` | 8 | the answered requests after which a size is timed by what its batches took |
+| `AGED_S` | 600 | the seconds without a batch of a size after which the slow ones among its last no longer count |
 | `OUTSIDE_MAX_MS`, `LEFT_MAX_MS` | 5000, 600000 | the largest values a robot may report for its RTT, and for the playback time it has left |
 | `WAIT_MAX_S` | 60 | the longest `max_wait_s` |
 | `GONE_PERIODS` | 4 | the chunk lengths (N / hz, or periods where longer) of silence after which a robot is dropped from the schedule |

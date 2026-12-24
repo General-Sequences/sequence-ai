@@ -30,7 +30,8 @@ def folder(uri: str, *, dataset: bool = False, instead: str = "name its folder",
     try:
         from huggingface_hub import snapshot_download
     except ImportError:
-        raise PolicyDefinitionError(f"{uri} is on Hugging Face: pip install huggingface_hub, or download it and "
+        needs = "'sequence-ai[data]'" if dataset else "huggingface_hub"
+        raise PolicyDefinitionError(f"{uri} is on Hugging Face: pip install {needs}, or download it and "
                                     f"{instead}") from None
     say(f"downloading {repo}{'@' + revision if revision else ''} from Hugging Face")
     try:

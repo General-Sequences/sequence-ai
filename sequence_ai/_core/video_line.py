@@ -169,15 +169,24 @@ class VideoLine:
 
 
     def opened(self, stream: Any, trip_ms: Optional[float], starting: bool = False) -> None:
-        """The robot's `stream`, as it observes: another one's round trip is its own, `trip_ms` as it opened until it is
-        measured, and its first post is asked of. `starting`: its worker is coming up - the connect that reached it
-        waited out its start, and it has answered no act since (module docstring)."""
+        """The robot's `stream`, as it observes and as a post goes: another one's round trip is its own, `trip_ms` as it
+        opened until it is measured, and its first post is asked of. None, no other open yet: what the last one showed
+        stands till one is - a robot whose network is out is refused what it could not send for as long. `starting`: its
+        worker is coming up - the connect that reached it waited out its start, and it has answered no act since (module
+        docstring) - or has no room for what it is sent, which says as little of the line."""
         with self._cv:
-            if stream is not self._stream:
+            if stream is not None and stream is not self._stream:
                 self._stream, self._asks_next = stream, True
                 self._trips.clear()
                 self._rates.clear()
                 self._answer_ages.clear()
+                self._carries = self._shown = 0.0
+
+
+                self._went = self._came = 0
+                self._questions.clear()
+                self._last_asked, self._began = True, None
+                self._cv.notify_all()
             if trip_ms is not None and not self._trips:
                 self._trip = trip_ms / 1000.0
                 self._trips.append(self._trip)
@@ -190,20 +199,26 @@ class VideoLine:
         says nothing of the line (under self._cv). Questions are answered in order: the oldest on its way says."""
         return self._starting or (bool(self._questions) and next(iter(self._questions)) <= self._came_up)
 
-    def went(self, size: int) -> "Optional[Callable[[bool], None]]":
-        """A post of `size` bytes was queued on the robot's stream: what the question behind it calls once it is answered
-        (True) or cannot be - None where none goes."""
+    def went(self, size: int, on: Any = None) -> "Optional[Callable[[bool], None]]":
+        """A post of `size` bytes goes on the robot's stream, `on`: what the question behind it calls once it is answered
+        (True) or cannot be - None where none goes. Nothing is counted of another stream than the last opened, here or
+        in came()."""
         with self._cv:
+            if on is not None and on is not self._stream:
+                return None
             self._went += size
             self._last_asked = False
 
             return (self._question(0 if self._questions or self._starting else size) if self._asks or self._asks_next
                     else None)
 
-    def came(self, size: int) -> None:
-        """A post of `size` bytes that went is its worker's - or was lost with its stream, and goes again."""
+    def came(self, size: int, on: Any = None) -> None:
+        """A post of `size` bytes that went `on` the robot's stream is its worker's - or was lost with it, and goes
+        again."""
         with self._cv:
-            self._came += size
+            if on is None or on is self._stream:
+
+                self._came = min(self._came + size, self._went)
 
     def asks_now(self) -> "Optional[Callable[[bool], None]]":
         """went()'s, of a question behind what went already: None where the last of it has one."""
@@ -221,6 +236,8 @@ class VideoLine:
 
         def said(answered: bool) -> None:
             with self._cv:
+                if number not in self._questions:
+                    return
                 for n in [n for n in self._questions if n <= number]:
                     del self._questions[n]
                 if answered and alone:
@@ -347,7 +364,8 @@ class VideoLine:
         elif self._adapts and lowered and now - self._since >= self._up_s[shown] and not self._jumps():
             self._raise(now, shown)
         elif not (late or long or lowered) and self._alone is None and self._try is None:
-            self._asks = False
+
+            self._asks, self._carries = False, 0.0
 
     def _raise(self, now: float, shown: bool) -> None:
         """A better quality tried, a level at a time (under self._cv): `shown`, where the line has shown it carries
@@ -538,9 +556,11 @@ class VideoLine:
                      + (f"; {left} of the last {seen} were left out" if left else ""))
         if ages:
 
-            p90 = ages[math.ceil(0.9 * len(ages)) - 1]
+
+            high = (f"90th percentile {ages[math.ceil(0.9 * len(ages)) - 1]:.2f} s" if len(ages) >= 10
+                    else f"the oldest of {len(ages)}, {ages[-1]:.2f} s")
             said += (f". When recent act() answers arrived, the observations they used were typically "
-                     f"{statistics.median(ages):.2f} s old (90th percentile {p90:.2f} s)")
+                     f"{statistics.median(ages):.2f} s old ({high})")
         if auto and at == last:
             return (f'{said}. They go {_sent(names[last])}, as hard as connect(pictures="auto") compresses them: '
                     "smaller pictures, or fewer a second, would keep up")

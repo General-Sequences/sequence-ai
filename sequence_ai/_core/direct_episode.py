@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import uuid
 from typing import Optional
 
 from ..errors import Unavailable
+from . import marked_observe as _marked
+from .notice_words import _ready
 from .warn import warn
 from .worker_transport import _EPISODE_END_S, _WorkerTransport
 
@@ -32,6 +35,12 @@ _STATE_GONE = _COPY_STOPPED | {_BATCH_FAILED}
 
 
 _NOT_SAVED = "not_saved"
+
+
+_OBSERVATION_LOST = "observation_lost"
+
+_PLACE_GIVEN = {"idle": "it had no act for so long that its copy of the policy went to another episode",
+                "replaced": "a newer episode of this robot took its copy of the policy, with no other free"}
 
 
 
@@ -71,10 +80,10 @@ class _Episodes:
         and its replica returns to the pool) instead of after its TTL with no act. Never raises. Returns the id its
         worker ended: the one it went on under after a reset (_rotate_episode), its policy's episode.id. When the
         platform asked the robot to move (its worker is leaving), this boundary is where it does: the next episode
-        starts on a worker already up - the one started beside the worker it leaves - and nothing is cut. The worker
+        starts on a worker already up - the one started beside the worker it leaves - and nothing is cut, nor waited for
+        where the robot is connected there already (_move_ahead). The worker
         it leaves is told the episode ended while the move's connect goes, not before it; kept on that worker after
         all, its next episode starts once the worker has been told, as with no move."""
-        from .notice_words import _ready
         with self._lock:
             worker = None if self._closed else self._worker
             wid = self._worker_episode if episode_id == self._caller_episode else episode_id
@@ -102,6 +111,8 @@ class _Episodes:
             else:
                 worker.post_episode_end(wid)
         try:
+            if moving and self._move_ahead() is not None:
+                return wid
             with self._lock:
                 if self._rotate is None or self._closed or self._worker is None:
                     return wid
@@ -162,7 +173,6 @@ class _Episodes:
         and the move is made then. False when the hold runs out, its seat went or the connection closed: the next
         episode starts on the worker it is on, as with no hold, and it moves at a later boundary. Said once a hold, on
         stderr, as the move's notice is."""
-        from .notice_words import _ready
         print(f"[sequences] {self._model}: the worker it moves to is coming up; the next episode waits up to "
               f"{hold_s:.0f} s for it", file=sys.stderr, flush=True)
         end = time.monotonic() + hold_s
@@ -177,6 +187,57 @@ class _Episodes:
             if left <= 0:
                 return False
             time.sleep(min(_MOVE_HOLD_ASK_S, left))
+
+    def _told_ahead(self) -> bool:
+        """Whether the robot is told to move by a platform that names the worker it goes to before it goes (its notice's
+        `ahead`): asked for behind its acts, that worker is connected to as it is named (_take_standby)."""
+        return _ready(self._rotate) and self._rotate.get("ahead") is True
+
+    def _failover(self) -> Optional[_WorkerTransport]:
+        """The standby an act goes to once the worker it was on fails: not one the robot is only to move to, between
+        its episodes - where its worker is there still, the platform keeps its episode on it."""
+        return self._standby if self._standby_spare else None
+
+    def _move_ahead(self) -> Optional[bool]:
+        """Between episodes, told to move and which worker to (_told_ahead): the robot goes there on the connection open
+        already, the platform told behind its acts (_report_switch), and the one it leaves is closed once its seat
+        followed (_left). True where it went. False where it plays its next episode where it is, with nothing waited
+        for: that worker is not named or reached yet, or does not answer - asked as the robot would go, so it goes to
+        none that stopped while it waited; another is asked for at the next beat - or its seat was moved already, and
+        its next act goes there (_take_moved). None where the platform is to be asked for the move here, as ever: it
+        names no worker ahead, or had none to name."""
+        from .direct import _SWITCH_ASK_S
+
+        with self._lock:
+            if self._closed or self._worker is None or not self._told_ahead() or self._names_none:
+                return None
+            if self._moved is not None:
+                return False
+            standby = self._standby if self._standby_moves else None
+            if standby is None:
+                return False if self._renewing or self._standby_ask_at is not None else None
+            if not standby._stream_opening.is_set():
+                return False
+        answers = standby.streaming and standby.alive(timeout_s=_SWITCH_ASK_S)
+        with self._lock:
+            if (self._closed or self._standby is not standby or self._episode_open or self._moved is not None
+                    or not self._told_ahead()):
+                return False
+            if not answers:
+                self._drop_standby()
+                return False
+            self._left = (self._onto_standby(), self._rotate)
+            self._caller_episode = self._worker_episode = None
+            self._rotate = self._lost_why = None
+            _marked.force(self)
+        threading.Thread(target=self._report_switch, daemon=True, name="seq-moved").start()
+        return True
+
+    def _drop_left(self) -> None:
+        """The worker the robot moved off by itself is gone back to no more: its connection closed. Under _lock."""
+        left, self._left = self._left, None
+        if left is not None and left[0] is not self._worker:
+            left[0].close()
 
     def _take_params(self, answered: dict) -> None:
         """What the platform answered the session runs with: at once, or — while an episode runs and they differ —
@@ -207,25 +268,29 @@ class _Episodes:
             payload["episode_id"] = self._worker_episode
 
     def _rotate_episode(self, notice: Optional[dict] = None, *, stopped: Optional[str] = None,
-                        standby: Optional[str] = None) -> Optional[str]:
+                        standby: Optional[str] = None, reached: bool = True) -> Optional[str]:
         """New worker → the episode restarts there; surface it, do not continue silently - with why, when the platform
         had said the robot was to move (`notice`, its `rotate`). `stopped`: the copy of the policy that held it stopped
-        (its cause, _COPY_STOPPED), or ended it for a batch that raised (_BATCH_FAILED), on the same worker. The new
-        episode is handed none of the old one's observations and counts its steps from 0 - the act on its way its first
-        (Window.restart, post) - as the policy's Episode does; a run's counts go on. Returns the worker-side id it leaves,
-        None on a stateless path. `standby`: where its act went when the worker the robot was on failed, and why, in
-        words (_ONTO_STANDBY or _ONTO_ANOTHER, then why), said once a switch, an episode or none."""
+        (its cause, _COPY_STOPPED), or ended it for a batch that raised (_BATCH_FAILED) or for another episode
+        (_PLACE_GIVEN), on the same worker. The new episode is handed none of the old one's observations and counts its
+        steps from 0 - the act on its way its first (Window.restart, post) - as the policy's Episode does; a run's counts
+        go on. Returns the worker-side id it leaves, None on a stateless path. `standby`: where its act went when the
+        worker the robot was on failed, and why, in words (_ONTO_STANDBY or _ONTO_ANOTHER, then why), said once a switch,
+        an episode or none. `reached`: whether the robot ever reached the worker it leaves - one it did not kept nothing
+        of the episode, and nothing is said."""
         self._drop_resumed()
         if self._caller_episode is None:
             if standby is not None:
                 warn(f"this robot's act went to {standby}")
             return None
         self._note_refusals()
-        left = self._worker_episode
+        left, begun = self._worker_episode, self._begun()
         self._worker_episode = uuid.uuid4().hex
         self._aliases.setdefault(self._caller_episode, []).append(self._worker_episode)
         self.episode_resets += 1
+        let_go = None
         if self._stream is not None and left:
+            let_go = self._stream.let_go(left)
             self._stream.end(left)
         if self._caller_episode in self._numbers:
             self._number_anew(self._caller_episode)
@@ -238,19 +303,36 @@ class _Episodes:
                  "started again, or could not read the episode back - so the robot goes on in a new episode, its "
                  "newest observation the first")
             return left
+        if stopped == _OBSERVATION_LOST:
+            which = ("one of its observations did not reach its policy" if let_go is None else
+                     f"{let_go[2]} of its observations, from {let_go[0]} to {let_go[1]}, were let go of while no server "
+                     "took any")
+            warn(f"episode was reset: {which}, and its policy reads every one; the robot goes on in a new episode, its "
+                 "newest observation the first")
+            return left
         if stopped == _BATCH_FAILED:
             warn("episode was reset: a batch it was in failed, so what the policy kept of it may be half changed and was "
                  "given up; the robot goes on in a new episode")
             return left
         if stopped is not None:
-            warn(f"episode was reset: the copy of the policy that held it stopped ({stopped}); its next act starts a new "
-                 "episode, and what the policy kept of this one did not carry over")
+            why = _PLACE_GIVEN.get(stopped) or f"the copy of the policy that held it stopped ({stopped})"
+            warn(f"episode was reset: {why}; its next act starts a new episode, and what the policy kept of this one did "
+                 "not carry over")
+            return left
+        if not (begun and reached):
             return left
         from .direct import _moving_words
         why = f" ({_moving_words(notice, moved=True)})" if notice else ""
         warn("episode was reset after a reconnect to a new worker" + why + "; what the policy kept of this episode "
              "on the previous worker did not carry over")
         return left
+
+    def _begun(self) -> bool:
+        """Whether the worker the robot is on may keep something of its episode: an act of it was answered, or it was
+        handed observations before the newest, which goes to the next worker again. Not one that is over, nor one whose
+        first act is still on its way. Under _lock."""
+        seen = self._numbers.get(self._caller_episode, 0)
+        return seen > 1 or (self._acted_in == self._worker_episode if seen else self._episode_open)
 
     def _resumes_on(self, standby: "_WorkerTransport") -> bool:
         """Whether the robot's episode goes on under its id on `standby`: its worker said, on an answer, that it reads an

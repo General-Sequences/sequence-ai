@@ -3,14 +3,16 @@ The robot's stream as its worker transport keeps it (worker_transport._WorkerTra
 opened as the robot connects, its upgrade's answer saying what the worker takes; every request of the robot's waiting for
 it while it opens, and for the next one after it breaks; what stopped it said - a network that lets no WebSocket through,
 a worker built before it took one, a worker that cannot be reached - and its observation posts queued on it with no thread
-waiting (submit_observe), the worker asked which it took when nothing else says it (ask_taken). The stream itself is
-worker_stream's; the transport's own state - its lock and what is on its way - is the transport's.
+waiting (submit_observe), the worker asked which it took when nothing else says it (ask_taken) - and one whose
+connection went silent dialed beside it, the robot's requests on the one that opens from there on (_dial_beside). The
+stream itself is worker_stream's; the transport's own state - its lock and what is on its way - is the transport's.
 """
 from __future__ import annotations
 
 import ipaddress
 import json
 import logging
+import math
 import socket
 import ssl
 import threading
@@ -25,6 +27,7 @@ from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import proxy as _proxy
 from . import redial as _redial
+from . import which as _which
 from . import worker_addresses as _addresses
 from . import worker_stream as _stream
 from .transport import Transport
@@ -37,6 +40,24 @@ from .transport import Transport
 OPEN_TRIES_S = (5.0, 10.0)
 
 _log = logging.getLogger("sequence_ai._core.direct")
+
+
+ASK_S = 1.0
+
+
+
+
+
+
+
+SILENT_S = 3.0
+
+
+OUT_S, AGAIN_S, LEFT_S = 1.0, 0.5, 60.0
+
+
+_DIAL_S, _DIAL_LATER_S = 1.0, 5.0
+_OTHER = "its robot goes on on another connection"
 
 _NO_WEBSOCKET = ("a robot's requests reach its worker on one WebSocket (wss, GET /stream), and the network between this "
                  "machine and its worker did not let it through")
@@ -55,8 +76,9 @@ def _gone_cert(exc: BaseException) -> bool:
     return False
 
 
-def why_not_opened(exc: BaseException) -> str:
-    """What stopped the stream from opening, in words that carry no secret."""
+def why_not_opened(exc: BaseException, given: bool = False) -> str:
+    """What stopped the stream from opening, in words that carry no secret. `given`: at a port its worker was given as it
+    started, which a proxy's refusal then tells nobody to ask for (worker_addresses.asks says what to)."""
     if _gone_cert(exc):
         return "the worker's certificate was refused"
     if isinstance(exc, (TimeoutError, socket.timeout)):
@@ -65,7 +87,7 @@ def why_not_opened(exc: BaseException) -> str:
         return str(exc)
     if isinstance(exc, _proxy.ProxyFailed):
 
-        return str(exc)
+        return exc.met if given else str(exc)
     if isinstance(exc, OSError):
         return "the worker could not be reached"
     return f"opening it failed with {type(exc).__name__}"
@@ -95,6 +117,12 @@ _PING_STATUS = frozenset(("not-ready", "failed", "draining", "healthy", "error",
 _PING_BESIDE = ("policy", "load_error", "oldest_act_s")
 
 _WHO_S = 3.0
+
+
+def _takes(stream: Any) -> bool:
+    """Whether the worker `stream` opened to says it takes a robot's messages as this side sends them."""
+    said = stream.said.get("x-seq-act-formats") or ""
+    return _stream.FORMAT in {part.strip().lower() for part in said.split(",")}
 
 
 def _is_local(host: str) -> bool:
@@ -203,27 +231,28 @@ class StreamLink:
                     self.turned_away = self.dials and _redial.turned_away(exc)
                     took = time.monotonic() - began
                     ran_out = isinstance(exc, (TimeoutError, socket.timeout)) or getattr(exc, "ran_out", False)
-                    if ran_out and bound < left and not self._closed:
+                    if ran_out and bound < left and not (self._closed or self._given_up):
                         continue
                     self._stream_error = (exc if isinstance(exc, CertPinError)
                                           else _refused(exc, self._at, self._verify)
                                           if isinstance(exc, _stream.StreamRefused)
                                           else CertPinError("worker certificate is not valid for the name it was "
                                                             "given; refusing to connect") if _gone_cert(exc) else None)
+                    given = not self.own and _addresses.port_of(self._at) not in _addresses.NAMED_PORTS
                     self._warm_failed = (str(self._stream_error) if self._stream_error is not None else
-                                         f"{why_not_opened(exc)} ({tries} {'try' if tries == 1 else 'tries'} in "
+                                         f"{why_not_opened(exc, given)} ({tries} {'try' if tries == 1 else 'tries'} in "
                                          f"{took:.1f} s, the last {trace.stuck()})")
                     _log.debug("the connection to its worker: its stream did not open: %s", self._warm_failed)
                     return
                 break
-            said = stream.said.get("x-seq-act-formats")
-            if _stream.FORMAT not in {part.strip().lower() for part in (said or "").split(",")}:
+            if not _takes(stream):
                 stream.close()
                 self._stream_error = _no_worker(self._at, self._verify) or _built_before()
                 self._warm_failed = str(self._stream_error)
                 _log.debug("the connection to its worker: its stream did not open: %s", self._warm_failed)
                 return
-            self._learn_formats(said)
+            self._learn_formats(stream.said.get("x-seq-act-formats"))
+            self.runs = _which.opened(stream.said)
             if len(self._addresses) > 1:
 
                 asked = trace.began("connect_tcp") or asked
@@ -240,6 +269,7 @@ class StreamLink:
             if closed:
                 stream.close()
                 return
+            stream.ping()
             self._trace_opened(trace)
             self._trace_streamed(began)
             if self.on_open is not None:
@@ -306,6 +336,8 @@ class StreamLink:
 
             if address == self._base and traces[address].stopped_in() is not None:
                 _addresses.say_stopped(address, why, by, known)
+                if not known:
+                    _addresses.lets_443_alone(bind)
 
         def stopped(address: str) -> bool:
             return traces[address].stopped_in() == "tcp"
@@ -316,7 +348,7 @@ class StreamLink:
         def more() -> Optional[list]:
             if not stopped(order[0]):
                 return None
-            if not named() and not ask(self):
+            if not named() and not ask(self, bind):
                 self.ask = None
                 return named() or None
             return named()
@@ -351,10 +383,13 @@ class StreamLink:
         to = dict(lines) if isinstance(lines, dict) else {}
 
         def open_line(name: str, bound: float, on_quiet: Callable[[], None]) -> "_stream.WorkerStream":
-            return self._open_addresses(headers, max(0.001, bound), quiet_s,
-                                        on_quiet if quiet_s is not None else None,
-                                        trace if name == names[0] else None, bind=name,
-                                        base=(to.get(name) or self._base).rstrip("/"))
+            stream = self._open_addresses(headers, max(0.001, bound), quiet_s,
+                                          on_quiet if quiet_s is not None else None,
+                                          trace if name == names[0] else None, bind=name,
+                                          base=(to.get(name) or self._base).rstrip("/"))
+
+            self.runs = _which.opened(stream.said)
+            return stream
 
         return _lines.LinesStream(names, open_line, timeout_s=timeout_s)
 
@@ -384,8 +419,9 @@ class StreamLink:
 
     def give_up_opening(self) -> None:
         """Let go of whoever waits for a stream that has not opened, and open none again: its robot is closing
-        (DirectConnection.end_waits), and what waits for it was never sent. The try under way ends by itself, on its
-        own thread, which holds up no program that ends; a stream already open is left as it is, with what is on it."""
+        (DirectConnection.end_waits), or is on another worker (_ask_addresses), and what waits for it was never sent.
+        The try under way ends by itself, on its own thread, which holds up no program that ends; a stream already open
+        is left as it is, with what is on it."""
         with self._sends:
             self._given_up = True
             opening = self._stream_opening
@@ -480,6 +516,105 @@ class StreamLink:
                 pass
         if said is not None:
             said(False)
+
+    def open_again(self) -> None:
+        """A running robot's stream that ended, or never opened, opened again, once a second (_ensure_stream). No request
+        of its may do that: what waits for the line has each observation refused, and an act fails for the observation
+        before it goes. Not where its worker turned it away: the request that meets that is told."""
+        now = time.monotonic()
+        if not self.turned_away and self._stream_error is None and now - self._sought_at >= _DIAL_S:
+            self._sought_at = now
+            self._ensure_stream()
+
+    def look_for_silence(self, stream: Any) -> None:
+        """The robot's `stream` asked for a sign of its worker, a ping, once it answered nothing for ASK_S - and its
+        worker dialed beside it once it gave none for SILENT_S. Only where its worker answered one before, as its stream
+        opened: one that answers none says nothing by it."""
+        self._answers_pings = self._answers_pings or stream.answers_pings
+        now = time.monotonic()
+        if stream.unheard_s() >= ASK_S and now - self._sought_at >= ASK_S:
+            self._sought_at = now
+            stream.ping()
+        if self._answers_pings and not self._beside and stream.silent_s() >= SILENT_S:
+            self._beside = True
+            threading.Thread(target=self._dial_beside, args=(stream,), daemon=True, name="seq-stream-beside").start()
+
+    def _dial_beside(self, silent: Any) -> None:
+        """The worker of a robot whose stream is `silent` dialed beside it, and the robot's requests on the connection
+        that opens, and answers a ping, from there on: `silent` is ended, and what was on its way there goes again - its
+        observations as any that did not land, an act under its request id (_WorkerTransport._send_act). `silent` heard
+        of before that is kept, and the other let go.
+        WHY beside it: a worker held up whole by one long computation answers no dial either, then both, and its
+        connection was never gone. And a robot's seat on its own server goes with the last of its streams
+        (engine.serve)."""
+        def over() -> bool:
+            return (self._closed or self._given_up or self._stream is not silent or not silent.alive
+                    or silent.silent_s() < SILENT_S or not self.running())
+
+        began, fresh, went = time.monotonic(), None, False
+        dials, going = [], []
+        quiet_s, on_quiet = self.quiet if self.quiet is not None else (None, None)
+
+        def dial(bound: float, opened: threading.Event) -> tuple:
+            trace = self._new_trace(opened)
+            dials.append(trace)
+            going.append(trace)
+            try:
+                return self._opened(dict(self._headers), bound, quiet_s, on_quiet, trace)
+            finally:
+                going.remove(trace)
+
+        try:
+            fresh = _redial.first_dial(dial, lambda late: late[0].close(_OTHER), math.inf, over,
+                                       every=lambda s: _DIAL_S if s < 60.0 else _DIAL_LATER_S,
+                                       hold=lambda: any(t.ms("connect_tcp") is not None for t in list(going)))[0]
+            until, out = time.monotonic() + AGAIN_S, any(t.took_s("connect_tcp") >= OUT_S for t in dials)
+            if not out:
+                left = self._left_unseen[0] if began - self._left_unseen[1] < LEFT_S else 0
+                until = max(until, began + 2 ** left * AGAIN_S)
+            fresh.ping()
+            while (not over() and fresh.alive and fresh.silent_s() < SILENT_S
+                   and not (fresh.answers_pings and time.monotonic() >= until)):
+                self._warm_stop.wait(0.05)
+                if fresh.unheard_s() >= ASK_S and not fresh.silent_s():
+                    fresh.ping()
+            if (not over() and fresh.alive and fresh.answers_pings and fresh.silent_s() < SILENT_S
+                    and _takes(fresh)):
+                with self._sends:
+                    went = not self._closed and self._stream is silent
+                    if went:
+                        silent.left, self._stream = True, fresh
+            if went:
+                if not out:
+                    self._left_unseen = left + 1, time.monotonic()
+                self._learn_formats(fresh.said.get("x-seq-act-formats"))
+                self.runs = _which.opened(fresh.said)
+                _log.debug("nothing came of its worker for %.1f s, and it answered on another connection: the robot "
+                           "goes on there", silent.silent_s())
+                silent.close(_OTHER)
+                if self.on_open is not None:
+                    self.on_open(self)
+        except Exception as exc:
+            _log.debug("a silent connection's worker dialed beside it: %s", why_not_opened(exc))
+        finally:
+            if fresh is not None and not went:
+                fresh.close(_OTHER)
+            if not went and not over():
+                self._warm_stop.wait(_DIAL_S)
+            self._beside = False
+
+    def ask_unsaid(self, stream: Any) -> None:
+        """Its worker asked which observations it took (ask_taken) once one has been on its way for ASK_S: a post that
+        went well is answered nothing, and a robot that asks for no action hears of it by nothing else. Never told, it
+        would count each as still on its way - more than its line carries, or than its worker has room for. One question
+        at a time: on a slow line the next waits for its answer."""
+        if self._asking or stream.unsaid_s() < ASK_S:
+            return
+        self._asking = True
+
+        def said(_: bool) -> None:
+            self._asking = False
+        self.ask_taken(said)
 
     def unwritten_since(self) -> Optional[float]:
         """When the oldest of what the robot's stream has to write was queued (WorkerStream.unwritten_since): None for

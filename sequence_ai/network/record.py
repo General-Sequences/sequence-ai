@@ -204,8 +204,7 @@ def video(path: str, key: str, out: str, *, robot: Optional[str] = None, fps: fl
     source = av.open(io.BytesIO(b"".join(units)), format="h264")
     written = 0
     with av.open(out, "w", format="mp4") as sink:
-        made = getattr(sink, "add_stream_from_template", None)     # PyAV 17 on; add_stream(template=) before
-        stream = made(source.streams.video[0]) if made else sink.add_stream(template=source.streams.video[0])
+        stream = sink.add_stream_from_template(source.streams.video[0])
         stream.time_base = Fraction(1, 90000)
         step = int(90000 / fps)
         for packet in source.demux(source.streams.video[0]):

@@ -137,6 +137,7 @@ import time
 import urllib.parse
 from typing import Any, Callable, Iterable, Optional
 
+from .._core import which as _which
 from .._core.observe_stream import MAX_POST_BYTES
 from .._core.outside import HEADER as OUTSIDE_HEADER
 from .._core.outside import LEFT_HEADER
@@ -164,6 +165,9 @@ log = logging.getLogger("sequence_ai.serve")
 # Said once a server starts with no example: what it leaves out, and what gives one
 NO_EXAMPLE = ("no example observation, so the policy is not warmed up and no speed-up is tried: add a @seq.sample "
               "method to the policy")
+# Said once of a policy that answered None, which reaches the robot as it is: it may mean to
+ANSWERED_NONE = ("the policy returned None, and act() hands your robot that None: if it was to answer with actions, "
+                 "its act function lacks a return")
 
 # The most bytes a request's body may hold, and a post's compressed items turned back (engine.data_plane): what a worker
 # of the platform takes, so a robot meets the same here - limits.MAX_POST_BYTES as the robot's stream restates it, as
@@ -770,6 +774,8 @@ class App:
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
         self._version, self._began = _version(), time.monotonic()
         self._name = getattr(policy, "__qualname__", None) or type(policy).__name__
+        # its name, and what `sequence serve` says of its copy: the name its class gives it, its code and its weights
+        self._runs = {"policy": _which.name_of(self._name), **(getattr(copy, "runs", None) or {})}
         self._identity = f"sequence-ai/{self._version}".encode()
         self._thread = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence_ai-policy")
         # one rank of several, where a launcher started this process so (engine.ranks: WORLD_SIZE, RANK): every call of
@@ -792,6 +798,7 @@ class App:
         self._warming: Optional[asyncio.Future] = None
         # what the policy raised on the example, if it did - or the thread the system would not start (_NoThread)
         self.failure: Optional[BaseException] = None
+        self._none_said = False                  # ANSWERED_NONE, once
         self.on_failure: Optional[Callable[[], None]] = None
 
     @property
@@ -831,6 +838,9 @@ class App:
                                  "one output for each observation, in order")
         outputs = [_numpy(output) for output in outputs]
         took = time.perf_counter() - started
+        if not self._none_said and any(output is None for output in outputs):
+            self._none_said = True
+            log.warning(ANSWERED_NONE)
         return [(output, took) for output in outputs]
 
     async def _run(self, items: list) -> list:
@@ -841,7 +851,7 @@ class App:
         got = [output if isinstance(output, Failed) else (output, took, dispatched, len(items))
                for output, took in answered]
         if self._fleet is not None and not any(isinstance(one, Failed) for one in got):
-            self._fleet.table.add(len(items), answered[0][1] * 1000.0)
+            self._fleet.table.ran(len(items), answered[0][1] * 1000.0)
         return got
 
     def _start(self) -> None:
@@ -1075,7 +1085,8 @@ class App:
         """What the answer that opens a robot's stream carries: the stream's format - and that the policy reads each
         act's newest observation alone, so a robot leaves out a frame a newer one stood behind - beside what every
         answer carries."""
-        return [(b"x-seq-act-formats", self._formats), (_SERVER, self._identity)]
+        return [(b"x-seq-act-formats", self._formats), (_SERVER, self._identity),
+                (_which.HEADER.encode(), json.dumps(self._runs).encode())]
 
     async def _http(self, scope, receive, send) -> None:
         """Every request - over HTTP, or carried by a robot's stream (StreamIntake) - by its path."""
@@ -1138,7 +1149,8 @@ class App:
         elif self._state == "ready":
             said = {"server": "sequence-ai", "version": self._version, "up_s": round(time.monotonic() - self._began, 1),
                     "pid": os.getpid(), "policy": self._name,
-                    "optimized": list(self.optimized.get("on") or [])}
+                    "optimized": list(self.optimized.get("on") or []),
+                    "runs": self._runs}                          # as its robots' Policy.version says it
             if self._video is not None:
                 # whether its robots may send video: a robot told False loads no video encoder (OwnGateway.video)
                 said["video"] = self._video
@@ -1401,7 +1413,7 @@ class App:
         if self._fleet is not None:
             self._fleet.answered(name, size, dispatched, model_s, episode=episode)
         if self._window is not None:
-            self._window.act(robot, episode, step, output)
+            self._window.act(robot, episode, step, output, _which.version(self._runs, self._play_said))
         return 200, payload, msgpack_io.MEDIA_TYPE.encode() if binary else _JSON
 
     async def _too_large(self, send) -> None:

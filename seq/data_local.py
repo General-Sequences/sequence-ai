@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from seq.train_local import dataset_dir
+from seq.train_local import called, dataset_dir
 from sequence_ai.errors import InvalidRequest
 
 __all__ = ["data_label", "data_show", "episodes_named", "left_out_lines", "shown_lines"]
@@ -35,7 +35,9 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     `folder`: a folder here, or hf://org/name, which is downloaded."""
     from sequence_ai.engine.lerobot_check import check
 
-    found = check(dataset_dir(folder, say=say))
+    here = dataset_dir(folder, say=say)
+    with called(folder, here):
+        found = check(here)
     labels = list(found.success.values())
     frames, features = sum(found.frames.values()), found.info["features"]
     parts = [str(name) for name in features.get("observation.state", {}).get("names") or ()]
@@ -60,7 +62,7 @@ def data_label(folder: str | os.PathLike, episodes: Iterable[int], *, success: b
     The label is `success` in the dataset's list of its episodes (meta/episodes): no other value of it is changed, and
     a file is written whole beside itself before it takes its place. InvalidRequest, with nothing written, for an
     episode the dataset does not have."""
-    from sequence_ai.engine.lerobot_check import _LABELS, _WON, _label, check, listed, read_info
+    from sequence_ai.engine.lerobot_check import _LABELS, _WON, _label, _said_of, check, listed, read_info
 
     if os.fspath(folder).startswith("hf://"):
         raise InvalidRequest(f"{folder} is not on this machine: download it, and label its folder")
@@ -68,7 +70,7 @@ def data_label(folder: str | os.PathLike, episodes: Iterable[int], *, success: b
         raise InvalidRequest(f"success={success!r}: a label is True or False")
     here = dataset_dir(folder)
     info, files = read_info(here), listed(here)
-    was = {int(row["episode_index"]): row.get("success") for rows in files.values() for row in rows}
+    was = {int(row["episode_index"]): _said_of(row) for rows in files.values() for row in rows}
     chosen = set()
     for n in episodes:
         if n not in was:
@@ -145,9 +147,11 @@ def _ranges(numbers: Iterable[int]) -> str:
 
 
 def _size(feature: Mapping) -> tuple:
-    """(height, width) of a camera, by what its dataset says of it."""
-    shape, names = feature["shape"], [str(n).lower() for n in feature.get("names") or ()]
-    return tuple(shape[1:]) if names[:1] and names[0].startswith("channel") else tuple(shape[:2])
+    """(height, width) of a camera, by what its dataset says of it: 0 for what it does not say."""
+    shape, names = feature.get("shape") or (), [str(n).lower() for n in feature.get("names") or ()]
+    colours = len(shape) == 3 and shape[0] in (1, 3) and shape[2] not in (1, 3)
+    first = names[0].startswith("channel") if names else colours
+    return tuple(int(n) for n in (*shape[1 if first else 0:], 0, 0)[:2])
 
 
 

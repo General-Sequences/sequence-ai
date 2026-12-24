@@ -243,10 +243,11 @@ class _H264:
         self._size: tuple[int, int] | None = None
         self._n = 0
         self._key_at: float | None = None
-        self._force = True
+        self._asked, self._answered = object(), None
 
     def force_keyframe(self) -> None:
-        self._force = True
+        """Called on any thread, also while a frame is encoded: that one, begun before, is no answer to it."""
+        self._asked = object()
 
     def level(self, n: int) -> None:
         self._level = n
@@ -259,13 +260,14 @@ class _H264:
         now = self._clock()
         every = _LEVELS[self._level][1]
         crf = stream_crf(self._kind, h, w, self._level)
-        key = (self._force or self._key_at is None or now - self._key_at >= every * KEYFRAME_S
+        asked = self._asked
+        key = (asked is not self._answered or self._key_at is None or now - self._key_at >= every * KEYFRAME_S
                or (h, w) != self._size or crf > (self.crf or 0))
         if (h, w) != self._size or (key and crf != self.crf):
             self._ctx, self._size, self.crf = _context(av, h, w, {"crf": str(crf)}), (h, w), crf
         data, kf = _one_frame(av, self._ctx, a, self._n, key)
         if kf:
-            self._key_at, self._force = now, False
+            self._key_at, self._answered = now, asked
         n, self._n = self._n, self._n + 1
         return _wire(self._kind, codec="h264", w=w, h=h, n=n, kf=kf, data=data)
 

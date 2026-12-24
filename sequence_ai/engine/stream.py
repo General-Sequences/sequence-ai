@@ -130,9 +130,9 @@ _DEFERRED_FIRST_S, _DEFERRED_MAX_S = 0.05, 0.5
 
 
 class _Episode:
-    __slots__ = ("frames", "skipped", "through", "began", "holds", "bytes", "used", "arrived", "forwarded", "handed",
-                 "forwarding", "heard", "unkept", "gap", "deferred", "deferred_no_place", "blocks", "block_bytes",
-                 "retention", "missing", "fresh", "pins", "posted", "shed")
+    __slots__ = ("frames", "skipped", "through", "began", "holds", "bytes", "used", "arrived", "asked", "forwarded",
+                 "handed", "forwarding", "heard", "unkept", "gap", "deferred", "deferred_no_place", "blocks",
+                 "block_bytes", "retention", "missing", "fresh", "pins", "posted", "shed")
 
     def __init__(self, now: float) -> None:
         self.frames: dict[int, tuple[object, int]] = {}   # seq -> (inputs, the bytes counted for it)
@@ -147,6 +147,7 @@ class _Episode:
         self.bytes = 0
         self.used = now
         self.arrived = asyncio.Event()    # set at each post, for the act that waits
+        self.asked = asyncio.Event()      # set as an act of it comes, for its frames that wait for a copy (forward)
         self.forwarded: int | None = None  # the last number its copy has observed
         # ... or that is in its copy's queue, in order, ahead of any act of the episode that reaches the copy after
         # (forward's `handed`: a copy whose frames go with its batches); None while no copy here has any of the episode
@@ -313,6 +314,8 @@ class StreamStore:
         if again or blocks:
             ep.missing = None                             # sent again, or blocks came: turned back once more
         self._advance(ep)
+        if episode_id in self._failed:
+            self._let_go(ep)
         ep.arrived.set()
         return ep.through
 
@@ -493,8 +496,9 @@ class StreamStore:
         reaches the copy after, which an act waits for (before); a frame it answers {"ok": False} on, or does not
         answer, ends it - no frame of the episode goes to it any more, and no act of it is answered (fail) - as whatever
         it raises does, raised here after. Frames it cannot take yet (Deferred) stay and go again in a moment, while the
-        episode is here. One forwarding at a time an episode: what a post brings while it runs goes in its next
-        round."""
+        episode is here - and at once as an act of it comes, which may be what makes room for it: its robot has left the
+        episode that holds the copy. One forwarding at a time an episode: what a post brings while it runs goes in its
+        next round."""
         ep = self._eps.get(episode_id)
         if ep is None or ep.forwarding or episode_id in self._failed:
             return
@@ -527,6 +531,7 @@ class StreamStore:
                     ep.handed = last if ep.handed is None else max(ep.handed, last)
                     ep.arrived.set()
 
+                ep.asked.clear()           # before they go: an act that comes while no copy takes them is not missed
                 try:
                     answers = await observe(episode_id, frames, handed) if frames else []
                 except Deferred as exc:
@@ -536,8 +541,11 @@ class StreamStore:
                         ep.frames[s] = kept
                         ep.bytes += kept[1]
                         self._bytes += kept[1]
-                    await asyncio.sleep(wait)
-                    wait = min(2 * wait, _DEFERRED_MAX_S)
+                    try:
+                        await asyncio.wait_for(ep.asked.wait(), timeout=wait)
+                        wait = _DEFERRED_FIRST_S
+                    except asyncio.TimeoutError:
+                        wait = min(2 * wait, _DEFERRED_MAX_S)
                     continue
                 except Exception as exc:
                     self.fail(episode_id, f"{type(exc).__name__}: {exc}")      # nothing says which of them it read
@@ -574,6 +582,7 @@ class StreamStore:
         ep = self._eps.get(episode_id)
         if ep is None:
             ep = self._eps[episode_id] = _Episode(self._clock())
+        ep.asked.set()
         came = self._clock()
         deadline = came + self._wait_s
         while True:
@@ -691,7 +700,16 @@ class StreamStore:
                                       **{key: said[key] for key in ("reason", "cause") if key in said}})
         ep = self._eps.get(episode_id)
         if ep is not None:
+            self._let_go(ep)
             ep.arrived.set()                              # an act that waits for its observations waits no more
+
+    def _let_go(self, ep: _Episode) -> None:
+        """Nothing is kept of an episode that failed: no copy reads any more of it. Kept, what its robot goes on sending
+        would fill all the room the episode has, and an observation its robot was then refused for want of it hold back
+        the act that says the episode failed: neither side would ever go on."""
+        self._bytes -= ep.bytes
+        ep.frames.clear()
+        ep.bytes = 0
 
     def check(self, episode_id: str | None) -> None:
         """EpisodeFailed for an episode an observation of which failed (fail): no act of it is answered."""

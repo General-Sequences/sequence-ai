@@ -291,6 +291,13 @@ _WITH_KEY = {
     "show": ("to show it", "set SEQUENCES_API_KEY, then show it again")}
 
 
+def kept_of(sha: Any) -> Optional[Path]:
+    """The folder of the package `sha` where this machine keeps it as it was - to run it again: arm= and --arm take a
+    folder - else None. `sha` is what a file said: never a path."""
+    folder = cache_dir() / sha if isinstance(sha, str) and _SHA256.fullmatch(sha) else None
+    return folder if folder is not None and _whole(folder, sha) else None
+
+
 def _platform_arms(get: Callable[[str], Any]) -> list:
     """The names of the arms a robot may be handed (GET /v1/arms, read by `get`): with no key the platform's own alone,
     and with a key its account's beside them - for a "did you mean" only, never to refuse a name: an arm the platform

@@ -20,6 +20,7 @@ import shlex
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from seq._http import RetryReads
 from seq.cli_json import _print_json
@@ -31,8 +32,6 @@ from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
 _OWN = ("init", "serve", "train", "weights", "data", "check", "doctor", "skill")
-
-_OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,6 +188,8 @@ def _main(argv: list[str] | None = None) -> int:
         sys.stdout = said
     try:
         own = args.cmd in _OWN or getattr(args, "open_arm", False)
+        if args.cmd == "train" and (getattr(args, "gpu", None), getattr(args, "max_usd", None)) != (None, None):
+            own = False
         return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
@@ -228,22 +229,33 @@ class _Said:
 
 def _failed(plugin: Any, exc: BaseException, command: str | None = None, *, as_json: bool = False) -> int:
     """A failed command's report: sequence-cloud's (its commands' own words under a refusal) where it is installed, else
-    _report with this CLI's (_OPEN_FLAGS). `as_json`: a `sequence --json` command that printed nothing yet (_Said) - its error
-    is printed on stdout first, as the platform's own error body has it (_error_body), so a script reads why it was
-    refused - its details' reason - where the report on stderr says it in words."""
+    _report. `as_json`: a `sequence --json` command that printed nothing yet (_Said) - its error is printed on stdout
+    first, as the platform's own error body has it (_error_body), so a script reads why it was refused - its details'
+    reason - where the report on stderr says it in words."""
     if as_json:
         _print_json(_error_body(exc))
     if plugin is not None:
         return plugin.report(exc, command)
-    return _report(exc, command, own=_OPEN_FLAGS.get(getattr(exc, "code", None)))
+    return _report(exc, command)
+
+
+def _key_refused(exc: BaseException) -> str | None:
+    """What to do about a key the platform refused, with the address it was asked of where a variable names one: a key
+    made for another reads as one never made. None for any other failure, a key refused on this machine among them,
+    whose own sentence says what to do."""
+    if getattr(exc, "code", None) != "unauthenticated" or getattr(exc, "status", None) is None:
+        return None
+    asked = urlsplit(os.environ.get("SEQUENCES_BASE_URL") or "").hostname
+    return ("make a key on your Keys page (https://app.generalsequences.com/keys/) and set SEQUENCES_API_KEY to it"
+            + (f"; this one was asked of {asked}, which SEQUENCES_BASE_URL names" if asked else ""))
 
 
 def _report(exc: BaseException, command: str | None = None, *, titles: dict | None = None, said: Any = (),
             own: str | None = None) -> int:
     """How every failed command ends, on stderr: `error[<code>]: <detail>`, the
     lists the platform named (each under its title where one is known: `titles`; none its sentence already says:
-    `said`), a `hint:` line when there is one and another in this CLI's own flags (`own`: sequence-cloud's report
-    passes its commands', this file its own, _OPEN_FLAGS), `request_id:` for a 500 — and the exit code of the code's
+    `said`), a `hint:` line when there is one and another in this CLI's own flags (`own`, sequence-cloud's commands';
+    else a refused key's, _key_refused), `request_id:` for a 500 — and the exit code of the code's
     row (1 internal, 2 the request, 3 the key, 4 not there or gone, 5 the state, 6 money, 7 worth retrying), so a script
     tells retry from give up without reading the text. A declaration error is the request's (2).
     Every line goes out as a terminal may be handed it (_printable): what the platform says of a failure - its message,
@@ -270,6 +282,7 @@ def _report(exc: BaseException, command: str | None = None, *, titles: dict | No
         say(exc.remote_traceback.rstrip())
     if getattr(exc, "hint", None):
         say(f"hint: {exc.hint}")
+    own = own or _key_refused(exc)
     if own is not None:
         say(f"hint: {own}")
     spec = CODES.get(code)

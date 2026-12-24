@@ -41,6 +41,8 @@ called.
 """
 from __future__ import annotations
 
+import contextlib
+import socket
 from typing import Any
 
 EVERY_S = 0.1          # interval between two pings
@@ -70,10 +72,12 @@ def serve(handler: Any, host: Any = None, port: Any = None, *, every_s: float = 
     except ImportError as e:
         raise ImportError("ping.serve() runs websockets' own server, version 14 or later: "
                           "pip install websockets") from e
-    from .one_write import _nodelay
 
     async def nodelay(connection: Any) -> Any:
-        _nodelay(connection.transport)
+        sock = connection.transport.get_extra_info("socket")
+        if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
+            with contextlib.suppress(OSError):                     # one already closed
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         return await handler(connection)
 
     return _serve(nodelay, host, port, **{**websockets_options(every_s, timeout_s), **options})

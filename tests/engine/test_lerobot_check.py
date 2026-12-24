@@ -239,6 +239,72 @@ def test_a_data_file_that_cannot_be_read_is_named_where_nothing_says_whose_it_is
     assert wrong["why"].startswith("it cannot be read: ")
 
 
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_a_dataset_with_no_action_names_the_columns_it_has(tmp_path, version):
+    folder = dataset(tmp_path / "d", version)
+    info = json.loads((folder / "meta/info.json").read_text())
+
+    def says(**features):
+        (folder / "meta/info.json").write_text(json.dumps({**info, "features": features}))
+        with pytest.raises(InvalidRequest) as said:
+            Episodes(folder, hz=20, horizon=5)
+        (why,) = (each for each in check(folder).wrong if each["file"] == "meta/info.json")
+        assert why["episode"] is None and str(said.value) == why["why"].replace("it", str(folder), 1)
+        return why["why"]
+
+    kept = {k: f for k, f in info["features"].items() if k != "action"}
+    assert says(**kept) == f"it has no column named action to train on, only {_TOP} and observation.state"
+    assert says(**kept, actions=info["features"]["action"]) == (
+        f"it has no column named action to train on, only {_TOP}, observation.state and actions")
+    many = {f"observation.touch.{n}": {"dtype": "float32", "shape": [1]} for n in range(13)}
+    assert says(**many) == "it has no column named action to train on, only " + ", ".join(
+        f"observation.touch.{n}" for n in range(10)) + " and 3 more"
+    words = dict(info["features"], action={"dtype": "string", "shape": [1]})
+    (folder / "meta/info.json").write_text(json.dumps({**info, "features": words}))
+    assert {"episode": None, "file": "meta/info.json", "why": "its column action holds no numbers"} in \
+        check(folder).wrong
+    counts = {k: f for k, f in kept.items() if not k.startswith("observation.")}
+    assert says(**counts) == ("it has no column named action to train on, only timestamp, frame_index, episode_index, "
+                              "index and task_index")
+
+
+def test_of_many_episodes_that_all_are_broken_the_first_are_named(tmp_path):
+    folder = dataset(tmp_path / "d", "v2.1")
+    lines = [json.loads(line) for line in (folder / "meta/episodes.jsonl").read_text().splitlines()]
+    numbers = [n for n in range(40) if n % 3]               # in twos, with one gone between
+    (folder / "meta/episodes.jsonl").write_text("".join(json.dumps({**lines[0], "episode_index": n}) + "\n"
+                                                        for n in numbers))
+    first = folder / V2["data"].format(0)
+    table = pq.read_table(first)
+    broken = pa.array([[float("nan"), 0.0]] * table.num_rows, table.schema.field("action").type)
+    table = table.set_column(table.column_names.index("action"), "action", broken)
+    for path in (folder / "data").rglob("*.parquet"):
+        path.unlink()
+    for n in numbers:
+        pq.write_table(table.set_column(table.column_names.index("episode_index"), "episode_index",
+                                        pa.array([n] * table.num_rows)), folder / V2["data"].format(n))
+    with pytest.raises(InvalidRequest) as said:
+        Episodes(folder, hz=20, horizon=5)
+    assert str(said.value) == (
+        f"{folder}: none of its 26 episodes (1-2, 4-5, 7-8, 10-11, 13-14, 16-17, 19-20, 22-23, 25-26, 28-29 and 6 "
+        "more) can be trained on: episode 1: action is nan at frame 0, and at 39 more "
+        "(data/chunk-000/episode_000001.parquet)")
+
+
+def test_the_one_episode_of_a_dataset_that_is_broken(tmp_path):
+    folder = dataset(tmp_path / "d", "v2.1")
+    for n in (1, 2):
+        (folder / V2["data"].format(n)).unlink()
+        (folder / V2["video"].format(n)).unlink()
+    path = folder / "meta/episodes.jsonl"
+    path.write_text(path.read_text().splitlines()[0])
+    put("action", {3: None})(folder / V2["data"].format(0))
+    with pytest.raises(InvalidRequest) as said:
+        Episodes(folder, hz=20, horizon=5)
+    assert str(said.value) == (f"{folder}: its one episode cannot be trained on: episode 0: frame 3 has no action "
+                               "(data/chunk-000/episode_000000.parquet)")
+
+
 def test_a_picture_kept_beside_the_numbers_is_its_own_frames(tmp_path):
     folder = dataset(tmp_path / "d", stills=True)
     put("action", {45: None})(folder / V3["data"])
@@ -267,14 +333,18 @@ def test_what_is_wrong_of_every_episode_is_said_of_the_dataset(tmp_path):
     nobody, said = whole("table", "v2.1", ("meta/tasks.jsonl", lambda p: p.unlink()))
     assert nobody == [None] and "the file is not there (meta/tasks.jsonl)" in said
     nobody, said = whole("wide", "v2.1", *((V2["data"].format(e), wider) for e in range(3)))
-    assert nobody == [None] and "action is 3 numbers a frame, and meta/info.json says 2" in said
+    assert nobody == [None] and said == (
+        f"{tmp_path / 'wide'}: none of its 3 episodes (0-2) can be trained on: episode 0: action is 3 numbers a frame, "
+        "and meta/info.json says 2 (data/chunk-000/episode_000000.parquet)")
     nobody, said = whole("gone", "v3.0", (V3["data"], lambda p: pq.write_table(pq.read_table(p).drop(["action"]), p)))
     assert nobody == [None] and "it has no column action (data/chunk-000/file-000.parquet)" in said
     nobody, said = whole("videos", "v2.1", *((V2["video"].format(e), lambda p: p.unlink()) for e in range(3)))
     assert nobody == [None] and "the file is not there (videos/chunk-000/" in said
     # no two in the same words
     nobody, said = whole("each", "v3.0", (V3["data"], put("action", {3: None, 45: None, 77: None})))
-    assert nobody == [0, 1, 2] and "none of its 3 episodes can be trained on: episode 0: frame 3 has no action" in said
+    assert nobody == [0, 1, 2] and said == (
+        f"{tmp_path / 'each'}: none of its 3 episodes (0-2) can be trained on: episode 0: frame 3 has no action "
+        "(data/chunk-000/file-000.parquet)")
     unlisted = dataset(tmp_path / "list")
     shutil.rmtree(unlisted / "meta/episodes")
     for read in (check, lambda folder: Episodes(folder, hz=20, horizon=5)):
@@ -284,15 +354,15 @@ def test_what_is_wrong_of_every_episode_is_said_of_the_dataset(tmp_path):
 
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])
 def test_a_label_is_yes_no_or_none(tmp_path, version):
-    def labelled(name, labels, kind=None):
+    def labelled(name, labels, column="success"):
         folder = dataset(tmp_path / name, version)
         path = folder / (V3["episodes"] if version == "v3.0" else "meta/episodes.jsonl")
         if version == "v3.0":
             table = pq.read_table(path)
-            pq.write_table(table.append_column("success", pa.array(labels, kind)), path)
+            pq.write_table(table.append_column(column, pa.array(labels)), path)
         else:
             said = [json.loads(line) for line in path.read_text().splitlines()]
-            path.write_text("".join(json.dumps({**row, "success": label}) + "\n" for row, label in zip(said, labels)))
+            path.write_text("".join(json.dumps({**row, column: label}) + "\n" for row, label in zip(said, labels)))
         return folder
 
     for name, labels, want in (("bools", [True, False, True], [True, False, True]),
@@ -301,6 +371,13 @@ def test_a_label_is_yes_no_or_none(tmp_path, version):
                                ("nothing", [float("nan")] * 3, [None] * 3), ("empty", ["", "", ""], [None] * 3)):
         found = check(labelled(name, labels))
         assert list(found.success.values()) == want and not found.wrong, name
+    # Evo-RL's own column, which says it in a word
+    assert list(check(labelled("evo", ["success", "failure", "success"], "episode_success")).success.values()) == \
+        [True, False, True]
+    for name, labels, value in (("other", ["success", "half", None], "'half'"),
+                                ("lists", [["success"]] * 3, "['success']")):
+        found = check(labelled(name, labels, "episode_success"))
+        assert f"success is {value} in meta/episodes" in found.wrong[0]["why"]
     for name, labels, value in (("words", ["success", "failure", "success"], "'success'"),
                                 ("text", ["True", "False", ""], "'True'"), ("two", [1, 2, 0], "2"),
                                 ("half", [0.5, 1.0, 0.0], "0.5")):
@@ -357,6 +434,44 @@ def test_what_is_worth_a_look_is_listed_and_trained_on(tmp_path):
         (4, "nothing moves in it: its action and its state stay where they are"), (5, "it is 0.6 s long")]
     data = Episodes(folder, hz=20, horizon=5)
     assert data.episodes == 7 and data.left_out == {}
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_where_the_video_of_each_episode_is(tmp_path, version):
+    """The file, from which second of it, and to which where that is said: of an episode that is broken too, which is
+    what its owner looks at to see why."""
+    folder = dataset(tmp_path / "d", version)
+    file = V3["data"] if version == "v3.0" else V2["data"].format(1)
+    row = 45 if version == "v3.0" else 5
+    put("action", {row: None})(folder / file)
+    found = check(folder)
+    assert [each["episode"] for each in found.wrong] == [1]
+    assert found.videos == {n: {_TOP: (V3["video"], STARTS[n] / FPS, STARTS[n + 1] / FPS) if version == "v3.0" else
+                                (V2["video"].format(n), 0.0, None)} for n in range(3)}
+    if version == "v3.0":                               # and none where the dataset does not say
+        put(SPAN, {1: None})(folder / V3["episodes"])
+        assert sorted(check(folder).videos) == [0, 2]
+
+
+def test_a_dataset_whose_videos_are_not_here_is_read_but_for_them(tmp_path):
+    folder = dataset(tmp_path / "d", "v2.1")
+    for name in ("data", "video"):                      # episode 3 is episode 1 again, in every number it has
+        at = folder / V2[name].format(3)
+        shutil.copy(folder / V2[name].format(1), at)
+    table = pq.read_table(folder / V2["data"].format(3))
+    write(folder / V2["data"].format(3), table.set_column(table.column_names.index("episode_index"), "episode_index",
+                                                          pa.array([3] * table.num_rows)))
+    with (folder / "meta/episodes.jsonl").open("a") as said:
+        said.write(json.dumps({"episode_index": 3, "length": LENGTHS[1]}) + "\n")
+    put("action", {5: None})(folder / V2["data"].format(0))
+    whole = check(folder)
+    assert [each["why"] for each in whole.suspicious] == ["it is episode 1 again, byte for byte"]
+    shutil.rmtree(folder / "videos")
+    found = check(folder, videos=False)
+    assert found.wrong == whole.wrong
+    assert found.wrong == [{"episode": 0, "file": V2["data"].format(0), "why": "frame 5 has no action"}]
+    assert (found.videos, found.frames, found.episode_tasks) == (whole.videos, whole.frames, whole.episode_tasks)
+    assert found.suspicious == []                       # nothing is known of the videos: nor that two are alike
 
 
 def test_a_column_nobody_filled_in_is_said_and_holds_no_episode_back(tmp_path):

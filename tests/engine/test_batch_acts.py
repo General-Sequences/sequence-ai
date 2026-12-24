@@ -663,7 +663,7 @@ def test_a_batch_that_failed_an_act_is_no_time_of_its_size():
     async def go():
         app = App(copy.call, batch=copy.batch, copy=copy, example=_frame(1), hz=10, action_chunk_valid_len=8)
         added = []
-        app._fleet.table.add = lambda n, ms: added.append(n)
+        app._fleet.table.ran = lambda n, ms: added.append(n)
         try:
             handles = [copy.latest(e) for e in ("e1", "e2")]
             assert all(not isinstance(one, Failed) for one in await app._run(handles))

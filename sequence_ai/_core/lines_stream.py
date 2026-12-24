@@ -62,7 +62,7 @@ class LinesStream:
     """
     The robot's stream over two or more lines (the module's docstring), as one WorkerStream to the transport that keeps
     it (worker_link.StreamLink): `said`, `alive`, `why_closed`, `submit`, `handle`, `room`, `unwritten_since`,
-    `ping`, `send_message`, `close`, and each line's numbers in `stats()`.
+    `unsaid_s`, `silent_s` and what goes with it, `ping`, `send_message`, `close`, and each line's numbers in `stats()`.
 
     names       the lines, by their network interface, in order: the first one's opening answer is `said`
     open_line   open_line(name, timeout_s, on_quiet) -> the WorkerStream of the line `name`, its connection bound to
@@ -70,6 +70,8 @@ class LinesStream:
     timeout_s   how long the lines have to open: the first that does makes the stream; the others open meanwhile and
                 after it. What the first line met is raised when none did
     """
+
+    left = False
 
     def __init__(self, names: Sequence[str], open_line: Callable[[str, float, Callable[[], None]], Any], *,
                  timeout_s: float, reopen_s: float = REOPEN_S) -> None:
@@ -86,7 +88,7 @@ class LinesStream:
         def tried(line: _Line, error: Optional[BaseException]) -> None:
             with self._lock:
                 left[0] -= 1
-                if error is not None:
+                if error is not None and not first_error:
                     first_error.append(error)
                 if line.alive or left[0] == 0:
                     opened.set()
@@ -97,7 +99,7 @@ class LinesStream:
         if not any(line.alive for line in self._lines):
             self._end("no line opened")
             if first_error:
-                raise first_error[0]
+                raise first_error.pop()
             raise _stream.NotOpened(f"no line of {self.names} opened in {timeout_s:.1f} s")
         threading.Thread(target=self._keep, daemon=True, name="seq-lines").start()
 
@@ -135,6 +137,7 @@ class LinesStream:
                     line.opening = False
                 if then is not None:
                     then(line, error)
+                error = None
 
         threading.Thread(target=run, daemon=True, name=f"seq-line-{line.name}").start()
 
@@ -318,6 +321,21 @@ class LinesStream:
         it."""
         each = [line.stream.unwritten_since() for line in self._open_lines()]
         return None if not each or None in each else max(each)
+
+    @property
+    def answers_pings(self) -> bool:
+        return any(line.stream.answers_pings for line in self._open_lines())
+
+    def unsaid_s(self) -> float:
+        """WorkerStream.unsaid_s, unheard_s and silent_s, of the line the least behind: its worker is there while one
+        line says so."""
+        return min((line.stream.unsaid_s() for line in self._open_lines()), default=0.0)
+
+    def unheard_s(self) -> float:
+        return min((line.stream.unheard_s() for line in self._open_lines()), default=0.0)
+
+    def silent_s(self) -> float:
+        return min((line.stream.silent_s() for line in self._open_lines()), default=0.0)
 
     def ping(self) -> None:
         for line in self._open_lines():

@@ -315,13 +315,16 @@ class Perf(BaseModel):
     """What an act took in the worker, each in ms, None where it was not measured: handler_ms, from its first byte read
     to its answer made (its body's upload in it, the answer's packing not), which a robot takes off its own time to know
     what it spent outside; inference_ms, its replica's call; queue_wait_ms, waiting for a free replica; batch_wait_ms,
-    waiting for its batch to leave; batch_size, the acts answered in the same call. A second send's is the first's."""
+    waiting for its batch to leave; batch_size, the acts answered in the same call; frames_wait_ms, waiting for the
+    observations its robot sent before it to come in - in handler_ms, and its robot's network's all the same. A second
+    send's is the first's."""
     model_config = ConfigDict(extra="forbid")
 
     handler_ms: Optional[float] = None
     inference_ms: Optional[float] = None
     queue_wait_ms: Optional[float] = None
     batch_wait_ms: Optional[float] = None
+    frames_wait_ms: Optional[float] = None
     decode_ms: Optional[float] = None
     parse_ms: Optional[float] = None
     child_infer_ms: Optional[float] = None

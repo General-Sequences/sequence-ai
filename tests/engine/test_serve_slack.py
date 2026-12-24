@@ -28,6 +28,7 @@ import json
 import pathlib
 import threading
 import time
+import types
 
 import pytest
 
@@ -272,6 +273,43 @@ def test_the_warm_up_times_each_size_as_slack_measure_does_and_ping_says_how_rob
     assert table.sizes() == [1, 2] and sorted(table.first_ms) == [1, 2]
     assert table.as_dict()["1"]["n"] == slack.RUNS == table.as_dict()["2"]["n"]
     assert said["batch_ms"] == {"1": 80.0, "2": 110.0}               # each size's time, the stand-in's own (TIMES)
+
+
+def test_two_slow_batches_of_the_largest_size_cost_a_server_its_seats_for_ten_minutes_and_not_for_good(monkeypatch):
+    """A server of four seats, whose robots came one after another, takes 200 ms longer over two batches of 4: it seats
+    two, whose batches never fill 4 again - and four once no batch of 4 has run for ten minutes."""
+    clock = _clock.Clock()
+    monkeypatch.setattr(importlib.import_module("sequence_ai.engine.serve"), "time", _clock.TimeWith(clock.counted))
+    monkeypatch.setattr(slack, "time", types.SimpleNamespace(monotonic=clock.counted))
+    takes, slower = {1: 0.040, 2: 0.050, 4: 0.060}, [0.0]
+
+    def timed(observations: list) -> list:
+        clock.wait(takes[len(observations)] + slower[0])
+        return [{"actions": [[0.0] * 7] * 15} for _ in observations]
+
+    async def go():
+        app = App(timed, batch=sorted(takes), example=OBSERVATION, **PLAY)
+
+        async def seats_after(size: int, batches: int) -> int:
+            for _ in range(batches):
+                for _, model_s, dispatched, n in await app._run([OBSERVATION] * size):
+                    app._fleet.answered(None, n, dispatched, model_s)
+            return (await app._fleet.count([]))[0]
+
+        try:
+            seats = [(await _ready(app))["seats"]]
+            seats += [await seats_after(1, 8), await seats_after(2, 4), await seats_after(4, 3)]
+            slower[0] = 0.200
+            seats.append(await seats_after(4, 2))
+            slower[0] = 0.0
+            for wait_s in (590.0, 11.0):
+                clock.wait(wait_s)
+                seats.append(await seats_after(2, 1))
+            return seats
+        finally:
+            app.close()
+
+    assert _run(go()) == [4, 4, 4, 4, 2, 2, 4]
 
 
 def test_ping_and_the_log_say_no_valid_length_where_none_is_given_and_its_robots_are_seated_all_the_same(monkeypatch,

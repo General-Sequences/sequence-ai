@@ -8,14 +8,16 @@ from CUDA graphs captured from its own eager kernels, so the model runs faster a
 
     cuda_graphs.install(model, ["action_head.denoiser"])    # model.action_head.denoiser, graphed in place
     model(observation)                                       # a new shape: run in eager mode, captured, checked
-    model(observation)                                       # replayed
+    model(observation)                                       # replayed; the first other one, checked once more
 
 In one sentence: count, over a few of the model's runs, the calls each of its modules gets (Census) → a module called
 more than once per run with the same shapes each time is a candidate, the outermost and slowest first
 (Census.candidates) → each has its calls intercepted in place (install) by a Graphed, which runs a shape it has not seen
 in eager mode, then captures those kernels into a graph and replays it on the same inputs: the graph is kept only when
 its output is the same, byte for byte, never when the capture fails or differs (that shape then runs in eager mode
-permanently, reported once) → on replay, a kept graph copies its inputs into its own buffers and its output out.
+permanently, reported once) → on replay, a kept graph copies its inputs into its own buffers and its output out → the
+first call whose input differs from the one it was captured on runs in eager mode too, and the graph is held to that
+answer once more (Graphed._prove).
 
 A whole call can be graphed the same way (install(..., whole=True)): the outermost method of a module that a run calls
 (Calls), a model's forward or a method such as `sample_actions`, its denoising loop and the noise it draws included,
@@ -31,6 +33,13 @@ torch.compile(backend="cudagraphs") 225 ms.
 WHY every new shape is checked against eager mode where it is captured: a graph is correct for the inputs it was
 captured on, and may not be for others; and a shape first seen while serving (a new prompt's length, another batch size)
 was never checked before.
+WHY checked again on the first input that differs: replayed on the one it was captured on, a graph that does not read
+its input again answers as eager mode does - one that reads what a model worked out from it and keeps (`if self.kv is
+None: self.kv = ...`, taken away before each act), or what its call left in a dict - and then answers every other input
+as that one. WHY for each tensor of its input the first time that one differs, those of a call together: a robot's
+cameras change while its arm is still, and within an act a denoiser is handed another action at each step and the same
+condition, which the next act changes. The tensors that have not are compared at each call given others than the last,
+which waits for the GPU once; when all have, nothing is.
 WHY the GPU's generator is swapped for a clone of its state while a capture runs, and restored afterwards: a capture
 that failed left the generator unusable for the rest of the process (restoring its state's bytes did not help), and a
 model draws its noise from it. The clone absorbs whatever the capture does; the generator itself is unchanged, so a
@@ -82,6 +91,12 @@ on the CPU, called twice a run on frames of zeros, was kept - the same outputs, 
 answered every frame as it had the zeros. So a module or a method that computes nothing on the GPU is no candidate
 (_computes), a call given a tensor on the CPU is never captured (_Graph.refuses), and a capture that torch says recorded
 nothing is never kept (NoKernels): each runs in eager mode.
+WHY a graph is captured on a copy of what its call was given, taken before its eager run, and each run of the capture
+has containers of its own (_own): a call may write into what it is given - GR00T's action head puts the features it
+encoded back into their batch. Captured on what its last run left there, a graph encodes them twice and differs; and
+where twice is as once (a clamp, a padding), it answers alike, is kept, and never reads its input again. So a replay
+writes there what the call does (_leave), and the checks compare that with eager mode's too. Such a call given one
+memory at two places reads at one what it writes at the other, which a graph's own buffers are not: eager mode answers.
 
 Standard library and torch only; torch is imported where it is used, so importing this costs nothing.
 """
@@ -98,6 +113,7 @@ import weakref
 from collections import defaultdict
 from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
+from itertools import zip_longest
 from typing import Any, Callable, Iterator, Optional
 
 NOT_A_TENSOR = (bool, int, float, str, type(None))
@@ -119,6 +135,9 @@ WHY_EAGER = {"torch": "{}", "failed": "its capture failed ({})",
                       + CHECKLIST,
              "unreturnable": "its output is of a type a graph cannot return",
              "differs": "its graph's output differed from eager mode's",
+             "stale": "its graph's output differed from eager mode's on another input than the one it was captured on",
+             "blind": "it is given no tensor, so nothing would tell its graph that what it reads has changed",
+             "memory": "the GPU has no memory for the eager run its graph is checked against ({})",
              "cpu": "it is given a tensor on the CPU, and a graph replays the GPU's work alone",
              "idle": "it runs nothing on the GPU for a graph to replay",
              "dropped": "a later capture on the generator failed, and the graphs drawing from it went with it",
@@ -160,7 +179,7 @@ def _signature(value):
         inner = [_signature(v) for v in value]
         return None if any(s is None for s in inner) else (type(value).__name__, tuple(inner))
     if isinstance(value, dict) or isinstance(value, MutableMapping):
-        inner = [(k, _signature(v)) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))]
+        inner = [(k, _signature(v)) for k, v in value.items()]          # in its own order, which a model may read it in
         return None if any(s is None for _, s in inner) else (type(value).__name__, tuple(inner))
     return None
 
@@ -170,7 +189,7 @@ def signature(args: tuple, kwargs: dict) -> Optional[tuple]:
     any argument is of a type no graph is kept for."""
     import torch
 
-    sig = _signature((tuple(args), dict(kwargs)))
+    sig = _signature((tuple(args), dict(sorted(kwargs.items()))))
     if sig is None:
         return None
     return sig, torch.is_grad_enabled(), torch.is_inference_mode_enabled(), _autocast()
@@ -203,12 +222,29 @@ def _live_weights() -> Iterator[None]:
 def _mapping(value, items: dict):
     """`items` in a mapping of `value`'s own class: a dict as a dict; another class (a model's feature dict, an output
     with its fields as attributes) as a copy of `value` with each item written into it, so what the model reads of it
-    (its class, its attributes) is as it was."""
+    (its class, its attributes) is as it was. TypeError where the copy still holds a tensor of `value`'s - its items
+    are `value`'s own, or a tensor is kept beside them: a graph would go on reading the call's it was captured on."""
+    import torch
+
     if type(value) is dict:
         return items
     out = copy.copy(value)
+    if getattr(value, "__dict__", None) is value:             # a dict whose attributes are its items: its copy too
+        out.__dict__ = out
+    fields = getattr(out, "__dict__", {})
+    for name, held in fields.items():
+        if isinstance(held, (dict, list)):                    # where a policy's own class keeps its items: copied too
+            fields[name] = copy.copy(held)
     for k, v in items.items():
+        was = value[k]
         out[k] = v
+        if value[k] is not was or out[k] is not v:
+            value[k] = was
+            raise TypeError(f"a copy of its {type(value).__name__} holds no items of its own")
+    ours = {id(leaf) for leaf in _leaves(items)}
+    held = _leaves(getattr(out, "__dict__", {}))             # as it is now: a class may work it out from its items
+    if any(isinstance(leaf, torch.Tensor) and id(leaf) not in ours for leaf in held):
+        raise TypeError(f"its {type(value).__name__} holds a tensor that is none of its items")
     return out
 
 
@@ -243,7 +279,8 @@ def _static(value):
         axes = _expanded(value)
         # one slice along each expanded axis, the input's other strides as they are
         size = [1 if d in axes else n for d, n in enumerate(value.size())]
-        out = torch.empty_strided(size, value.stride(), dtype=value.dtype, device=value.device)
+        with torch.inference_mode(False):                         # one made in inference mode counts no writes (_Graph)
+            out = torch.empty_strided(size, value.stride(), dtype=value.dtype, device=value.device)
         if axes:
             out = out.as_strided(value.size(), value.stride())     # the input's own shape and strides over it
         _one_slice(out, axes).copy_(_one_slice(value, axes))       # all it holds: one slice along each expanded axis
@@ -255,20 +292,62 @@ def _static(value):
     return value
 
 
-def _copy_into(static, value) -> None:
-    """A replay's inputs copied into its graph's buffers (_static): of an expanded one, the one slice along each
-    expanded axis, which is all it holds - an input of the same key has the same strides, so the same axes expanded."""
+def _pairs(static, value) -> Iterator[tuple]:
+    """Each tensor among a graph's buffers (_static) with the one at its place in `value`, of the same key."""
     import torch
 
     if isinstance(static, torch.Tensor):
-        axes = _expanded(static)
-        _one_slice(static, axes).copy_(_one_slice(value, axes))
+        yield static, value
     elif isinstance(static, (tuple, list)):
         for s, v in zip(static, value):
-            _copy_into(s, v)
+            yield from _pairs(s, v)
     elif isinstance(static, Mapping):
         for k in static:
-            _copy_into(static[k], value[k])
+            yield from _pairs(static[k], value[k])
+
+
+def _copy_into(static, value) -> None:
+    """A replay's inputs copied into its graph's buffers (_static): of an expanded one, the one slice along each
+    expanded axis, which is all it holds - an input of the same key has the same strides, so the same axes expanded."""
+    for s, v in _pairs(static, value):
+        axes = _expanded(s)
+        _one_slice(s, axes).copy_(_one_slice(v, axes))
+
+
+def _own(value):
+    """`value` in containers of its own, their tensors the same: what a call writes into one it is given stays there."""
+    if isinstance(value, (tuple, list)):
+        return type(value)(_own(v) for v in value)
+    if isinstance(value, Mapping):
+        return _mapping(value, {k: _own(v) for k, v in value.items()})
+    return value
+
+
+def _leave(value, static, left) -> None:
+    """The containers a replayed call was given (`value`) as the call leaves them: each item the captured call put in
+    its own (`left`, no longer `static`'s) copied out of the graph's memory, and each it took out taken out."""
+    if isinstance(left, Mapping):
+        for k in [k for k in value if k not in left]:
+            del value[k]
+        items, held = left.items(), static
+    else:
+        if isinstance(left, list):
+            del value[len(left):]
+        items, held = enumerate(left), dict(enumerate(static))
+    for k, item in items:
+        was = held.get(k, _NONE)
+        if item is was:
+            continue
+        if type(item) is type(was) and isinstance(item, (tuple, list, Mapping)):
+            _leave(value[k], was, item)
+            continue
+        copied = _clone(item)
+        if copied is None and item is not None:
+            raise TypeError(f"it leaves a {type(item).__name__} in what it is given, which a graph cannot return")
+        if isinstance(left, list) and k == len(value):
+            value.append(copied)
+        else:
+            value[k] = copied
 
 
 def _clone(value):
@@ -295,6 +374,13 @@ def _clone(value):
     return None
 
 
+def _bytes(value):
+    """A tensor's bytes, one after another."""
+    import torch
+
+    return value.contiguous().view(-1).view(torch.uint8)
+
+
 def same(a: Any, b: Any) -> bool:
     """Whether two outputs are equal byte for byte: the same structure, each tensor of the same dtype and shape holding
     the same bytes (a NaN equals the same NaN, where == would report a difference)."""
@@ -305,7 +391,7 @@ def same(a: Any, b: Any) -> bool:
             return False
         if a.dtype != b.dtype or a.shape != b.shape:
             return False
-        return torch.equal(a.contiguous().view(-1).view(torch.uint8), b.contiguous().view(-1).view(torch.uint8))
+        return torch.equal(_bytes(a), _bytes(b))
     if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
         return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
     if isinstance(a, Mapping) and isinstance(b, Mapping):
@@ -323,6 +409,37 @@ def _leaves(value: Any) -> Iterator[Any]:
             yield from _leaves(inner)
     else:
         yield value
+
+
+def _writes(value) -> Optional[int]:
+    """How many times a tensor was written in place, as it counts them. One made in inference mode counts none: 0 for a
+    mask or an id, by its dtype, and None, unknown, for any other (Graphed._new)."""
+    import torch
+
+    if value.is_inference():
+        return 0 if value.dtype in (torch.bool, torch.int32, torch.int64) else None
+    return value._version
+
+
+def _shared(given: Any) -> bool:
+    """Whether a call is given one memory at two places: one tensor's, a view's of it, or one list or mapping."""
+    import torch
+
+    seen, left = set(), [given]
+    while left:
+        value = left.pop()
+        if isinstance(value, (tuple, list, Mapping)):
+            left.extend(value.values() if isinstance(value, Mapping) else value)
+        if isinstance(value, torch.Tensor):
+            memory = value.untyped_storage()._cdata
+        elif isinstance(value, (list, Mapping)):
+            memory = id(value)
+        else:
+            continue
+        if memory in seen:
+            return True
+        seen.add(memory)
+    return False
 
 
 def _computes(given: Any, output: Any, gpu: str) -> bool:
@@ -661,49 +778,60 @@ def _end_recording(pool) -> None:
 
 
 class _Graph:
-    """One shape's graph of a module: its input buffers, its output, and the graph that replays its kernels."""
+    """One shape's graph of a module: its input buffers, its output, and the graph that replays its kernels; and what
+    the call writes into what it is given (`writes`: whether it does): the buffers it writes in place, as their version
+    counters say (`written`, each by its place among them), and the containers as it leaves them (`left`)."""
 
     def __init__(self, inner, args: tuple, kwargs: dict, pool) -> None:
         import torch
 
         self.pool = pool if pool is not None else torch.cuda.graph_pool_handle()   # one per module, for all its shapes
-        self.args, self.kwargs = _static(tuple(args)), _static(dict(kwargs))
+        self.args, self.kwargs = static = _static(tuple(args)), _static(dict(kwargs))
         side = torch.cuda.Stream()
         side.wait_stream(torch.cuda.current_stream())
         with _live_weights():
             with torch.cuda.stream(side):
-                inner(*self.args, **self.kwargs)              # its first run on these buffers, outside the capture
+                first = _own(static)
+                inner(*first[0], **first[1])                  # its first run on these buffers, outside the capture
             torch.cuda.current_stream().wait_stream(side)
             self.graph = torch.cuda.CUDAGraph()
+            self.left, versions = _own(static), [buffer._version for buffer, _ in _pairs(static, static)]
             with _recording(self.graph, self.pool):
-                self.out = inner(*self.args, **self.kwargs)
+                self.out = inner(*self.left[0], **self.left[1])
+        self.written = [i for i, (buffer, _) in enumerate(_pairs(static, static)) if buffer._version != versions[i]]
+        self.writes = bool(self.written) or any(a is not b for a, b in zip_longest(_leaves(static), _leaves(self.left)))
 
     def replay(self, args: tuple, kwargs: dict):
-        _copy_into(self.args, tuple(args))
-        _copy_into(self.kwargs, dict(kwargs))
+        static, given = (self.args, self.kwargs), (tuple(args), dict(kwargs))
+        _copy_into(static, given)
         self.graph.replay()
+        for i, (buffer, value) in enumerate(_pairs(static, given)):
+            if i in self.written:
+                value.copy_(buffer)
+        _leave(given, static, self.left)
         return _clone(self.out)
 
     @staticmethod
     def refuses(args: tuple, kwargs: dict) -> Optional[str]:
         """Why a call with these arguments is never captured, as a kind of WHY_EAGER; None: it may be. One given a
         tensor on the CPU reads it there - into a kernel's constants, or through work of the CPU's own - which no
-        replay reads again, so its graph would answer every other value of it as it did the one it was captured on."""
+        replay reads again, so its graph would answer every other value of it as it did the one it was captured on. One
+        given none reads what it acts on from the model itself, where no replay sees another put in its place."""
         import torch
 
-        on_cpu = (t for t in _leaves((args, kwargs)) if isinstance(t, torch.Tensor) and t.device.type == "cpu")
-        return "cpu" if any(t.numel() for t in on_cpu) else None
+        tensors = [t for t in _leaves((args, kwargs)) if isinstance(t, torch.Tensor) and t.numel()]
+        return "blind" if not tensors else "cpu" if any(t.device.type == "cpu" for t in tensors) else None
 
 
 class Graphed:
     """A module's calls served from graphs of its own kernels, one per shape, MOST_GRAPHS judged at the most, kept or
     not. Each shape's first call runs in eager mode, and its graph is kept only when its output for that call is the
-    same, byte for byte. A shape whose capture fails or differs runs in eager mode permanently, reported once; so does
-    each new shape once it has judged MOST_GRAPHS, reported once for them all. `inner` is what it runs in eager mode and
-    captures: a module's original forward, or another method of it (install). `bound`: a whole call, whose graphs draw
-    their random numbers from the GPU's generator itself (_try_bound). `capture` replaces the graph in tests: (inner,
-    args, kwargs, pool) -> an object with replay(args, kwargs); it takes every call, unless it has a `refuses`
-    (_Graph's)."""
+    same, byte for byte, and again for the first that is given something else (_prove). A shape whose capture fails or
+    differs runs in eager mode permanently, reported once; so does each new shape once it has judged MOST_GRAPHS,
+    reported once for them all. `inner` is what it runs in eager mode and captures: a module's original forward, or
+    another method of it (install). `bound`: a whole call, whose graphs draw their random numbers from the GPU's
+    generator itself (_try_bound). `capture` replaces the graph in tests: (inner, args, kwargs, pool) -> an object with
+    replay(args, kwargs); it takes every call, unless it has a `refuses` (_Graph's)."""
 
     def __init__(self, inner, path: str, *, say=print, capture=None, bound: bool = False) -> None:
         import torch
@@ -740,9 +868,10 @@ class Graphed:
             return self.inner(*args, **kwargs)
         with self._lock:
             graph = self.graphs.get(key)
-            if graph is not None:
-                return graph.replay(args, kwargs)
-            trying = key not in self.eager
+            if graph is not None and not (getattr(graph, "writes", False) and _shared((args, kwargs))):
+                new = self._new(graph, args, kwargs)
+                return self._prove(key, graph, new, args, kwargs) if new else graph.replay(args, kwargs)
+            trying = graph is None and key not in self.eager
             if trying and self.tried >= MOST_GRAPHS:
                 # neither judged nor kept in `eager`: a call given new shapes without end would grow that too
                 self._filled()
@@ -751,47 +880,60 @@ class Graphed:
                 self.tried += 1
                 self._eager(key, kind)                     # never captured: each of its calls runs in eager mode
                 trying = False
+            given = None
+            if trying:
+                try:
+                    given = _static((tuple(args), dict(kwargs)))    # before its eager run writes into it (module notes)
+                except Exception as exc:  # noqa: BLE001 (what cannot be copied is never captured)
+                    self.tried += 1
+                    self._eager(key, "failed", _error(exc))
+                    trying = False
             before = _rng_state() if trying and self.bound else None
-            self._running.on = True
-            _LOCAL.depth = getattr(_LOCAL, "depth", 0) + trying
-            try:
-                eager, read = self._eagerly(args, kwargs, checked=trying and SYNC_CHECK)
+            with self._inner_alone(trying):
+                eager, read = self._eagerly(args, kwargs, given, checked=trying and SYNC_CHECK)
                 if read is not None:
                     self.tried += 1
                     self._eager(key, "syncs", read)    # never captured: a capture of it fails half-way, on a GPU
                 elif trying:
                     self.tried += 1
-                    if self.bound:
-                        self._try_bound(key, args, kwargs, eager, before)
-                    else:
-                        self._try(key, args, kwargs, eager)
+                    left = eager, (args, kwargs)
+                    why = self._try_bound(key, given, left, before) if self.bound else self._try(key, given, left)
+                    if why is not None:
+                        self._eager(key, *why)
                 return eager
-            finally:
-                self._running.on = False
-                _LOCAL.depth -= trying
 
-    def _eagerly(self, args: tuple, kwargs: dict, *, checked: bool) -> tuple:
-        """Its call in eager mode: (its output, where it read a value on the GPU back to the CPU, or None). `checked`, a
-        shape's first call as the checks run (SYNC_CHECK): under torch's sync check, which raises at such a read before
-        any capture began, leaving the process's CUDA context as it was - the call is then run again, unchecked, from
-        the random state it began with, for its output.
+    @contextmanager
+    def _inner_alone(self, whole: bool) -> Iterator[None]:
+        """This thread's calls of it within run its `inner`; and, for `whole`, each graphed module they call its own."""
+        self._running.on = True
+        _LOCAL.depth = getattr(_LOCAL, "depth", 0) + whole
+        try:
+            yield
+        finally:
+            self._running.on = False
+            _LOCAL.depth -= whole
+
+    def _eagerly(self, args: tuple, kwargs: dict, given: Optional[tuple], *, checked: bool) -> tuple:
+        """Its call in eager mode: (its output, where it reads a value on the GPU back to the CPU, or None). `checked`,
+        a shape's first call as the checks run (SYNC_CHECK): run first, on a copy of what it was `given`, under torch's
+        sync check, which raises at such a read before any capture began, leaving the process's CUDA context as it was;
+        then, unchecked and from the random state it began with, for its output, so that what it was given is written
+        by one whole run and never by the part of one that came before the read.
         WHY before the capture: a read back in a capture fails it half-way - "operation failed due to a previous error
         during capture", which names no line of the policy's - and may leave the process's CUDA context failing the
         calls after it. Checked first, the capture never begins, and the line is named. On an L4 with torch 2.15 the
         check named the line, cost no more than the failed capture did (about half a second for a small model), and
         left the process capturing other graphs as before; checked only after a failed capture, it named the act's own
         copy of its input to the GPU, not the module's read."""
-        if not checked:
-            return self.inner(*args, **kwargs), None
-        state = _rng_state()                            # taken before the check: reading a GPU's state reads it back
-        try:
-            with _sync_checked():
-                return self.inner(*args, **kwargs), None
-        except RuntimeError as exc:
-            read = _read_back_at(exc)
-            if read is None:
-                raise                                   # the policy's own error, as its eager run raises it
-        _put_rng(state)
+        read = None
+        if checked:
+            state, own = _rng_state(), _static(given)   # taken before the check: reading a GPU's state reads it back
+            try:
+                with _sync_checked():
+                    self.inner(*own[0], **own[1])
+            except Exception as exc:  # noqa: BLE001 (any other error is the policy's own, which the run below raises)
+                read = _read_back_at(exc)
+            _put_rng(state)
         return self.inner(*args, **kwargs), read
 
     def _pool(self):
@@ -800,86 +942,167 @@ class Graphed:
         pools = (getattr(graph, "pool", None) for graph in self.graphs.values())
         return next((pool for pool in pools if pool is not None and pool not in self._spoiled), None)
 
-    def _try(self, key, args: tuple, kwargs: dict, eager) -> None:
-        """Capture a graph of this shape on this call's inputs and replay it on them: kept when its output equals
-        eager's."""
+    def _try(self, key, given: tuple, eager: tuple) -> Optional[tuple]:
+        """Capture a graph of this shape on what this call was `given`: kept where, replayed on that, it is held to be
+        `eager`'s (_held); else why not."""
         try:
             kept = _Random()
         except NoSwap as exc:
-            self._eager(key, "torch", str(exc))
-            return
+            return "torch", str(exc)
         started, pool = time.perf_counter(), self._pool()
         try:
-            graph = self._capture(self.inner, args, kwargs, pool)
-            replayed = graph.replay(args, kwargs)
+            graph = self._capture(self.inner, *given, pool)
+            why = self._held(graph, given, eager)
         except NoKernels:
-            self._eager(key, "idle")
-            return
+            return "idle", ""
         except Exception as exc:  # noqa: BLE001 (a failed capture only leaves this shape in eager mode)
             self._spoiled.add(pool)
-            self._eager(key, "failed", _error(exc))
-            return
+            return "failed", _error(exc)
         finally:
             kept.put_back()
-        self._judge(key, graph, replayed, eager, started)
+        return why or self._keep(key, graph, given, started)
 
-    def _try_bound(self, key, args: tuple, kwargs: dict, eager, before: tuple) -> None:
+    def _try_bound(self, key, given: tuple, eager: tuple, before: tuple) -> Optional[tuple]:
         """A whole call's graph of this shape: captured on a clone of the generator, so that a capture that fails
         changes nothing; then again on the generator itself, so that each replay draws where eager mode would. Kept
-        when, replayed from the random state its eager run began with (`before`), its output is eager's and it leaves
-        every random state where eager mode left it - never when the call drew what a graph cannot draw again (on the
-        CPU, from NumPy, from Python's generator)."""
+        when, replayed from the random state its eager run began with (`before`), it is held to be eager's (_held) and
+        leaves every random state where eager mode left it - never when the call drew what a graph cannot draw again (on
+        the CPU, from NumPy, from Python's generator)."""
         after = _rng_state()
         try:
             kept = _Random()
         except NoSwap as exc:
-            self._eager(key, "torch", str(exc))
-            return
+            return "torch", str(exc)
         started, pool = time.perf_counter(), self._pool()
         try:
-            trial = self._capture(self.inner, args, kwargs, pool)
+            trial = self._capture(self.inner, *given, pool)
         except NoKernels:
-            self._eager(key, "idle")
-            return
+            return "idle", ""
         except Exception as exc:  # noqa: BLE001 (captured on a clone: a failure leaves this shape in eager mode alone)
             self._spoiled.add(pool)
-            self._eager(key, "failed", _error(exc))
-            return
+            return "failed", _error(exc)
         finally:
             kept.put_back()
         del trial
         gen = _generator()
         spare = gen.clone_state() if gen is not None else None
         try:
-            graph = self._capture(self.inner, args, kwargs, pool)       # never the trial's own, whose graph is gone
+            graph = self._capture(self.inner, *given, pool)             # never the trial's own, whose graph is gone
         except Exception as exc:  # noqa: BLE001 (on the generator itself: it is given a clone of its state)
             self._spoiled.add(pool)
             if gen is not None:
                 gen.graphsafe_set_state(spare)
                 _drop_bound(self.say)
             _put_rng(after)
-            self._eager(key, "failed", _error(exc))
-            return
-        try:
-            _put_rng(before)
-            replayed = graph.replay(args, kwargs)
-            drew_alike = _same_rng(_rng_state(), after)
-        except Exception as exc:  # noqa: BLE001 (a replay that fails leaves this shape in eager mode)
-            self._eager(key, "failed", _error(exc))
-            return
-        finally:
-            _put_rng(after)
-        self._judge(key, graph, replayed if drew_alike else _Differs, eager, started)
+            return "failed", _error(exc)
+        return self._held(graph, given, eager, before, after) or self._keep(key, graph, given, started)
 
-    def _judge(self, key, graph, replayed, eager, started: float) -> None:
-        if replayed is None:
-            self._eager(key, "unreturnable")
-        elif replayed is _Differs or not same(replayed, eager):
-            self._eager(key, "differs")
+    def _held(self, graph, given: tuple, eager: tuple, before: Optional[tuple] = None,
+              after: Optional[tuple] = None) -> Optional[tuple]:
+        """A graph's answer to what a call was `given` held to `eager`'s, byte for byte - its output, and its arguments
+        as it left them: None where they are the same; else why not, as a kind of WHY_EAGER and an error. A whole
+        call's is replayed from the random state its eager run began with (`before`) and must end in the one that run
+        ended in (`after`), which is put back."""
+        alike = True
+        try:
+            own = _static(given)
+            if before is not None:
+                _put_rng(before)
+            output = graph.replay(*own)
+            if before is not None:
+                alike = _same_rng(_rng_state(), after)
+            if output is None:
+                return "unreturnable", ""
+            return None if alike and same((output, own), eager) else ("differs", "")
+        except Exception as exc:  # noqa: BLE001 (a replay that fails leaves this shape in eager mode)
+            return "failed", _error(exc)
+        finally:
+            if before is not None:
+                _put_rng(after)
+
+    def _keep(self, key, graph, given: tuple, started: float) -> None:
+        """A graph kept for its shape - and, until each of its tensors has differed in a later call, the input it was
+        captured on, with the places of those that have not and the tensors last found the same there
+        (`graph.unseen`)."""
+        graph.unseen = given, {i for i, (t, _) in enumerate(_pairs(given, given)) if t.numel()}, {}
+        self.graphs[key] = graph
+        self.captures_s.append(round(time.perf_counter() - started, 3))
+        self.say(f"cuda graphs: captured {self.path} for a new shape in {self.captures_s[-1]:.1f} s")
+
+    @staticmethod
+    def _new(graph, args: tuple, kwargs: dict) -> set:
+        """The tensors of a call's input that differ from the ones its graph was captured on, where no call's before did
+        (_keep), by their places: read back from the GPU once for them all. One last found the same is not looked at
+        again while it is the very tensor, not written since: the mask or the id that every step of an act is given.
+        One made in inference mode counts no writes, so there one of floats or bytes, an action a loop adds to in place
+        or a camera's buffer, is looked at each time."""
+        import torch
+
+        captured, unseen, found = graph.unseen
+        look = {}
+        for i, (was, now) in enumerate(_pairs(captured, (args, kwargs)) if unseen else ()):
+            seen, writes = found.get(i, (None, None))
+            if i in unseen and not (seen is not None and seen() is now and writes == _writes(now)):
+                look[i] = was, now
+        if not look:
+            return set()
+        try:
+            differ = [(_bytes(was) != _bytes(now)).any() for was, now in look.values()]    # on several GPUs, each one's
+            differ = torch.stack([d.to(differ[0].device) for d in differ]).tolist()
+        except torch.cuda.OutOfMemoryError:                    # none to compare them in: as though they all did
+            return set(look)
+        for (i, (_, now)), other in zip(look.items(), differ):
+            if not other and _writes(now) is not None:
+                found[i] = weakref.ref(now), _writes(now)
+        return {i for i, other in zip(look, differ) if other}
+
+    def _prove(self, key, graph, new: set, args: tuple, kwargs: dict):
+        """A call answered in eager mode, as the first whose tensors at `new` differ from those its graph was captured
+        on, and the graph held to that answer: kept, those tensors never looked at again, where it gives the same; its
+        shape left to eager mode where it does not (module notes)."""
+        import torch
+
+        given = why = short = None
+        before = _rng_state() if self.bound else None
+        try:
+            given = _static((tuple(args), dict(kwargs)))
+        except Exception as exc:  # noqa: BLE001 (no memory for a copy of its input: its eager run answers)
+            why = "failed", _error(exc)
+        with self._inner_alone(True):
+            try:
+                eager = self.inner(*args, **kwargs)
+            except torch.cuda.OutOfMemoryError as exc:
+                short = _error(exc)
+            if short is not None:
+                return self._let_go(graph, short, before, args, kwargs)
+        why = why or self._held(graph, given, (eager, (args, kwargs)), before, _rng_state() if self.bound else None)
+        if why is not None:
+            del self.graphs[key]
+            self._eager(key, *(("stale", "") if why[0] == "differs" else why))
         else:
-            self.graphs[key] = graph
-            self.captures_s.append(round(time.perf_counter() - started, 3))
-            self.say(f"cuda graphs: captured {self.path} for a new shape in {self.captures_s[-1]:.1f} s")
+            captured, unseen, found = graph.unseen
+            for i, (was, _) in enumerate(_pairs(captured, captured)):
+                if i in new:
+                    was.set_()                             # never compared again: its memory given back
+            graph.unseen = (captured, unseen - new, found) if unseen - new else ((), set(), {})
+        return eager
+
+    def _let_go(self, graph, error: str, before: Optional[tuple], args: tuple, kwargs: dict):
+        """A call whose eager run found no memory beside its graphs (_prove), answered in eager mode with theirs given
+        back, as it was before any was captured: every shape of it left to eager mode. One that writes into what it is
+        given has left it half-written, and raises, as the policy's own run out of memory would."""
+        import torch
+
+        for key in list(self.graphs):
+            del self.graphs[key]
+            self._eager(key, "memory", error)
+        if getattr(graph, "writes", False):
+            raise torch.cuda.OutOfMemoryError(error)
+        vars(graph).clear()                                # its caller holds it still, and with it its memory
+        torch.cuda.empty_cache()
+        if before is not None:
+            _put_rng(before)
+        return self.inner(*args, **kwargs)
 
     def _eager(self, key, kind: str, error: str = "") -> None:
         self.eager[key] = (kind, error)
@@ -895,18 +1118,16 @@ class Graphed:
                      f"{WHY_EAGER[self.full].format(MOST_GRAPHS)}")
 
     def report(self) -> dict:
-        """What it did: the number of shapes captured; each distinct reason a shape runs in eager mode, as [its kind
-        (WHY_EAGER), its capture's error], the shapes' own first, MOST_GRAPHS reached last; each capture's duration in
-        seconds; and how many calls had an argument no graph is keyed on.
+        """What it did: the number of shapes captured, and for each graph kept how many tensors of its input no call has
+        differed in yet (`unseen`: 0, one held to eager mode on another input, whole); each distinct reason a shape runs
+        in eager mode, as [its kind (WHY_EAGER), its capture's error], the shapes' own first, MOST_GRAPHS reached last;
+        each capture's duration in seconds; and how many calls had an argument no graph is keyed on.
         WHY the shapes' own first: optimize says the first as why a call kept no graph, and a shape's own says why its
         graph was not kept, where MOST_GRAPHS reached says only that no more were tried."""
         whys = sorted(set(self.eager.values())) + ([(self.full, str(MOST_GRAPHS))] if self.full else [])
-        return {"shapes": len(self.graphs), "eager": [list(e) for e in whys],
+        return {"shapes": len(self.graphs), "unseen": [len(graph.unseen[1]) for graph in self.graphs.values()],
+                "eager": [list(e) for e in whys],
                 "captures_s": self.captures_s, "unkeyed": self.unkeyed}
-
-
-class _Differs:
-    """A replay that left a random state where eager mode did not: judged as an output that differs."""
 
 
 # ── which modules ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1236,7 +1457,8 @@ class Calls:
         """The calls worth a whole graph, in the order to try them: each made the same number of times in every run
         counted and returning something computed on the GPU, the outermost first (those no other counted call made),
         then the calls they made, the slowest first within each; at most `most`. Each as {"path": the module's path, or
-        its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run}."""
+        its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run, "within": the paths of
+        the calls it was made in, there}."""
         if not self.acts:
             return []
         counts = [defaultdict(int) for _ in self.acts]
@@ -1246,15 +1468,24 @@ class Calls:
         on_gpu = {(call["path"], call["method"]) for act in self.acts for call in act if call["gpu"]}
         steady = {k for k in counts[0] if k in on_gpu and all(c.get(k) == counts[0][k] for c in counts)}
         first, rows, seen = self.acts[0], [], set()
+
+        def named(call: dict) -> str:
+            if call["method"] == "forward":
+                return call["path"]
+            return f"{call['path']}.{call['method']}" if call["path"] else call["method"]
+
+        def within(call: dict) -> list[str]:
+            made_in = None if call["parent"] is None else first[call["parent"]]
+            return [] if made_in is None else [named(made_in), *within(made_in)]
+
         for depth_of in _depths(first):
             level = sorted(((i, c) for i, c in enumerate(first) if depth_of(i)), key=lambda ic: -ic[1]["ms"])
             for _, call in level:
                 key = (call["path"], call["method"])
                 if key in steady and key not in seen:
                     seen.add(key)
-                    path = call["path"] if call["method"] == "forward" else \
-                        (f"{call['path']}.{call['method']}" if call["path"] else call["method"])
-                    rows.append({"path": path, "calls": counts[0][key], "ms": round(call["ms"], 2)})
+                    rows.append({"path": named(call), "calls": counts[0][key], "ms": round(call["ms"], 2),
+                                 "within": within(call)})
         return rows[:most]
 
 

@@ -473,6 +473,25 @@ def test_an_act_sent_twice_under_its_request_id_runs_once_and_each_is_handed_its
     assert calls == [1, 2, 3]                                      # each act's policy ran once
 
 
+@pytest.mark.parametrize("example", [{"x": 1}, None])
+def test_a_policy_that_returns_nothing_is_said_so_once_and_its_none_handed_on_as_ever(example, caplog):
+    """On the example as the server warms up, else at the first act: a robot would meet it lines later, in its own
+    code."""
+    async def go():
+        app = App(lambda o: None, example=example)
+        try:
+            while (await _request(app, "GET", "/ping"))[0] != 200:
+                await asyncio.sleep(0.01)
+            return [msgpack_io.unpack((await _act(app, {"x": 1}))[2]) for _ in range(2)]
+        finally:
+            app.close()
+
+    with caplog.at_level("WARNING", logger="sequence_ai.serve"):
+        assert _run(go()) == [None, None]
+    assert [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"
+            and r.getMessage() != serving.NO_EXAMPLE] == [serving.ANSWERED_NONE]
+
+
 def test_without_an_example_the_server_is_ready_at_once_has_none_to_hand_out_and_says_what_that_leaves_out(caplog):
     async def go():
         app = App(lambda o: 1)

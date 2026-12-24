@@ -65,6 +65,9 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 `seq.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
 model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
+In one environment with `lerobot[dataset]`, `sequence-ai` has to be 0.79 or later: where `pip show sequence-ai` says an
+older one, run `pip install -U sequence-ai "lerobot[dataset]"`.
+
 On a robot with ROS 2, install it into the Python your nodes run on, beside `rclpy` and `cv_bridge`: it takes the numpy
 Humble and Jazzy ship (1.21.5 or later) as it is
 ([with ROS 2](https://generalsequences.com/docs/python/#ros2)).

@@ -70,35 +70,36 @@ def encode(value: Any) -> "tuple[Any, dict[bytes, bytes], list[bytes], dict[byte
     contents: dict[bytes, bytes] = {}
     used: list[bytes] = []
     paths: dict[bytes, tuple] = {}
+    return _put(value, (), contents, used, paths), contents, used, paths
 
-    def walk(v: Any, path: tuple) -> Any:
-        if isinstance(v, dict):
-            if MARK in v:
-                return v
-            out = {k: walk(x, path + (k,)) for k, x in v.items()}
-            return out if any(out[k] is not v[k] for k in v) else v
-        if isinstance(v, (list, tuple)):
-            out = [walk(x, path + (i,)) for i, x in enumerate(v)]
-            return out if isinstance(v, tuple) or any(a is not b for a, b in zip(out, v)) else v
-        parts = cut(v)
-        if parts is None:
+
+def _put(v: Any, path: tuple, contents: dict, used: list, paths: dict) -> Any:
+    """encode's, of the value at `path`. A function of its own: one inside encode would hold itself, and what each
+    observation was cut into, till the garbage collector came by."""
+    if isinstance(v, dict):
+        if MARK in v:
             return v
-        ids = []
-        for part in parts:
-            bid = block_id(part)
-            if bid not in contents:
-                contents[bid] = part
-                used.append(bid)
-                paths[bid] = path
-            ids.append(bid)
-        if isinstance(v, str):
-            return dict([(MARK, "str"), ("v", VERSION), ("blocks", ids)])
-        if isinstance(v, (bytes, bytearray, memoryview)):
-            return dict([(MARK, "bytes"), ("v", VERSION), ("blocks", ids)])
-        return dict([(MARK, "array"), ("v", VERSION), ("type", v.dtype.str), ("shape", list(v.shape)),
-                     ("blocks", ids)])
-
-    return walk(value, ()), contents, used, paths
+        out = {k: _put(x, path + (k,), contents, used, paths) for k, x in v.items()}
+        return out if any(out[k] is not v[k] for k in v) else v
+    if isinstance(v, (list, tuple)):
+        out = [_put(x, path + (i,), contents, used, paths) for i, x in enumerate(v)]
+        return out if isinstance(v, tuple) or any(a is not b for a, b in zip(out, v)) else v
+    parts = cut(v)
+    if parts is None:
+        return v
+    ids = []
+    for part in parts:
+        bid = block_id(part)
+        if bid not in contents:
+            contents[bid] = part
+            used.append(bid)
+            paths[bid] = path
+        ids.append(bid)
+    if isinstance(v, str):
+        return dict([(MARK, "str"), ("v", VERSION), ("blocks", ids)])
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return dict([(MARK, "bytes"), ("v", VERSION), ("blocks", ids)])
+    return dict([(MARK, "array"), ("v", VERSION), ("type", v.dtype.str), ("shape", list(v.shape)), ("blocks", ids)])
 
 
 def decode(value: Any, contents: dict) -> Any:

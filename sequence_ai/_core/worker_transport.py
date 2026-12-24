@@ -79,7 +79,6 @@ _EPISODE_END_S = 5.0
 
 
 _OBSERVE_STALL_S = 5.0
-_SLOWEST_UPLINK_BPS = 125_000
 
 
 
@@ -187,6 +186,11 @@ class _WorkerGone(Exception):
         self.waited_s = waited_s
 
 
+class _StillOpening(Exception):
+    """Internal: the picture an act goes on grew too old to move by as its connection opened (open_till). The opening
+    goes on, and the robot's next act waits for it: none is dialed again for that."""
+
+
 
 
 _ALIVE_PROBE_S = 5.0
@@ -274,6 +278,9 @@ class _WorkerTransport(StreamLink):
 
 
         self.chunk_s: Optional[float] = None
+
+
+        self.open_till: Optional[float] = None
         self._playing_asked: Optional[float] = None
 
         self.gone = False
@@ -305,6 +312,13 @@ class _WorkerTransport(StreamLink):
 
         self._used_at = 0.0
         self._warm_stop = threading.Event()
+        self._asking = False
+
+
+
+
+        self._answers_pings, self._sought_at, self._beside = False, 0.0, False
+        self._left_unseen, self._observed_at = (0, 0.0), 0.0
 
         self._fingerprint = fingerprint
         verify = None if self._base.startswith("http://") else build_pinned_ssl_context(fingerprint)
@@ -321,7 +335,9 @@ class _WorkerTransport(StreamLink):
         self.on_open: Optional[Callable[["_WorkerTransport"], None]] = None
 
 
-        self.ask: Optional[Callable[["_WorkerTransport"], bool]] = None
+        self.ask: Optional[Callable[["_WorkerTransport", Optional[str]], bool]] = None
+
+        self.own = False
         self._given_up = False
 
         self._stream_error: Optional[Exception] = None
@@ -379,6 +395,8 @@ class _WorkerTransport(StreamLink):
 
         self._resumes: Optional[bool] = None
 
+        self.runs: Optional[dict] = None
+
 
 
         self.switched: Optional[str] = None
@@ -393,8 +411,9 @@ class _WorkerTransport(StreamLink):
         secret = str(self._headers.get("Authorization", ""))[len("Bearer "):]
         fresh = _WorkerTransport(self._base, secret, self._fingerprint, self._timeout_s, session=self._session,
                                  lines=self._lines, urls=self._addresses)
-        fresh.dials = True
+        fresh.dials, fresh.own = True, self.own
         fresh._opened_at = dict(self._opened_at)
+        fresh._answers_pings = self._answers_pings
         fresh._go_by(self._at)
         fresh.outside, fresh.switched = self.outside, self.switched
         fresh.chunk_s, fresh._playing_asked = self.chunk_s, self._playing_asked
@@ -432,7 +451,8 @@ class _WorkerTransport(StreamLink):
 
     def keep_warm(self) -> None:
         """The robot's stream kept warm from now on (_keep_warm, the block above _WARM_EVERY_S), once: from its first
-        observe() on, so a robot that only acts is sent no ping it never needs."""
+        observe() on, each of which calls this, so a robot that only acts is sent no ping it never needs."""
+        self._observed_at = time.monotonic()
         with self._sends:
             if self._closed or self._keeping:
                 return
@@ -442,14 +462,25 @@ class _WorkerTransport(StreamLink):
 
     def _keep_warm(self) -> None:
         """The stream kept warm (the block above _WARM_EVERY_S): every _WARM_EVERY_S that the robot sent nothing, within
-        _WARM_FOR_S of its last observation or act, a ping on it, until close()."""
+        _WARM_FOR_S of its last observation or act, a ping on it, until close(). And its worker asked which observations
+        it took where no act's answer says so (ask_unsaid), and looked for where nothing comes of it (look_for_silence);
+        one that ended, or never opened, opened again (open_again)."""
         while not self._warm_stop.wait(_WARM_EVERY_S):
-            quiet = time.monotonic() - self._used_at
-            if quiet < _WARM_EVERY_S or quiet > _WARM_FOR_S:
-                continue
             stream = self._stream
-            if stream is not None and stream.alive:
+            if not self.running():
+                continue
+            if stream is None or not stream.alive:
+                self.open_again()
+                continue
+            if time.monotonic() - self._used_at >= _WARM_EVERY_S:
                 stream.ping()
+            self.ask_unsaid(stream)
+            self.look_for_silence(stream)
+
+    def running(self) -> bool:
+        """Whether its robot runs: it made an observation, or sent an act, within _WARM_FOR_S. One made on a dead line
+        may go nowhere: kept back for a newer one, or refused for what waits before it."""
+        return time.monotonic() - max(self._used_at, self._observed_at) <= _WARM_FOR_S
 
     def wait_open(self, timeout_s: float, stop: Optional[threading.Event] = None) -> Optional[str]:
         """Wait up to `timeout_s` for the stream prewarm() is opening. None once it is open - its TLS handshake done, the
@@ -500,6 +531,8 @@ class _WorkerTransport(StreamLink):
         began = time.monotonic()
         try:
             answer = self._post_act(payload, timeout_s, **kw)
+        except _StillOpening:
+            raise
         except Exception as exc:
             if isinstance(exc, (_WorkerGone, CertPinError, StreamRefused, httpx.TransportError)):
                 self.connect_trace = None
@@ -560,6 +593,8 @@ class _WorkerTransport(StreamLink):
         headers = headers or None
         opened = self._act_opened = _ConnectionTrace()
         t0 = time.monotonic()
+        if metrics is not None:
+            metrics.sent_at = t0
 
 
 
@@ -567,8 +602,13 @@ class _WorkerTransport(StreamLink):
         sent_at: Optional[float] = None
         warm = self._warm
         if warm is not None and not warm.is_set():
-            warm.wait(timeout_s if timeout_s is not None else self._timeout_s)
+            within = timeout_s if timeout_s is not None else self._timeout_s
+            if self.open_till is not None:
+                within = max(0.0, min(within, self.open_till - t0))
+            opened_by = warm.wait(within)
             waited = (t0, time.monotonic())
+            if not opened_by and self.open_till is not None and waited[1] >= self.open_till:
+                raise _StillOpening()
         try:
             sent_at = time.monotonic()
             if not again:
@@ -759,14 +799,32 @@ class _WorkerTransport(StreamLink):
         without numpy reading arrays as the lists JSON would give."""
 
         kw: dict = {"extensions": {"trace": opened, _stream.AFTER: payload.get("episode_id")}}
-        if timeout_s is not None:
-            kw["timeout"] = timeout_s
-        elif answer_s is not None:
+        said, began = {**(headers or {}), "Accept": _msgpack.MEDIA_TYPE}, time.monotonic()
 
-            kw["timeout"] = httpx.Timeout(self._timeout_s, read=answer_s)
-        r = self._client.post("/act", json=payload, headers={**(headers or {}), "Accept": _msgpack.MEDIA_TYPE}, **kw)
+        def send() -> Any:
+            took = time.monotonic() - began
+            if timeout_s is not None:
+                kw["timeout"] = max(0.05, timeout_s - took)
+            elif answer_s is not None:
+
+                kw["timeout"] = httpx.Timeout(self._timeout_s, read=max(0.05, answer_s - took))
+            return self._client.post("/act", json=payload, headers=said, **kw)
+
+        r = self._sent_again(send) if _RID_HEADER in said else send()
         self._learn(r)
         return r
+
+    def _sent_again(self, send: Callable[[], Any]) -> Any:
+        """`send()`, a request its worker serves once however often it comes - an act by its request id, an episode's
+        end -, and once more where its connection went silent under it and its worker is on another now
+        (_dial_beside)."""
+        stream = self._stream
+        try:
+            return send()
+        except httpx.ReadError:
+            if stream is None or not stream.left:
+                raise
+            return send()
 
     @property
     def resumes(self) -> Optional[bool]:
@@ -774,13 +832,20 @@ class _WorkerTransport(StreamLink):
         (plan 99 U8), as its latest answer said: None until it has answered."""
         return self._resumes
 
+    def open_for_observations(self) -> None:
+        """The robot's stream open, or what stops it raised, as post_observe meets it before its post."""
+        self._open_stream(_OBSERVE_STALL_S)
+
     def post_observe(self, body: bytes, episode: Optional[str] = None) -> None:
         """One POST /observe of a msgpack body (observe_stream.ObserveStream's, from any of its threads), of `episode`,
         that found no stream open as it was picked: the stream opened, the post queued on it, and waited for until taken
         - the worker asked at once, as an act that comes waits for this post before it goes (observe_stream.picked), and
-        nothing else may say it. Raises what the opening met, as an act's answer does - and httpx's own error when it did
-        not land in time, its frames going again."""
-        self._open_stream(_OBSERVE_STALL_S)
+        nothing else may say it. Raises what the opening met, as an act's answer does - and httpx's own error when its
+        stream ended first, its frames going again.
+        WHY no bound while its stream is open: a slow line carries it for as long as it takes, and sent again there it
+        only comes behind itself, the act behind both. A connection gone dead ends once its worker answers on another
+        (_dial_beside)."""
+        self.open_for_observations()
         finished, said = threading.Event(), []
 
         def done(exc: Optional[BaseException], took: Optional[float]) -> None:
@@ -790,18 +855,21 @@ class _WorkerTransport(StreamLink):
         if not self.submit_observe(body, episode, done=done):
             raise httpx.ReadError("the stream to the worker ended before this observation's post was written")
         self.ask_taken()
-        if not finished.wait(_OBSERVE_STALL_S + len(body) / _SLOWEST_UPLINK_BPS):
-            raise httpx.ReadTimeout("the worker did not take this observation's post in time")
-        if said and said[0] is not None:
+        while not finished.wait(_OBSERVE_STALL_S):
+            if self._closed:
+                raise httpx.ReadTimeout("the worker did not take this observation's post in time")
+            self.ask_taken()
+        if said[0] is not None:
             raise said[0]
 
     def alive(self, timeout_s: float = _ALIVE_PROBE_S) -> bool:
-        """Whether this worker answers /ping now, on the robot's stream to it - what keeps a standby's stream open between
-        the acts it serves none of (DirectConnection._keep_standby). Never raises."""
+        """Whether this worker answers /ping now, on the robot's stream to it, and serves - one whose machine is taken
+        away answers still, and says so: what keeps a standby's stream open between the acts it serves none of
+        (DirectConnection._keep_standby). Never raises."""
         try:
             r = self._client.get("/ping", timeout=timeout_s)
             self._learn(r)
-            return r.status_code < 400
+            return r.status_code < 400 and r.json().get("status", "healthy") == "healthy"
         except Exception:
             return False
 
@@ -827,7 +895,10 @@ class _WorkerTransport(StreamLink):
             pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound,
                                                     extensions={_proxy.DIAL: at} if at is not None else None)
             said = pong.json() if pong.status_code == 200 else None
-        except Exception:
+        except Exception as exc:
+            met: Optional[BaseException] = exc
+            while met is not None:
+                met.__traceback__, met = None, met.__cause__ or met.__context__
             return False, None, None
         if not isinstance(said, dict):
             return False, None, None
@@ -845,7 +916,8 @@ class _WorkerTransport(StreamLink):
         """Tell the worker an episode is over. Best effort: errors are swallowed — a worker that is gone took
         the episode with it, and the worker ends an episode with no act on its own after its TTL."""
         try:
-            self._learn(self._client.post("/act/episode_end", json={"episode_id": episode_id}, timeout=_EPISODE_END_S))
+            self._learn(self._sent_again(lambda: self._client.post(
+                "/act/episode_end", json={"episode_id": episode_id}, timeout=_EPISODE_END_S)))
         except (httpx.HTTPError, SequencesError, RuntimeError):
             pass
 
@@ -924,6 +996,11 @@ class _ConnectionTrace:
     def ms(self, phase: str) -> Optional[float]:
         start, end = self._at.get((phase, "started")), self._at.get((phase, "complete"))
         return (end - start) * 1000.0 if start is not None and end is not None else None
+
+    def took_s(self, phase: str) -> float:
+        """How long `phase` took, or has been under way, in seconds: 0 for one not begun."""
+        start = self._at.get((phase, "started"))
+        return 0.0 if start is None else self._at.get((phase, "complete"), time.monotonic()) - start
 
     def began(self, phase: str) -> Optional[float]:
         """When `phase` began (monotonic seconds) - "send_request_headers", its first byte - or None."""

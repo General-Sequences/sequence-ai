@@ -24,8 +24,8 @@ def _moving_words(notice: dict, *, moved: bool = False) -> str:
     """Why a robot moves to another worker, as the platform said it at a renewal (`rotate`: its reason, and by when it
     is moved whatever it is doing): its worker has served its hours - replaced by one started beside it, at a
     deployment's cap too -, a newer version serves, or its worker cannot answer it in time beside the robots nearer it -
-    and stays, for them -, as it does where one nearer the robot has a seat, or the robot itself moved. The latest it is
-    moved by only when that is near."""
+    and stays, for them -, as it does where one nearer the robot has a seat, or the robot itself moved, or another
+    robot of its deployment may not go where it is reached. The latest it is moved by only when that is near."""
     reason = str(notice.get("reason"))
 
     why = {"rotate": "its worker has served its hours and is being replaced",
@@ -35,6 +35,7 @@ def _moving_words(notice: dict, *, moved: bool = False) -> str:
            "more robots than seats": "its worker now seats fewer robots than it holds",
            "nearer": "a worker nearer the robot has a seat for it",
            "moved": "the robot is far from its worker now",
+           "port": "its worker cannot be reached on port 443, which another robot of its deployment may need",
 
            "credit": "its account has nothing left to spend"}.get(reason, "its worker is leaving")
     if moved:

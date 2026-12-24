@@ -5,12 +5,14 @@ before act() hands it back. Each is logged on "sequence_ai" and kept on `policy.
 
 In one sentence: an act sent while the answer its robot plays still has valid steps - the robot asks ahead, as late.py
 holds it - → that answer runs out at its own act's send time plus its action_chunk_valid_len steps at hz (what the act
-told the worker was left of it, X-Seq-Chunk-Left-Ms; never later than its act() call plus those steps, act/policy.py)
-and so, once such an act is answered, does the new one → past that time with no answer in hand the arm has nothing
-valid to play: stale - "late" while an act is on its way, "failed" when the last one raised, "not asked" when the
-robot's loop asked for none in time (the loop's heartbeat: one that hangs mid-run is said as surely as a late answer) →
-on_stale called first, then the log → the next answer ends it, with how long the arm went without one. Only an answer
-moves that time: an act sent after it never does.
+told the worker was left of it, X-Seq-Chunk-Left-Ms; never later than its act() call plus those steps - but an episode's
+first, and one that took as long as it plays, those steps after it came, and one its arm stopped for later by the stop
+where the next is asked for with those rows still playing: act/policy.py) and so, once such an act is answered, does the
+new one → past that time with no answer in hand the arm has nothing valid to play: stale - "late"
+while an act is on its way, "failed" when the last one raised, "not asked" when the robot's loop asked for none in time
+(the loop's heartbeat: one that hangs mid-run is said as surely as a late answer) → on_stale called first, then the log
+→ the next answer ends it, with how long the arm went without one. Only an answer moves that time: an act sent after it
+never does.
 Not watched: a robot that asks only once the answer before ran out (it waits for every answer, its loop's own pace, as
 late.py holds none of it), an episode ended (end_episode()), a closed Policy, and a policy that declares no valid
 length or no hz.
@@ -137,6 +139,8 @@ class StaleWatch:
 
                 self._ends = ends if self._ends is None else min(self._ends, ends)
                 self._start()
+            elif ends is not None and self._ends is not None:
+                self._ends = min(self._ends, ends)
 
 
             self._cond.notify()
@@ -195,11 +199,15 @@ class StaleWatch:
             self._say(*due)
 
     def resume(self, done: Stale) -> None:
-        """The stretch `done` ended with an answer: logged, and on_resume called, on the act's own thread."""
+        """The stretch `done` ended with an answer: logged, and on_resume called, on the act's own thread. Never raises:
+        that answer is act()'s to hand back."""
         _log.info("an answer came after the arm had nothing to play for %.0f ms (%s)", (done.stale_s or 0.0) * 1000.0,
                   done.reason)
         if self._on_resume is not None:
-            self._on_resume(done)
+            try:
+                self._on_resume(done)
+            except Exception:
+                _log.exception("on_resume raised")
 
     def _due(self) -> Optional[tuple]:
         """Under the lock: the stretch that begins now, the answer the robot plays having run out with none after it -
@@ -235,7 +243,7 @@ class StaleWatch:
             if pair is None:
                 return None, True
             gap, waited, plays = pair
-            ran = plays[1] / plays[0]
+            ran = ran_out - (self._asked_at - gap)
         else:
             last = self._pace.last_ask()
             if last is None or last[1] is None:
@@ -334,8 +342,9 @@ class StaleWatch:
         if facts is not None:
             gap, asked, (hz, valid, replan), ran = facts
             runs = valid / hz
+            stood = f", and {ms(ran - runs)} the arm stood still" if ran - runs >= 0.5 / hz else ""
             event = (f"{'on_stale was called: ' if called else ''}the answer this robot played ran out {ms(ran)} after "
-                     f"its act ({valid} rows at {hz:g} Hz), with no next answer in.")
+                     f"its act ({valid} rows at {hz:g} Hz{stood}), with no next answer in.")
             if asked:
                 said_when = f"The act for the next went {ms(gap)} after that act; {declared(hz, replan)}"
                 then = f"That left its answer {ms(runs - gap)}, where {ms((valid - replan) / hz)} were planned."

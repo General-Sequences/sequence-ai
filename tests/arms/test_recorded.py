@@ -17,7 +17,7 @@ pytest.importorskip("pyarrow")
 pytest.importorskip("av")
 
 from sequence_ai.arms import robot  # noqa: E402
-from sequence_ai.arms.recorded import Recorded, Row, load  # noqa: E402
+from sequence_ai.arms.recorded import Recorded, Row, load, needs_recorded  # noqa: E402
 from sequence_ai.engine import compiled  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes, Together, stats  # noqa: E402
 from sequence_ai.errors import InvalidRequest, NotFound  # noqa: E402
@@ -125,11 +125,13 @@ def test_a_camera_the_dataset_names_otherwise_is_said_with_those_it_has(tmp_path
 
 
 def test_an_arm_with_no_recorded_says_what_to_write(made):
+    arm = made(changed=("def recorded", "def turned"))
     with pytest.raises(InvalidRequest, match=r"bench-user has no recorded\(self, row\), .* returns \(raw, native\)"):
-        made(changed=("def recorded", "def turned"))
+        needs_recorded(arm)
     # its own thing of that name: connected as it is (tests/test_seq_arm.py), and no way back from a dataset
+    arm = made(changed=("def recorded(self, row):", "def recorded(self):\n        row = {}"))
     with pytest.raises(InvalidRequest, match=r"bench-user has no recorded\(self, row\), "):
-        made(changed=("def recorded(self, row):", "def recorded(self):\n        row = {}"))
+        needs_recorded(arm)
 
 
 def test_an_arm_by_its_name_is_the_one_this_machine_keeps(tmp_path, monkeypatch, platform):  # noqa: F811
@@ -137,7 +139,7 @@ def test_an_arm_by_its_name_is_the_one_this_machine_keeps(tmp_path, monkeypatch,
     before = write_arm(tmp_path / "before", "bench-user", arm_py=ARM_PY.replace("def recorded", "def turned"))
     platform.push("bench-user", before)
     with pytest.raises(InvalidRequest, match=r"bench-user has no recorded\(self, row\)") as refused:
-        load("bench-user", base_url=platform.url)
+        needs_recorded(load("bench-user", base_url=platform.url))
     assert refused.value.hint == "`sequence arm pull bench-user` moves this machine to its newest"
     platform.push("bench-user", write_arm(tmp_path / "now", "bench-user", arm_py=ARM_PY))
     robot.pull("bench-user", base_url=platform.url)

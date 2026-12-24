@@ -39,6 +39,11 @@ def hold_user():
 tries_user = 10
 
 with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits=limits_user) as policy_user:
+    # The step of each answer at which this loop asks for the next one, as your policy declares it.
+    replan_user = policy_user.action_chunk_replan_at
+    if replan_user is None:
+        raise SystemExit("This policy declares no action_chunk_replan_at: declare it on @seq.policy, or set "
+                         "replan_user here to the step of each answer at which your loop asks for the next one.")
     policy_user.reset(joints_user)                      # where the arm is: the first row is measured from here
     try:
         played_user, again_user, failed_user = 0, False, 0
@@ -64,10 +69,13 @@ with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits
                 continue
             again_user = False
             # This loop chooses how many rows to use before asking again and when to send them.
-            count_user = min(policy_user.action_chunk_replan_at, len(rows_user), 45 - played_user)
+            count_user = min(replan_user, len(rows_user), 45 - played_user)
+            tick_user = time.monotonic()
             for command_user in rows_user[:count_user]:
                 policy_user.move(command_user)          # checked, then move_user(command_user)
-                time.sleep(1 / policy_user.hz)
+                # The next row's time is counted from this one's, so a sleep that ends late does not slow the rows.
+                tick_user = max(tick_user + 1 / policy_user.hz, time.monotonic())
+                time.sleep(max(0, tick_user - time.monotonic()))
             played_user += count_user
     finally:
         # Ctrl+C, an error, or the 45 rows played: whatever ends the loop, the arm holds first.

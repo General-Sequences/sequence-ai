@@ -143,6 +143,12 @@ OUTSIDE_MAX_MS = 5000
 # before that, by its forward pass plus the server's own handling of a batch measured so far, or by its forward pass
 # alone while no handling has been measured.
 SERVED_MIN = 8
+# How long, in seconds, a size goes without a batch before its slow ones no longer time it: those that took longer than
+# SEAT_BAND times its timed runs and the server's own handling (Table.ran, Served). WHY: two slow batches of its largest
+# size cost a replica seats, and the robots it has left never fill a batch of that size, so no newer one would ever time
+# it. WHY ten minutes: a size that stays slow costs the seats again as soon as it is run, so they come and go once in
+# that long. WHY SEAT_BAND times: one that much slower costs no seat a replica opened with, and is no slow one.
+AGED_S = 600.0
 # The playback time a robot reports as left in the chunk it is executing when it sends a request is read only as a
 # whole number of ms up to this. One request is in flight per robot, so a response that arrived late moves its next
 # request past k / hz, and less is left than (N - k) / hz: a robot that reports what is left is scheduled by that.
@@ -210,12 +216,21 @@ def quantile(values: Iterable[float], q: float) -> float:
     return s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))]
 
 
-class Table:
-    """Forward-pass time by batch size, in ms: the timed runs (measure), then each forward pass the server runs, keeping
-    the latest WINDOW of each size."""
+class _Runs:
+    """One size's forward passes in a Table, in ms: the timed ones, the latest WINDOW of them and of those the server
+    ran, and when it ran the last of these. A Table that takes another's (take) shares them with it."""
 
     def __init__(self) -> None:
-        self._ms: dict[int, deque] = {}
+        self.timed, self.latest = deque(maxlen=WINDOW), deque(maxlen=WINDOW)
+        self.ran_at = math.inf                                      # none yet, and so never long ago
+
+
+class Table:
+    """Forward-pass time by batch size, in ms: the timed runs (measure), then each forward pass the server runs, keeping
+    the latest WINDOW of each size - and of a size it has run none of for AGED_S, none of the slow ones."""
+
+    def __init__(self) -> None:
+        self._ms: dict[int, _Runs] = {}
         # each size's first run, not counted above (measure): its compile time where nothing had compiled that size
         self.first_ms: dict[int, float] = {}
         # each size's peak GPU memory as it was timed, in MiB, where the server measured it (the card's, as its driver
@@ -223,20 +238,41 @@ class Table:
         self.vram_mb: dict[int, int] = {}
 
     def add(self, size: int, ms: float) -> None:
-        """Record that a forward pass of `size` requests took `ms`."""
-        self._ms.setdefault(int(size), deque(maxlen=WINDOW)).append(float(ms))
+        """Record that a forward pass of `size` requests took `ms` as that size was timed."""
+        runs = self._ms.setdefault(int(size), _Runs())
+        runs.timed.append(float(ms))
+        runs.latest.append(float(ms))
+
+    def ran(self, size: int, ms: float) -> None:
+        """Record that a forward pass of `size` requests the server ran for its robots took `ms`."""
+        runs = self._ms.setdefault(int(size), _Runs())
+        # a new deque: a reader on another thread goes on through the one it has
+        runs.latest = deque([*self._kept(int(size), runs), float(ms)], maxlen=WINDOW)
+        runs.ran_at = time.monotonic()
 
     def sizes(self) -> list[int]:
         """The batch sizes timed, smallest first."""
         return sorted(self._ms)
 
-    def _runs(self, size: int) -> deque | None:
+    def _runs(self, size: int) -> Sequence[float] | None:
         """The runs of `size`, else of the smallest timed size above it (a policy pads a batch up to a size it was
         built for); None when nothing at or above it was timed."""
         for s in self.sizes():
             if s >= size:
-                return self._ms[s]
+                return self._kept(s, self._ms[s])
         return None
+
+    def _kept(self, size: int, runs: _Runs) -> Sequence[float]:
+        """The latest of `runs`, `size`'s; once the server has run none for AGED_S, those of them that took no longer
+        than SEAT_BAND times the p90 of its timed runs - of the smallest timed size above it, for one never timed - or
+        these where every one did."""
+        if time.monotonic() - runs.ran_at <= AGED_S:
+            return runs.latest
+        timed = next((held.timed for s, held in sorted(self._ms.items()) if s >= size and held.timed), None)
+        if timed is None:
+            return runs.latest
+        slowest = SEAT_BAND * quantile(timed, 0.9)
+        return [ms for ms in runs.latest if ms <= slowest] or timed
 
     def p50(self, size: int) -> float | None:
         """The median forward-pass time of `size`, or of the smallest timed size above it; None past the largest timed
@@ -261,14 +297,14 @@ class Table:
         if not self._ms:
             return None
         top = self.sizes()[-1]
-        return quantile(self._ms[top], q) * size / top
+        return quantile(self._runs(top), q) * size / top
 
     def as_dict(self) -> dict[str, dict]:
         """Each timed size's p50, p90, p95 and number of runs, and its peak GPU memory where it was measured, keyed by
         its size as text: what a server may report about itself."""
         return {str(s): {**{f"p{q}": round(quantile(r, q / 100.0), 1) for q in (50, 90, 95)}, "n": len(r),
                          **({"vram_mb": self.vram_mb[s]} if s in self.vram_mb else {})}
-                for s, r in sorted(self._ms.items())}
+                for s, r in ((s, self._kept(s, runs)) for s, runs in sorted(self._ms.items()))}
 
     def take(self, other: "Table") -> None:
         """Adopt `other`'s runs, first runs and GPU memory, each in one assignment: whoever holds this Table (a server
@@ -286,22 +322,64 @@ class Served:
     """The time a batch takes in its server once dispatched (passing its inputs, the hop to its replica, the forward
     pass, building the response), by batch size, recorded as each of its requests was answered (the latest WINDOW of a
     size); and how much of that was not the forward pass (the server's own handling), which is used to time a size
-    served too few times so far.
+    served too few times so far, and to tell the slow ones of a size that was served too long ago (AGED_S).
 
     WHY in addition to the Table: a forward pass timed alone leaves out what the server adds around it. In the
     measurement in the module's docstring a batch took 197 ms in the server, where the capacity had counted its forward
     pass alone."""
 
+    aged_s = AGED_S                # math.inf in a subclass that lets none go
+
     def __init__(self) -> None:
         self._ms: dict[int, deque] = {}
         self._handling: deque = deque(maxlen=WINDOW)
+        # when each size last had a request answered, and how many it has had since it last went aged_s without one
+        self._at: dict[int, float] = {}
+        self._came: dict[int, int] = {}
 
     def add(self, size: int, post_ms: float, forward_ms: float | None = None) -> None:
         """Record that a request of a batch of `size` was answered `post_ms` after its batch was dispatched, of which
         the forward pass took `forward_ms`."""
-        self._ms.setdefault(int(size), deque(maxlen=WINDOW)).append(float(post_ms))
+        size = int(size)
+        self._came[size], self._at[size] = self._lately(size) + 1, time.monotonic()
+        self._ms.setdefault(size, deque(maxlen=WINDOW)).append(float(post_ms))
         if forward_ms is not None and post_ms >= forward_ms:
             self._handling.append(float(post_ms) - float(forward_ms))
+
+    def _lately(self, size: int) -> int:
+        """How many requests of batches of `size` were answered since it last went aged_s without one: none while it
+        does."""
+        at = self._at.get(size)
+        return 0 if at is None or time.monotonic() - at > self.aged_s else self._came[size]
+
+    def _read(self, size: int) -> int | None:
+        """The size whose answered requests time a batch of `size`: the smallest at or above it that was served
+        SERVED_MIN times; None where none was."""
+        return next((s for s in sorted(self._ms) if s >= size and len(self._ms[s]) >= SERVED_MIN), None)
+
+    def _answers(self, size: int, table: Table) -> list[float]:
+        """What post_ms and typical_ms read for `size`: how long each of those requests took. Of those from before that
+        size last went aged_s without one, where their p90 is past SEAT_BAND times its forward pass as `table` times it
+        plus the server's own handling, the ones past it are let go. [] where fewer than SERVED_MIN are left.
+        WHY the rest stay: they tell what the size takes better than that sum, which adds one p90 to another and, read
+        in place of them, would cost replicas that were never slow a seat."""
+        s = self._read(size)
+        if s is None:
+            return []
+        took = list(self._ms[s])
+        old = took[:max(0, len(took) - self._lately(s))]
+        if old:
+            slowest = SEAT_BAND * (self._handled(table.p90(s), 0.9) or math.inf)
+            if quantile(old, 0.9) > slowest:
+                took = [ms for ms in old if ms <= slowest] + took[len(old):]
+        return took if len(took) >= SERVED_MIN else []
+
+    def _handled(self, forward: float | None, q: float) -> float | None:
+        """A forward pass of `forward` ms and the server's own handling: the quantile `q` of what it added to each
+        forward pass served, or nothing while none was served."""
+        if forward is None:
+            return None
+        return forward + (quantile(self._handling, q) if self._handling else 0.0)
 
     def post_ms(self, size: int, table: Table) -> float | None:
         """The time of a batch of `size` once dispatched, in ms: the p90 of the smallest size at or above it that was
@@ -310,34 +388,30 @@ class Served:
         pass served, or nothing while none was served. A server that has served nothing yet computes capacity from its
         forward passes and not from a guessed handling time: a guessed 50 ms once gave a capacity of two robots per
         replica where the same batches, timed, gave four. None when neither was timed."""
-        for s in sorted(self._ms):
-            if s >= size and len(self._ms[s]) >= SERVED_MIN:
-                return quantile(self._ms[s], 0.9)
-        forward = table.p90(size)
-        if forward is None:
-            return None
-        return forward + (quantile(self._handling, 0.9) if self._handling else 0.0)
+        answers = self._answers(size, table)
+        return quantile(answers, 0.9) if answers else self._handled(table.p90(size), 0.9)
 
     def typical_ms(self, size: int, table: Table) -> float | None:
         """The p50 time of a batch of `size` once dispatched, in ms: how much of a cycle it fills, which the load is
         counted by (not its post_ms p90, which the waiting rule and a run on a clock use). The median of the smallest
         size at or above it that was served SERVED_MIN times, else its forward pass's median from `table` plus the
         server's own handling, or nothing while none was served. None when neither was timed."""
-        for s in sorted(self._ms):
-            if s >= size and len(self._ms[s]) >= SERVED_MIN:
-                return quantile(self._ms[s], 0.5)
-        forward = table.p50(size)
-        if forward is None:
-            return None
-        return forward + (quantile(self._handling, 0.5) if self._handling else 0.0)
+        answers = self._answers(size, table)
+        return quantile(answers, 0.5) if answers else self._handled(table.p50(size), 0.5)
 
     def seen(self, size: int) -> int:
         """How many of the latest answered requests post_ms and typical_ms read for `size`: those of the size they read
-        it from, or, where they add the server's own handling to a forward pass, those the handling is known from."""
-        for s in sorted(self._ms):
-            if s >= size and len(self._ms[s]) >= SERVED_MIN:
-                return len(self._ms[s])
-        return len(self._handling)
+        it from, any let go among them, or, where they add the server's own handling to a forward pass, those the
+        handling is known from."""
+        s = self._read(size)
+        return len(self._handling) if s is None else len(self._ms[s])
+
+    def aged(self, size: int) -> bool:
+        """Whether the last of the requests `seen` counts for `size` was answered more than aged_s ago: a server that
+        waits for more of them before it takes a size to be faster would wait for good."""
+        s = self._read(size)
+        at = max(self._at.values(), default=None) if s is None else self._at[s]
+        return at is not None and time.monotonic() - at > self.aged_s
 
 
 class SizeFailed(Exception):

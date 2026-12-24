@@ -1,7 +1,8 @@
 """
 The addresses one worker answers on, and which of them its robot goes by. The platform names the worker's own first
-(connect's worker_url, port 8080) and, for a network that stops that port, the same worker at a name of its own on port
-443 (worker_urls: the certificate and the secret are the same on each).
+(connect's worker_url: port 8080, or one it was given as it started) and, for a network that stops that port, the same
+worker at a name of its own on port 443, where it has one (worker_urls: the certificate and the secret are the same on
+each).
 
 In one sentence: an opening tries the first → the next at once where that one failed, beside it where it got no further
 for BESIDE_S → the first to open whole - TLS, the pinned certificate, the stream's upgrade answered - is the robot's,
@@ -14,8 +15,14 @@ each, every reconnect would wait for it again. Another uplink (lines_stream) is 
 WHY a port gone by before is taken at its word: refused where the network let the robot through, its worker is gone,
 and an act must leave it at once - for its standby, for another worker - as fast as where the platform names one
 address: the other address may be one the network drops without a word.
+WHY a port a worker was given as it started is as good as every port (lets_out): the next worker's is another, so what
+was learned of the number would never be used; and no rule lets that one out and stops the rest.
 WHY ask for more (`more`): a machine just started has its name a moment after its robot's first connect. A robot whose
 network stops the one address it was given asks the platform again before it is told so; one it lets through never asks.
+WHY the platform is told (`reaches`): a worker at a port it was given as it started may have no name on 443, and a robot
+on a network that lets out 443 alone never reaches it. It learns so once - of a worker the platform sees and it does
+not, or that opened at 443 and not at its own port (lets_443_alone) -, and its connects say it from then on: the platform
+gives it a worker it reaches, and it tries no such port again.
 Only openings are here: no act is sent, or sent again, because of an address.
 """
 from __future__ import annotations
@@ -26,7 +33,7 @@ import socket
 import sys
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterable, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from ..errors import CertPinError
@@ -42,9 +49,13 @@ BESIDE_S = 1.5
 
 ASK_EVERY_S = 1.0
 
+
+NAMED_PORTS = frozenset((443, 8080))
+
 _lock = threading.Lock()
 
 _goes_by: Dict[Optional[str], int] = {}
+_only_443: set = set()
 _said: set = set()
 
 
@@ -67,6 +78,12 @@ def ports_said(addresses: Sequence[str]) -> str:
     return " or ".join(f"port {port_of(address)}" for address in addresses)
 
 
+def rules_said(ports: Iterable[int]) -> str:
+    """What a network lets out for a robot to reach a worker at `ports`, in words: those a rule may name - "port 8080",
+    "port 8080 or port 443" -, else "any port", as a rule for the one it was given would not reach the next worker."""
+    return " or ".join(f"port {port}" for port in ports if port in NAMED_PORTS) or "any port"
+
+
 def domain_said(address: str) -> str:
     """What a network's rules let through for `address`: the domain every worker's name is under, and its port - never
     the name, which says where one worker is."""
@@ -75,22 +92,51 @@ def domain_said(address: str) -> str:
 
 def asks(addresses: Sequence[str]) -> str:
     """What a network admin is asked for a robot to reach the worker at `addresses`, in words: its port, or - where it
-    has a name too - the domain, a rule that stands for every worker."""
+    has a name too - the domain, a rule that stands for every worker; of one with a port it was given and no name, every
+    port."""
     first, *others = addresses
-    if not others:
-        return f"let WebSocket (wss) connections out to port {port_of(first)}"
-    return (f"let WebSocket (wss) connections out to {domain_said(others[0])}, with no TLS inspection, or to port "
-            f"{port_of(first)}")
+    port, out = port_of(first), "let WebSocket (wss) connections out to"
+    if others:
+        by_name = f"{out} {domain_said(others[0])}, with no TLS inspection"
+        return f"{by_name}, or to port {port}" if port in NAMED_PORTS else by_name
+    return (f"{out} port {port}" if port in NAMED_PORTS else
+            f"{out} any port, as a worker's port can change each time one starts")
+
+
+def lets_out(port: Optional[int], reached: Iterable[Optional[int]]) -> bool:
+    """Whether a network that let the robot through to the ports `reached` lets it through to `port`: one of them - or
+    any, once one of them was no port a rule names (NAMED_PORTS)."""
+    return any(one is not None and (one == port or one not in NAMED_PORTS) for one in reached)
+
+
+def reaches(uplinks: Iterable[Optional[str]]) -> str:
+    """The ports a robot's connect says it goes to (its `reaches`): "any" - whichever its worker has -, or "443" once
+    the network behind each of its `uplinks` lets out that one alone."""
+    return "443" if all(uplink in _only_443 for uplink in uplinks) else "any"
+
+
+def lets_443_alone(uplink: Optional[str]) -> None:
+    """The network behind `uplink` stopped a worker that is there at its own port."""
+    _only_443.add(uplink)
+
+
+def lets_any(uplinks: Iterable[Optional[str]]) -> None:
+    """Nothing is learned of the networks behind `uplinks`: a robot's next connect goes to any port again, as theirs may
+    let it out by now."""
+    _only_443.difference_update(uplinks)
 
 
 def let_through(address: str, uplink: Optional[str] = None) -> bool:
-    """Whether this process went by `address`'s port last, by `uplink`."""
-    return port_of(address) == _goes_by.get(uplink)
+    """Whether the network behind `uplink` lets the robot through to `address`'s port, by the one this process went by
+    last there (lets_out)."""
+    return lets_out(port_of(address), (_goes_by.get(uplink),))
 
 
 def in_order(addresses: Sequence[str], uplink: Optional[str] = None) -> list:
-    """`addresses` as an opening by `uplink` tries them: the one on the port this process went by last there first, else
-    as named."""
+    """`addresses` as an opening by `uplink` tries them: the one on the port this process went by last there first - on
+    443 where its network lets out that one alone -, else as named."""
+    if uplink in _only_443:
+        return sorted(addresses, key=lambda address: port_of(address) != 443)
     return sorted(addresses, key=lambda address: not let_through(address, uplink))
 
 
@@ -145,6 +191,7 @@ def first_open(addresses: Sequence[str],
             opened.close("another of its worker's addresses opened first")
         elif won:
             failed(address, why, won[0])
+        why = None
 
     def ask() -> None:
         came.put((None, more(), None))
@@ -202,15 +249,30 @@ def first_open(addresses: Sequence[str],
                     if not won:
                         over.set()
                         _goes_by[uplink] = port_of(address)
-                        raise why
+                        met = {address: why}
+                        break
             if known and address == addresses[0] and not _timed_out(why) and not isinstance(why, CertPinError):
                 gone, left = True, [] if again else left
             if not stopped(address):
                 more = None
+    why = None
     if len(met) < 2:
-        raise next(iter(met.values()), TimeoutError("not opened in time"))
+
+        raise met.popitem()[1] if met else TimeoutError("not opened in time")
     raise NoneOpened([(address, met[address]) for address in begun if address in met],
                      all(map(_timed_out, met.values())))
+
+
+def say_elsewhere(address: str) -> None:
+    """Say, once a process, that the platform gives the robot a worker its network lets it reach, in place of the one at
+    `address`."""
+    with _lock:
+        if "elsewhere" in _said:
+            return
+        _said.add("elsewhere")
+    with contextlib.suppress(OSError, ValueError):
+        print(f"[sequences] this machine's network did not let the robot through to its worker on port {port_of(address)}, "
+              "so the platform gives it another, reached on port 443: nothing to change.", file=sys.stderr, flush=True)
 
 
 def say_stopped(address: str, why: Exception, by: str, known: bool) -> None:
@@ -227,6 +289,7 @@ def say_stopped(address: str, why: Exception, by: str, known: bool) -> None:
     said = (f"the robot's stream to its worker did not open again on port {port}, so it goes by port {instead}: "
             "nothing to change." if known else
             f"{who} did not let the robot through to its worker on port {port}, so it goes by port {instead}: "
-            f"nothing to change. To use port {port}, ask your network admin to let it through.")
+            "nothing to change." + (f" To use port {port}, ask your network admin to let it through."
+                                    if port in NAMED_PORTS else ""))
     with contextlib.suppress(OSError, ValueError):
         print(f"[sequences] {said}", file=sys.stderr, flush=True)

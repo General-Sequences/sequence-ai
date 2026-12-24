@@ -17,7 +17,7 @@ comes; records the window let go before it read them are said first, how many, a
 
 A record: {"t": "observe", "n", "at", "robot", "episode", "step", "observation"} - or {"t": "act", "n", "at", "robot",
 "episode", "step" (how many of its episode's observations came before it, None for an act that carried its own),
-"action"}.
+"action", "by" (the version of the policy that answered it: _core/which.py)}.
 
 WHY in memory: a robot's frames and its policy's answers are already on the server, and where they are kept is the
 owner's choice - a step goes from here to their recorder in one hop, and nothing of it is written on the server.
@@ -68,10 +68,10 @@ class Window:
         """One observation of a robot's stream, as it sent it."""
         self._keep({"t": "observe", "robot": robot, "episode": episode, "step": step, "observation": observation})
 
-    def act(self, robot: str, episode: Optional[str], step: Optional[int], action: Any) -> None:
+    def act(self, robot: str, episode: Optional[str], step: Optional[int], action: Any, by: dict) -> None:
         """One act and what it answered: `step`, how many observations of `episode` came before it (None for an act that
-        carried its own)."""
-        self._keep({"t": "act", "robot": robot, "episode": episode, "step": step, "action": action})
+        carried its own); `by`, the version of the policy that did (_core/which.py)."""
+        self._keep({"t": "act", "robot": robot, "episode": episode, "step": step, "action": action, "by": by})
 
     def _keep(self, record: dict) -> None:
         at = self._clock()

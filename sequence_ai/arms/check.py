@@ -53,9 +53,9 @@ NOT_RUN = ("not run: its class has no sample() - give it one that returns (raw, 
 BACK = "recorded(row) ran once on sample_recorded(), and action(native, raw) gave its command back"
 NOT_BACK = ("recorded(row) not run: its class has no sample_recorded() - give it one that returns (row, command), a "
             "frame as a dataset holds it and what the robot was sent then")
-# What is called of an arm: made with no arguments, observation and action by its robot, recorded by training - and
-# sample and sample_recorded, which the check runs.
-_CALLED = ("__init__", "observation", "action", "recorded", "sample", "sample_recorded")
+# What is called of an arm: made with no arguments, observation and action by its robot, recorded and answered by
+# training - and sample and sample_recorded, which the check runs.
+_CALLED = ("__init__", "observation", "action", "recorded", "answered", "sample", "sample_recorded")
 
 PathLike = Union[str, "os.PathLike[str]"]
 

@@ -41,9 +41,10 @@ policy_user.observe({"image": frame_user, "state": state_user})
 actions_user = policy_user.act()
 ```
 
-Both sides' defaults are on: the robot sends each picture as a video keyframe and compresses large arrays where that
-saves time, and keeps its one connection warm with pings; the server runs the policy on a thread of
-its own, answers pings at once, warms the policy up on its sample, and sends torch and JAX outputs back as numpy arrays.
+Both sides' defaults are on: the robot sends each picture as it is, every pixel, and compresses it and other large
+arrays losslessly where that saves time, and keeps its one connection warm with pings; the server runs the policy on a
+thread of its own, answers pings at once, warms the policy up on its sample, and sends torch and JAX outputs back as
+numpy arrays.
 [What is on by default, and how do I turn each part off?](what-is-on-by-default.md) lists every part with its switch,
 and `python -m sequence_ai.check http://YOUR_GPU:8000` says which are on between your robot and your server.
 

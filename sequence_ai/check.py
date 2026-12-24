@@ -17,8 +17,8 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
                         id, how long it has run, policy, the speed-ups it kept) - a server that says nothing of it
                         may be another program at that address; and whether it takes the robot's stream
                         (x-seq-stream/3 in X-Seq-Act-Formats), which connect() sends observations and acts on
-    ports               a deployment alone, its worker reached on two ports: which of them this machine's network lets
-                        through, and which the robot's stream goes by
+    ports               a deployment alone, its worker reached on two ports, or on none: which of them this machine's
+                        network lets through, which the robot's stream goes by, and what to ask for where it stops them
     round trip          pings on a kept connection, and a TCP connect, timed: the network's own part, which the
                         pings in inference are held to
     send window         whether the robot's connection keeps its send window through its pauses between acts, so an
@@ -305,7 +305,8 @@ def _ports_row(goes_by: str, addresses: tuple, verify: Any) -> Row:
         host = urlsplit(address).hostname or ""
         try:
             with proxy.connect(host, worker_addresses.port_of(address), 5.0) as raw:
-                verify.wrap_socket(raw, server_hostname=host).close()
+                if urlsplit(address).scheme == "https":
+                    verify.wrap_socket(raw, server_hostname=host).close()
         except Exception as e:
             met.append((address, e))
     why = why_none_opened(met)
@@ -413,10 +414,11 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
             url, verify, addresses = _worker_of(policy)
             if url is None:
                 return [Row("no", "server", f"{name} is ready, and its connection holds no worker")], 2
+            ports = _ports_row(url, addresses, verify)
+            if ports.status == "no":
+                return [ports], 2
             if len(addresses) > 1:
-                rows.append(_ports_row(url, addresses, verify))
-                if rows[0].status == "no":
-                    return rows, 2
+                rows.append(ports)
 
 
 

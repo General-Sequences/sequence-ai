@@ -36,16 +36,18 @@ import signal
 import threading
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Optional
 
 from ..errors import InvalidRequest, MissingPackage
 from . import convert, lerobot, stack, trained
 from .cuda_graphs import modules_of
+from .lerobot_check import _and
 
-__all__ = ["Batches", "Stopped", "interval", "not_finished", "run"]
+__all__ = ["Batches", "Stopped", "interval", "needs", "not_finished", "run"]
 
 CHECKPOINT = "checkpoint.pt"
 STEP = "checkpoint.step"                # the step it was written after, for whoever keeps a copy of it to read
@@ -55,6 +57,7 @@ SOONEST_S = 60.0                        # the least between two checkpoints
 _AHEAD = 3                              # how many batches are read before they are asked for
 _LOG_POINTS = 1000                      # about how many lines of the log a run writes
 _SAY_EVERY_S = 10.0
+_ANOTHER = "name another folder with --out"
 
 
 class Stopped(KeyboardInterrupt):
@@ -67,12 +70,12 @@ class Batches:
     without repeating until all have been, in an order the seed alone decides."""
 
     def __init__(self, data: Any, batch_size: int, *, steps: int, seed: int = 0, start: int = 0,
-                 threads: int = 0, listed: bool = False, among: Any = None) -> None:
+                 threads: int = 0, listed: bool = False, among: Any = None, driven: bool = False) -> None:
         """`data`: what gives an example by its number (engine.lerobot's Episodes). `threads`: how many read it ahead
         (0: each batch as it is asked for). `listed`: the observations as a list and not stacked. `among`: the numbers
-        of the examples to draw from (None: all)."""
+        of the examples to draw from (None: all). `driven`: a batch holds its examples' intervention too, as a fifth."""
         self.data, self.batch_size, self.steps, self.seed = data, batch_size, steps, seed
-        self.start, self.threads, self.listed, self.among = start, threads, listed, among
+        self.start, self.threads, self.listed, self.among, self.driven = start, threads, listed, among, driven
 
     def frames(self, step: int) -> list:
         """The examples of step `step`'s batch, by their numbers."""
@@ -117,7 +120,42 @@ class Batches:
         observations = [e["observation"] for e in examples]
         return (observations if self.listed else stack.stack(observations),
                 np.stack([e["actions"] for e in examples]).astype(np.float32),
-                np.stack([e["mask"] for e in examples]), np.array([e["success"] for e in examples]))
+                np.stack([e["mask"] for e in examples]), np.array([e["success"] for e in examples]),
+                *([np.stack([e["intervention"] for e in examples])] if self.driven else []))
+
+
+# ── what is learned ───────────────────────────────────────────────────────────────────────────────────────────────────
+_WEIGHS = {"success", "intervention"}       # what a loss asks for to say itself what it learns: it is handed every step
+
+
+def _what(learned: Any, horizon: int) -> str:
+    """What a run learns of its data (lerobot.Learned), in a sentence, where that is not all of it."""
+    if not learned.taken:
+        return (f"{learned.failures} of {learned.failures + learned.whole} episodes are labelled a failure and left "
+                "out: a loss that takes `success` is handed them too")
+    chunk = f"a whole chunk ({_many_of(horizon, 'step')})"
+    learns = f"learning {_many_of(learned.whole, 'episode')} whole and, of {learned.taken:,} a person took over, " + \
+        (f"the {_many_of(learned.steps, 'step')} from which they drove {chunk}" if learned.steps else
+         f"none: they never drove {chunk}")
+    leaves = [f"{_many_of(learned.failures, 'episode')} labelled a failure"] * bool(learned.failures) + \
+        [f"{_many_of(learned.short, 'time')} a person drove less than a chunk"] * bool(learned.steps and learned.short)
+    return (learns + f"; left out: {' and '.join(leaves)}" * bool(leaves)
+            + ". A loss that takes `success` or `intervention` is handed every step")
+
+
+def _nothing(learned: Any, horizon: int) -> str:
+    """Why a run has nothing to learn from."""
+    if not learned.taken:
+        return "every episode is labelled a failure: there is nothing to learn from"
+    failed = f"{_many_of(learned.failures, 'episode')} {'is' if learned.failures == 1 else 'are'} labelled a failure"
+    return (f"there is nothing to learn from: {f'{failed}, and ' * bool(learned.failures)}in the "
+            f"{_many_of(learned.taken, 'episode')} a person took over they never drove a whole chunk "
+            f"({_many_of(horizon, 'step')}). A loss that takes `intervention` is handed every step, and says itself "
+            "what it learns")
+
+
+def _many_of(n: int, what: str) -> str:
+    return f"{n:,} {what}" + "s" * (n != 1)
 
 
 def _processors() -> int:
@@ -130,18 +168,27 @@ def interval(takes_s: float) -> float:
     return max(SOONEST_S, math.sqrt(2 * takes_s * MACHINE_LASTS_S))
 
 
+def needs(*packages: str) -> None:
+    """MissingPackage, with the one command that installs them, where any of `packages` is not on this machine: torch,
+    or one that `sequence-ai[train]` brings."""
+    lacks = [name for name in packages if find_spec(name) is None]
+    if lacks:
+        raise MissingPackage(f"training needs {_and(lacks)}",
+                             hint="pip install 'sequence-ai[train]'" + " torch" * ("torch" in lacks))
+
+
 def not_finished(out: str | os.PathLike) -> None:
     """InvalidRequest where a run can be neither begun in the folder `out` nor gone on with there: one ended in it, a
     file of another program's is where a run writes its own, or it is no folder to write in."""
     out = Path(out)
     there = next(p for p in (out, *out.absolute().parents) if p.exists())
     if not there.is_dir():
-        raise InvalidRequest(f"{there} is a file: name a folder")
+        raise InvalidRequest(f"{there} is a file: name a folder with --out")
     if not os.access(there, os.W_OK):
-        raise InvalidRequest(f"{there} cannot be written in: name another folder")
+        raise InvalidRequest(f"{there} cannot be written in: {_ANOTHER}")
     left, log, wrote = out / CHECKPOINT, out / LOG, trained.holds(out)
     if wrote and not left.is_file():
-        raise InvalidRequest(f"{out} holds a finished run: name another folder, or remove that one")
+        raise InvalidRequest(f"{out} holds a finished run: {_ANOTHER}, or remove that one")
     if (out / trained.FILE).is_file() and not wrote:
         raise _not_ours(out / trained.FILE)
     if left.is_file():
@@ -154,7 +201,7 @@ def not_finished(out: str | os.PathLike) -> None:
 
 
 def _not_ours(path: Path) -> InvalidRequest:
-    return InvalidRequest(f"{path} is no file of a run's: name another folder")
+    return InvalidRequest(f"{path} is no file of a run's: {_ANOTHER}")
 
 
 def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_size: int,
@@ -163,8 +210,9 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
         about: Optional[Mapping] = None, say: Callable[[str], Any] = print) -> Path:
     """
     Train `policy`, an instance, on `data` (engine.lerobot's Episodes, or Together), and return the file of what
-    changed, in `out`. An episode labelled a failure is left out, unless the loss takes `success` and so says itself
-    what it does with one. A @seq.stats method of the policy is handed the data's statistics first.
+    changed, in `out`. An episode labelled a failure is left out, and what the policy did in one a person took over
+    (Episodes.learned), unless the loss takes `success` or `intervention` and so says itself what it learns. A
+    @seq.stats method of the policy is handed the statistics of what is learned first.
 
     `loss` and `optimizer`: the names of its methods. loss(observations, actions=...) returns the batch's loss, or
     (it, {name: number}); optimizer(weights) returns a torch optimizer, or several and their learning rate schedulers,
@@ -177,19 +225,17 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     the file of what changed, whose `step` says how far it is. SIGUSR1 has a checkpoint written too, after the step it
     comes in, and the run goes on.
     """
-    try:
-        import safetensors  # noqa: F401 - missed now, and not when the run is over and its weights are to be written
-        import torch
-    except ImportError as missing:
-        raise MissingPackage(f"training needs {missing.name}", hint="pip install 'sequence-ai[train]' torch") from None
+    needs("torch", "safetensors")
+    import torch
 
     out = Path(out)
     not_finished(out)
     out.mkdir(parents=True, exist_ok=True)
-    asks = "success" in inspect.signature(getattr(policy, loss)).parameters
-    among = None if asks or data.success.all() else data.successes()
+    asks = _WEIGHS & set(inspect.signature(getattr(policy, loss)).parameters)
+    learned = None if asks else data.learned()
+    among = None if learned is None or len(learned.frames) == len(data) else learned.frames
     if among is not None and not len(among):
-        raise InvalidRequest("every episode is labelled a failure: there is nothing to learn from")
+        raise InvalidRequest(_nothing(learned, data.horizon))
     _seed(seed)
     stats = (trained.stats_of(begin) if begin is not None else None) or lerobot.stats(data, among)
     handed = trained.hand_stats(policy, stats)
@@ -200,14 +246,20 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     recipe = {**{k: v for k, v in (about or {}).items() if k != "datasets"},    # a dataset is told by what is in it
               "steps": steps, "batch_size": batch_size, "seed": seed, "lora": dict(lora) if lora else None,
               "clip_norm": clip_norm, "dataset": data.fingerprint(),
-              "episodes": "all" if among is None else "successes",
+              "episodes": "all" if among is None else "successes" if not learned.taken else
+              "successes, and where a person took over what they drove",
               "model": {n: list(t.shape) for n, t in weights.items()},
               "begin": None if begin is None else trained.prints(weights),
               "loss": _source(policy, loss),
               # what an optimizer was made with is in its state, which a checkpoint puts back over a new one's
               "optimizer": [_source(policy, optimizer), [_made_with(o) for o in optimizers]]}
-    saved = _Checkpoint(out, recipe, weights, policy, optimizers, schedules)
-    start = saved.read()
+    # what the recipe's hashes are of, to say what of them was changed
+    marked = getattr(getattr(type(policy), loss), "__seq_loss__", None) or {}
+    of = {"datasets": list((about or {}).get("datasets") or ()), "hz": getattr(data, "hz", None),
+          "horizon": data.horizon, "action_chunk_len": marked.get("action_chunk_len"),
+          "loss": _source(policy, loss, marks=False), "optimizer": _source(policy, optimizer, marks=False)}
+    saved = _Checkpoint(out, recipe, of, weights, policy, optimizers, schedules)
+    start = saved.read(lambda there: _changed(there["recipe"], recipe, there.get("of"), of, data, loss, optimizer))
     _cut(out / LOG, start)
     if start:
         say(f"going on from step {start:,} of {steps:,}")
@@ -217,8 +269,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
         + (f" (LoRA of rank {lora['rank']} on {pairs} layers)" if lora else "")
         + f" on {len(data) if among is None else len(among):,} frames, {steps:,} steps of {batch_size}")
     if among is not None:
-        say(f"{int((~data.success).sum())} of {len(data.success)} episodes are labelled a failure and left out: a loss "
-            "that takes `success` is handed them too")
+        say(_what(learned, data.horizon))
 
     def leave(**more: Any) -> Path:
         return trained.save(policy, weights, out, {**(about or {}), "steps": steps, "batch_size": batch_size, **more},
@@ -232,7 +283,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     with _told() as (told, asked), open(out / LOG, "a") as log:
         lines = _Lines(log, steps, start, say)
         batches = Batches(data, batch_size, steps=steps, seed=seed, start=start, listed=listed, among=among,
-                          threads=_processors() if threads is None else threads)
+                          driven="intervention" in asks, threads=_processors() if threads is None else threads)
         trains = list(weights.values())
         for step, batch in enumerate(batches, start + 1):
             try:
@@ -252,12 +303,12 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
             except torch.cuda.OutOfMemoryError:
                 raise InvalidRequest(f"a batch of {batch_size} does not fit the GPU's {_memory(trains[0])}: lower "
                                      "batch_size in @seq.loss, or train on a GPU with more memory") from None
+            lines.add(step, value.detach(), more, optimizers[0])        # before the next step's learning rate is set
+            value = more = None                             # and what they were computed from, before the next step's
             for one in schedules:
                 one.step()
             for weight in trains:
                 weight.grad = None
-            lines.add(step, value.detach(), more, optimizers[0])
-            value = more = None                             # and what they were computed from, before the next step's
             stop = told.is_set() and step < steps
             if stop or asked.is_set() or saved.due():
                 asked.clear()
@@ -334,12 +385,15 @@ def _reached(value: Any, weights: Mapping) -> Optional[Any]:
     return None
 
 
-def _source(policy: Any, name: str) -> Optional[str]:
-    """A method's own code, as a few characters: a run is gone on with by the code it was begun with."""
+def _source(policy: Any, name: str, *, marks: bool = True) -> Optional[str]:
+    """A method's own code, as a few characters: a run is gone on with by the code it was begun with. `marks`: with its
+    decorators, whose numbers the recipe has by their names too."""
     try:
-        return hashlib.sha256(inspect.getsource(getattr(type(policy), name)).encode()).hexdigest()[:16]
+        code = inspect.getsource(getattr(type(policy), name))
     except (OSError, TypeError):                            # typed into an interpreter: it has no file
         return None
+    own = None if marks else re.search(r"^[ \t]*(async[ \t]+)?def[ \t]", code, re.MULTILINE)
+    return hashlib.sha256(code[own.start() if own else 0:].encode()).hexdigest()[:16]
 
 
 def _made_with(optimizer: Any) -> str:
@@ -375,15 +429,17 @@ def _listed(policy: Any) -> bool:
 def _loss_of(policy: Any, name: str) -> tuple[Callable[[tuple], tuple], bool]:
     """(a batch -> (its loss, what else to log), whether it takes the batch's observations as a list), by the policy's
     method `name`: the observations whole to its first argument, or by name to a method that takes two or more, and the
-    actions, the mask and the success as it takes them."""
+    actions, the mask, the success and the intervention as it takes them."""
     import torch
 
     from sequence_ai.base.by_name import takes_by_name
 
     method, what = getattr(policy, name), f"{type(policy).__name__}.{name}"
     params = inspect.signature(method).parameters
-    given = {"actions", "mask", "success"}
+    given = ("actions", "mask", "success", "intervention")
     every = any(p.kind is p.VAR_KEYWORD for p in params.values())
+    # one of **kwargs may hand on what it is handed, to what knows the first three alone
+    takes = {k for k in given if k in params or (every and k != "intervention")}
     by_name = takes_by_name(params.values(), frozenset(given))
     own = _listed(policy)
     tensors = convert.Conversions(tensors=True, batch=False) if convert.wants_tensors(method) else None
@@ -394,8 +450,7 @@ def _loss_of(policy: Any, name: str) -> tuple[Callable[[tuple], tuple], bool]:
         if tensors is not None:                             # each alone and then together, as where the policy serves
             observations = [tensors.observation(one, alone=False) for one in observations]
             observations = observations if own else stack.stack(observations)
-        handed = {k: torch.from_numpy(v).to(device, non_blocking=True)
-                  for k, v in zip(("actions", "mask", "success"), rest) if every or k in params}
+        handed = {k: torch.from_numpy(v).to(device, non_blocking=True) for k, v in zip(given, rest) if k in takes}
         if by_name is not None:
             args, kwargs = by_name.call(observations, what)
             answered = method(*args, **kwargs, **handed)
@@ -460,32 +515,30 @@ def _seed(seed: int) -> None:
 class _Checkpoint:
     """A run as far as it got, in `out`: written beside the run, whole or not at all."""
 
-    def __init__(self, out: Path, recipe: dict, weights: trained.Trained, policy: Any, optimizers: list,
+    def __init__(self, out: Path, recipe: dict, of: dict, weights: trained.Trained, policy: Any, optimizers: list,
                  schedules: list) -> None:
-        self.path, self.recipe, self.weights, self.policy = out / CHECKPOINT, recipe, weights, policy
+        self.path, self.recipe, self.of, self.weights, self.policy = out / CHECKPOINT, recipe, of, weights, policy
         self.part = self.path.with_suffix(".part")          # what is being written, until it is whole
         self.optimizers, self.schedules = optimizers, schedules
         self.next, self.thread, self.failed = time.monotonic() + SOONEST_S, None, None
         self.reads = False                                  # whether what this run writes has been read back
 
-    def read(self) -> int:
-        """Everything as the last checkpoint has it: the step it was written after; 0 where there is none."""
+    def read(self, changed: Callable[[Mapping], str]) -> int:
+        """Everything as the last checkpoint has it: the step it was written after; 0 where there is none.
+        InvalidRequest for one of another recipe, saying what `changed` says of it."""
         import numpy as np
         import torch
 
         if not self.path.is_file():
             return 0
         held = _checkpoint(self.path)
-        recipe = held["recipe"]
-        differs = " and ".join(_other(k, recipe.get(k), self.recipe.get(k)) for k in sorted({*self.recipe, *recipe})
-                               if self.recipe.get(k) != recipe.get(k))
-        if differs:
-            raise InvalidRequest(f"{self.path.parent} holds a run that differs in {differs}: name another folder, or "
+        if _unlike(held["recipe"], self.recipe):
+            raise InvalidRequest(f"{self.path.parent} holds a run that differs in {changed(held)}: {_ANOTHER}, or "
                                  "remove that one")
         others = trained.others(held["over"], self.weights.over)
         if others:
-            raise InvalidRequest(f"{self.path.parent} was begun from other weights than these ({others}): name another "
-                                 "folder, or remove that one")
+            raise InvalidRequest(f"{self.path.parent} was begun from other weights than these ({others}): {_ANOTHER}, "
+                                 "or remove that one")
         trained.put(self.policy, held["tensors"], as_it_was=True)
         for one, state in zip([*self.optimizers, *self.schedules], [*held["optimizers"], *held["schedulers"]]):
             one.load_state_dict(state)
@@ -515,7 +568,7 @@ class _Checkpoint:
         began, self.failed = time.monotonic(), None
         name, keys, *rest = np.random.get_state()
         python = random.getstate()
-        held = {"step": step, "recipe": _on_cpu(self.recipe), "over": self.weights.over,
+        held = {"step": step, "recipe": _on_cpu(self.recipe), "of": self.of, "over": self.weights.over,
                 "tensors": _on_cpu(trained.changed(self.policy, self.weights)),
                 "optimizers": [_on_cpu(one.state_dict()) for one in self.optimizers],
                 "schedulers": [_on_cpu(one.state_dict()) for one in self.schedules],
@@ -570,10 +623,81 @@ class _Checkpoint:
         return None
 
 
-def _other(name: str, there: Any, here: Any) -> str:
-    """What of a recipe is another, with what it is in both, where that is something to read."""
-    said = "" if name in ("dataset", "model", "begin", "loss", "optimizer") else f"{there!r} there, {here!r} here"
-    return f"{name} ({said})" if said and len(said) < 200 else name
+def _unlike(there: Mapping, here: Mapping) -> set:
+    """The keys by which two recipes are not the same."""
+    return {k for k in {*there, *here} if there.get(k) != here.get(k)}
+
+
+def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping, data: Any, loss: str,
+             optimizer: str) -> str:
+    """What was changed since the run of the recipe `there` was begun, each thing by the name its user writes it by and
+    as it is in both. What only follows from another - a learning rate from the steps, the model from its LoRA - is not
+    named. `was` and `now`: what the hashes of each are of (run); None for a run that an earlier version began."""
+    other, said, earlier, was = _unlike(there, here), [], was is None, was or now
+
+    def both(name: str, a: Any, b: Any) -> None:
+        values = f" ({_short(a)} there, {_short(b)} here)"
+        said.append(name + values * (len(values) < 200))
+
+    def holds(flag: str, names: Iterable) -> None:
+        said.append(f"what {' '.join([flag, *names])} holds")
+
+    if "policy" in other:
+        both("policy", there.get("policy"), here.get("policy"))
+        return said[0]
+    if "dataset" in other and earlier:
+        said.append("--dataset")
+    elif "dataset" in other and data.fingerprint(hz=was["hz"], horizon=was["horizon"]) != there["dataset"]:
+        if was["datasets"] != now["datasets"]:
+            both("--dataset", was["datasets"], now["datasets"])
+        elif "arm" not in other:
+            holds("--dataset", now["datasets"])
+    if "weights" in other:
+        a, b = there.get("weights") or [], here.get("weights") or []
+        # --weights takes folders: a URI is the class's own
+        both("weights=" if all("://" in one for one in {*a} ^ {*b}) else "--weights", a, b)
+    elif "begin" in other:
+        holds("--weights", here.get("weights") or ())
+    if "arm" in other:
+        a, b = ((recipe.get("arm") or {}).get("name") for recipe in (there, here))
+        both("--arm", a, b) if a != b else holds("--arm", [a])
+    if was["hz"] != now["hz"]:
+        both("hz=", was["hz"], now["hz"])
+    if was["action_chunk_len"] != now["action_chunk_len"]:
+        both("action_chunk_len=", was["action_chunk_len"], now["action_chunk_len"])
+    elif was["horizon"] != now["horizon"]:
+        both("action_chunk_valid_len=", was["horizon"], now["horizon"])
+    for name in ("steps", "batch_size", "clip_norm", "seed"):
+        if name in other:
+            both(f"{name}=", there.get(name), here.get(name))
+    if "lora" in other and there["lora"] and here["lora"]:
+        a, b = ({**one, "alpha": None if one.get("alpha") == one["rank"] else one.get("alpha")}
+                for one in (there["lora"], here["lora"]))   # where nobody says one it is the rank
+        for name in (k for k in b if a.get(k) != b[k]):
+            both(f"@seq.lora's {name}=", there["lora"].get(name), here["lora"].get(name))
+    elif "lora" in other:
+        both("@seq.lora", there["lora"], here["lora"])
+    if "loss" in other and (was["loss"] != now["loss"] or earlier and not {"steps", "batch_size", "lora"} & other):
+        said.append(f"{loss}()")
+    if "optimizer" in other:
+        (code, made), (mine, making) = there["optimizer"], here["optimizer"]
+        written = was["optimizer"] != now["optimizer"] or earlier and code != mine and "clip_norm" not in other
+        if written or made != making and not {"steps", "lora", "model", "weights", "begin"} & other:
+            said.append(f"{optimizer}()")
+    if "model" in other and not {"lora", "weights"} & other:
+        said.append("the shape of its model")
+    if "episodes" in other and not {"dataset", "arm", "loss"} & other:
+        both("the steps it learns", repr(there.get("episodes")), repr(here.get("episodes")))
+    # nothing but how the lines above a method are written, which are of its code
+    return _and(said or [{"loss": f"{loss}()", "optimizer": f"{optimizer}()"}.get(k, k) for k in sorted(other)])
+
+
+def _short(value: Any) -> str:
+    if isinstance(value, Mapping):
+        value = [f"{k}={_short(v)}" for k, v in value.items() if v is not None]
+    if isinstance(value, (list, tuple)):
+        return ", ".join(map(str, value)) or "none"
+    return "none" if value is None else f"{value:g}" if isinstance(value, float) else str(value)
 
 
 def _checkpoint(path: Path) -> dict:
@@ -582,8 +706,8 @@ def _checkpoint(path: Path) -> dict:
         held = _load(path)
     except Exception as exc:
         why = f"{type(exc).__name__}: {exc}".splitlines()[0]
-        raise InvalidRequest(f"{path} cannot be read ({why}): name another folder, or remove it, and the run begins "
-                             "again") from exc
+        raise InvalidRequest(f"{path} cannot be read ({why}): {_ANOTHER}, or remove it, and the run begins again"
+                             ) from exc
     if not isinstance(held, dict) or "recipe" not in held:
         raise _not_ours(path)
     return held

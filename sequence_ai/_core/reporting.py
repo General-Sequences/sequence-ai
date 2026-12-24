@@ -107,8 +107,22 @@ class CallMetrics:
 
 
 
+    due_ms: Optional[float] = None
+
+
+    asked_late_ms: Optional[float] = None
+
+
+
 
     net_s: Optional[float] = None
+
+
+
+
+    sent_at: Optional[float] = None
+    trip_ms: Optional[float] = None
+    line_ms: float = 0.0
 
     def finalize(self) -> None:
         """Derive `network_ms` from `rtt_ms` and the worker's `handler_ms`, applying None-not-zero.
@@ -146,6 +160,8 @@ class CallMetrics:
                 "session": self.session,
                 "rid_mismatch": self.rid_mismatch,
                 "frames": self.frames,
+                "due_ms": self.due_ms,
+                "asked_late_ms": self.asked_late_ms,
             },
             "perf": dict(self.perf) if isinstance(self.perf, dict) else {},
         }
@@ -170,12 +186,14 @@ def run_record(run: Dict[str, Any], model: str) -> Dict[str, Any]:
     """One stretch of a robot's acts as the gateway's /v1/latency intake files it under `runs` (beside the per-act
     `records`, into run_outcomes): its chunks - the answers held to the one before - how many came after the robot had
     played the one before (underruns) and the time it stood waiting for them (underrun_s), its wall time, why it ended,
-    and how long one answer plays (chunk_s). What `sequence policy status`, `sequence usage --policy` and the console
-    read as its on-time share. No observation, no key: the gateway reads the owner and the robot's key from the
-    request. `run_id` is the idempotency key."""
+    how long one answer plays (chunk_s) and, on the platform, the robot's session, which tells it from another on its
+    key. What `sequence policy status`, `sequence usage --policy` and the console read as its on-time share. No
+    observation, no key: the gateway reads the owner and the robot's key from the request. `run_id` is the idempotency
+    key."""
     return {"run_id": run.get("run_id"), "model_id": model, "deployment_id": model, "chunks": run.get("chunks"),
             "underruns": run.get("underruns"), "underrun_s": run.get("underrun_s"), "elapsed_s": run.get("elapsed_s"),
-            "reason": run.get("reason"), "chunk_s": run.get("chunk_s")}
+            "reason": run.get("reason"), "chunk_s": run.get("chunk_s"),
+            **({"session": run["session"]} if run.get("session") else {})}
 
 
 def connect_record(connect: Dict[str, Any], model: str) -> Dict[str, Any]:

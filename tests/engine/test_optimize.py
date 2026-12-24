@@ -168,6 +168,87 @@ def test_both_switches_turn_on_where_the_outputs_stay_the_same_and_the_act_is_fa
     assert all(torch.equal(a, b) for a, b in zip(_eager(fast, examples, [7, 8, 9, 10]), want))
 
 
+class _Backbone(torch.nn.Module):
+    def __init__(self, launches: int) -> None:
+        super().__init__()
+        self.lin, self.launches = torch.nn.Linear(4, 8), launches
+
+    def forward(self, state):
+        for _ in range(self.launches):
+            _slow()
+        return self.lin(state)
+
+
+class _ActionHead(torch.nn.Module):
+    """An action head that denoises in 8 steps, and launches 2 kernels beside its denoiser."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dit = _Denoiser()
+
+    def get_action(self, features):
+        _slow()
+        _slow()
+        x = torch.randn(features.shape[0], 8)
+        for _ in range(8):
+            x = self.dit(x + features)
+        return x
+
+
+@pytest.mark.parametrize("launches, kept", [(5, "model.backbone"), (1, "model.head.get_action")])
+def test_of_two_calls_beside_each_other_the_one_whose_graph_saves_the_most_is_kept(launches, kept):
+    """A model that sees, then acts: its action head, the slower call in eager mode, is tried first, and what of it is
+    left to save beside its denoiser's own graph is less than the backbone's, or more."""
+    model = torch.nn.Module()
+    torch.manual_seed(0)
+    model.backbone, model.head = _Backbone(launches), _ActionHead()
+    model.eval()
+
+    def policy(observation):
+        with torch.no_grad():
+            return {"actions": model.head.get_action(model.backbone(torch.as_tensor(observation["state"])[None]))[0]}
+
+    examples, said = _examples(), []
+    want = _eager(policy, examples, [7, 8, 9, 10])
+    fast = optimize(policy, examples, capture=_Replay, say=said.append)
+    whole = fast.report["switches"]["whole_graph"]
+    assert fast.on == ["cuda_graphs", "whole_graph"] and whole["call"] == kept
+    assert whole["act_ms"]["after"] == fast.report["act_ms"]["optimized"]
+    assert whole["act_ms"]["after"] == pytest.approx(4.0 * min(launches, 2), abs=0.1)
+    assert [line.split(", one graph")[0] for line in said[1:]] == [
+        "optimize: whole_graph on - model.head.get_action", "optimize: whole_graph on - model.backbone",
+        f"optimize: whole_graph keeps {kept}, the fastest of the 2 it was on for"]
+    graphed = [name for name, module, method in (("model.backbone", model.backbone, "forward"),
+                                                 ("model.head.get_action", model.head, "get_action"))
+               if isinstance(vars(module).get(method), cuda_graphs.Graphed)]
+    assert graphed == [kept]
+    assert all(torch.equal(a, b) for a, b in zip(_eager(fast, examples, [7, 8, 9, 10]), want))
+
+
+@pytest.mark.parametrize("acts", [2, 3, 4, 5, 8])
+def test_what_a_check_keeps_is_on_as_it_ends_however_many_acts_its_sample_has(acts):
+    """A policy that keeps its episodes is timed in rounds of its sample's acts, with a switch and without by turns: a
+    round may end on the turn without it, from where the next switch is tried and a server goes on. Each graph kept is
+    on, whichever of the two calls kept one, and an act takes what the report says."""
+    model = torch.nn.Module()
+    torch.manual_seed(0)
+    model.backbone, model.head = _Backbone(5), _ActionHead()
+    model.eval()
+
+    def policy(observation):
+        with torch.no_grad():
+            return {"actions": model.head.get_action(model.backbone(torch.as_tensor(observation["state"])[None]))[0]}
+
+    policy.around_pass = contextlib.nullcontext
+    fast = optimize(policy, _examples(acts), capture=_Replay, say=lambda line: None)
+    kept = {f"{name}.{method}": graphed.on for name, module in model.named_modules()
+            for method, graphed in vars(module).items() if isinstance(graphed, cuda_graphs.Graphed)}
+    assert kept == {"head.dit.forward": True, "backbone.forward": True}
+    began = _clock.CLOCK.ns
+    fast(_examples(1)[0])
+    assert (_clock.CLOCK.ns - began) / 1e6 == pytest.approx(fast.report["act_ms"]["optimized"], abs=0.1)
+
+
 def test_a_graph_right_only_for_the_inputs_it_was_captured_on_is_taken_out_and_the_model_is_as_it_was():
     model = _Flow().eval()
     policy = _policy_of(model)
@@ -175,8 +256,9 @@ def test_a_graph_right_only_for_the_inputs_it_was_captured_on_is_taken_out_and_t
     assert fast.on == []
     for name in ("cuda_graphs", "whole_graph"):
         assert not fast.report["switches"][name]["on"]
-    # its first call in run 1 captured, its 3 other calls in that run replayed on inputs it was not captured on
-    assert "differed from eager mode's on run 1 of 8" in fast.report["switches"]["cuda_graphs"]["why"]
+    # its first call in run 1 captured, its next one in that run its first on another input than that
+    assert fast.report["switches"]["cuda_graphs"]["why"] == (
+        "model.dit: its graph's output differed from eager mode's on another input than the one it was captured on")
     assert "forward" not in vars(model.dit) and "sample" not in vars(model)
 
 

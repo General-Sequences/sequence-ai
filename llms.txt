@@ -62,8 +62,8 @@ Constraints for accurate answers about this repository:
 - One replica of a model per GPU: replicas on the same GPU time-slice.
 - Nothing here changes the machine's settings; `window.check()` only reports what the machine does.
 - `connect(url)` opens the robot's stream to a server `sequence serve` started: each observation sent as it is made (a
-  `sequence_ai.Video` item as video, a picture not marked as a video keyframe of its own unless `pictures="exact"`),
-  each act after them; `lines=["eth0", "wwan0"]` sends it over each of the robot's uplinks.
+  `sequence_ai.Video` item as video; a picture not marked as it is, every pixel, unless `pictures="keyframes"` or
+  `"auto"`), each act after them; `lines=["eth0", "wwan0"]` sends it over each of the robot's uplinks.
 - A server that answers one HTTP request with one response cannot ping; the client side pings instead (`window.Warm`;
   `connect()` pings on the robot's stream).
 
@@ -104,7 +104,7 @@ Constraints for accurate answers about this repository:
 - [sequence_ai/engine/lerobot.py](sequence_ai/engine/lerobot.py): `Episodes(folder, hz=..., horizon=...)`: a LeRobot v3.0 or v2.1 dataset, each frame's observation with the actions that followed it
 - [sequence_ai/engine/trained.py](sequence_ai/engine/trained.py): what training changed of a policy's weights in one file (`save`), and that file laid over the policy again (`lay`); a LoRA's matrices
 - [sequence_ai/engine/lerobot_check.py](sequence_ai/engine/lerobot_check.py): `check(folder)`: what a LeRobot dataset holds and which of its episodes cannot be trained on, by number and file, as `sequence data show` prints it
-- [sequence_ai/engine/lerobot_writer.py](sequence_ai/engine/lerobot_writer.py): `Writer(folder, fps=...)`: a robot's steps written as a LeRobot v3.0 dataset, an episode at a time, each camera an H.264 video, as `sequence data export` writes it
+- [sequence_ai/engine/lerobot_writer.py](sequence_ai/engine/lerobot_writer.py): `Writer(folder, fps=...)`: a robot's steps written as a LeRobot v3.0 dataset, an episode at a time, each camera an H.264 video, as `sequence data export` and `connect(record=)` write it
 
 ## Network layer: sequence_ai.network, client side (on the robot)
 

@@ -35,7 +35,8 @@ class Model_user(nn.Module):
         return hand_user[:, None] + 100 * moved_user
 
 
-@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8)
+@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8,
+            image=seq.Image.debian_slim().uv_pip_install("torch"))         # what GS's platform installs for it
 class PushT_user:
     def __init__(self):
         self.model_user = Model_user().to(DEVICE_user)
@@ -84,6 +85,9 @@ trained: `sequence serve pusht --weights pusht-trained` serves it
 Trained on 191 of the demonstrations, its answers to 152 frames of the other 15 were off by 32.5 on average, on a
 table 512 wide; a hand that never moves is off by 50.
 
+On a GPU you added with `sequence gpu add`, copy `pusht-trained` off it and remove it once training ends: it is billed
+until you do.
+
 ## On the robot
 
 The robot sends what the dataset holds, by the same names:
@@ -97,6 +101,26 @@ policy_user.observe({"observation.image": frame_user, "observation.state": hand_
 chunk_user = policy_user.act()                              # (16, 2): 16 steps, an x and a y each
 ```
 
+## An official template
+
+Four have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
+
+- [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
+- [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
+  DROID's cameras
+- [molmoact2-yam](https://generalsequences.com/templates/molmoact2-yam/): Ai2's MolmoAct2, for two YAM arms
+- [gr00t-droid](https://generalsequences.com/templates/gr00t-droid/): NVIDIA's GR00T N1.7, for a Franka Panda with
+  DROID's cameras
+
+```bash
+sequence init molmoact2-so101 my_molmoact2_user
+sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
+sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
+```
+
+Each needs [what its image installs](how-do-i-run-a-template-on-my-own-gpu.md#install-what-the-image-installs), and its
+README says which cameras and numbers it reads.
+
 ## The loss
 
 `@seq.loss(steps=1_000, batch_size=64)` trains on 1,000 batches of 64 frames. The method takes:
@@ -108,6 +132,7 @@ chunk_user = policy_user.act()                              # (16, 2): 16 steps,
   `@seq.loss(steps=..., batch_size=..., action_chunk_len=50)`.
 - **`mask`**, where it has it: `(batch_size, steps)`, False past an episode's end, where the last action is repeated.
 - **`success`**, where it has it: `(batch_size,)`, whether each comes from [a success](#failures).
+- **`intervention`**, where it has it: `(batch_size, steps)`, whether a person drove each step.
 
 It returns one number, or that and more to log: `return loss_user, {"pixels": pixels_user}`.
 
@@ -213,6 +238,7 @@ its revisions.
   differs.
 - **Your robot's own runs.** A dataset `sequence data export` wrote has the names your robot sent. The robot has to
   observe at every step it plays: with one frame an act, the dataset's rate is below the policy's and it is refused.
+  One that [`connect(record=)`](#record-your-robot) wrote has a frame at every step.
 
 `sequence data show ./demos` says what a dataset holds, a folder or `hf://org/name`:
 
@@ -228,6 +254,9 @@ cannot be trained on:
 
 A training leaves such an episode out, by its number, and learns from the others. A column no policy is handed, a depth
 video or one of words, is named here and as a training begins, with why.
+
+`sequence volume put demos ./demos` keeps a dataset on [General Sequences](https://generalsequences.com/docs/datasets/),
+where its episodes are listed and played.
 
 ## Your robot's own units
 
@@ -272,12 +301,107 @@ sequence train towels --dataset hf://lerobot/svla_so101_pickplace --arm ./arm
 What `sequence data export` wrote is in the policy's units already and is read as it is, so both train together. An
 SO-101 dataset must hold degrees (`use_degrees=True`).
 
+What your robot [recorded](#record-your-robot) with its arm, `connect(arm="./arm", record="./towels-runs")`, needs no
+`recorded`: the arm's own `action()` says which answer each step came from. Without that arm, or with another, it is
+refused. If you calibrated the robot again since, use the arm as it was: a line says that its files have changed.
+
+```bash
+sequence train towels --dataset ./towels-runs --arm ./arm
+```
+
+Some steps do not say it: a rotation the arm sends as angles, or a gripper it only opens or closes and a person held
+halfway. The run then stops and asks for one more method on the arm, `answered(self, command, state)`, which returns
+the `native` behind one step, `command`. What it returns is checked against `action()`.
+
+## Record your robot
+
+`connect(record=)` writes what your robot saw and did as a LeRobot dataset on its own disk. It needs `observe=`, the
+function that reads the robot, `move=`, the one that writes a step to its motors, and
+`pip install 'sequence-ai[data]'` on the robot's computer:
+
+```python
+import sequence_ai
+
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", record="./towels-runs",
+                                  observe=read_user, move=move_user)
+policy_user.wait_until_ready()
+
+step_user = policy_user.act()[0]                  # an episode begins with its first act()
+policy_user.move(step_user)                       # a frame: what the robot saw, and the step its motors took
+policy_user.move(step_user, intervention=True)    # the same, for a step that a person drove
+policy_user.end_episode(success=True)             # or False; without it, the episode has no label
+```
+
+```bash
+sequence train towels --dataset ./towels-runs
+```
+
+- **Your [loop](quickstart.md#5-run-the-robots-loop) stays as it is.** Each `move()` reads the robot once more, before
+  it writes the step, which waits as long as `read_user` takes: have it hand back a camera's newest frame, not wait for
+  the next one. Hold no lock around `move()` that `read_user` takes.
+- **Moving the arm home is not recorded**, and needs no label: an episode is what moves from its first `act()`, or from
+  the first step with `intervention=True`, to its `end_episode()`.
+- **Again into the same folder**, it goes on with that dataset, which is whole after each episode. Nothing of it leaves
+  the robot.
+- **The motors never wait for the disk.** An episode that is written slower than the robot makes it is not kept, and a
+  warning says so: record smaller pictures, or to a faster disk.
+- **With `arm=`**, it holds the robot's own units, and [trains with the same arm](#your-robots-own-units).
+
+### Which version answered
+
+Each episode says which version of your policy answered it, in the dataset's `meta/episodes` beside its label. While the
+robot is connected, `policy_user.version` reads the same:
+
+```text
+{'policy': 'towels', 'version': 3, 'code': '5104c53be1aed787...', 'weights': 'vol://towels-v3',
+ 'weights_revision': 'v1', 'settings': 'hz=50, action_chunk_valid_len=8'}
+```
+
+| | Deployed on the platform | Served by `sequence serve` |
+|---|---|---|
+| `code` | The `tree sha256` that `sequence deploy` printed of your files. `sequence deploy --dry-run` prints a folder's and deploys nothing | The same hash, of the folder or the file it serves |
+| `version` | A number, the next one each time a deploy builds it anew. A change put in place keeps it, and has another `code` | `None` |
+| `weights` | Where they are from, as `--weights` or your class names it | The same. A folder is its path as you gave it, which goes wherever you send the dataset |
+| `weights_revision` | The commit or the version they were read at | A Hugging Face repo's commit, or the hash of the `trained.safetensors` that `sequence train` wrote |
+| `settings` | How its answers play: its `hz`, its chunk lengths and `max_wait_for_batch` | The same |
+
+- **`None`** is what is not known: the `weights_revision` of a folder of your own, and of weights changed in place; the
+  `code` and the weights while a change is being put in place on your robot's worker, and up to five minutes after; all
+  but the name and the settings of a function you give to `serve()` and of a policy the platform runs itself,
+  `system-pi05-droid`. An episode in which one became known says so, `not said then 5104c53be1aed787...`.
+- **An episode that two versions answered**, its server started again on other code before the episode ended, says
+  both in their order, `5104c53be1aed787... then 9d9a997541bd64c0...`, and a warning names the episode.
+- **An episode a person drove whole** has the policy's name alone.
+- **`sequence data export`** writes the same six with each episode of a recording.
+
 ## Failures
 
-An episode is a failure where the dataset says so: `success` is false in its `meta/episodes`, or a column of its frames,
-`next.success`, `is_episode_successful` or `is_success`, is true in other episodes and never in that one. Failures are
+An episode is a failure where the dataset says so: in its `meta/episodes`, `success` is false or `episode_success` is
+`failure`; or a column of its frames, `next.success`, `is_episode_successful` or `is_success`, is true in other
+episodes and never in that one. Failures are
 left out, and the run says how many. A loss that takes `success` is handed them too, and is where you say what a
 failure teaches.
+
+Where a person took over, `policy.move(step_user, intervention=True)` records the steps they drove, in the column
+LeRobot's own recordings have, `intervention`. In a dataset others recorded, `is_intervention`,
+`complementary_info.is_intervention` and `info.is_intervention` say the same. Only the steps from which they drove a
+whole chunk are learned; an episode nobody took over, or one that a person drove from end to end, is learned whole. The
+run counts them before its first step. A loss that takes `success` or `intervention` is handed every step, and says what
+each teaches:
+
+```python
+import torch
+
+import seq
+
+
+class Towels_user:
+    @seq.loss(steps=20_000, batch_size=64)
+    def loss_user(self, observations_user: dict[str, torch.Tensor], actions, mask, intervention):
+        off_user = (self.model_user(observations_user) - actions).square().mean(-1)     # (batch_size, steps)
+        weight_user = mask * torch.where(intervention, 1.0, 0.1)
+        return (off_user * weight_user).sum() / weight_user.sum()
+```
 
 A dataset that labels no episode is all demonstrations. One that labels only some is refused. `sequence data label`
 labels them, by their numbers:
@@ -299,6 +423,9 @@ stopped at step 172 of 1,000, written in pusht-trained
 
 A checkpoint is written as it trains too, a minute apart or more, for a machine that is gone without a word. A folder
 that holds a finished run, or one of another recipe, dataset or weights, is refused: `--out` names another.
+
+A number kept as a plain attribute, such as how many updates an average of the weights has had, begins again at what
+the constructor gave it: keep it in a buffer.
 
 ## What it writes
 
@@ -329,11 +456,31 @@ Uploaded to [General Sequences](https://generalsequences.com/docs/deploy/), the 
 weights there as it does here:
 
 ```bash
-sequence volume put towels-v1 ./towels-trained
-sequence deploy towels --weights towels-v1 --gpu L4
+sequence volume put towels-trained ./towels-trained
+sequence deploy towels --weights towels-trained --gpu L4
 ```
 
 A later deploy without `--weights` keeps it, and says so.
+
+## Train on the platform
+
+With `--gpu`, it trains on a card of [General Sequences](https://generalsequences.com/docs/training/) instead of your
+machine, on a dataset you put there or `hf://org/name`:
+
+```bash
+sequence volume put demos ./demos
+sequence train towels --dataset demos --gpu RTX-PRO-6000 --max-usd 50
+sequence deploy towels --weights towels-v1 --gpu L4
+```
+
+What it learned is kept there as `towels-v1`, the next training's as `towels-v2`. Ctrl-C only stops following it:
+
+- `sequence training ls`, `status towels-v1` and `logs towels-v1` say how it goes.
+- `sequence training stop towels-v1` stops it and keeps what it has learned; `start towels-v1` goes on from there.
+
+Its machine builds the policy's image, which may take an hour at most, reads the dataset, trains, and goes off by itself
+when the training ends. It is billed by the second all that time, at the prices `sequence gpus` lists, and never more
+than `--max-usd`; waiting for a card is not billed.
 
 ## What it does not train
 

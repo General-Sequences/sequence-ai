@@ -20,7 +20,7 @@ WHY one rule, here: httpx reads the proxy variables only for a client given no t
 robot connects and then never acts.
 WHY strict: a proxy's refusal can be the network's policy (403) or a sign-in it wants (407), and a request it let
 through and whose server did not answer (502, 504) is not helped by going around it; so each of those is said, with
-how to go around it where the user means to (NO_PROXY), never worked around - a worker's port 8080, which many company
+how to go around it where the user means to (NO_PROXY), never worked around - a worker's own port, which many company
 proxies refuse (Squid's stock rules allow CONNECT to 443 alone), included: its robot asks the same proxy for the
 worker's port 443, where it has one (worker_addresses). One exception: a proxy variable left set for a proxy on this
 machine that is not running (Clash closed) - commands and streams go directly.
@@ -418,7 +418,7 @@ def _say_once(key: Any, text: str) -> None:
 def refused(proxy: Proxy, status: int, reason: str, target: str, port: int, asked: str = "",
             host: Optional[str] = None) -> str:
     """What a proxy's refusal of a CONNECT is told as: the proxy, its variable, its answer, and what to do. `target`
-    names what was asked (a worker is never named by its address: "a worker's port 8080"); `asked` the proxy's
+    names what was asked (a worker is never named by its address: "port 8080"); `asked` the proxy's
     Proxy-Authenticate, for a 407; `host` the host to name in NO_PROXY to go around it, None where it is not to be named
     (a worker's)."""
     answer = f"{status} {reason}".strip()

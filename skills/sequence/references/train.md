@@ -1,8 +1,13 @@
 # Train it on the user's data
 
 `sequence train <folder> --dataset <dataset>` trains the same class on this machine, by a loss and an optimizer you add
-to `seq_policy.py`, on a LeRobot dataset. It costs nothing, and takes this machine's GPU for hours: ask before the long
-run.
+to `seq_policy.py`, on a LeRobot dataset. On the user's own machine it costs nothing; on a GPU they added, its hours are
+billed until it is removed. It takes the GPU for hours: ask before the long run.
+
+Four official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid and
+gr00t-droid (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For one of those:
+`sequence init <template> <folder>`, then `sequence train <folder> --dataset <dataset> --arm ./<folder>/arm`. For any
+other policy:
 
 Call the repository's own loss, with its own preprocessing, as `infer` calls its model. Find these in its training code
 and its config, and show the user each with file and line:
@@ -41,8 +46,15 @@ and its config, and show the user each with file and line:
 - **A dataset in the robot's own units**, a teleoperated recording or a public one, needs `--arm ./arm`: the arm's
   `recorded(self, row)` returns `(raw, native)`, the frame as `observation` takes it and its action as the policy
   answers it, `[[...]]`. A dataset exported from the robot's own runs is in the policy's units already.
+- **What the robot recorded with its arm**, `connect(arm="./arm", record="./runs_user")`, needs `--arm ./arm` too, and
+  no `recorded`. If the run asks for `answered(self, command, state)`, write it in `arm.py`: it returns the policy's
+  answer, `[[...]]`, behind `command`, one step of `action`'s.
+- **Where a person took over**, as `connect(record=)` records it, only the steps from which they drove a whole chunk are
+  learned, unless the loss takes `intervention`, `[batch, steps]`, or `success`.
 - **Failures are left out** where the dataset labels them, unless the loss takes `success`, one a frame. To label them:
   `sequence data label <dataset> 3 7 12-20 --failed`, and the others with `--success`.
+- **To let the user see it**, `sequence volume put <volume> hf://<org>/<repo>`, or a folder in its place, keeps it on
+  the platform, its episodes played at https://app.generalsequences.com/datasets/. Storage past 100 GB is billed.
 - **Keep it in the constructor** if only training needs it: `def __init__(self, weights_dir, *, training=False)`.
 
 ```bash
@@ -63,5 +75,22 @@ deployed as it is. With `--weights ./trained_user` and another `--out`, the next
 sequence volume put <name>-trained ./trained_user
 sequence deploy <folder> --weights <name>-trained --gpu <card>
 ```
+
+## On the platform instead
+
+Where this machine has no GPU that holds it, the same command with `--gpu` trains it on the platform. That costs
+money: end your turn with the card, its price in `sequence gpus`, CPU and memory billed on top, and the most it may
+spend, and wait for a yes.
+
+```bash
+sequence volume put <volume> ./demos_user
+sequence train <folder> --dataset <volume> --gpu <card> --max-usd 20
+# what it learned is the volume <name>-v1, the next one's <name>-v2
+sequence deploy <folder> --weights <name>-v1 --gpu <card>
+```
+
+Run the training in the background: it is followed for hours, and one whose command is ended goes on, and is billed.
+`sequence training status <name>-v1` says its step and its cost, and `sequence training stop <name>-v1` stops it and
+keeps what it has learned.
 
 Every option is at https://generalsequences.com/docs/open-source/how-do-i-train-a-policy-on-my-own-data/.

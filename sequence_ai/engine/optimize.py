@@ -968,6 +968,7 @@ class _Trial:
             needs = round((self.min_speedup - 1) * 100)
             return self._off(name, f"{faster}% faster ({act}), under the {needs}% it needs" if faster > 0
                              else f"no faster with it ({act})", {**detail, **times})
+        toggle(True)                               # its timing may have ended on a turn without it (_rounds)
         if self.eager_ms is None and stack is None:      # under graphs, `before` is not eager mode's (_Stack times it)
             self.eager_ms = round(before, 2)
         self.now_ms = round(after, 2)
@@ -1246,16 +1247,19 @@ class _Trial:
 
     def whole_graph(self, names: dict, graphs, capture, modules: set) -> dict:
         """The outermost calls a run makes into the model, tried one at a time as a whole graph: the first whose
-        outputs stay the same and whose act is faster than with the modules alone stays on."""
+        outputs stay the same and whose act is faster than with the modules alone stays on - or, of calls made beside
+        it, none within the other, the one whose act is the fastest."""
         if self.census.idle:
             return self._off("whole_graph", ON_CPU)
         tried = [row for row in self.calls.outermost(most=WHOLE_TRIES + len(modules)) if row["path"] not in modules]
         tried = tried[:WHOLE_TRIES]
         if not tried:
             return self._off("whole_graph", "the model's calls were not found")
-        whys = []
+        whys, passed, best = [], [], None         # best: the fastest of those that `passed`: its graphs and verdict
         for row in tried:
             path = row["path"]
+            if any(outer in row["within"] for outer in passed):
+                continue                              # replayed with it already
             installed = graphs.install(names, [path], say=_quiet, capture=capture, whole=True)
             graphed = installed.get(path)
             if graphed is None:
@@ -1281,10 +1285,25 @@ class _Trial:
             result = self.verdict("whole_graph", toggle, {"call": path}, f"{path}, one graph a run",
                                   kept=lambda graphed=graphed: None if graphed.graphs else _why_none(graphed))
             if result["on"]:
-                return result
+                passed.append(path)
+                slower = best
+                if best is None or result["act_ms"]["after"] < best[1]["act_ms"]["after"]:
+                    best = graphed, result
+                else:
+                    slower = graphed, result
+                if slower is not None:
+                    graphs.uninstall(names, [slower[1]["call"]])
+                best[0].on = False                    # out of the way of the next one tried
+                continue
             whys.append(f"{path}: {result['why']}")
             graphs.uninstall(names, [path])
-        return self._off("whole_graph", "; ".join(whys))
+        if best is None:
+            return self._off("whole_graph", "; ".join(whys))
+        graphed, result = best
+        graphed.on, self.now_ms = True, result["act_ms"]["after"]
+        if len(passed) > 1:
+            self.say(f"optimize: whole_graph keeps {result['call']}, the fastest of the {len(passed)} it was on for")
+        return result
 
 
 class _Stack:

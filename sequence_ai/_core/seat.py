@@ -262,7 +262,10 @@ class _KeptSeat:
         before that release until the connect answers, however it answers, its keepalive stands aside: the platform
         holds no seat for it in between, and says so to any beat ("held": false) - of a seat the robot gave back itself.
         A beat in that gap, up to 2 s of backoff long, would end its keepalives until the connect and tell the robot its
-        seat had gone for want of keepalives, with its beats reaching the platform."""
+        seat had gone for want of keepalives, with its beats reaching the platform. One that moved there by itself holds
+        its seat on the worker it left still (_move_ahead): it keeps that one, and the platform says where it goes."""
+        if self._left is not None:
+            return self._reconnect(worker, backoff_attempt=attempt)
         with self._lock:
 
             self._reseating += 1
@@ -350,10 +353,16 @@ class _KeptSeat:
 
             from .notice_words import _ready
             with self._lock:
-                if self._worker is not sent_on:
+                if self._worker is not sent_on or self._left is not None:
                     return "kept"
-                was, self._rotate = self._rotate, rotate
-                if (_ready(rotate) and not _ready(was) and not self._episode_open
+                told, was, self._rotate = self._told_ahead(), self._rotate, rotate
+                if not _ready(rotate) and self._standby_moves:
+                    self._drop_standby()
+                if self._told_ahead():
+                    if not told:
+                        self._names_none = False
+                        self._ask_standby()
+                elif (_ready(rotate) and not _ready(was) and not self._episode_open
                         and self._worker is not None):
                     self._lease_deadline = time.monotonic()
             if not was:

@@ -90,7 +90,10 @@ def _backend(interface: str) -> Any:
                     failed.append(error)
             last = failed[-1] if failed else OSError(f"no address for {host}")
             kind = httpcore.ConnectTimeout if isinstance(last, socket.timeout) else httpcore.ConnectError
-            raise kind(f"{last} (connecting to {host}:{port} by {interface})") from last
+            try:
+                raise kind(f"{last} (connecting to {host}:{port} by {interface})") from last
+            finally:
+                del failed, last                        # their frames hold this one
 
     return Bound()
 

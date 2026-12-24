@@ -4,7 +4,8 @@
 A torch model's repeated module replayed from graphs of its own kernels (cuda_graphs.py). Each test pins one
 guarantee, with the graph itself replaced by a fake (`capture`), so they run with no GPU:
   a shape's first call runs in eager mode, its graph is kept only when its output for that call is the same, byte for
-  byte, and it is replayed for that shape afterwards;
+  byte, and it is replayed for that shape afterwards, checked so once more on its first other input
+  (test_graph_proven.py);
   a shape whose graph's output differs, or whose capture fails, runs in eager mode permanently, reported once, and the
   random state is as it would be had nothing been captured;
   each shape is captured separately; a call with an argument no graph can be keyed on runs in eager mode;
@@ -90,8 +91,9 @@ def test_a_shapes_first_call_runs_in_eager_mode_and_its_kept_graph_serves_later_
     g = _graphed(lambda inner, a, k, pool: _Fake(inner, a, k, pool), said)
     x = torch.ones(3)
     assert torch.equal(g(x), x * 2) and g.inner.calls == 2                # eager run, then the graph's check of it
-    assert torch.equal(g(x + 1), (x + 1) * 2)
-    assert len(_Fake.made) == 1 and _Fake.made[0].replays == 2 and g.inner.calls == 3
+    assert torch.equal(g(x + 1), (x + 1) * 2) and g.inner.calls == 4      # another input: checked so once more
+    assert torch.equal(g(x + 2), (x + 2) * 2)
+    assert len(_Fake.made) == 1 and _Fake.made[0].replays == 3 and g.inner.calls == 5
     assert len(said) == 1 and _CAPTURED.fullmatch(said[0]), said
 
 

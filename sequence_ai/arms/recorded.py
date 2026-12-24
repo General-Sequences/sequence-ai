@@ -23,20 +23,23 @@ In one sentence: `sequence train towels --dataset ./teleop --arm ./arm` -> each 
 recorded(row): `raw`, the frame as observation(raw) takes it, and `native`, its command as the policy would have
 answered it, one step -> an example (Recorded) is observation(raw) and the natives of the frames that follow, each made
 of its own frame -> `sequence arm check` runs action(native, raw) once and says how far its command came back (apart).
+
+What a robot recorded with its arm (connect(arm=, record=)) needs no recorded(row): it holds what observation(raw) was
+given, and the steps that action() made, each turned back into the answer it was made of (sequence_ai.arms.taken).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from timeit import repeat
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from .._core.dataset import _rows_of
 from ..engine.lerobot import _VISUAL, _WIDE, Episodes, _wide
 from ..engine.stack import _pictures
 from ..errors import InvalidRequest
@@ -44,8 +47,9 @@ from ..markers import _Marked
 from .check import _raised
 from .robot import RobotArm
 from .robot import load as load_arm
+from .taken import Taken, Unfit, frame_said, one_answer
 
-__all__ = ["Numbers", "Recorded", "Row", "Unfit", "apart", "load", "one_step"]
+__all__ = ["Numbers", "Recorded", "Row", "Unfit", "apart", "load", "needs_recorded", "one_step"]
 
 _ACTIONS = ("actions",)
 
@@ -113,21 +117,21 @@ class Row(Mapping):
 
 def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = None) -> RobotArm:
     """The arm `ref` names, as connect(arm=ref) takes it - its folder, written as a path, or its name - to read
-    datasets with. InvalidRequest, saying what to write, for one that has no recorded."""
+    datasets with."""
+    return load_arm(ref, api_key=api_key, base_url=base_url, doing="train")
+
+
+def needs_recorded(arm: RobotArm) -> None:
+    """InvalidRequest, saying what to write, for an arm that has no recorded(row): of a dataset that was not recorded
+    with it."""
     from seq.arm import reads_rows
 
-    arm = load_arm(ref, api_key=api_key, base_url=base_url, doing="train")
     if not reads_rows(type(arm.instance)):
         raise InvalidRequest(
             f"{arm.name} has no recorded(self, row), which reads a dataset of its robot's own units: write one that "
             "returns (raw, native) - raw, a frame as observation(raw) takes it, and native, the frame's action as the "
             "policy answers it, {\"actions\": [[...]]}",
             hint=None if arm.local else f"`sequence arm pull {arm.name}` moves this machine to its newest")
-    return arm
-
-
-class Unfit(ValueError):
-    """What an arm's method returned is not what it is to return."""
 
 
 def one_step(got: Any) -> Tuple[Any, Any, np.ndarray]:
@@ -135,12 +139,7 @@ def one_step(got: Any) -> Tuple[Any, Any, np.ndarray]:
     or a native that is not one step of numbers."""
     if not (isinstance(got, tuple) and len(got) == 2):
         raise Unfit(f"recorded(row) returns (raw, native), a pair, and it returned {type(got).__name__}")
-    steps = _rows_of(got[1])
-    count = 0 if steps is None else len(steps)
-    if count != 1:
-        raise Unfit(f"recorded(row)'s native holds {count or 'no'} steps: it is the policy's answer of the one step "
-                    "the frame holds, {\"actions\": [[...]]}")
-    return (*got, np.asarray(steps[0]))
+    return (*got, one_answer(got[1], "recorded(row)'s native"))
 
 
 def apart(given: Any, command: Any) -> Tuple[float, str]:
@@ -163,9 +162,10 @@ class Recorded(Episodes):
     """A dataset of a robot's own units, its examples in its policy's: each frame through the robot's arm."""
 
     def __init__(self, data: Episodes, arm: RobotArm) -> None:
-        """`data`, as it was read, through `arm`, which has recorded(row) (load). The numbers of every frame are turned
-        here and kept: its actions, and what its statistics are of. An example's observation is made as it is asked
-        for, with its pictures.
+        """`data`, as it was read, through `arm`: the one it was recorded with, or one that has recorded(row)
+        (needs_recorded). The numbers of every frame are turned here and kept: its actions, and what its statistics are
+        of. An example's observation is made as it is asked for, with its pictures. `notes`: what its user is to know of
+        it, a line each.
 
         InvalidRequest, naming the episode and the frame, where the arm raises, or makes of a frame what is no number
         or not of the first frame's shape."""
@@ -175,6 +175,9 @@ class Recorded(Episodes):
         self._names = {c: _names(f) for c, f in features.items() if f["dtype"] not in _VISUAL or c in self.cameras}
         self._wide = {c for c in self._names if c not in self.cameras and _wide(features[c])}
         self._read_so_far = {"action": data.action, **data.numbers}         # {column: a frame a row}
+        capture = self.folder / "meta" / "capture.json"
+        capture = json.loads(capture.read_text()) if capture.is_file() else {}
+        self._taken = Taken(data, arm, capture.get("action", ())) if capture.get("arm") else None
         first = self._numbers(0)
         blank = self._blank(first)
         held = {at: np.empty((len(data), *v.shape), np.float32) for at, v in first.items()}
@@ -190,34 +193,43 @@ class Recorded(Episodes):
                                      "policy learns from it - correct the arm, or leave that episode out of the "
                                      "dataset")
         self.action, self._seen = held.pop(_ACTIONS), held
+        self.notes: List[str] = [] if self._taken is None else self._taken.play(self.action)
 
     def columns(self) -> dict:
         """The numbers of every frame as the policy reads them (Episodes.columns), those in no picture or map."""
         return {**self._seen, _ACTIONS: self.action}
 
-    def fingerprint(self) -> str:
-        """What tells this dataset, through this arm, from another."""
-        return hashlib.sha256(f"{super().fingerprint()} {self.arm.sha256}".encode()).hexdigest()[:32]
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+        """What tells this dataset, through this arm, from another (Episodes.fingerprint)."""
+        own = super().fingerprint(hz=hz, horizon=horizon)
+        return hashlib.sha256(f"{own} {self.arm.sha256}".encode()).hexdigest()[:32]
 
     def _observation(self, i: int) -> Any:
         return self._turned(i)[0]
 
     def _turned(self, i: int, blank: Optional[Mapping] = None) -> Tuple[Any, np.ndarray]:
         """Frame i in the policy's units: (its observation, its action). `blank`: what stands for its pictures."""
-        mine = self._each
+        mine, method = self._each, self._way_back
         if not hasattr(mine, "arm"):            # one a thread: an arm may keep something of the frame it had last
             mine.arm = type(self.arm.instance)()
-        method = "recorded(row)"
         try:
-            got = mine.arm.recorded(self._row(i, blank))
-            raw, _, action = one_step(got)
+            if self._taken is None:
+                raw, _, action = one_step(mine.arm.recorded(self._row(i, blank)))
+            else:
+                raw = self._taken.raw(i, blank)
+                action = self._taken.answer(mine.arm, i, raw)
             method = "observation(raw)"
             return _handed(mine.arm.observation(raw)), action
         except Unfit as exc:
-            raise InvalidRequest(f"{self._frame(i)}: {self.arm.name}'s {exc}") from None
+            raise InvalidRequest(f"{frame_said(self, i)}: {self.arm.name}'s {exc}") from None
         except Exception as exc:
-            raise InvalidRequest(f"{self._frame(i)}: {self.arm.name}'s {method} raised "
+            raise InvalidRequest(f"{frame_said(self, i)}: {self.arm.name}'s {method} raised "
                                  f"{_raised(exc, Path(self.arm.module.__file__).parent)}") from exc
+
+    @property
+    def _way_back(self) -> str:
+        """The arm's method that says what a frame's action is in the policy's units."""
+        return "recorded(row)" if self._taken is None else "answered(command, state)"
 
     def _row(self, i: int, blank: Optional[Mapping]) -> Row:
         def read(column: str) -> Any:
@@ -260,14 +272,10 @@ class Recorded(Episodes):
                 fit.append((min(repeat(partial(self._numbers, 0, blank), number=1, repeat=3)), len(fit), blank))
         return min(fit, default=(0, 0, None))[-1]
 
-    def _frame(self, i: int) -> str:
-        episode = int(self.episode[i])
-        return f"{self.folder}: episode {int(self._own_index[episode])}, frame {i - int(self.start[episode])}"
-
     def _made(self, i: int, at: tuple = ()) -> str:
         """Frame i, and the method of the arm that made what is at `at` of it."""
-        method = "recorded(row)" if at == _ACTIONS else "observation(raw)"
-        return f"{self._frame(i)}: {self.arm.name}'s {method} made"
+        method = self._way_back if at == _ACTIONS else "observation(raw)"
+        return f"{frame_said(self, i)}: {self.arm.name}'s {method} made"
 
     def _unlike(self, i: int, numbers: Dict[tuple, np.ndarray], first: Dict[tuple, np.ndarray]) -> InvalidRequest:
         for at, value in numbers.items():

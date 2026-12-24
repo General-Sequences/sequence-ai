@@ -85,6 +85,14 @@ def _number(value: Any) -> bool:
     return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
 
+def _numbers_in(step: Any) -> Dict[Path, Any]:
+    """The numbers of a step by where each is, as a dataset holds them: True and False are 1 and 0, and a key that is
+    neither text nor a whole number - an enum's member - is what it prints as."""
+    return {tuple(int(key) if isinstance(key, numbers.Integral) else key if isinstance(key, str) else str(key)
+                  for key in path): value
+            for path, value in _leaves(step) if _number(value) or isinstance(value, bool)}
+
+
 def _float(value: Any) -> float:
     try:
         return float(value)
@@ -272,7 +280,8 @@ class Gate:
         self._last_moved: Any = None
         self._last_refused: Optional[Dict[str, Any]] = None
 
-    def move(self, step: Any) -> Any:
+    def move(self, step: Any, moved: Optional[Callable[[Any], None]] = None) -> Any:
+        """`step` checked, then written; `moved` called with a copy of it once it is, before another is."""
         self._not_from_the_write("move()")
         with self._lock:
             if self._stopped is not None:
@@ -305,6 +314,8 @@ class Gate:
             with self._record:
                 self._moved += 1
                 self._last_moved = plain
+            if moved is not None:
+                moved(plain)
             _log.debug("moved %s", plain)
             return returned
 
@@ -407,14 +418,15 @@ class Gate:
 
 class _Moving:
     """connect(move=, limits=) for `Policy`: move(step) and reset(at), through the gate connect() made (sequence_ai's
-    _ready hands it over, the same to each handle of one connect())."""
+    _ready hands it over, the same to each handle of one connect()) - and connect(record=)'s recording with it."""
 
     _gate: Optional[Gate] = None
+    _recording: Any = None
 
-    def _move_through(self, gate: Gate) -> None:
-        self._gate = gate
+    def _move_through(self, gate: Gate, recording: Any = None) -> None:
+        self._gate, self._recording = gate, recording
 
-    def move(self, step: Any) -> Any:
+    def move(self, step: Any, *, intervention: bool = False) -> Any:
         """
         One step to the motors: checked, then written by the function given to connect(move=) - once, on this thread,
         the step as it is - and what that function returned handed back.
@@ -429,8 +441,20 @@ class _Moving:
         raises StepRefused, writing nothing, until reset(at). What the function raises is raised as it is, never tried
         again, and stops move() the same way, as where the motors went is not known. Two threads that move at once are
         written one after the other. Nothing here writes a step on its own, keeps a time or changes a value.
+
+        With connect(record=), the robot is read before the step is checked, on this thread, and a step that was written
+        is a frame of the recording; `intervention=True` says a person drove it. An episode begins with its first act()
+        or observe(), or with the first step a person drove: one moved before that, to bring the arm home, is written,
+        and not recorded. A robot that cannot be read - its camera is unplugged, or stuck in an act on another thread -
+        is moved all the same, and its episode is not kept. Without record=, `intervention` does nothing.
         """
-        return self._gated().move(step)
+        gate, recording = self._gated(), self._recording
+        if recording is None:
+            return gate.move(step)
+        if not recording.begun:
+            self._begin_recording()
+        seen = recording.read(intervention)
+        return gate.move(step, lambda written: recording.moved(seen, written))
 
     def reset(self, at: Any = None) -> None:
         """

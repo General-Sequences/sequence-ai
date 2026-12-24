@@ -49,15 +49,22 @@ def turned_away(why: Optional[BaseException]) -> bool:
     return False
 
 
+def _next_dial(now: float) -> float:
+    return EVERY_S if now < OFTEN_S else LATER_S
+
+
 def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[Any], None], timeout_s: float,
-               ended: Callable[[], bool]) -> Any:
+               ended: Callable[[], bool], every: Callable[[float], float] = _next_dial,
+               hold: Callable[[], bool] = lambda: False) -> Any:
     """What the first of the dials to open made (`dial(bound_s, over)`, each on a thread of its own), within `timeout_s`
     in all; one that opens after it goes to `close`. `over` is set once it ended: a dial past its TCP connect then goes
     no further. What stopped the last of them when none opened, at once where that says the worker is not there
-    (turned_away). `ended()`: nobody waits for them any more."""
+    (turned_away). `ended()`: nobody waits for them any more. `every(s)`: how long after a dial made `s` seconds in the
+    next one goes, once `hold()` is over."""
     over, deciding, came = threading.Event(), threading.Lock(), queue.SimpleQueue()
     won: list = []
-    began, due, why = time.monotonic(), 0.0, None
+    last: list = []
+    began, due = time.monotonic(), 0.0
 
     def run(bound: float) -> None:
         made = met = None
@@ -74,6 +81,7 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
             came.put(met)
         elif met is None:
             close(made)
+        met = None
 
     while True:
         now = time.monotonic() - began
@@ -82,22 +90,21 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
                 over.set()
             if won:
                 return won[0]
-            raise why if why is not None else TimeoutError("not opened in time")
-        if now >= due:
-            due = now + (EVERY_S if now < OFTEN_S else LATER_S)
+            raise last.pop() if last else TimeoutError("not opened in time")
+        if now >= due and not hold():
+            due = now + every(now)
             threading.Thread(target=run, args=(max(0.001, min(DIAL_S, timeout_s - now)),), daemon=True,
                              name="seq-stream-dial").start()
             continue
         try:
-            met = came.get(timeout=min(due - now, timeout_s - now, 0.25))
+            last[:] = [came.get(timeout=min(max(0.05, due - now), timeout_s - now, 0.25))]
         except queue.Empty:
             continue
-        if met is None:
+        if last[0] is None:
             return won[0]
-        why = met
-        if turned_away(why):
+        if turned_away(last[0]):
             with deciding:
                 over.set()
             if won:
                 return won[0]
-            raise why
+            raise last.pop()

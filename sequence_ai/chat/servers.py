@@ -46,6 +46,11 @@ def target(server: str, api_key: str | None) -> tuple[str, str | None]:
 
     named = NAMED.get(server.strip().lower())
     if named is None:
+        from .._core.own_server import address_wrong, without_user
+
+        wrong = address_wrong(without_user(server)) if "://" in server else None
+        if wrong is not None:
+            raise InvalidRequest(f"{server} is no address: {wrong}")
         return server, clean_key(api_key, "api_key=", _AGAIN)
     address, variable = named
     given = api_key.strip() if api_key else ""

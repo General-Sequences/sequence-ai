@@ -143,14 +143,17 @@ def one_write_http() -> type[asyncio.Protocol]:
         raise ImportError("one_write_http() wraps uvicorn's HTTP protocol, and uvicorn is not installed: "
                           'pip install uvicorn') from missing
 
-    from sequence_ai.network import tcp_link
+    try:
+        from sequence_ai.network import tcp_link
+    except ImportError:              # this file copied alone into a project: nothing there reads a connection's link
+        tcp_link = None
 
     class OneWriteHTTPProtocol(AutoHTTPProtocol):  # type: ignore[misc, valid-type]
         def connection_made(self, transport) -> None:  # type: ignore[override]
             _nodelay(transport)
             # Registered by its peer's address, so that a request on this connection can read its TCP_INFO and time its
             # upload by when its bytes arrived (tcp_link).
-            self._sequence_ai_link = tcp_link.register(transport)
+            self._sequence_ai_link = tcp_link.register(transport) if tcp_link is not None else None
             # Every write the protocol makes for this connection (its responses, its 400s and 500s) goes through it.
             super().connection_made(OneWriteTransport(transport, asyncio.get_running_loop()))
 

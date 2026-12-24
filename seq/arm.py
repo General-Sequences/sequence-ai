@@ -12,6 +12,8 @@ into the robot's commands: @seq.arm(name=..., hardware=...) on a class with two 
             ...
         def recorded(self, row):             # where it has one: a frame a dataset holds of the robot -> (raw, native),
             ...                              # which `sequence train --arm` trains its policy on
+        def answered(self, command, state):  # where it has one: a step action() made -> the native it was made of, for
+            ...                              # training on what the robot recorded with this arm
 
 In one sentence: `sequence arm push <folder>` uploads the folder as what my-panda-user holds from then on, its
 sha256 its own → a robot connects with seq.connect("<policy>", arm="my-panda-user") → a machine that keeps no copy
@@ -92,7 +94,17 @@ def _takes(fn: Any, count: int) -> bool:
 def reads_rows(cls: type) -> bool:
     """Whether the arm class `cls` has recorded(self, row), as a dataset is read with. A robot never calls it, so an arm
     with something else of that name connects as it is."""
-    return callable(getattr(cls, "recorded", None)) and _takes(inspect.getattr_static(cls, "recorded"), 1)
+    return _has(cls, "recorded", 1)
+
+
+def says_answers(cls: type) -> bool:
+    """Whether the arm class `cls` has answered(self, command, state), as a step it recorded is turned back with: no
+    more its robot's than recorded is."""
+    return _has(cls, "answered", 2)
+
+
+def _has(cls: type, method: str, count: int) -> bool:
+    return callable(getattr(cls, method, None)) and _takes(inspect.getattr_static(cls, method), count)
 
 
 def _shaped(cls: type, name: str) -> None:
@@ -129,7 +141,10 @@ def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
     seq.robot_description(...) into what observation returns.
     It may have recorded(self, row), the way back, for a dataset of the robot's own units: one frame of it, `row` ->
     (raw, native), what the robot observed as observation takes it, and what the policy would have answered for the
-    command the frame holds, one step of it (sequence_ai.arms.recorded).
+    command the frame holds, one step of it (sequence_ai.arms.recorded). What the robot recorded with this arm needs no
+    recorded: action() itself says what each step was made of, or, for an arm whose steps do not say what the policy
+    answered - a turn it makes angles of, a gripper it closes or opens whole -, answered(self, command, state): the
+    answer behind one step, {"actions": [[...]]} (sequence_ai.arms.taken).
     SeqAuthoringError, as the class is decorated, for a name, a hardware path or a class that is none of these."""
     if not isinstance(name, str) or not _ID.fullmatch(name):
         raise SeqAuthoringError(f"@seq.arm(name={name!r}): an arm's name is lowercase letters, digits and dashes, 2 to "

@@ -7,6 +7,7 @@
 | `sequence deploy` | the machine that builds and checks it, by the second, whether it ends ready or failed |
 | a robot connected, your own test among them | one worker, from its machine's start until 5 minutes after the last robot leaves, and a GPU for 60 seconds at least |
 | nobody connected | nothing |
+| a training with `--gpu` | its machine, from when it is on until the training ends; nothing while it waits for a card |
 | kept, while the deployment exists | its copy of the weights and its image: $0.12 per GB a month, past the account's first 100 GB |
 
 Free: `--dry-run`, `sequence serve`, and every command that only reads (`policy ls`, `status`, `logs`, `gpus`, `usage`).
@@ -31,6 +32,7 @@ card's, an hour; CPU and memory are billed on top, at the prices `sequence gpus`
 | let robots connect again | `sequence policy start <name>` |
 | run the new code | `sequence deploy <folder> --name <name> --gpu <card>`: it is rebuilt in place |
 | run it on another card | the same, with another `--gpu` |
+| stop a training, and keep what it has learned | `sequence training stop <name>-v1` |
 | delete it for good, its builds and its weights' copy with it | `sequence policy rm <name>`, which asks first. Add `--yes` only if the user told you to delete it |
 
 ## Leave nothing running
@@ -40,11 +42,12 @@ Before you finish, and whenever the user asks what is running:
 ```bash
 sequence policy ls
 sequence gpu ls
+sequence training ls
 sequence usage --since 1d --group deployment
 ```
 
-`policy ls` should say `scaled to zero`, or `stopped`, for what nobody uses; `gpu ls` should have nothing you did not
-mean to keep. Never stop or delete what you did not start.
+`policy ls` should say `scaled to zero`, or `stopped`, for what nobody uses; `gpu ls` and `training ls` should have
+nothing going that you did not mean to leave. Never stop or delete what you did not start.
 
 ## When money is the error
 

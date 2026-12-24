@@ -9,8 +9,8 @@
 - The robot's newest `observe(x)` reaches `infer` as it was sent: a dict of arrays, numbers and strings, the task among
   them. Nothing resizes, converts or checks it, so raise an error at the top of `infer` that names a missing key.
 - A camera picture (an HxWx3 uint8 array) is the one thing that travels compressed. The robot shrinks it first to the
-  size the model reads: `sequence_ai.resize_image(frame_user, 224, 224, mode="pad", filter="bilinear")`, with the mode
-  and filter the model was trained with.
+  size the model reads: `np.asarray(sequence_ai.resize_image(frame_user, 320, 240, mode="pad", filter="bilinear"))`,
+  width then height, with the mode and filter the model was trained with. `infer` reads it as a [240, 320, 3] array.
 - What `infer` returns reaches the robot as it is. Return every row of the answer, one a step, with no batch dimension.
   A method that returns one action a call, as `select_action` does, has the robot wait for the network at every step.
 

@@ -113,6 +113,7 @@ from .errors import (
 
 
 if TYPE_CHECKING:
+    from ._core.camera_sheet import camera_sheet
     from ._core.encode import DEFAULT_JPEG_QUALITY, encode, image_size, resize_image
     from ._core.stale import Stale
     from .act import Interrupted, Policy, Ready
@@ -176,6 +177,7 @@ _LAZY = {
     **dict.fromkeys(("Policy", "Interrupted", "Ready"), ".act"),
     "DirectConnection": "._core.direct",
     **dict.fromkeys(("encode", "resize_image", "image_size", "DEFAULT_JPEG_QUALITY"), "._core.encode"),
+    "camera_sheet": "._core.camera_sheet",
     "Stale": "._core.stale",
     **dict.fromkeys(("Video", "Depth", "Tactile"), ".markers"),
 }
@@ -194,6 +196,7 @@ __all__ = [
     "resize_image",
     "image_size",
     "DEFAULT_JPEG_QUALITY",
+    "camera_sheet",
     "Policy",
     "Interrupted",
     "Ready",
@@ -222,7 +225,7 @@ __all__ = [
 
 
 _CLOUD_NAMES = frozenset((
-        "record", "models", "account", "gpu", "gpus", "billing", "usage", "fleet", "decide", "DecideResult", "Model",
+        "models", "account", "gpu", "gpus", "billing", "usage", "fleet", "decide", "DecideResult", "Model",
         "GpuBadRequest", "GpuOverLimit", "GpuNoCard", "DEFAULT_BASE_URL", "Transport",
 ))
 
@@ -236,9 +239,10 @@ _CLOUD_NAMES = frozenset((
 
 _SEQ_NAMES = frozenset((
     "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
-    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "lora", "stats",
-    "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted",
-    "DeploymentState", "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
+    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "lora",
+    "stats", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights", "Secret",
+    "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
+    "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
 ))
 
 
@@ -246,8 +250,8 @@ _SEQ_CLOUD_NAMES = frozenset((
     "DeploymentHandle", "audit", "deploy", "deployment_request", "gpu_add", "gpu_allow", "gpu_history", "gpu_list",
     "gpu_places", "gpu_remove", "gpu_save", "gpu_saved", "gpu_saved_remove", "gpu_ssh", "gpu_usage", "policy_fork",
     "policy_list", "policy_logs", "policy_metrics", "policy_rm", "policy_set", "policy_settings", "policy_source",
-    "policy_start", "policy_status", "policy_stop", "storage", "volume_files", "volume_get", "volume_list", "volume_rm",
-    "volume_show",
+    "policy_start", "policy_status", "policy_stop", "storage", "training_list", "training_logs", "training_start",
+    "training_status", "training_stop", "volume_files", "volume_get", "volume_list", "volume_rm", "volume_show",
 ))
 
 
@@ -295,6 +299,7 @@ def connect(
     observe: Callable[[], Any] | None = None,
     move: Callable[[Any], Any] | None = None,
     limits: dict[str, Any] | None = None,
+    record: str | os.PathLike[str] | None = None,
     wait: bool = True,
 ) -> Policy | Any:
     """
@@ -317,7 +322,8 @@ def connect(
                 (`sequence serve --tls`, serve(tls=True)): the connection accepts that certificate alone, and everything
                 on it is encrypted. Needed for an https:// address; refused for an http:// one, which is not
                 encrypted (a public address over http:// is warned of), and for a name of the platform's
-    timeout_s   how long one request waits for its answer, in seconds
+    timeout_s   how long an act may take, in seconds, and a connect it needs first; everything else a robot asks for
+                waits 30 s at most
     startup_timeout_s, on_warming, on_stale, on_resume
                 how long an act waits for a server that is starting, and what it is told as it waits or as the answer the
                 robot plays runs out and the next comes. An answer runs out its valid steps at the policy's hz after
@@ -368,18 +374,19 @@ def connect(
                 ("accounts/sequences/models/gpt-6-2-astra"), in any case. Named on every connect the robot's
                 connection sends, its renewals too, and the robot's time of use is billed at that one's hour: each
                 one's is in the agent's row of models(endpoint="act"), raw["pricing"]["by_language_model"], and
-                `sequence models` lists them under each agent. One that is none of the agent's is refused at the
-                robot's first connect: wait_until_ready() - or the first act(), where it is not called - raises
-                InvalidRequest (a 400), the ones there are in its details["choices"]. A robot-use agent's alone: refused
-                for a server of your own, and by the platform for a deployment of your own
+                `sequence models` lists them under each agent. One that is none of the agent's is refused: connect()
+                raises InvalidRequest (a 400), the ones there are in its details["choices"] - or, with wait=False,
+                wait_until_ready() or the first act() does. A robot-use agent's alone: refused for a server of your own,
+                and by the platform for a deployment of your own
 
 
 
 
 
     observe     the function act() reads the robot with: one that returns the observation, as observe() takes it -
-                read_sensors_user. With it, each act() calls it on the thread that calls act() - never on another, so
-                a camera or a motor bus that is not safe from two threads needs nothing more - and asks with what it
+                read_sensors_user. With it, each act() calls it on the thread that calls act() - and, with record=, each
+                move() on its own - never on another and never two at once, so a camera or a motor bus that is not safe
+                from two threads needs nothing more - and asks with what it
                 returned, pinned to it; after a wait in the act - a worker starting, a line, its connection made again
                 - it calls it once more, never twice. Where the call before an act still runs (one it gave up on), the
                 act waits for that call to end before it calls the function, and it waits for that and for its answer
@@ -403,6 +410,19 @@ def connect(
                 max_step is declared. A key of a step that holds no number ("thinking") goes as it is. With one of the
                 platform's arms, nothing else holds a step to its joints' limits. Needs move=; None: only that every
                 number is finite
+    record      a folder of this machine to record the robot in, "./towels-runs": a LeRobot v3.0 dataset, which
+                `sequence train` reads, at the policy's hz, which it declares. Each policy.move(step) then reads the
+                robot once more, with observe='s function on the thread that called it, before the step is checked -
+                hold no lock around move() that this function takes - and a step that was written is a frame: what the
+                robot saw, and what its motors took. policy.end_episode(success=) ends an episode and labels it;
+                policy.move(step, intervention=True) is a step a person drove. An episode begins with its first act() or
+                observe(), or with the first step a person drove: those that bring the arm home before it are moved, not
+                recorded, and need no label. Each episode says which version of the policy answered it, as
+                policy.version does. No step waits for the disk: an episode written slower than the robot makes
+                it is not kept, which a warning says. A folder recorded in before is gone on with. With arm=, the frames
+                are in the robot's own units, which `sequence train --arm` turns into the policy's. Nothing of it leaves
+                this machine. Needs observe=, move=, pyarrow (pip install 'sequence-ai[data]') and Python 3.10 or later;
+                None: nothing is recorded
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
                 the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
                 a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
@@ -436,6 +456,12 @@ def connect(
         from .act.gate import gate_of
 
         gate = gate_of(move, limits)
+    recording = None
+    if record is not None:
+        from .act.record import recording_of
+
+        recording = recording_of(record, observe, move)
+        observe = recording.observe
     if arm is not None:
 
 
@@ -473,7 +499,7 @@ def connect(
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                                   on_stale=on_stale, on_resume=on_resume,
                                   arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
-                      observe, wait, gate, unlimited)
+                      observe, wait, gate, unlimited, recording)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -492,18 +518,18 @@ def connect(
 
 
                               **({"language_model": language_model} if language_model is not None else {})),
-                  observe, wait, gate, unlimited)
+                  observe, wait, gate, unlimited, recording)
 
 
 def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
-           unlimited: tuple | None = None) -> Any:
+           unlimited: tuple | None = None, recording: Any = None) -> Any:
     """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
     takes none of these): act() reading the robot with `observe`; move() writing through `gate` - the one gate of each
     handle one connect() made, as they drive one robot's motors; `unlimited`, (arm=, the policies, whether move= was
     given) as the robot wrote them where it gave no limits=: told where nothing checks that arm's steps (arms.unlimited);
-    and, `wait`, the policy waited for until it is ready (Policy._connect_wait). Whatever ends that wait - its bound,
-    Ctrl-C, an error - closes the connection first, then is raised: nothing is left open for a handle the robot never
-    got."""
+    `recording`, connect(record=)'s, where the steps move() writes go; and, `wait`, the policy waited for until it is
+    ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
+    then is raised: nothing is left open for a handle the robot never got."""
     handles = policy if isinstance(policy, tuple) else (policy,)
     try:
         if observe is not None:
@@ -518,7 +544,7 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
                 if through is None:
                     raise InvalidRequest(f"move= is move()'s, and this connection's handle ({type(handle).__name__}) "
                                          "has no move()")
-                through(gate)
+                through(gate, recording)
             if getattr(handles[0], "arm", None) is not None:
                 from .arms.unlimited import guards_too
 
@@ -547,9 +573,10 @@ def _loaded(arm: Any, *, api_key: str | None, base_url: str | None, timeout_s: f
     its policy is on - or None for none."""
     if arm is None:
         return None
+    from ._core.transport import DEFAULT_TIMEOUT_S
     from .arms.robot import load
 
-    return load(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)
+    return load(arm, api_key=api_key, base_url=base_url, timeout_s=None if timeout_s is None else min(timeout_s, DEFAULT_TIMEOUT_S))
 
 
 def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | None = None, *,
@@ -571,9 +598,14 @@ def _own_server(url: str, more: tuple, timeout_s: float | None, token: str | Non
 
     from ._core.warn import warn
 
-    parts = urlsplit(url)
-    from ._core.own_server import PUT_IN, placeholder
+    from ._core.own_server import PUT_IN, address_wrong, placeholder
 
+    for address in (url, *(lines.values() if isinstance(lines, dict) else ())):
+        wrong = address_wrong(address)
+        if wrong is not None:
+            raise InvalidRequest(f"{address} is no address: {wrong}. Put in the address sequence serve prints as it "
+                                 "starts, such as http://127.0.0.1:8000")
+    parts = urlsplit(url)
     if placeholder(parts.hostname):
 
 
@@ -641,7 +673,9 @@ def _pinned(url: str, fingerprint: str | None) -> str | None:
     if urlsplit(url).scheme.lower() == "https":
         if fingerprint is None:
             raise InvalidRequest(f"{url} is reached over HTTPS on its own certificate: give its SHA-256 fingerprint, "
-                                 f"the one the server printed as it started - connect({url!r}, fingerprint=...)")
+                                 f"the one the server printed as it started - connect({url!r}, fingerprint=...). One "
+                                 "that printed none was started without --tls: start it with --tls, or give its "
+                                 "http:// address where the network between is your own")
         return normalize_fingerprint(fingerprint)
     if fingerprint is not None:
         raise InvalidRequest(f"fingerprint= pins the certificate of an https:// server, and {url} is http://, which "
@@ -729,14 +763,13 @@ def _lines_of(lines: Any, *, address: bool) -> list[str] | dict[str, str]:
 def _named(pinged: Any) -> str | None:
     """The policy a server of one's own names on its /ping (serve()'s "policy": sequence serve's class and act function), as a
     name is written - the name its Policy goes by; None where its /ping did not answer 200, or named none."""
+    from ._core import which
+
     try:
         said = pinged.json() if pinged is not None and pinged.status_code == 200 else None
     except ValueError:
         return None
-    policy = said.get("policy") if isinstance(said, dict) else None
-    if not isinstance(policy, str):
-        return None
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", policy).strip("-._")[:64] or None
+    return which.name_of(said.get("policy")) if isinstance(said, dict) else None
 
 
 def _name_of(url: str) -> str:

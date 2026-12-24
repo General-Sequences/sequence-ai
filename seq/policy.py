@@ -296,19 +296,6 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
     return decorator
 
 
-def _first_error(exc: Exception) -> str:
-    """A pydantic ValidationError's first message, without pydantic's URL footer; any other exception as itself."""
-    errors = getattr(exc, "errors", None)
-    if callable(errors):
-        try:
-            first = errors()[0]
-            where = ".".join(str(p) for p in first.get("loc") or ())
-            return f"{where}: {first['msg']}" if where else str(first["msg"])
-        except Exception:
-            pass
-    return str(exc)
-
-
 
 def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
     """`@seq.policy(hz=..., action_chunk_valid_len=..., ...)` — capture the policy's declaration and register the class.

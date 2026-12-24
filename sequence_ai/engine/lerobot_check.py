@@ -27,7 +27,7 @@ import math
 import os
 import re
 import shlex
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -38,11 +38,13 @@ import numpy as np
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
-__all__ = ["Found", "check", "data_files", "listed", "read_info"]
+__all__ = ["Found", "check", "data_files", "listed", "no_action", "read_info"]
 
 _VISUAL = ("video", "image")
 _WON = ("next.success", "is_episode_successful", "is_success")      # a frame's columns that say its episode succeeded
 _LABELS = "a label is True, False, 1, 0 or nothing"
+_WORDS = {"success": True, "failure": False}        # and in meta/episodes' `episode_success`, which is Evo-RL's
+_COUNTS = ("timestamp", "frame_index", "episode_index", "index", "task_index")     # columns every dataset has
 _WIDE = 1024                    # a column of more numbers a frame is a map, a depth camera's: they are not read here
 _SHORT_S = 1.0                  # an episode shorter than this holds hardly one chunk of actions
 _STILL = 0.01                   # of the dataset's range: an episode in which every number moves by less is still
@@ -60,6 +62,7 @@ class Found:
     success: dict = field(default_factory=dict)         # {an episode: True, False, or None where nothing labels it}
     tasks: dict = field(default_factory=dict)           # {task_index: the task in words}
     episode_tasks: dict = field(default_factory=dict)   # {an episode: the task_index of each task its frames are of}
+    videos: dict = field(default_factory=dict)          # {an episode: {a camera: (file, from second, to or None)}}
     wrong: list = field(default_factory=list)           # [{"episode", "file", "why"}]: what cannot be trained on
     suspicious: list = field(default_factory=list)      # the same of what is worth a look
     unread: dict = field(default_factory=dict)          # {a column of the observations no example holds: why}
@@ -72,23 +75,26 @@ class Found:
             why.setdefault(each["episode"], f"{each['why']} ({each['file']})" if each["file"] else each["why"])
         if None in why:
             raise InvalidRequest(f"{self.folder}: {why[None]}")
+        if not self.frames:
+            raise InvalidRequest(f"{self.folder} holds no episode to train on")
         if len(why) == len(self.frames):
-            first = "; ".join(f"episode {n}: {said}" for n, said in list(why.items())[:3])
-            raise InvalidRequest(f"{self.folder}: none of its {len(why)} episodes can be trained on: {first}")
+            raise InvalidRequest(f"{self.folder}: {_none_of(why)}")
         return why
 
 
 def read_info(folder: str | os.PathLike) -> dict:
-    """A dataset's meta/info.json. InvalidRequest for a folder with none, one that does not say its frames' rate and
-    columns, or a dataset in a form that is not read."""
+    """A dataset's meta/info.json, its rate a number and each column's shape a list of them. InvalidRequest for a folder
+    with none, one that does not say its frames' rate and columns, or a dataset in a form that is not read."""
     path = Path(folder) / "meta" / "info.json"
     if not path.is_file():
         raise InvalidRequest(f"{folder} is no LeRobot dataset: it has no meta/info.json")
     with _reading(path):
         info = json.loads(path.read_text())
         version, fps = str(info.get("codebase_version", "")), float(info["fps"])
+        info["fps"] = int(fps) if fps.is_integer() else fps
         for feature in dict(info["features"]).values():
-            feature["dtype"], int(np.prod(feature.get("shape") or [1]))
+            feature["shape"] = [int(n) for n in feature.get("shape") or [1]]
+            feature["dtype"], int(np.prod(feature["shape"])), iter(feature.get("names") or ())
     if not version.startswith(("v3.", "v2.")):
         raise InvalidRequest(f"{folder} is a LeRobot {version or 'dataset of no version'}: v3.0 and v2.1 are read")
     if not (math.isfinite(fps) and fps > 0):
@@ -131,16 +137,16 @@ def listed(folder: Path) -> dict:
     return out
 
 
-def check(folder: str | os.PathLike) -> Found:
+def check(folder: str | os.PathLike, *, videos: bool = True) -> Found:
     """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
-    is no such dataset."""
+    is no such dataset. `videos=False`: of one whose videos are not here, everything but them."""
     try:
         import pyarrow  # noqa: F401
     except ImportError:
         raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                              hint="pip install 'sequence-ai[data]'") from None
     with _reading(Path(folder)):
-        return _Check(Path(folder)).run()
+        return _Check(Path(folder), videos).run()
 
 
 @dataclass
@@ -164,8 +170,8 @@ class _Rows:
 class _Check:
     """One look through a dataset."""
 
-    def __init__(self, folder: Path) -> None:
-        self.folder, info = folder, read_info(folder)
+    def __init__(self, folder: Path, opened: bool) -> None:
+        self.folder, self.opened, info = folder, opened, read_info(folder)
         self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
         seen = {k: f for k, f in info["features"].items() if k.startswith("observation.") or k == "action"}
         self.found = Found(folder, info, unread={k: _unread(f) for k, f in seen.items() if _unread(f)})
@@ -200,9 +206,10 @@ class _Check:
                                   f"`{label} --failed`")
         total = len(found.frames)
         for why in {each["why"]: None for each in found.wrong}:         # said of every episode, it is the dataset's
-            alike = [each for each in found.wrong if each["why"] == why]
-            if 1 < total == len({each["episode"] for each in alike}):
-                found.wrong = [{**alike[0], "episode": None}, *(each for each in found.wrong if each["why"] != why)]
+            alike = {each["episode"]: each for each in found.wrong[::-1] if each["why"] == why}
+            if 1 < total == len(alike) and None not in alike:
+                found.wrong = [{**alike[min(alike)], "episode": None, "why": _none_of({n: why for n in alike})},
+                               *(each for each in found.wrong if each["why"] != why)]
         found.wrong.sort(key=lambda each: -1 if each["episode"] is None else each["episode"])
         return found
 
@@ -225,7 +232,9 @@ class _Check:
                 self._wrong(row["episode_index"], "", "meta/episodes lists it twice")
             self.found.said[row["episode_index"]] = row
         if "action" not in {*self.numbers, *self.maps}:
-            self._wrong(None, "meta/info.json", "it holds no action to train on")
+            features = self.found.info["features"]
+            self._wrong(None, "meta/info.json", "its column action holds no numbers" if "action" in features else
+                        f"it has {no_action(features)}")
         path = self.folder / "meta" / ("tasks.parquet" if self.v3 else "tasks.jsonl")
         try:
             self.found.tasks = _tasks(path)
@@ -376,9 +385,8 @@ class _Check:
         """Each episode's label: that of meta/episodes, else of the frames' own column where it says one of them won."""
         labels = {}
         for n in self.found.frames:
-            value = self.found.said.get(n, {}).get("success")
             try:
-                labels[n] = _label(value)
+                labels[n] = _label(_said_of(self.found.said.get(n, {})))
             except ValueError as exc:
                 self._wrong(None, "", f"episode {n}'s success is {exc} in meta/episodes: {_LABELS}")
                 labels[n] = None
@@ -391,15 +399,19 @@ class _Check:
 
     # --- its videos ---------------------------------------------------------------------------------------------------
     def _videos(self, pool: Any) -> None:
-        """Each episode's frames looked for in its videos, where a reader looks for them."""
-        wanted: dict = {}
-        for n in self._good():
+        """Where each episode's videos are, and its frames looked for in them, where a reader looks for them."""
+        wanted, good = {}, set(self._good())
+        for n in sorted(self.found.frames):
             for camera in self.videos:
                 try:
                     path, *span = self._span(n, camera)
-                    wanted.setdefault(path, []).append((n, *span))
                 except ValueError as exc:
-                    self._wrong(n, "", str(exc))
+                    if n in good:
+                        self._wrong(n, "", str(exc))
+                    continue
+                self.found.videos.setdefault(n, {})[camera] = (path, *span)
+                if n in good and self.opened:
+                    wanted.setdefault(path, []).append((n, *span))
         for path, got in zip(wanted, pool.map(self._shown, wanted)):
             for n, begin, end in wanted[path]:
                 why = got if isinstance(got, str) else self._held(self.rows[n][0], begin, end, *got)
@@ -423,8 +435,8 @@ class _Check:
         if self.v3 and None in held.values():
             raise ValueError(f"meta/episodes does not say where its video of {camera} is")
         path = _inside(self.folder, path, {**held, "video_key": camera, "episode_chunk": chunk, "episode_index": n})
-        return (self._name(path), float(held["from_timestamp"] or 0),
-                said.get(f"videos/{camera}/to_timestamp") if self.v3 else None)
+        end = said.get(f"videos/{camera}/to_timestamp") if self.v3 else None
+        return self._name(path), float(held["from_timestamp"] or 0), None if end is None else float(end)
 
     def _shown(self, path: str) -> Any:
         """(when the frames of one of its videos are shown, their sizes), or why it has none."""
@@ -462,7 +474,7 @@ class _Check:
             if not moved:
                 self._odd(n, "nothing moves in it: its action and its state stay where they are")
             alike = seen.setdefault((r.n, r.digest.digest()), [])
-            if alike and self._stills(alike[0]) == self._stills(n):
+            if alike and (self.opened or not self.videos) and self._stills(alike[0]) == self._stills(n):
                 self._odd(n, f"it is episode {alike[0]} again, byte for byte")
             alike.append(n)
         paces = [r.pace for r in rows.values() if r.pace]
@@ -542,6 +554,29 @@ def _absent(file: Any, column: str, leaf: str) -> Optional[np.ndarray]:
     return pc.and_(*(pc.struct_field(held, k).is_null() for k in ("bytes", "path"))).to_numpy(zero_copy_only=False)
 
 
+def no_action(features: Iterable[str]) -> str:
+    """What is said of a dataset without an action, with the columns it has: those that count its frames, as every
+    dataset's do, only where it has no other."""
+    names = [name for name in features if name not in _COUNTS] or list(features)
+    more = [f"{len(names) - 10:,} more"] if len(names) > 10 else []
+    return "no column named action to train on" + (f", only {_and([*names[:10], *more])}" if names else "")
+
+
+def _none_of(why: Mapping) -> str:
+    """What is said of a dataset all of whose episodes are broken, {its number: why}."""
+    first = min(why)
+    if len(why) == 1:
+        return f"its one episode cannot be trained on: episode {first}: {why[first]}"
+    named, others = _named(why)
+    return (f"none of its {len(why):,} episodes ({', '.join(named)}{f' and {others:,} more' if others else ''}) can be "
+            f"trained on: episode {first}: {why[first]}")
+
+
+def _and(words: Sequence[str]) -> str:
+    """Several in words: a, b and c."""
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
 def _named(numbers: Iterable[int], most: int = 10) -> tuple:
     """Episodes by their numbers: (as `sequence data label` takes them, ["3", "7", "12-20"], the first of many; how
     many others there are)."""
@@ -552,6 +587,12 @@ def _named(numbers: Iterable[int], most: int = 10) -> tuple:
         else:
             runs.append([n, n])
     return [f"{a}-{b}" if b > a else f"{a}" for a, b in runs[:most]], sum(b - a + 1 for a, b in runs[most:])
+
+
+def _said_of(row: Mapping) -> Any:
+    """What an episode's row of meta/episodes says of whether it is a success: None where nothing does."""
+    own, word = row.get("success"), row.get("episode_success")
+    return _WORDS.get(str(word), word) if own is None else own
 
 
 def _label(value: Any) -> Optional[bool]:

@@ -43,6 +43,8 @@ from seq.errors import PolicyDefinitionError
 
 CHECKED_ACTS = 8
 
+_CODE_BYTES = 256 * 2 ** 20
+
 
 @dataclass
 class Served:
@@ -230,8 +232,48 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     sample = adapter.sample()
     examples = _observed(sample)
     copy = PolicyCopy(adapter, checked=checked, checked_on=_examples(sample, checked))
+    copy.runs = _runs(spec, folder, own, over, dirs)
     return Served(spec.name, copy.call, copy.batch, examples[0] if examples else None, adapter.shutdown, copy,
                   examples, _plays(spec))
+
+
+def _runs(spec: Any, folder: Path, own: dict[str | None, str], over: str | None, dirs: Any) -> dict:
+    """What `sequence serve` reads, as its robots' Policy.version says it (_core/which.py): the policy's name, the hash of
+    its code, and its weights as --weights names them (built_from), with what tells one of a name from another - a
+    Hugging Face repo's commit, the hash of the file sequence train wrote. Nothing for what is not known, as of a
+    folder's."""
+    from seq import source
+    from sequence_ai.engine.trained import FILE
+
+    read = dirs if isinstance(dirs, dict) else {None: dirs}
+    revisions = [(f"{part}=" if part else "", None if part in own else _commit(read[part])) for part in _declared(spec)]
+    if over is not None:
+        revisions.append(("", source.file_sha256(Path(over) / FILE)))
+    said = {"policy": spec.name, "code": _code(folder), "weights": ", ".join(built_from(spec, own, over)),
+            "weights_revision": ", ".join(name + (revision or "not known") for name, revision in revisions)
+            if any(revision for _, revision in revisions) else None}
+    return {name: value for name, value in said.items() if value}
+
+
+def _commit(folder: str) -> str | None:
+    """The commit of a Hugging Face repo downloaded to `folder`, whose cache keeps each in snapshots/<commit>."""
+    path = Path(folder)
+    return path.name if path.parent.name == "snapshots" else None
+
+
+def _code(folder: Path) -> str | None:
+    """The files of the policy's folder as one hash, the one `sequence deploy` prints of them - or the one file it is
+    served from; None where they are more than code is, or one cannot be read."""
+    from seq import discover, source
+
+    files = [(folder, folder.name)] if folder.is_file() else discover.files_of(folder.resolve())
+    try:
+        sizes = {path: path.stat().st_size for path, _ in files}
+        if sum(sizes.values()) > _CODE_BYTES:
+            return None
+        return source.files_sha256((name, sizes[path], source.file_sha256(path)) for path, name in files)
+    except OSError:
+        return None
 
 
 def _plays(spec: Any) -> dict:
@@ -644,7 +686,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     from sequence_ai.engine.kept import jax_cache
     from sequence_ai.engine.optimize import check_switches
     from sequence_ai.engine import ranks as _ranks
-    from sequence_ai.engine.serve import answered_at, robot_url, serve as engine_serve
+    from sequence_ai.engine.serve import _NoThread, answered_at, robot_url, serve as engine_serve
     from sequence_ai.errors import Conflict
 
     check_switches(cuda_graphs=cuda_graphs, whole_graph=whole_graph, torch_compile=torch_compile,
@@ -707,6 +749,8 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
         if failed.errno != errno.EADDRINUSE:
             raise
         raise Conflict(failed.strerror or str(failed)) from None
+    except _NoThread as refused:
+        raise Conflict(str(refused)) from None
     finally:
         served.shutdown()
     return 0

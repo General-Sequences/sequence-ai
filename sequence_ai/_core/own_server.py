@@ -57,6 +57,9 @@ _NOT_A_HOST = re.compile(r"[^A-Za-z0-9._:%-]")
 PUT_IN = ("put the address of the machine running sequence serve in its place - 127.0.0.1 on that machine itself, its "
           "address on your network from another (sequence serve prints both as it starts)")
 
+STUCK = ("it took this machine's connection and did not answer, so it may be stuck: see what sequence serve prints "
+         "there, and start it again if it is")
+
 
 
 
@@ -83,6 +86,53 @@ def placeholder(host: Optional[str]) -> bool:
     return bool(host) and _NOT_A_HOST.search(host) is not None
 
 
+def address_wrong(url: str) -> Optional[str]:
+    """What is wrong in `url` that no machine can be reached at it as it is written - its brackets, its port, a part of
+    its host a name cannot have - in words that follow "<url> is no address: "; None for one that may just not answer.
+    Asked before a connection is tried, which would raise Python's own UnicodeError or ValueError for these."""
+    if any(c.isascii() and not c.isprintable() for c in url):
+        return "it holds a character no address has, such as a line break"
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return ("its host opens a [ and never closes it" if ("[" in url) != ("]" in url)
+                else "what its [ ] hold is no IPv6 address")
+    try:
+        port = parts.port
+    except ValueError:
+        port = 0
+    if port == 0:
+        return "what follows its last colon is no port - a port is a whole number from 1 to 65535"
+    if not host:
+        return "it names no machine"
+    if ":" not in host:
+        labels = host.removesuffix(".").split(".")
+        if not labels[0]:
+            return f"its host, {host}, has nothing before its first dot"
+        if not all(labels):
+            return f"its host, {host}, has nothing between two of its dots"
+        if max(map(len, labels)) > 63:
+            return "its host has a part longer than 63 characters, which no name can have"
+    try:
+        httpx.URL(url)
+    except httpx.InvalidURL as e:
+        return f"it cannot be read as one ({e})"
+    return None
+
+
+def without_user(url: str) -> str:
+    """`url` without the user name and password before its last @, which may hold what no host can: a password's [ is no
+    host's. For an address httpx alone reads."""
+    return re.sub(r"^(https?://)[^/?#]*@", r"\1", url, flags=re.IGNORECASE)
+
+
+def here(url: str) -> bool:
+    """Whether `url` is an address of this machine's own (127.0.0.1, localhost, ::1): no network is on the way to it."""
+    host = (urlsplit(url).hostname or "").lower()
+    return host in ("localhost", "::1") or host.startswith("127.")
+
+
 def finds(url: str) -> bool:
     """Whether this machine finds an address for `url`'s host, looked up as a connection would: no address for it - a
     name mistyped, or one only another network knows - is no server to reach, whatever listens."""
@@ -107,6 +157,9 @@ def unreached_why(url: str) -> str:
         return f"{host} is a placeholder, not an address: {PUT_IN}"
     if not finds(url):
         return f"this machine finds no address for {host}: {PUT_IN}"
+    if here(url):
+        return (f"nothing answers at {url}: check that sequence serve runs on this machine, at the address and port it "
+                "printed as it started")
     return (f"nothing answers at {url}, or this machine's network does not reach it: check that sequence serve runs "
             "there and listens on an address this machine reaches - by default it listens on every address of its "
             "machine; with --host 127.0.0.1, on that machine alone")
@@ -233,6 +286,7 @@ class OwnGateway:
         self.poll_s = 0.5
         self._heard = False
         self._plays: dict = {}
+        self._runs: Any = None
         self._asked = False
         self._unreached: Optional[str] = None
         self._proxied: Optional[str] = None
@@ -254,7 +308,7 @@ class OwnGateway:
             said = {"worker_url": self.base_url, "direct_secret": self._token or "",
                     "cert_fingerprint": self._fingerprint, "lease": {"epoch": 1, "ttl_s": _LEASE_S}, "params": {},
                     "keepalive": None,
-                    **self._declared()}
+                    **self._declared(), "runs": self._runs}
 
             look(self.base_url, *self._asking(), timeout_s or self._timeout_s)
             return said
@@ -296,7 +350,8 @@ class OwnGateway:
 
 
             return {"ready": False, "status": self._status, "eta_s": None, "address": self.base_url,
-                    "failed": _failed(exc), **({} if stopped else {"why": self._proxied or self.unreached()})}
+                    "failed": _failed(exc), **({} if stopped else {"why": self._proxied or (
+                        STUCK if isinstance(exc, httpx.ReadTimeout) else self.unreached())})}
         self._heard = True
         self._take_play(r)
         serve_said = "x-seq-server" in r.headers
@@ -396,13 +451,13 @@ class OwnGateway:
                              hint="let WebSockets (GET /stream) through this network's proxy or firewall")
 
     def _take_play(self, r: Any) -> None:
-        """What a 200 of the server's /ping says of how its robots play an answer, kept (_declared), and whether they
-        may send video (`video`)."""
+        """What a 200 of the server's /ping says of how its robots play an answer, kept (_declared), what it runs, and
+        whether they may send video (`video`)."""
         if r.status_code != 200:
             return
         try:
             said = r.json()
-            play, video = said.get("play"), said.get("video")
+            play, video, self._runs = said.get("play"), said.get("video"), said.get("runs")
         except (ValueError, AttributeError):
             play = video = None
         if isinstance(play, dict):
@@ -448,13 +503,15 @@ def _not_seated(r: Any) -> Optional[str]:
 
 
 def _failed(exc: BaseException) -> str:
-    """How a ping's connection failed, in words a wait's give-up says (waits._not_up): "refused" - nothing listens at the
-    address, or something on the way refuses the connection; "no answer" - nothing came back in time, as where a network
-    drops what it is sent; else the error's own words."""
+    """How a ping failed, in words a wait's give-up says (waits._not_up): "refused" - nothing listens at the address, or
+    something on the way refuses the connection; "no answer" - connected, and nothing came back in time; "no connection"
+    - none made in time, as where a network drops what it is sent; else the error's own words."""
     if _refused(exc):
         return "refused"
-    if isinstance(exc, httpx.TimeoutException):
+    if isinstance(exc, httpx.ReadTimeout) and not hasattr(exc, "through"):
         return "no answer"
+    if isinstance(exc, httpx.TimeoutException):
+        return "no connection"
     return error_text(exc) or type(exc).__name__
 
 

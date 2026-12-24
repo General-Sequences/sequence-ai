@@ -18,6 +18,7 @@ import pytest
 
 pytest.importorskip("sequence_ai.base")       # engine.stream reads the contract's codec and limits: Python 3.10+
 
+from sequence_ai.engine import stream as stream_mod  # noqa: E402
 from sequence_ai.engine.failed import SAID, FailedEpisodes  # noqa: E402
 from sequence_ai.engine.stream import Deferred, EpisodeFailed, StreamError, StreamStore  # noqa: E402
 
@@ -102,6 +103,33 @@ def test_an_act_waits_for_frames_on_their_way_and_one_that_never_comes_is_named(
             await quick.before("e2", 5)
         assert missing.value.missing and missing.value.first == 2
         await quick.before("e2", 2)                              # nothing waited for: its 0 and 1 went
+
+    asyncio.run(main())
+
+
+def test_frames_no_copy_could_take_go_again_as_an_act_of_their_episode_comes(monkeypatch):
+    """An episode's frames no copy has room for wait to go again, longer each time - 30 s here. An act of the episode
+    may be what makes the room (its robot has left the episode that holds the copy), so they go again as it comes: it
+    waits for none of that."""
+    monkeypatch.setattr(stream_mod, "_DEFERRED_FIRST_S", 30.0)
+    room, tries = [], []
+
+    async def observe(eid, frames, handed):
+        tries.append(len(frames))
+        if not room:
+            raise Deferred("all replicas bound to active episodes (1)", no_place=True)
+        return [{"ok": True}] * len(frames)
+
+    async def main():
+        store = StreamStore(wait_s=2.0)
+        store.put("e2", _frames(0), [], 100)
+        forwarding = asyncio.ensure_future(store.forward("e2", observe))
+        while not tries:
+            await asyncio.sleep(0)
+        room.append(True)
+        assert await store.before("e2", 1) == 1
+        await forwarding
+        assert tries == [1, 1]
 
     asyncio.run(main())
 
@@ -938,6 +966,22 @@ def test_an_episode_whose_state_holds_nothing_is_lost_from_past_its_first_whatev
             assert told.value.cause == "not_saved" and "it began on another server" in str(told.value)
         else:
             assert store.failure("e1") is None
+
+
+def test_red_an_episode_that_failed_keeps_nothing_and_takes_all_its_robot_goes_on_sending():
+    """Ten times what a server keeps of an episode: none of it is refused for want of room - its robot, told that, would
+    hold back the act that says the episode failed - and none is kept, as no copy reads it."""
+    store = StreamStore(every=lambda: True, max_frames=8, max_bytes=1000)
+    store.put("e1", _frames(0, 1), [], 200)
+    assert _observed(store, "e1") == [(0, 0), (1, 1)]
+    store.put("e1", _frames(3, 4), [2], 200)
+    assert _observed(store, "e1") == [] and store.bytes == 0             # 2 was left out: it failed
+    for n in range(5, 85):
+        store.put("e1", _frames(n), [], 100)
+        assert store.bytes == 0
+    with pytest.raises(EpisodeFailed) as told:
+        asyncio.run(store.before("e1", 85))
+    assert "observation 2 was left out" in str(told.value)
 
 
 def test_an_episode_refused_at_its_first_and_sent_again_is_whole_from_it():

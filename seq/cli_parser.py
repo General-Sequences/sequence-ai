@@ -63,7 +63,9 @@ def _same(value: str, choices: Any) -> str | None:
 
 
 
-_CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage".split())
+_CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage training".split())
+
+_CLOUD_TRAIN = ("--gpu", "--max-usd")
 
 
 
@@ -159,6 +161,9 @@ class _Parser(argparse.ArgumentParser):
             removed = _replaced(f"{getattr(parsed, 'cmd', None)} {extra[0]}")
             if removed:
                 self.exit(2, removed)
+            flag = extra[0].partition("=")[0]
+            if getattr(parsed, "cmd", None) == "train" and flag in _CLOUD_TRAIN and not loaded("seq.commands"):
+                self.exit(2, f"error[invalid_request]: {needs_cloud(f'`{PROG} train {flag}`')}\n")
 
             from gettext import gettext as _
 
@@ -193,6 +198,13 @@ class _Parser(argparse.ArgumentParser):
 
             self.exit(2, f"error[invalid_request]: `{self.prog} {value}` is no command: {said}\n")
         super()._check_value(action, value)
+
+
+def _port(text: str) -> int:
+    """`--port`: past what a port can be, the socket raises an OverflowError of its own."""
+    if not text.isdigit() or int(text) > 65535:
+        raise argparse.ArgumentTypeError(f"{text}: a port is a whole number from 1 to 65535")
+    return int(text)
 
 
 def _version() -> str:
@@ -298,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="time the policy on this machine and serve nothing: built and warmed up as served, the "
                         "speed-ups kept, then each batch size's first call and the p50, p95 and p99 of "
                         "100 more on its @seq.sample, and the GPU memory it held")
-    p.add_argument("--port", type=int, default=8000, help="the port it listens on (default 8000)")
+    p.add_argument("--port", type=_port, default=8000, help="the port it listens on (default 8000)")
     p.add_argument("--host", default=None,
                    help="the address it listens on (default: every address of this machine; 127.0.0.1: this one only)")
     p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
@@ -363,9 +375,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a LeRobot dataset to train on: its folder, or hf://org/name (repeat it to train on several "
                         "together)")
     p.add_argument("--arm", default=None, metavar="ARM",
-                   help="for a dataset of the robot's own units - a teleoperated recording, a public one - the robot's "
-                        "arm, whose recorded(row) turns each frame into the policy's: its folder, written as a path "
-                        "(./arm), or an arm's name")
+                   help="for a dataset of the robot's own units, the arm that turns each frame into the policy's: the "
+                        "one the robot recorded it with (connect(arm=, record=)), or, for a teleoperated recording or "
+                        "a public dataset, one that has recorded(row). Its folder, written as a path (./arm), or its "
+                        "name")
     p.add_argument("--name", default=None, help="the policy to train, when the folder holds several")
     p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
                    help="a folder holding the weights to start from, read instead of downloading them; PART=DIR for a "

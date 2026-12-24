@@ -9,7 +9,7 @@ least 10% faster. The speed-ups that change the outputs are yours to turn on, ea
 | Switch | With `sequence serve` | On by default | Changes the outputs | What it does |
 |---|---|---|---|---|
 | `cuda_graphs` | `--no-cuda-graphs` leaves it out | yes, on a PyTorch policy | no | Replays each module the model calls more than once per run with the same shapes, a denoiser for example, from a CUDA graph of its own kernels. |
-| `whole_graph` | `--no-whole-graph` leaves it out | yes, on a PyTorch policy | no | Replays a run's whole call into the model, its denoising loop and the noise it draws included, as one graph where it can be captured. Where it cannot, `cuda_graphs` alone. |
+| `whole_graph` | `--no-whole-graph` leaves it out | yes, on a PyTorch policy | no | Replays a run's whole call into the model, its denoising loop and the noise it draws included, as one graph where it can be captured: of several such calls, the one that makes the act the fastest. Where none can, `cuda_graphs` alone. |
 | `torch_compile` | `--torch-compile` | no | yes | Compiles the modules the act spends its time in with `torch.compile`. |
 | `fused_kernels` | `--fused-kernels` | no | yes | Runs each norm, gated activation and rotary embedding in those modules as one kernel. |
 | `tensorrt` | `--tensorrt` | no | yes | Builds those modules with TensorRT, TF32 off. Install the torch-tensorrt made for your torch: `pip install "torch-tensorrt==2.9.*"` for torch 2.9. |
@@ -61,10 +61,15 @@ an episode of 32 or more of your robot's own observations checks more.
 `sequence serve` keeps what the checks turned on in `~/.cache/sequence-ai/optimize`. The next start puts it in place
 without checking again, unless your policy, its weights, its observations, the GPU, the driver or a version changed:
 its log then says `optimize: cuda_graphs, whole_graph on, as an earlier check kept them`. Each graph is still captured
-beside the model's own run, and kept only where its output is the same, byte for byte. A switch that changes the outputs
-is checked at every start. [What it keeps for the next
+beside the model's own run, and kept only where its output is the same, byte for byte. The first call with other values
+than those is answered by the model's own run too, and the graph kept only where its output is the same again. A switch
+that changes the outputs is checked at every start. [What it keeps for the next
 start](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start) says when the checks run again, and
 how to clear the folder.
+
+A graph sees what its call is given, and no change you make to the model itself between acts: a number or a LoRA adapter
+set on it, a picture encoded and kept on it. Hand such a thing to the call as an argument. A tensor is read again on each
+act, and each other value gets a graph of its own.
 
 ## Reading what it kept
 
@@ -75,11 +80,9 @@ how to clear the folder.
 optimize: cuda_graphs on - infer._policy.model.action_head.model (4 calls a run), infer._policy.model.action_head.action_encoder (4 calls a run), infer._policy.model.action_head.action_decoder (4 calls a run): the same outputs, bit for bit, on 8 runs; act 149.9 → 117.5 ms
 ```
 
-A switch that is off says why. On the same model, `whole_graph` said of the action head's whole call
-`infer._policy.model.action_head.get_action: its graph's output differed from eager mode's`, and stayed off. A switch
-that changes the outputs also gives the largest differences it found: `--precision fp16` there gave a `max_abs` of
-0.0797659, a `mean_abs` of 0.0110621 and a `cosine` of 0.999861. A server's `/ping` lists the switches on, and
-`python -m sequence_ai.check http://<gpu>:8000` prints them on the robot.
+A switch that is off says why. One that changes the outputs also gives the largest differences it found: on that model
+`--precision fp16` gave a `max_abs` of 0.0797659, a `mean_abs` of 0.0110621 and a `cosine` of 0.999861. A server's
+`/ping` lists the switches on, and `python -m sequence_ai.check http://<gpu>:8000` prints them on the robot.
 
 ## A JAX policy
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from typing import Any
 
 from .._core import marked_observe as _marked
@@ -60,6 +61,9 @@ _SLOW = ", slower than its start usually takes"
 _NO_STAGE = "starting the machine for the model, which can take minutes"
 _MINUTES = ", which can take minutes"
 
+_UNREAD = frozenset({"database_busy", "seat_unwritten", "ban_list_unread"})
+_BUSY = "the platform's database is busy: asking again"
+
 
 def _stage_words(said: dict) -> str | None:
     """Where the start a ready poll's answer stands for is (its `stage`), in its words - a deployment on CPU's (`cpu`)
@@ -111,15 +115,21 @@ class _Ready:
         A seat follows the Policy that holds it: given back the moment that Policy closes (`close()`, the end of a
         `with`) or its process exits or is told to end (SIGTERM, SIGHUP), and within 60 s of a crash; while the Policy
         is open it is kept by a background keepalive, and a seat holds its worker, billed as it runs, whether or not the
-        robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. One of the
-        platform's robot-use agents ends an episode its robot has sent nothing for in 60 s, as its model calls cost the
-        account while it runs, and refuses the acts after it until end_episode() starts another. Its worker's
-        `idle_timeout` runs from when the robot goes. So is what its connect gives this robot before its first act - its
-        seat, the worker started
-        for it, its place in line, which its polls keep - so a robot that gives up waiting frees them at once, or within
-        60 s when it is killed. A robot whose seat went takes one again at its next act, or waits in line.
+        robot acts, with no limit: a robot may stay connected to several policies and act on one at a time. A model the
+        platform runs itself on a GPU ("system-pi05-droid") gives that GPU back after 30 minutes with no act:
+        wait_until_ready() starts another. One of the platform's robot-use agents ends an episode its robot has sent
+        nothing for in 60 s, as its model calls cost the account while it runs, and refuses the acts after it until
+        end_episode() starts another. A worker's `idle_timeout` runs from when the robot goes. So is what its connect
+        gives this robot before its first act - its seat, the worker started for it, its place in line, which its polls
+        keep - so a robot that gives up waiting frees them at once, or within 60 s when it is killed. A robot whose seat
+        went takes one again at its next act, or waits in line.
         """
+        asked = time.monotonic()
         body = self._ready_body()
+        if self._acted_on is None or threading.current_thread() in (self._observed_on, self._acted_on):
+
+
+            self._robots_waits.asked(asked, bool(body.get("ready")))
         return Ready(bool(body.get("ready")), body.get("eta_s"), body.get("card"), body)
 
     def _ready_body(self) -> dict:
@@ -138,6 +148,8 @@ class _Ready:
         session = getattr(self._t, "session", None)
 
         query = f"model={name_or_id(self._model)}" + (f"&session={session}" if session else "")
+        reaches = getattr(self._t, "reaches", None)
+        query += f"&reaches={reaches}" if reaches else ""
         try:
             return self._t.get(f"/v1/act/ready?{query}")
         except Unavailable as exc:
@@ -175,6 +187,9 @@ class _Ready:
                 for step in policy.act().steps:
                     robot.step(step)
 
+        Called in the middle of a run, after an act() that raised, observe() after it: an observation that this wait
+        left more than 5 s old is not acted on (Unavailable, details.reason "waited").
+
         It places the robot itself: its polls only look, and while one says the robot holds nothing (`cold`) it
         connects - at most once every `poll_s` - which seats the robot on a running worker with room, starts a worker
         for it on the closest GPU available, or puts it in line. In line, its connect asks for a seat again at the
@@ -185,8 +200,8 @@ class _Ready:
 
         Once it is seated, the connection to the worker is opened before it returns - the TLS handshake done and the
         worker's certificate checked - so an act sent at once waits for neither, and from then on the robot holds its
-        place on the worker as a first act would have given it. That takes at most the connection's own timeout
-        (connect(timeout_s=), 30 s by default). A connection that fails, or is still opening then, does not hold it: a
+        place on the worker as a first act would have given it. That takes at most 30 s, or connect(timeout_s=)
+        where that is shorter. A connection that fails, or is still opening then, does not hold it: a
         warning says so, and the first act connects or opens its own. Where it stopped in its TCP connect to the
         worker's port, as a proxy or a firewall that lets port 443 alone out stops it, the warning calls nothing ready
         and says that port and what may stop it; an act that still does not reach it raises Unavailable saying so.
@@ -216,7 +231,9 @@ class _Ready:
         rather than wait, not this wait the robot asked for - it lasts 1800 s from its start, as the platform names no
         deadline for a start; a line lasts until the platform's queue_timeout_s ends it.
         """
-        return self._wait_ready(timeout_s, poll_s)
+        took = self._wait_ready(timeout_s, poll_s)
+        self._robots_waits.end()
+        return took
 
     def _connect_wait(self) -> float:
         """connect()'s own wait (wait=True, its default), before it hands the robot its Policy: wait_until_ready()'s,
@@ -276,10 +293,10 @@ class _Ready:
         own = gpu.get("stage")
         words = ("its version is building" if d.get("status") == "building"
                  else _STAGE_WORDS.get(own, own) if isinstance(own, str) and own
-                 else _stage_words(d) or _NO_STAGE)
+                 else _stage_words(d) or (_BUSY if d.get("reason") in _UNREAD else _NO_STAGE))
         if words != getattr(self, "_stage_said", None):
 
-            first = (getattr(self, "_stage_said", None) is None and words not in (_NO_STAGE, "its version is building")
-                     and not words.endswith(_SLOW))
+            first = (getattr(self, "_stage_said", None) in (None, _BUSY)
+                     and words not in (_NO_STAGE, _BUSY, "its version is building") and not words.endswith(_SLOW))
             self._stage_said = words
             print(f"[sequences] {self._model}: {words}{_MINUTES if first else ''}", file=sys.stderr, flush=True)

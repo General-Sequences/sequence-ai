@@ -42,11 +42,18 @@ import struct
 import sys
 import threading
 import time
+import weakref
 from collections import deque
 from typing import Any, Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
+
+try:
+    import fcntl
+    import termios
+except ImportError:
+    pass
 
 from . import msgpack_io as _msgpack
 from . import own_server as _own
@@ -73,10 +80,15 @@ _LOWAT_BYTES = 16 * 1024
 
 _ONE_A_TURN = sys.platform == "darwin"
 
+_SO_NWRITE = 0x1024
+
 
 ROOM_BYTES = 64 * 1024
 
 _WRITE_BYTES = 64 * 1024
+
+
+_CARRIED_S, SLOWEST_BPS = 10.0, 4_000
 
 
 PIECE_BYTES = 16 * 1024
@@ -298,9 +310,12 @@ def _connect_by(interface: str, host: str, port: int, timeout_s: float) -> socke
             sock.close()
             failed.append(error)
     last = failed[-1] if failed else OSError(f"no address for {host}")
-    if isinstance(last, socket.timeout):
-        raise last
-    raise OSError(f"{last} (connecting to {host}:{port} by {interface})") from last
+    try:
+        if isinstance(last, socket.timeout):
+            raise last
+        raise OSError(f"{last} (connecting to {host}:{port} by {interface})") from last
+    finally:
+        del failed, last
 
 
 def read_frames(buf: bytearray, most: Optional[int] = None) -> Iterator[tuple[int, int, bytes]]:
@@ -339,7 +354,7 @@ class _Pending:
     thread."""
 
     __slots__ = ("number", "trace", "control", "silent", "on_done", "sent", "done", "begun", "taken", "dropped",
-                 "answer", "error", "queued_at", "began_at", "sent_at")
+                 "answer", "error", "queued_at", "began_at", "sent_at", "upto")
 
     def __init__(self, number: int, trace: Any, control: bool, silent: bool,
                  on_done: Optional[Callable[["_Pending"], None]]) -> None:
@@ -353,6 +368,7 @@ class _Pending:
         self.queued_at = time.monotonic()
         self.began_at: Optional[float] = None
         self.sent_at: Optional[float] = None
+        self.upto = 0
 
     def _event(self, phase: str) -> None:
         if self.trace is not None:
@@ -380,6 +396,16 @@ class _Socket:
         return self._sock if name == "socket" else None
 
 
+def _kernel_holds(sock: socket.socket) -> int:
+    """The bytes written on `sock` that the other end has not said it has: 0 where the system does not tell."""
+    try:
+        if sys.platform == "darwin":
+            return sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
+        return struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4)))[0]
+    except (NameError, AttributeError, OSError, ValueError):
+        return 0
+
+
 class WorkerStream:
     """One open stream (module docstring): requests in, answers out, one thread on the socket. `quiet_s`/`on_quiet`: the
     stream's watch for a line gone silent - `on_quiet()` is called once, on a thread of its own, when no act's answer
@@ -389,6 +415,8 @@ class WorkerStream:
 
 
     dialled: Optional[Tuple[str, int]] = None
+
+    left = False
 
     def __init__(self, sock: socket.socket, said: dict, rest: bytes = b"", *, quiet_s: Optional[float] = None,
                  on_quiet: Optional[Callable[[], None]] = None, on_push: Optional[Callable[[dict], None]] = None,
@@ -416,6 +444,18 @@ class WorkerStream:
 
         self._read_wants_write = False
         self.last_sent = time.monotonic()
+
+
+
+
+        self._heard = self.last_sent
+        self._pinged, self._ping_s, self.answers_pings = None, 0.0, False
+        self._took, self._no_room, self._held, self._passed = self.last_sent, False, 0, 0
+
+
+        self._wrote = self._pings = 0
+        self._came: deque = deque([(self.last_sent, 0)])
+        self._before: deque = deque(maxlen=64)
         self._quiet_s, self._on_quiet = quiet_s, on_quiet
         self._on_push, self._on_end = on_push, on_end
         self._last_control, self._quiet_said = time.monotonic(), False
@@ -499,14 +539,68 @@ class WorkerStream:
             return placed[0].queued_at if placed else next(
                 (entry[0].queued_at for entry in self._bulk if not entry[0].dropped), None)
 
+    def unsaid_s(self) -> float:
+        """How long the oldest observation post on its way has waited for its worker to say it took it: 0 for none."""
+        with self._lock:
+            oldest = next((p.queued_at for p in self._waiting.values() if p.silent), None)
+        return time.monotonic() - oldest if oldest is not None else 0.0
+
     def ping(self) -> None:
         """A ping, ahead of what waits (keep-warm, worker_transport._keep_warm); answered by the worker's WebSocket
-        itself. Nothing once the stream ended, nor while one waits."""
+        itself, its number with it. Nothing once the stream ended, nor while one waits."""
         with self._lock:
-            if self._closed is not None or self._frames:
+            if self._closed is not None:
                 return
-            self._frames.append(client_frame(0x9, b""))
+            now = time.monotonic()
+            if self._pinged is None:
+                self._pinged = now
+            if self._frames:
+                return
+            self._pings += 1
+            self._before.append((self._pings, self._wrote + len(self._buf), now))
+            self._frames.append(client_frame(0x9, struct.pack(">Q", self._pings)))
         self._wake()
+
+    def unheard_s(self) -> float:
+        """How long its worker has answered nothing, no ping either."""
+        return time.monotonic() - self._heard
+
+    def silent_s(self) -> float:
+        """How long since a ping was due an answer, no pong and nothing of an answer come: 0 with none on its way, and
+        while the line goes on taking what the stream or the kernel holds of what goes before it. A slow line's is due
+        once it took as long as the last one, and once the bytes before it had time to come, at what the line carried or
+        SLOWEST_BPS: a proxy on the way has them before its worker does. What its worker sends of its own, a ping, is no
+        answer: it comes first on a line that is back, where what the robot sent is not sent again yet."""
+        now, held = time.monotonic(), _kernel_holds(self._sock)
+        with self._lock:
+            before = self._before[0][1] if self._before else self._wrote + len(self._buf)
+            if held < self._held and self._passed <= before:
+                self._took = now
+            self._held, self._passed = held, self._wrote - held
+            if self._pinged is None:
+                return 0.0
+            last, heard = self._pinged + self._ping_s, max(self._took, self._heard)
+        due = max(last, heard + (before - self._came[-1][1]) / max(SLOWEST_BPS, self.carried()))
+        return max(0.0, now - due)
+
+    def carried(self) -> float:
+        """The bytes a second that came of what was written here, over the last _CARRIED_S that any did: 0 for none."""
+        (began, first), (last, all_) = self._came[0], self._came[-1]
+        return (all_ - first) / max(last - began, 0.1)
+
+    def _reached(self, upto: int, ping: int = 0) -> None:
+        """Its worker has the first `upto` bytes written here, and each ping up to number `ping` (from the stream's
+        thread): those before them are asked after no more."""
+        now = time.monotonic()
+        with self._lock:
+            while self._before and (self._before[0][0] <= ping or self._before[0][1] < upto):
+                _, before, at = self._before.popleft()
+                upto, self._ping_s = max(upto, before), now - at
+            self._pinged = self._before[0][2] if self._before else None
+        if upto > self._came[-1][1]:
+            self._came.append((now, upto))
+            while now - self._came[0][0] > _CARRIED_S and len(self._came) > 2:
+                self._came.popleft()
 
     def send_message(self, message: dict) -> None:
         """One whole message to the worker, {"t": ...} - a heartbeat (worker_link.post_heartbeat) - ahead of everything
@@ -573,7 +667,10 @@ class WorkerStream:
                     writing = writing or self._pong_due is not None
                     writing = writing or self._read_wants_write
                 selector.modify(sock, selectors.EVENT_READ | (selectors.EVENT_WRITE if writing else 0))
-                for key, events in selector.select(self._quiet_left()):
+                ready = selector.select(0)
+                if writing and not any(key.fileobj is sock and events & selectors.EVENT_WRITE for key, events in ready):
+                    self._no_room = True
+                for key, events in ready or selector.select(self._quiet_left()):
                     if key.fileobj is self._wake_r:
                         try:
                             while self._wake_r.recv(4096):
@@ -645,10 +742,13 @@ class WorkerStream:
                     self._frames.append(client_frame(0xA, payload))
             return
         if opcode == 0xA:
+            self._heard, self.answers_pings = time.monotonic(), True
+            self._reached(0, struct.unpack(">Q", payload)[0] if len(payload) == 8 else 0)
             return
         if opcode == 0x8:
             code = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else 1005
             raise StreamClosed(f"the worker closed the stream ({code})")
+        self._heard = time.monotonic()
         if opcode in (0x1, 0x2):
             self._parts = [payload]
         elif opcode == 0x0:
@@ -697,6 +797,8 @@ class WorkerStream:
         through = int(through) if through is not None and through.strip().lstrip("-").isdigit() else None
         with self._lock:
             pending = self._waiting.pop(number, None)
+        if pending is not None:
+            self._reached(pending.upto)
 
 
 
@@ -717,6 +819,7 @@ class WorkerStream:
         with self._lock:
             done = sorted((n for n, p in self._waiting.items() if p.silent and n <= through))
             taken = [self._waiting.pop(n) for n in done]
+        self._reached(max((p.upto for p in taken), default=0))
         for pending in taken:
             pending._finish()
 
@@ -818,13 +921,17 @@ class WorkerStream:
             try:
                 sent = self._sock.send(self._buf[:_WRITE_BYTES])
             except (ssl.SSLWantWriteError, ssl.SSLWantReadError, BlockingIOError):
+                self._no_room = True
                 return
+            if self._no_room:
+                self._no_room, self._took = False, time.monotonic()
+            self._wrote += sent
             self._buf, self._buf_sent = self._buf[sent:], self._buf_sent + sent
             while self._marks and self._marks[0][0] <= self._buf_sent:
-                _, done, last, _ = self._marks.popleft()
+                at, done, last, _ = self._marks.popleft()
                 self.last_sent = time.monotonic()
                 if done is not None and last:
-                    done.sent_at = self.last_sent
+                    done.sent_at, done.upto = self.last_sent, self._wrote - (self._buf_sent - at)
                     done._event("complete")
                     done.sent.set()
             if _ONE_A_TURN and not self._buf:
@@ -859,15 +966,17 @@ class WorkerStream:
 class StreamRouted(httpx.BaseTransport):
     """An httpx transport that sends every request over the robot's stream (`route`: the open one, waited for while it
     opens, what its opening met raised). A request the stream ended before it wrote goes on the next one: the worker
-    never saw it."""
+    never saw it. `route`, a method of what holds the client this is the transport of, is held weakly: each would keep
+    the other, and a worker a reconnect left, with all it holds, stay till the garbage collector came by."""
 
     def __init__(self, route: Callable[[httpx.Request], WorkerStream]) -> None:
-        self._route = route
+        self._route = weakref.WeakMethod(route)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        route = self._route()
         for _ in range(2):
             try:
-                return self._route(request).handle(request)
+                return route(request).handle(request)
             except Unwritten as exc:
                 unwritten = str(exc)
         raise httpx.ConnectError(f"the stream to the worker ended before this request was written: {unwritten}",

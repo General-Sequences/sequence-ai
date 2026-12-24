@@ -29,7 +29,7 @@ from pathlib import Path
 
 import httpx
 
-from sequence_ai._core.transport import DEFAULT_BASE_URL
+from sequence_ai._core.transport import platform_address
 from seq import untar
 from seq.errors import raise_for, unreachable
 from sequence_ai._core.mock_gate import is_mock
@@ -150,10 +150,9 @@ def template_name(spec: str, command: str, *after: str) -> str:
 
 
 def _base(base_url: str | None) -> str:
-    base = (base_url or os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
-    if is_mock(base):
+    if is_mock(base_url or os.environ.get("SEQUENCES_BASE_URL")):
         raise InvalidRequest("official templates come from the platform; unset SEQUENCES_BASE_URL=mock")
-    return base
+    return platform_address(base_url)[0]
 
 
 def _headers() -> dict[str, str]:

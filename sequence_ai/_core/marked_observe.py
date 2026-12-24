@@ -563,11 +563,11 @@ class _Pending:
         self.line = marks.line if video or stills else None
 
     def settle(self, conn: Any, episode_id: str, number: int, packed_frame: bytes) -> bytes:
-        """Under the connection's lock: the frame as it goes - encoded again when its episode moved on to another id or
-        had a keyframe forced while it was encoded (rare: its first frame there is then a keyframe) - its number
-        noted."""
+        """Under the connection's lock: the frame as it goes - encoded again, a keyframe of each of its cameras, when its
+        episode moved on to another id or had a keyframe forced while it was encoded (rare) - its number noted."""
         episode = _worker_side(conn, episode_id)
         if episode != self._episode or not self._marks.current(episode, self._epoch):
+            self._marks.force(episode)
             encoded, self.video, _, self.pictures, self.stills = self._marks.encode(episode, self._inputs)
             packed_frame = _observe.packed(encoded if self._squeeze is None else self._squeeze.apply(encoded))
         self._marks.note(episode, number, self.video)
@@ -739,6 +739,15 @@ def kept_back(conn: Any, inputs: Any) -> Shown:
     return Shown(_observe.packed(_replaced(_marked_pictures(conn, inputs), (), one)), {}, pictures)
 
 
+def opened(line: Any, worker: Any, crowded: bool = False) -> None:
+    """`line`, the connection's VideoLine, told of `worker`'s stream, its round trip and whether the worker is coming up:
+    the connect that reached it waited out its start (ConnectTrace.waited_start), and it has answered no act since - the
+    trace goes with the connection until its first act is answered (post_act). Or that it has no room for what it is sent
+    (`crowded`: ObserveStream.crowded)."""
+    line.opened(getattr(worker, "_stream", None), getattr(getattr(worker, "outside", None), "ping_ms", None),
+                starting=crowded or bool(getattr(getattr(worker, "connect_trace", None), "waited_start", False)))
+
+
 def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
     """The worker's submit_observe for the robot's stream of observations: each post counted by the connection's VideoLine
     as it is queued and as its worker has it, a question behind it where the line asks one. `conn` held weakly, as
@@ -748,16 +757,24 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
     def submit(body: bytes, episode: Optional[str] = None, *, done: Any) -> bool:
         held = ref()
         marks = held.__dict__.get("_marked") if held is not None else None
-        line, size = marks.line if marks is not None else None, len(body)
-        if line is None:
+        line, size, on = marks.line if marks is not None else None, len(body), getattr(worker, "_stream", None)
+        if line is None or on is None:
             return worker.submit_observe(body, episode, done=done)
 
         def came(exc: Optional[BaseException], took: Optional[float]) -> None:
-            line.came(size)
+            line.came(size, on)
             done(exc, took)
+
+
+
+        stream = getattr(held, "_stream", None)
+        opened(line, worker, stream is not None and held._stream_to is worker and stream.crowded())
+        said = line.went(size, on)
         if not worker.submit_observe(body, episode, done=came):
+            line.came(size, on)
+            if said is not None:
+                said(False)
             return False
-        said = line.went(size)
         if said is not None:
             worker.ask_taken(said)
         return True

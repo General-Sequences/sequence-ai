@@ -36,6 +36,7 @@ import time
 from concurrent.futures import wait as _wait_futures
 from typing import Any, Callable
 
+from .._core import own_server as _own
 from .._core.warn import warn
 from ..errors import InvalidRequest, Unavailable
 from . import waits as _waits
@@ -119,17 +120,22 @@ def previous_not_done(waited_s: float, server: str | None = None) -> Unavailable
 
     What this machine knows of that call is only that no answer came back: its server may still be computing it, or the
     network may have let neither it nor its answer through - said as both, with what to check (`server`: the address of
-    a server of the robot's own, which the check names; None for the platform's worker, whose address a robot is never
-    shown). WHY: "still running on its server" was said where a network dropped every packet and the server had nothing
-    to run.
+    a server of the robot's own, which the check names - one on this machine, with no network on the way to it, may have
+    stopped answering instead; None for the platform's worker, whose address a robot is never shown). WHY: "still
+    running on its server" was said where a network dropped every packet and the server had nothing to run.
+
 
  """
-    check = (f"check that sequence serve still runs at {server} and that this machine's network lets it through: from "
+    here = server is not None and _own.here(server)
+    check = (f"check that sequence serve still runs at {server}: curl {server}/ping answers while it does" if here else
+             f"check that sequence serve still runs at {server} and that this machine's network lets it through: from "
              f"this machine, curl {server}/ping answers once both hold" if server else
              "a robot reaches its worker on one WebSocket (wss): check that this machine's network lets it through")
+    other = ("it may have stopped answering" if here else
+             "this machine's network may not have let it or its answer through")
     return Unavailable(
         f"this act waited {waited_s:.1f} s for the call before it, given up on with no answer back - its server may "
-        "still be computing it, or this machine's network may not have let it or its answer through - past the "
+        f"still be computing it, or {other} - past the "
         f"{_waits.FRESH_S:.0f} s an act waits in all: the robot was not read and nothing was asked",
         retryable=True,
         details={"reason": "waited", "held_by": "previous_call", "waited_s": round(waited_s, 1),
@@ -324,8 +330,8 @@ class _Chained:
         """For the wait on an act's answer (waits._Waits._watched), asked each turn of it: where the act is past its one
         deadline with no answer back - FRESH_S from when it began, its wait for the call before it counted in,
         or, read again after a wait, from that read - what to raise in its place (no_answer_in_time, or, where this
-        machine's network does not let the robot reach its worker's port, that: DirectConnection.port_stopped); else
-        None, and the wait goes on."""
+        machine's network does not let the robot reach its worker's port, that: DirectConnection.port_stopped; or that
+        its server has no room for what it read: no_room_for); else None, and the wait goes on."""
         if self._captured_at is None:
             return None
         now = time.monotonic()
@@ -337,8 +343,18 @@ class _Chained:
         unreached = stopped() if stopped is not None else None
         if unreached is not None:
             return _Overdue(self._unreached(unreached, now - began))
+        full = self._no_room()
+        if full is not None:
+            return _Overdue(_waits.waited(full[0], now - self._captured_at, self._captured_number, held_by="worker",
+                                          said=full[1]))
         waited = 0.0 if recaptured else self._waited_before
         return _Overdue(no_answer_in_time(now - self._captured_at, recaptured, waited, now - began))
+
+    def _no_room(self) -> tuple[float, str] | None:
+        """For how long its server has had no room for what act() last read of the robot, and what it said; None where
+        it has (DirectConnection.no_room_for)."""
+        no_room_for = getattr(self._t, "no_room_for", None)
+        return no_room_for(self._captured_number) if no_room_for is not None else None
 
     def _old_answer(self, recaptured: bool, perf: Any = None) -> None:
         """An answer that came back more than FRESH_S after its picture was read - in the moment between the last turn

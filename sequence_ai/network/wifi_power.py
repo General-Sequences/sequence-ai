@@ -29,7 +29,13 @@ import sys
 import threading
 from typing import Callable, Optional
 
-from ._warn import warn
+try:
+    from ._warn import warn
+except ImportError:                  # this file copied alone into a project
+    import warnings
+
+    def warn(message: str) -> None:
+        warnings.warn(message, stacklevel=3)
 
 _ROUTE = "/proc/net/route"
 _NET = "/sys/class/net"

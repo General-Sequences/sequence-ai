@@ -14,9 +14,9 @@ answer - the connection's own Authorization on it: an act on a task of its own, 
 stream's one queue, while the next pieces are read → each answer goes back in pieces {"i", "s", "h" (its first), "b",
 "more"}, an act's ahead of any other, so at most a piece of another answer is written before it - and a message the
 server pushes to the robot, whole, {"t": ...}, ahead of them all → an observation post
-the app answered 2xx is answered nothing: every answer names, in X-Seq-Stream-Through, the last request of the queue
-served whose answer, if it had one, went before it - every post up to it is the robot's to count as taken. A message
-with no number, {"t": ...}, is no request and has no answer (a heartbeat).
+the app answered 2xx is answered nothing: every answer names, in X-Seq-Stream-Through, the last such post served, each
+refusal of one before it gone first - every post up to it is the robot's to count as taken. A message with no number,
+{"t": ...}, is no request and has no answer (a heartbeat).
 
 WHY one connection: an act and the observations before it, sent on connections of their own, reached the server in any
 order, and an act that came first waited for a frame still on its way. On one connection what the robot sent first
@@ -28,6 +28,9 @@ pieces, an act waits for one piece at most.
 WHY no answer to a post that went well: a tunnel in front of a server can hold a small piece of data back until the
 robot has acknowledged the one before it, so an act answered within a round trip of a post's answer would wait for that
 acknowledgment; one number on each answer says the same of every post before it.
+WHY a post's number alone, never that of a request answered: a robot asks GET /ping ahead of the posts that wait to be
+written, under a number after theirs; named, it had the robot count as taken what had not come, and send none of it
+again as its connection broke.
 WHY each piece counted before it is kept (`admission`): a stream holds as many as QUEUED requests behind the one served,
 each as large as a request may be, in the memory of a server other robots share - and the app, which sees one at its
 turn, would count it once all of them are held.
@@ -89,6 +92,11 @@ _END = "/act/episode_end"
 # Requests whose 2xx answer is none: the robot counts each taken from X-Seq-Stream-Through.
 _SILENT = {("POST", "/observe")}
 _UNREAD = "a message on the stream is a piece of a request: msgpack {i, m, p, h, b, more}"
+# What no robot's side sends in one that reads, said of the part of it that is wrong (_unlike_a_robots, _Request.add).
+_UNLIKE = {
+    "text": "a request's head on the stream is text, in characters latin-1 has: its method m, its path p, and in h its "
+            "headers, each a pair of a name and a value",
+    "bytes": "a request's body on the stream, b, is bytes"}
 # What is read of a piece that begins more requests than any robot's side does: its stream ends.
 _OVERRUN = object()
 _RID, _RID_MOST = "x-seq-request-id", 128
@@ -130,8 +138,8 @@ class _Request:
     """One request of a stream, from its first piece until it is answered: its head, its body - its pieces written into
     the one buffer that becomes it, never held beside it - and what both take of `admission` (None: not counted), taken
     before they are kept and given back once they are let go of. A counted one may be `refused`, nothing of it kept from
-    then on: "busy", no room for a piece of it; "head", its head past HEAD_BYTES or MOST_HEADERS; "stream", a piece as
-    no robot's side sends one."""
+    then on: "busy", no room for a piece of it; "head", its head past HEAD_BYTES or MOST_HEADERS; one of _UNLIKE, a
+    piece as no robot's side sends one."""
 
     __slots__ = ("number", "method", "path", "route", "headers", "body", "length", "refused", "rid", "_admission",
                  "_held", "_head")
@@ -162,7 +170,7 @@ class _Request:
         elif part is None:
             part = b""
         elif not isinstance(part, bytes):                # bytes() would make as many zeros of an integer
-            return self._refuse("stream")
+            return self._refuse("bytes")
         self.length += len(part)
         if self.refused is not None:
             return
@@ -222,11 +230,11 @@ class _Request:
 
 
 def _unlike_a_robots(piece: dict, head: int) -> Optional[str]:
-    """Why a counted request is refused by its first piece, `head` bytes of it its head: "stream", a piece as no robot's
-    side sends one - its body no bytes, its method, path or a header no string latin-1 carries, its headers no pairs;
-    "head", a head past what one may be; None: it is not."""
+    """Why a counted request is refused by its first piece, `head` bytes of it its head: "bytes", its body none; "text",
+    its method, path or a header no string latin-1 carries, or its headers no pairs; "head", a head past what one may
+    be; None: it is not."""
     if not isinstance(piece.get("b", b""), (bytes, type(None))):
-        return "stream"
+        return "bytes"
     if head > HEAD_BYTES:                                # before each of its headers is looked at
         return "head"
     headers = piece.get("h") or ()
@@ -234,14 +242,15 @@ def _unlike_a_robots(piece: dict, head: int) -> Optional[str]:
         for one, other in [(piece["m"], piece["p"]), *headers]:
             one.encode("latin-1"), other.encode("latin-1")
     except (AttributeError, TypeError, ValueError):
-        return "stream"
+        return "text"
     return "head" if len(headers) > MOST_HEADERS else None
 
 
 class _Outbox:
     """What goes back on one stream, in pieces of PIECE_BYTES at most: what the server pushes to the robot first (whole
     messages {"t": ...}), acts' answers next, the rest in the order the stream's queue served it - and, for each request
-    of that queue answered nothing, the mark that it was served, which every answer after it carries (through)."""
+    of that queue answered nothing, the mark that it was served, the last of which every answer after it carries
+    (through)."""
 
     def __init__(self) -> None:
         self.pushed: deque = deque()           # packed messages pushed to the robot, each one whole
@@ -297,8 +306,6 @@ class _Outbox:
             piece["more"] = True
         else:
             queue.popleft()
-            if queue is self.bulk:
-                self.through = number
         return msgpack_io.pack(piece)
 
     async def run(self, send: Callable, closed: asyncio.Event) -> None:
@@ -491,8 +498,8 @@ class StreamIntake:
         from sequence_ai.base.presets.robot_arm import PAYLOAD_HINT
 
         wait = hint = None
-        if request.refused == "stream":
-            code, detail, details = ErrorCode.INVALID_REQUEST, _UNREAD, {"reason": "stream"}
+        if request.refused in _UNLIKE:
+            code, detail, details = ErrorCode.INVALID_REQUEST, _UNLIKE[request.refused], {"reason": "stream"}
         elif request.refused == "head":
             code, detail = ErrorCode.INVALID_REQUEST, (f"a request's head is at most {HEAD_BYTES} bytes, its method, "
                                                        f"path and up to {MOST_HEADERS} headers")

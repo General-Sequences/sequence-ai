@@ -19,7 +19,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 pytest.importorskip("sequence_ai.base")         # how the loss is handed its observations is the contract's
 
-from sequence_ai.engine import train, trained  # noqa: E402
+from sequence_ai.engine import lerobot, train, trained  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 
 STEPS = 24
@@ -52,8 +52,14 @@ class Data:
     def success(self):
         return np.arange(len(self)) % 2 == 0                                # each frame an episode of its own
 
-    def successes(self):
-        return np.flatnonzero(self.success)
+    horizon = 2
+
+    def learned(self):
+        frames = np.flatnonzero(self.success)
+        return lerobot.Learned(frames, len(frames), 0, 0, 0, int((~self.success).sum()))
+
+    def acted(self, among):
+        return among
 
     def columns(self):
         return {("state",): self.state, ("actions",): self.state[:, :2]}
@@ -95,6 +101,15 @@ def stopped(policy, out, at=10, **changed):
     """A run of `policy` in `out` whose machine is told to stop as the batch of step `at` is read."""
     with pytest.raises(train.Stopped, match=f"stopped at step {at} of 24"):
         run(policy, out, Data(stop_at=(at - 1) * 8 + 1), **changed)
+
+
+def refused(policy, out, data=None, **changed):
+    """What of the run in `out`, by what is said, this one differs in."""
+    with pytest.raises(InvalidRequest) as said:
+        run(policy, out, data, **changed)
+    begins, ends = f"{out} holds a run that differs in ", ": name another folder with --out, or remove that one"
+    assert str(said.value).startswith(begins) and str(said.value).endswith(ends), said.value
+    return str(said.value)[len(begins):-len(ends)]
 
 
 def tensors(path):
@@ -152,8 +167,9 @@ def test_a_run_told_to_stop_leaves_what_it_had_learned(tmp_path, dtype):
     train.not_finished(out)                                             # and it is gone on with
     run(Policy(dtype), out, about={"policy": "towels"})
     assert "step" not in trained.about(out)
-    with pytest.raises(InvalidRequest, match="taken holds a finished run: name another folder, or remove that one"):
+    with pytest.raises(InvalidRequest) as said:
         train.not_finished(out)
+    assert str(said.value) == f"{out} holds a finished run: name another folder with --out, or remove that one"
 
 
 def test_a_run_told_to_stop_writes_its_checkpoint_first(tmp_path):
@@ -172,7 +188,7 @@ def test_what_another_program_wrote_is_not_written_over(tmp_path, name, held):
     path.write_text(held) if isinstance(held, str) else torch.save(held, path)
     before = path.read_bytes()
     for refused in (train.not_finished, lambda out: run(Policy(), out)):
-        with pytest.raises(InvalidRequest, match=f"{name} is no file of a run's: name another folder"):
+        with pytest.raises(InvalidRequest, match=f"{name} is no file of a run's: name another folder with --out$"):
             refused(tmp_path)
     assert path.read_bytes() == before and [f.name for f in tmp_path.iterdir()] == [name]
 
@@ -180,12 +196,12 @@ def test_what_another_program_wrote_is_not_written_over(tmp_path, name, held):
 def test_a_folder_that_cannot_be_written_in_is_said_before_anything_is_read(tmp_path):
     (tmp_path / "file").write_text("")
     for out in (tmp_path / "file", tmp_path / "file" / "deeper"):
-        with pytest.raises(InvalidRequest, match="file is a file: name a folder"):
+        with pytest.raises(InvalidRequest, match="file is a file: name a folder with --out$"):
             train.not_finished(out)
     (tmp_path / "closed").mkdir()
     (tmp_path / "closed").chmod(0o500)
     if not os.access(tmp_path / "closed", os.W_OK):                     # an administrator's process may, all the same
-        with pytest.raises(InvalidRequest, match="closed cannot be written in: name another folder"):
+        with pytest.raises(InvalidRequest, match="closed cannot be written in: name another folder with --out$"):
             train.not_finished(tmp_path / "closed" / "new")
     (tmp_path / "killed").mkdir()
     (tmp_path / "killed" / train.LOG).touch()                           # one that was before its first step was taken
@@ -387,7 +403,8 @@ def test_a_checkpoint_cut_short_says_what_to_do(tmp_path, left):
     path = tmp_path / train.CHECKPOINT
     held = path.read_bytes()
     path.write_bytes(held[:int(len(held) * left)])
-    with pytest.raises(InvalidRequest, match="checkpoint.pt cannot be read .*: name another folder, or remove it, and"):
+    with pytest.raises(InvalidRequest, match=r"checkpoint.pt cannot be read \(.*\): name another folder with --out, or "
+                                             "remove it, and the run begins again$"):
         run(Policy(), tmp_path)
 
 
@@ -539,6 +556,102 @@ def test_the_loss_is_handed_the_batch_as_it_asks(tmp_path):
         assert bool(seen[1]) == (i % 5 != 0) and bool(won) == (i % 2 == 0)
 
 
+class Driven(Data):
+    """Of its 50 episodes 25 are failures; a person took over in 7 of the others, and drove frames 4 and 5."""
+
+    def __getitem__(self, i):
+        return {**super().__getitem__(i), "intervention": np.array([i in (4, 5), i + 1 in (4, 5)])}
+
+    def learned(self):
+        return lerobot.Learned(np.arange(0, 46, 2), 18, 7, 5, 2, 25)
+
+
+class Weighs(Plain):
+    """A loss for each of what it may ask for."""
+
+    def __init__(self):
+        super().__init__()
+        self.handed = []
+
+    def kept(self, obs, actions, **given):
+        self.handed.append((obs, given))
+        return self.loss(obs, actions)
+
+    def by_success(self, obs, actions, *, success):
+        return self.kept(obs, actions, success=success)
+
+    def by_hand(self, obs, actions, *, intervention):
+        return self.kept(obs, actions, intervention=intervention)
+
+    def by_both(self, obs, actions, *, success, intervention, mask):
+        return self.kept(obs, actions, success=success, intervention=intervention, mask=mask)
+
+    def by_name(self, state, task, actions, intervention):
+        return self.kept({"state": state, "task": task}, actions, intervention=intervention)
+
+
+@pytest.mark.parametrize("loss, given", [
+    ("loss", None), ("kept", {"mask", "success"}), ("by_success", {"success"}), ("by_hand", {"intervention"}),
+    ("by_both", {"success", "intervention", "mask"}), ("by_name", {"intervention"})])
+def test_a_loss_that_says_itself_what_it_learns_is_handed_every_step(tmp_path, loss, given):
+    """By the name of either; one of **kwargs names neither, and is handed what it was before there were two."""
+    policy, drawn = Weighs(), []
+
+    class Seen(Driven):
+        def __getitem__(self, i):
+            drawn.append(int(i))
+            return super().__getitem__(i)
+
+    _, said = run(policy, tmp_path, Seen(), loss=loss)
+    every = loss.startswith("by_")
+    assert set(drawn) == (set(range(50)) if every else set(range(0, 46, 2)))
+    assert any("took over" in s for s in said) is not every
+    for obs, handed in policy.handed:
+        assert set(handed) == given
+        if "intervention" in given:
+            i = [int(task.split()[1]) for task in obs["task"]]
+            assert handed["intervention"].dtype == torch.bool
+            assert handed["intervention"].tolist() == [[k in (4, 5), k + 1 in (4, 5)] for k in i]
+
+
+@pytest.mark.parametrize("how, says", [
+    ((18, 7, 5, 2, 25), "learning 18 episodes whole and, of 7 a person took over, the 5 steps from which they drove a "
+                        "whole chunk (2 steps); left out: 25 episodes labelled a failure and 2 times a person drove "
+                        "less than a chunk. A loss that takes `success` or `intervention` is handed every step"),
+    ((1, 1, 0, 1, 0), "learning 1 episode whole and, of 1 a person took over, none: they never drove a whole chunk (2 "
+                      "steps). A loss that takes `success` or `intervention` is handed every step"),
+    ((25, 0, 0, 0, 1), "1 of 26 episodes are labelled a failure and left out: a loss that takes `success` is handed "
+                       "them too")])
+def test_a_run_says_first_which_steps_it_learns(tmp_path, how, says):
+    class Of(Driven):
+        def learned(self):
+            return lerobot.Learned(np.arange(0, 46, 2), *how)
+
+    assert run(Plain(), tmp_path, Of())[1][1] == says
+
+
+@pytest.mark.parametrize("how, says", [
+    ((0, 0, 0, 0, 3), "every episode is labelled a failure: there is nothing to learn from"),
+    ((0, 2, 0, 4, 3), "there is nothing to learn from: 3 episodes are labelled a failure, and in the 2 episodes a "
+                      r"person took over they never drove a whole chunk \(2 steps\)\. A loss that takes `interventio"),
+    ((0, 1, 0, 1, 1), "from: 1 episode is labelled a failure, and in the 1 episode a person took over they never dr"),
+    ((0, 1, 0, 1, 0), "there is nothing to learn from: in the 1 episode a person took over they never drove a whole "),
+])
+def test_a_run_with_nothing_to_learn_says_why(tmp_path, how, says):
+    class Nothing(Driven):
+        def learned(self):
+            return lerobot.Learned(np.arange(0), *how)
+
+    with pytest.raises(InvalidRequest, match=says):
+        run(Plain(), tmp_path, Nothing())
+
+
+def test_a_run_is_not_gone_on_with_on_other_steps_of_its_dataset(tmp_path):
+    stopped(Plain(), tmp_path)
+    assert refused(Plain(), tmp_path, Driven()) == ("the steps it learns ('successes' there, 'successes, and where a "
+                                                    "person took over what they drove' here)")
+
+
 def test_a_failure_is_learned_from_only_by_a_loss_that_asks(tmp_path):
     class Plain(Policy):
         def loss(self, obs, actions):
@@ -567,6 +680,15 @@ def test_threads_read_the_batches_in_their_order():
     a, b = list(one), list(many)
     assert len(a) == len(b) == STEPS - 3
     assert all(x[0]["task"] == y[0]["task"] and np.array_equal(x[1], y[1]) for x, y in zip(a, b))
+
+
+def test_a_batch_holds_who_drove_only_where_that_is_asked_for():
+    batch, = train.Batches(Data(), 8, steps=1)
+    observations, actions, mask, success = batch
+    more, = train.Batches(Driven(), 8, steps=1, driven=True)
+    assert all(np.array_equal(a, b) for a, b in zip(batch[1:], more[1:4])) and more[0]["task"] == observations["task"]
+    frames = train.Batches(Data(), 8, steps=1).frames(0)
+    assert more[4].tolist() == [[i in (4, 5), i + 1 in (4, 5)] for i in frames]
 
 
 def sent(i):
@@ -622,7 +744,7 @@ def test_a_loss_is_handed_a_batch_as_infer_is(tmp_path, collate, note):
         spec=spec, handler_ref=f"{__name__}:Keeps", bindings={SeqFlags.INFER: "infer"})))
     adapter.load(None)
     run(adapter.built, tmp_path, Sent(), steps=1)
-    drawn = train.Batches(Data(), 8, steps=1, among=Data().successes()).frames(0)
+    drawn = train.Batches(Data(), 8, steps=1, among=Data().learned().frames).frames(0)
     for i in drawn:
         adapter.observe(sent(i), episode_id=f"e{i}", seq=0)
     assert adapter.infer_batch(seeds=[None] * 8, episode_ids=[f"e{i}" for i in drawn], params=[None] * 8) == [0.0] * 8
@@ -641,8 +763,7 @@ def test_a_loss_by_the_names_of_its_inputs(tmp_path):
 def test_a_run_of_another_recipe_is_not_gone_on_with(tmp_path):
     with pytest.raises(train.Stopped):
         run(Policy(), tmp_path, Data(stop_at=9))
-    with pytest.raises(InvalidRequest, match=r"a run that differs in batch_size \(8 there, 4 here\): name another"):
-        run(Policy(), tmp_path, batch_size=4)
+    assert refused(Policy(), tmp_path, batch_size=4) == "batch_size= (8 there, 4 here)"
     run(Policy(), tmp_path)
     with pytest.raises(InvalidRequest, match="holds a finished run"):
         run(Policy(), tmp_path)
@@ -656,8 +777,10 @@ def test_a_run_goes_on_from_the_weights_it_was_given(tmp_path):
     whole, _ = run(Policy(), tmp_path / "whole")
     with pytest.raises(train.Stopped):
         run(Policy(), tmp_path / "taken", Data(stop_at=9), about=about("hf://org/a", ["there"]))
-    with pytest.raises(InvalidRequest, match=r"in weights \(\['hf://org/a'\] there, \['hf://org/b'\] here\): name"):
-        run(Policy(), tmp_path / "taken", about=about("hf://org/b", ["there"]))
+    assert refused(Policy(), tmp_path / "taken", about=about("hf://org/b", ["there"])) == (
+        "weights= (hf://org/a there, hf://org/b here)")
+    assert refused(Policy(), tmp_path / "taken", about=about("other", ["there"])) == (
+        "--weights (hf://org/a there, other here)")
     again, _ = run(Policy(), tmp_path / "taken", about=about("hf://org/a", ["moved/here"]))         # the same data
     assert ends_as(whole, again) and trained.about(tmp_path / "taken")["datasets"] == ["moved/here"]
 
@@ -710,6 +833,23 @@ def test_what_a_loss_measured_beside_itself_is_let_go_before_the_next(tmp_path):
 
     run(Aside(), tmp_path)
     assert alive == [False] * 23
+
+
+@pytest.mark.parametrize("kind", [float, torch.tensor])
+def test_the_log_says_the_learning_rate_each_step_was_taken_at(tmp_path, kind):
+    """And not the one its schedule has set for the next; where a run was stopped and gone on with too."""
+    used = []
+
+    class Slows(Plain):
+        def optimizer(self, params, steps):
+            made = torch.optim.AdamW(params, lr=kind(1e-2))
+            made.register_step_pre_hook(lambda one, *_: used.append(float(one.param_groups[0]["lr"])))
+            return made, torch.optim.lr_scheduler.CosineAnnealingLR(made, steps)
+
+    stopped(Slows(), tmp_path)
+    run(Slows(), tmp_path)
+    lines = [json.loads(line) for line in (tmp_path / train.LOG).read_text().splitlines()]
+    assert [line["lr"] for line in lines] == used and len(set(used)) == STEPS
 
 
 def test_the_log_holds_numbers_of_what_it_measured(tmp_path, monkeypatch):
@@ -964,13 +1104,151 @@ def test_a_run_is_gone_on_with_by_the_code_it_was_begun_with(tmp_path):
 
     with pytest.raises(train.Stopped):
         run(Policy(), tmp_path / "a", Data(stop_at=9))
-    with pytest.raises(InvalidRequest, match=r"differs in episodes \('all' there, 'successes' here\) and loss: name"):
-        run(Changed(), tmp_path / "a")
+    assert refused(Changed(), tmp_path / "a") == "loss()"
     with pytest.raises(train.Stopped):
         run(Faster(), tmp_path / "b", Data(stop_at=9))
     Faster.rate = 1e-1                                              # the same code, and another number
-    with pytest.raises(InvalidRequest, match="holds a run that differs in optimizer: name another folder, or remove"):
-        run(Faster(), tmp_path / "b")
+    assert refused(Faster(), tmp_path / "b") == "optimizer()"
+
+
+def said_by(**numbers):
+    """A decorator of numbers on a loss, as @seq.loss is."""
+    def mark(fn):
+        fn.__seq_loss__ = numbers
+        return fn
+
+    return mark
+
+
+class Short(Policy):
+    @said_by(steps=24, action_chunk_len=None)
+    def loss(self, obs, actions, *, mask, success):
+        return (self.answer(obs["state"]) - actions).square().mean()
+
+    def optimizer(self, params, *, steps):
+        return torch.optim.AdamW(params, lr=1 / steps)
+
+
+class Longer(Short):
+    @said_by(steps=48, action_chunk_len=None)
+    def loss(self, obs, actions, *, mask, success):
+        return (self.answer(obs["state"]) - actions).square().mean()
+
+
+class Answers(Short):
+    @said_by(steps=24, action_chunk_len=2)
+    def loss(self, obs, actions, *, mask, success):
+        return (self.answer(obs["state"]) - actions).square().mean()
+
+
+class Wider(Short):
+    def __init__(self):
+        super().__init__()
+        self.model = torch.nn.Sequential(torch.nn.Linear(3, 32), torch.nn.Linear(32, 4))
+
+
+class Read(Data):
+    """Data that is told by the rate and the horizon it is read at, and by what is in it."""
+
+    def __init__(self, hz=10, horizon=2, holds="frames", **more):
+        super().__init__(**more)
+        self.hz, self.horizon, self.holds = hz, horizon, holds
+
+    def fingerprint(self, hz=None, horizon=None):
+        return f"{self.holds} {hz or self.hz} {horizon or self.horizon}"
+
+
+LORA = {"rank": 2, "alpha": 2.0, "on": None, "whole": None}
+
+
+@pytest.mark.parametrize("policy, data, changed, says", [
+    (Longer, {}, {"steps": 48}, "steps= (24 there, 48 here)"),
+    (Short, {}, {"steps": 48, "batch_size": 4, "clip_norm": 1.0},
+     "steps= (24 there, 48 here), batch_size= (8 there, 4 here) and clip_norm= (none there, 1 here)"),
+    (Short, {"hz": 5}, {}, "hz= (10 there, 5 here)"),
+    (Short, {"horizon": 4}, {}, "action_chunk_valid_len= (2 there, 4 here)"),
+    (Answers, {"horizon": 2}, {}, "action_chunk_len= (none there, 2 here)"),
+    (Short, {"holds": "others"}, {"datasets": ["./b"]}, "--dataset (./a there, ./b here)"),
+    (Short, {"holds": "others", "hz": 5}, {"datasets": ["./b"]},
+     "--dataset (./a there, ./b here) and hz= (10 there, 5 here)"),
+    (Short, {"holds": "others"}, {}, "what --dataset ./a holds"),
+    (Short, {}, {"weights": ["base", "more"]}, "--weights (base there, base, more here)"),
+    (Short, {}, {"weights": []}, "--weights (base there, none here)"),
+    (Short, {"holds": "turned"}, {"arm": {"name": "bench", "sha256": "b"}}, "--arm (none there, bench here)"),
+    (Short, {}, {"lora": LORA}, "@seq.lora (none there, rank=2, alpha=2 here)"),
+    (Wider, {}, {}, "the shape of its model"),
+    (Short, {}, {"policy": "folds", "steps": 48, "batch_size": 4}, "policy (towels there, folds here)"),
+], ids=lambda held: held if isinstance(held, str) else "")
+def test_only_what_was_changed_is_said_by_the_name_it_is_written_by(tmp_path, policy, data, changed, says):
+    """What follows from it - the loss's source with its steps, a learning rate from them - nobody changed."""
+    def about(**more):
+        return {"policy": "towels", "weights": ["base"], "datasets": ["./a"], **more}
+
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path, Read(stop_at=9), about=about())
+    given = {k: changed.pop(k) for k in ("policy", "weights", "datasets", "arm") if k in changed}
+    assert refused(policy(), tmp_path, Read(**data), about=about(**given), **changed) == says
+    run(Short(), tmp_path, Read(), about=about(datasets=["moved/a"]))
+
+
+def test_what_was_changed_of_a_lora_is_said(tmp_path):
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path, Read(stop_at=9), lora=LORA)
+    for more, says in (({"rank": 4, "alpha": 4.0}, "@seq.lora's rank= (2 there, 4 here)"),
+                       ({"alpha": 1.0}, "@seq.lora's alpha= (2 there, 1 here)"),
+                       ({"whole": "3"}, "@seq.lora's whole= (none there, 3 here)")):
+        assert refused(Short(), tmp_path, Read(), lora={**LORA, **more}) == says
+
+
+@pytest.mark.parametrize("arm, says", [("a", "what --dataset ./a holds"), ("b", "what --arm bench holds")])
+def test_what_an_arm_or_a_dataset_of_the_same_name_holds_may_be_another(tmp_path, arm, says):
+    def about(sha256):
+        return {"policy": "towels", "weights": [], "datasets": ["./a"], "arm": {"name": "bench", "sha256": sha256}}
+
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path, Read(stop_at=9), about=about("a"))
+    assert refused(Short(), tmp_path, Read(holds="others"), about=about(arm)) == says
+
+
+def test_the_training_a_run_goes_over_is_said_by_the_name_it_was_given_by(tmp_path):
+    """And not by what the recipe has of what is in it."""
+    def about(*weights):
+        return {"policy": "towels", "weights": list(weights), "datasets": ["./a"]}
+
+    done, more = (run(Short(), tmp_path / name, Read(), steps=steps)[0].parent
+                  for name, steps in (("done", 1), ("more", 2)))
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path / "alone", Read(stop_at=9), about=about())
+    assert refused(Short(), tmp_path / "alone", Read(), begin=done, about=about("done")) == (
+        "--weights (none there, done here)")
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path / "over", Read(stop_at=9), begin=done, about=about("done"))
+    for name, says in (("more", "--weights (done there, more here)"), ("done", "what --weights done holds")):
+        assert refused(Short(), tmp_path / "over", Read(), begin=more, about=about(name)) == says
+    run(Short(), tmp_path / "over", Read(), begin=done, about=about("done"))
+
+
+def test_a_run_that_an_earlier_version_began_goes_on_and_says_what_it_can(tmp_path):
+    """Its checkpoint says what its recipe is and not what the recipe's hashes are of."""
+    whole, _ = run(Short(), tmp_path / "whole", Read())
+    with pytest.raises(train.Stopped):
+        run(Short(), tmp_path / "taken", Read(stop_at=9))
+    path = tmp_path / "taken" / train.CHECKPOINT
+    held = torch.load(path, weights_only=True)
+    del held["of"]
+    torch.save(held, path)
+
+    class Changed(Short):
+        def loss(self, obs, actions):
+            return (self.answer(obs["state"]) - actions).abs().mean()
+
+    for policy, data, changed, says in ((Longer, {}, {"steps": 48}, "steps= (24 there, 48 here)"),
+                                        (Changed, {}, {}, "loss()"), (Short, {"holds": "others"}, {}, "--dataset"),
+                                        (Changed, {"holds": "others"}, {}, "--dataset and loss()"),
+                                        (Short, {}, {"clip_norm": 1.0}, "clip_norm= (none there, 1 here)")):
+        assert refused(policy(), tmp_path / "taken", Read(**data), **changed) == says
+    again, said = run(Short(), tmp_path / "taken", Read())
+    assert ends_as(whole, again) and said[0].startswith("going on from step ")
 
 
 def test_a_batch_the_gpu_has_no_room_for_says_what_to_lower(tmp_path):

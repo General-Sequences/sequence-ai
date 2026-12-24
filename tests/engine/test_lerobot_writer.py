@@ -190,6 +190,33 @@ def test_a_number_that_was_whole_at_first_keeps_what_comes_after(tmp_path):
         assert (now["grip"], now["q"], now["a"].tolist()) == (was["grip"], was["q"], was["a"].tolist())
 
 
+def test_a_bool_where_a_number_was_is_a_number_and_a_number_where_a_bool_was_is_refused(tmp_path):
+    with Writer(tmp_path / "d", fps=10) as out:
+        for i, grip in enumerate((0.5, True, np.bool_(False), 1)):
+            out.add(seen(i, grip=grip, closed=bool(i % 2)))
+        with pytest.raises(InvalidRequest, match="closed is 1 number at this step and a bool at those before it"):
+            out.add(seen(4, grip=0.5, closed=0.5))
+        out.end_episode()
+    held = table(tmp_path / "d", "data/*/*.parquet").to_pydict()
+    assert held["observation.grip"] == [0.5, 1.0, 0.0, 1.0] and held["observation.closed"] == [False, True, False, True]
+
+
+def test_a_camera_under_a_name_longer_than_a_files_is_read_back_by_its_own(tmp_path):
+    names = ["é" * 200 + end for end in ("left", "right")] + ["front"]                      # é is two bytes
+    with Writer(tmp_path / "d", fps=10) as out:
+        for i in range(3):
+            out.add({name: scene(i + 10 * n) for n, name in enumerate(names)}, [0.0])
+        out.end_episode()
+    with Writer(tmp_path / "d", fps=10) as out:                                             # and gone on with
+        out.add({name: scene(3 + 10 * n) for n, name in enumerate(names)}, [0.0])
+        out.end_episode()
+    videos = {p.name for p in (tmp_path / "d/videos").iterdir()}
+    assert len(videos) == 3 and "observation.images.front" in videos and max(len(v.encode()) for v in videos) == 250
+    last = Episodes(tmp_path / "d", hz=10, horizon=1)[3]["observation"]
+    for n, name in enumerate(names):
+        assert abs(int(last[name][0, 0, 0]) - (35 + 50 * n)) < 10
+
+
 def test_an_observation_that_is_one_array_is_handed_back_as_one(tmp_path):
     with Writer(tmp_path / "d", fps=10) as out:
         for i in range(3):
@@ -249,6 +276,29 @@ def test_its_statistics_are_the_datas(tmp_path):
     for stat, want in (("mean", pictures.mean((0, 1, 2))), ("std", pictures.std((0, 1, 2))),
                        ("min", pictures.min((0, 1, 2))), ("max", pictures.max((0, 1, 2)))):
         assert np.ravel(said[TOP][stat]) == pytest.approx(want.tolist(), abs=1e-6)
+
+
+def test_each_columns_statistics_are_of_what_its_file_holds(tmp_path):
+    """An episode's and the dataset's, the mark of an episode's last frame too, which is made as the episode ends."""
+    with Writer(tmp_path / "d", fps=10) as out:
+        for length in (7, 5):
+            for i in range(length):
+                out.add(seen(i), [i, -i], by_hand=i == 0)
+            out.end_episode()
+    rows = table(tmp_path / "d", "data/*/*.parquet")
+    said = json.loads((tmp_path / "d/meta/stats.json").read_text())
+    parts = [(said, slice(0, 12))]
+    for row in table(tmp_path / "d", "meta/episodes/*/*.parquet").to_pylist():
+        of = {name: {stat: row[f"stats/{name}/{stat}"] for stat in said[name]} for name in rows.column_names}
+        parts.append((of, slice(row["dataset_from_index"], row["dataset_to_index"])))
+    for name in rows.column_names:
+        held = np.array(rows[name].to_pylist(), np.float64).reshape(12, -1)
+        for of, frames in parts:
+            got = [np.ravel(of[name][stat]) for stat in ("min", "max", "mean", "std", "count")]
+            part = held[frames]
+            for one, want in zip(got, (part.min(0), part.max(0), part.mean(0), part.std(0), [len(part)])):
+                assert one == pytest.approx(np.ravel(want), abs=1e-6), name
+    assert said["next.done"]["mean"] == [pytest.approx(2 / 12)]
 
 
 def test_a_robots_own_video_goes_in_as_it_was_sent(tmp_path):
@@ -394,6 +444,56 @@ def test_an_episode_moved_in_by_halves_is_not_in_the_dataset(tmp_path):
     assert Episodes(tmp_path / "d", hz=10, horizon=2).episodes == 2
 
 
+def test_what_is_left_of_a_dataset_is_not_written_into(tmp_path):
+    """An export that was stopped as it took an old dataset's place leaves some of its files, and no info.json."""
+    with Writer(tmp_path / "d", fps=10) as out:
+        for e in range(3):
+            out.add(seen(e), [0.0])
+            out.end_episode()
+    (tmp_path / "d/meta/info.json").unlink()
+    with pytest.raises(InvalidRequest, match="holds part of a dataset: delete it, or name another folder"):
+        Writer(tmp_path / "d", fps=10)
+    for path in [*(tmp_path / "d").glob("*/*/*/file-00[12].*"), *(tmp_path / "d").glob("*/*/file-00[12].*")]:
+        path.unlink()
+    with Writer(tmp_path / "d", fps=10) as out:                 # what a first episode moved in by halves leaves
+        out.add(seen(5), [0.0])
+        out.end_episode()
+    assert table(tmp_path / "d", "data/*/*.parquet").num_rows == 1
+
+
+def test_what_is_said_of_a_dataset_is_there_before_its_first_episode_and_stays(tmp_path):
+    """The arm whose units its numbers are in: with it said after the episode, power lost between the two would leave a
+    dataset of nobody's units."""
+    def capture():
+        return json.loads((tmp_path / "d/meta/capture.json").read_text())
+
+    def write(**more):
+        with Writer(tmp_path / "d", fps=10, **more) as out:
+            out.add({"q": [0.5]}, [0.0])
+            out.about.setdefault("action", [("gripper",)])                  # known from its first step on
+            kept = out._keep
+            out._keep = lambda first, *then: kept(first[:1])                # and the power goes
+            out.end_episode()
+            assert not list((tmp_path / "d").rglob("episodes/*/*.parquet"))
+            assert (capture()["arm"], capture()["action"]) == ("so101", [["gripper"]])
+            out._keep = kept
+
+    write(about={"arm": "so101"})
+    for about in ({"about": {"arm": "so101", "action": [("gripper",)]}}, {}):       # gone on with, it stays
+        with Writer(tmp_path / "d", fps=10, **about) as out:
+            out.add({"q": [0.5]}, [0.0])
+            out.end_episode()
+        assert (capture()["arm"], capture()["action"]) == ("so101", [["gripper"]]) and "sent_as" in capture()
+    for about, says in (({"arm": "piper"}, "a dataset of arm='so101' and these steps are of arm='piper': name another"),
+                        ({"table": 3}, "a dataset of table=None and these steps are of table=3: name another folder"),
+                        ({"sent_as": 3}, "sent_as is the dataset's own: say it under another name")):
+        with pytest.raises(InvalidRequest, match=says):
+            Writer(tmp_path / "d", fps=10, about=about)
+    with pytest.raises(TypeError, match="not JSON serializable"):           # before a step is added, not after them all
+        Writer(tmp_path / "other", fps=10, about={"arm": object()})
+    assert not (tmp_path / "other").exists() and Episodes(tmp_path / "d", hz=10, horizon=1).episodes == 2
+
+
 def test_a_folder_that_holds_another_dataset_is_named_and_left_as_it_is(tmp_path):
     def write(fps, observation, **more):
         with Writer(tmp_path / "d", fps=fps) as out:
@@ -466,3 +566,22 @@ def test_a_folder_is_one_writers_at_a_time(tmp_path):
     with Writer(tmp_path / "none", fps=10) as out:
         out.add(seen(0), [0.0])                                            # and no episode of it ended
     assert not (tmp_path / "none").exists()
+
+
+def test_a_folder_is_let_go_where_the_disk_refuses_the_last_of_an_episode_that_is_not_kept(tmp_path, monkeypatch):
+    """What there is of its video is what fills the disk."""
+    from sequence_ai.engine import lerobot_writer
+
+    def full(camera):
+        raise OSError(28, "No space left on device")
+
+    for closing in full, lerobot_writer._Camera.close:
+        monkeypatch.setattr(lerobot_writer._Camera, "close", closing)
+        out = Writer(tmp_path / "d", fps=10)
+        out.add({"top": np.zeros((16, 16, 3), np.uint8)}, [0.0])
+        if closing is full:
+            with pytest.raises(OSError, match="No space left"):
+                out.close()
+            assert not (tmp_path / "d").exists()
+    assert out.end_episode() == 0
+    out.close()

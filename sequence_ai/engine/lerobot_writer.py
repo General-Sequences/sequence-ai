@@ -28,6 +28,7 @@ Needs pyarrow (pip install 'sequence-ai[data]') and, for pictures, PyAV, which s
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -60,7 +61,9 @@ _STAT_FRAMES, _STAT_LINES = 100, 16  # a picture's statistics are of 100 to 200 
 _QUANTILES = {"q01": 0.01, "q10": 0.10, "q50": 0.50, "q90": 0.90, "q99": 0.99}
 _STATS = ("min", "max", "mean", "std", *_QUANTILES)
 _LOCK = "lock"
+_NAME = 250                         # bytes of a camera's column, which names files: a name of one has 255 at most
 _EPISODE_KEYS = ("episode_index", "tasks", "length", "dataset_from_index", "dataset_to_index", "success")
+_CAPTURE_KEYS = ("observed_fps", "sent_as")
 _FRAME = {"timestamp": "float32", "frame_index": "int64", "episode_index": "int64", "index": "int64",
           "task_index": "int64", "next.done": "bool", "observed_at": "float32"}
 # the keys an instruction is under, by the last part of a key; and the words another key holds one under
@@ -70,16 +73,22 @@ _TASK_WORDS = ("instruction", "task", "prompt")
 
 class Writer:
     """A LeRobot dataset being written: add() a step at a time, end_episode() after an episode's last. `episodes` and
-    `frames` are what the dataset holds."""
+    `frames` are what the dataset holds, and `about` what its meta/capture.json says of all of it beside how its numbers
+    were sent, there before each episode is: what is known from the first step on may be put in it."""
 
-    def __init__(self, folder: str | os.PathLike, *, fps: float, like: Any = None) -> None:
+    def __init__(self, folder: str | os.PathLike, *, fps: float, like: Any = None,
+                 about: Optional[Mapping] = None) -> None:
         """The dataset in `folder`, of `fps` steps a second. `like`: an observation with every item any step has
-        (default: the first one added). InvalidRequest for a folder that holds another dataset."""
+        (default: the first one added). `about`: what is said of the whole of it, {"arm": "so101"}; of a folder gone on
+        with, what it says already. InvalidRequest for a folder that holds another dataset."""
         self._pa, self._pq = _parquet()
         if not float(fps) > 0:
             raise InvalidRequest(f"fps={fps}: a dataset's frame rate is more than 0")
         self.folder, self.fps = Path(folder), int(fps) if float(fps).is_integer() else float(fps)
         self.episodes = self.frames = 0
+        self.about: dict = json.loads(json.dumps(dict(about or {})))         # as a file says it, or refused here
+        for name in self.about.keys() & set(_CAPTURE_KEYS):
+            raise InvalidRequest(f"about={about!r}: {name} is the dataset's own: say it under another name")
         self._layout = _layout(like, self.fps) if like is not None else None
         self._features: dict = {}
         self._schema: Any = None
@@ -162,7 +171,7 @@ class Writer:
             videos.append((camera.path, _VIDEO.format(video_key=column, **place)))
             row.update({f"videos/{column}/{k}": v for k, v in (*place.items(), ("from_timestamp", 0.0),
                                                                ("to_timestamp", episode.frames / self.fps))})
-        episode.rows["next.done"][-1] = True
+        episode.end()
         self._flush(episode)
         episode.sheet.close()
         stats.update(episode.stats(self._features))
@@ -175,7 +184,8 @@ class Writer:
             self._paces.append((episode.frames - 1) / (episode.last - episode.began))
         pace = {"observed_fps": round(sum(self._paces) / len(self._paces), 1)} if self._paces else {}
         # its row of meta/episodes is what puts it in the dataset: after all it names, before what sums the dataset up
-        self._keep([(self._json("capture.json", {**pace, "sent_as": self._layout.sent_as}), "meta/capture.json"),
+        self._keep([(self._json("capture.json", {**self.about, **pace, "sent_as": self._layout.sent_as}),
+                     "meta/capture.json"),
                     (self._task_table(), "meta/tasks.parquet"), *videos,
                     (self._parts / "data.parquet", _DATA.format(**place))],
                    [(self._episode_row(row), _EPISODE.format(**place))],
@@ -185,19 +195,27 @@ class Writer:
         self.episodes, self.frames, self._stats = episodes, frames, whole
         return episodes - 1
 
+    def takes(self, name: str) -> bool:
+        """Whether an episode may say `name` as one that says None of it begins its column (_said_as): the dataset holds
+        no episode yet, or its list of them has that column."""
+        held = self._episode_schema
+        return held is None or name in held.names and held.field(name).type == _said_as(self._pa, name, None)
+
     def close(self) -> None:
         """Nothing more is added. Steps added since the last episode ended are of none, and are not kept."""
         episode, self._episode = self._episode, None
-        if episode is not None:
-            for camera in episode.cameras.values():
-                camera.close()
-            if episode.sheet is not None:
-                episode.sheet.close()
-        self._lock.close()
-        shutil.rmtree(self._parts, ignore_errors=True)
-        if self._made:                              # and holds nothing still
-            with contextlib.suppress(OSError):
-                self.folder.rmdir()
+        try:
+            if episode is not None:
+                for camera in episode.cameras.values():
+                    camera.close()
+                if episode.sheet is not None:
+                    episode.sheet.close()
+        finally:                                    # as where the disk is full, of what is let go here
+            self._lock.close()
+            shutil.rmtree(self._parts, ignore_errors=True)
+            if self._made:                          # and holds nothing still
+                with contextlib.suppress(OSError):
+                    self.folder.rmdir()
 
     # --- a step ------------------------------------------------------------------------------------------------------
     def _fits(self, layout: _Layout, row: dict, columns: dict) -> None:
@@ -325,6 +343,10 @@ class Writer:
     def _resume(self) -> None:
         meta = self.folder / "meta"
         if not (meta / "info.json").is_file():
+            # a first episode that was moved in by halves leaves the first file of each, which the next one writes over
+            if any((path.parent.name, path.stem) != ("chunk-000", "file-000")
+                   for part in ("data", "meta/episodes", "videos/*") for path in self.folder.glob(f"{part}/chunk-*/*")):
+                raise InvalidRequest(f"{self.folder} holds part of a dataset: delete it, or name another folder")
             return
         info = json.loads((meta / "info.json").read_text())
         files = sorted((meta / "episodes").glob("*/*.parquet"))
@@ -336,6 +358,12 @@ class Writer:
         if float(info["fps"]) != float(self.fps):
             raise InvalidRequest(f"{self.folder} holds {info['fps']:g} steps a second and these are {self.fps:g}: name "
                                  "another folder")
+        said = {name: held for name, held in capture.items() if name not in _CAPTURE_KEYS}
+        for name, held in self.about.items():
+            if said.get(name) != held:
+                raise InvalidRequest(f"{self.folder} holds a dataset of {name}={said.get(name)!r} and these steps are "
+                                     f"of {name}={held!r}: name another folder")
+        self.about = {**said, **self.about}
         last = self._pq.read_table(files[-1])
         self._episode_schema, row = last.schema, last.to_pylist()[-1]
         self.episodes, self.frames = row["episode_index"] + 1, row["dataset_to_index"]
@@ -385,6 +413,11 @@ class _Episode:
         self.tasks.add(self.task)
         self.last, self.frames = at, self.frames + 1
 
+    def end(self) -> None:
+        """The step kept last is the episode's last: in its file, and in its statistics."""
+        for held in (self.rows, self._numbers):
+            held["next.done"][-1] = True
+
     def clear(self) -> None:
         self.rows, self.pending = {name: [] for name in self.rows}, 0
 
@@ -429,6 +462,8 @@ class _Layout:
                 raise InvalidRequest(f"{_dotted(keys)} is in this observation and not in those before it: every step "
                                      "of a dataset holds the same")
             kind = _kind(value)
+            if kind[0] == "bool" and self._kinds[keys] == ("number", (1,)):
+                kind, value = self._kinds[keys], value.astype(np.uint8)                 # 0 or 1
             if kind != self._kinds[keys]:
                 raise InvalidRequest(f"{_dotted(keys)} is {_told(kind)} at this step and {_told(self._kinds[keys])} at "
                                      "those before it: a dataset holds it at one size")
@@ -469,7 +504,7 @@ def _layout(example: Any, fps: float) -> _Layout:
     """The columns of a dataset of observations like `example`."""
     items = list(_items(example))
     kinds = {keys: _kind(value) for keys, value in items}
-    columns = _column_names(kinds)
+    columns = {keys: _cut(name) if kinds[keys][0] == "video" else name for keys, name in _column_names(kinds).items()}
     features, sent_as = {}, {}
     if "observation.state" not in columns.values():
         names = []
@@ -558,6 +593,14 @@ def _column_names(kinds: dict) -> dict:
         named += [f"{named[1]}_{n}" for n in range(2, len(kinds) + 2)]
         out[keys] = next(name for name in named if name not in out.values())
     return out
+
+
+def _cut(name: str) -> str:
+    """A camera's column as its videos' folder can be named: one too long is cut short, and told by its digest."""
+    whole = name.encode()
+    if len(whole) <= _NAME:
+        return name
+    return whole[:_NAME - 9].decode(errors="ignore") + "-" + hashlib.sha256(whole).hexdigest()[:8]
 
 
 def instruction(observation: Any) -> tuple:
@@ -775,7 +818,10 @@ def _column(pa: Any, values: list, feature: dict) -> Any:
 
 
 def _said_as(pa: Any, name: str, value: Any) -> Any:
-    """The arrow type of what is said of an episode; text where the first one says nothing."""
+    """The arrow type of what is said of an episode; text where the first one says nothing, but of the number a policy's
+    version has."""
+    if value is None and name == "version":
+        return pa.int64()
     for kinds, kind in (((bool, np.bool_), pa.bool_()), ((int, np.integer), pa.int64()), ((float,), pa.float64()),
                         ((str, type(None)), pa.string())):
         if isinstance(value, kinds):

@@ -28,6 +28,11 @@ def main(argv: list[str] | None = None) -> int:
     if argv is None and "#" in sys.argv:
         del sys.argv[sys.argv.index("#"):]
     if sys.version_info < (3, 10):
+        if (sys.argv[1:] if argv is None else argv) == ["--version"]:
+            from sequence_ai import __version__
+
+            sys.stdout.write(f"sequence {__version__}\n")
+            return 0
         sys.stderr.write(
             "error: the `sequence` CLI needs Python 3.10+ (this is %d.%d).\n" % tuple(sys.version_info[:2])
             + "The robot client works here: `import sequence_ai`, then `sequence_ai.connect(...)`.\n"

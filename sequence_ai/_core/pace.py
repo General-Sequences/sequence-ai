@@ -13,10 +13,10 @@ catches up → what late.py and stale.py say in place of a step to ask at. One l
 module, stale.py and late.py sees a robot's own loop asking later than the declared numbers first says it whole
 (explain_once), and what the other two have of the same loop goes on the log at INFO. No deadline moves by it, and no
 rate is said: the SDK sees when a robot asks, never how it plays its rows.
-Not counted: the interval after an act sent with nothing playing (a connection's or an episode's first: the robot
-waited for its answer before it played a row), one whose answer came later than (replan - 1) / hz after its send (the
-robot may have waited for it to ask again: its network's time, not its loop's), one after an act that raised, and any
-across an episode's end: each episode is measured on its own.
+Not counted: the interval after an act whose answer the robot waited for before it played a row of it (a connection's or
+an episode's first, one that took as long as it plays, the one asked again in its place), one whose answer came later
+than (replan - 1) / hz after its send (the robot may have waited for it to ask again: its network's time, not its
+loop's), one after an act that raised, and any across an episode's end: each episode is measured on its own.
 
 WHY facts alone: the SDK cannot see what an act's rows are or how the robot plays them, only when it asks.
 WHY a loop that keeps its declared numbers is never told: a warning that can be wrong is worse than none.
@@ -255,7 +255,7 @@ class Asks:
         return lines(self.measured(), self.then(), held_up(self.hz, self.valid, self.replan), link(_TAIL))
 
 
-def _plays_of(plays: Any) -> Optional[tuple]:
+def plays_of(plays: Any) -> Optional[tuple]:
     """(hz, action_chunk_valid_len, action_chunk_replan_at) as connect answered them, where its asks can be counted by
     them: a rate, a valid length, and a replan step before the last valid one (one at it waits for every answer by its
     declared numbers, as it is meant to, and plays no row between its asks); None else."""
@@ -294,14 +294,16 @@ class Pace:
         self._fresh = True
         self._behind = False
 
-    def asked(self, playing: bool, plays: Any) -> None:
+    def asked(self, playing: bool, plays: Any, stood: float = 0.0) -> None:
         """An act sent now, with an answer playing (`playing`) or none, its policy playing as `plays` says: the interval
         since the act before counted where the robot's own loop set this send, and kept as the last pair of asks
         wherever both were of the episode; then the episode's asks said where they just fell behind or caught up. An
         episode's first act is sent with nothing playing whatever `playing` says: the interval after it, its answer
-        waited for, is no ask of the loop's."""
+        waited for, is no ask of the loop's. `stood`: how long its arm stood still for the answer it plays, where it went
+        on from the row it had stopped at (act/policy.py _arm_watched): the answer's time, not the loop's, so it is no
+        part of the interval."""
         now = self._clock()
-        read = _plays_of(plays)
+        read = plays_of(plays)
         said: Optional[tuple] = None
         with self._lock:
             last, came = self._last, self._came
@@ -309,7 +311,7 @@ class Pace:
             self._after = False
             if read is not None and last is not None and last[1] and came is not None and now > last[0]:
                 hz, valid, replan = read
-                interval, waited = now - last[0], came - last[0]
+                interval, waited = now - last[0] - stood, came - last[0]
                 seen = (interval, waited)
 
 
@@ -379,14 +381,18 @@ class Pace:
         if explain_once():
             warn(asks.explained(), line=False)
 
-    def answered(self) -> None:
+    def answered(self, began: bool = False) -> None:
         """The act sent last was answered now - its time kept where it was asked after the one before ran out, as how
-        long the arm waited for it by the declared numbers (Asks.then)."""
+        long the arm waited for it by the declared numbers (Asks.then). `began`: its rows could begin only as it came
+        (act/policy.py _arm_watched), so the robot counts its steps to the next ask from now, as after an episode's
+        first: the two are no pair of asks."""
         with self._lock:
             if self._last is not None and self._came is None:
                 self._came = self._clock()
                 if self._after:
                     self._waits.append(self._came - self._last[0])
+                if began:
+                    self._last = (self._last[0], False)
 
     def failed(self) -> None:
         """The act sent last raised: no answer, and the interval after it is no ask of the loop's, nor a pair of

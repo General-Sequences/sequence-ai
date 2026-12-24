@@ -52,7 +52,7 @@ _HOW = {_LOSS: HOW_LOSS,
         _LORA: "@seq.lora(rank=16) on the @seq.loss method",
         _STATS: "@seq.stats on a method that takes the statistics: def stats(self, stats)"}
 
-_CALLED = {_LOSS: ("the observations", ("actions", "mask", "success"), "(self, obs, actions)"),
+_CALLED = {_LOSS: ("the observations", ("actions", "mask", "success", "intervention"), "(self, obs, actions)"),
            _OPTIMIZER: ("the weights to train", ("steps",), "(self, params)"),
            _STATS: ("the statistics", (), "(self, stats)")}
 
@@ -108,8 +108,9 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
     device: as many steps as an answer is played, action_chunk_valid_len, or `action_chunk_len` for a model that
     answers more than are. It returns one number, a torch tensor, or (that, {name: number}) with more to log. By name
     it may also take `mask`, (batch_size, steps), False past an episode's end, where the episode's last action is
-    repeated; and `success`, (batch_size,), whether each comes from an episode labelled a success: a loss that takes it
-    is handed the failures too, which are left out of any other's."""
+    repeated; `success`, (batch_size,), whether each comes from an episode labelled a success; and `intervention`,
+    (batch_size, steps), whether a person drove each step. A loss that takes either of these two is handed every step
+    there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole."""
     if fn is not None or steps is None or batch_size is None:
         raise PolicyDefinitionError(f"@seq.loss needs its steps and batch size: write {HOW_LOSS}")
     said = {"steps": _whole("@seq.loss(steps=...)", steps),

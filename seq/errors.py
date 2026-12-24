@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from sequence_ai.errors import AuthError, Unavailable, from_response
+from sequence_ai.errors import AuthError, Unavailable, from_response, not_the_platform
 
 from sequence_ai.errors import MissingPackage
 
@@ -36,7 +36,11 @@ def raise_for(r: Any, *, redact: Iterable[str] = ()) -> None:
     """Nothing for a 2xx response; otherwise raise the exception `from_response` maps it to.
 
     `redact` lists values the request carried that the answer must not repeat — a secret write, whose refusal may
-    echo the body. They are masked in every field of the answer, and its raw text is dropped."""
+    echo the body. They are masked in every field of the answer, and its raw text is dropped. An answer that is not the
+    platform's, at an address SEQUENCES_BASE_URL set, names that variable in its hint."""
+    from sequence_ai._core.transport import another_sites
+
+    address = another_sites(r)
     if r.status_code // 100 == 2:
         return
     try:
@@ -44,9 +48,12 @@ def raise_for(r: Any, *, redact: Iterable[str] = ()) -> None:
     except ValueError:
         body = None
     values = sorted((v for v in redact if v), key=len, reverse=True)
-    if values:
-        raise from_response(r.status_code, _masked(body, values), headers=r.headers)
-    raise from_response(r.status_code, body, text=r.text[:500], headers=r.headers)
+    said = (from_response(r.status_code, _masked(body, values), headers=r.headers) if values
+            else from_response(r.status_code, body, text=r.text[:500], headers=r.headers))
+    if address:
+        whose = not_the_platform(r.status_code, address=address)
+        said.message, said.hint = whose.message, whose.hint
+    raise said
 
 
 def _masked(v: Any, values: list[str]) -> Any:
@@ -63,12 +70,13 @@ def _masked(v: Any, values: list[str]) -> Any:
 
 def unreachable(base: str, why: object) -> Unavailable:
     """A request that never got an answer (`why`: the transport's error, or its text - a read asked again on every
-    try, seq._http's sentence) - an error said as error_text says it. Retryable, like every 5xx: nothing was done, so
-    nothing was billed."""
-    from sequence_ai._core.transport import error_text
+    try, seq._http's sentence) - an error said as error_text says it, and what set the address where something did.
+    Retryable, like every 5xx: nothing was done, so nothing was billed."""
+    from sequence_ai._core.transport import address_said, command_hint, error_text
 
     said = error_text(why) if isinstance(why, BaseException) else why
-    return Unavailable(f"could not reach the platform at {base}: {said}")
+    return Unavailable(f"could not reach the platform at {address_said(base)}: {said}",
+                       hint=command_hint(base, why))
 
 
 def transport_said(exc: Exception) -> str:

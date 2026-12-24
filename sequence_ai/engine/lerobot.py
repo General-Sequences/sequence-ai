@@ -11,6 +11,8 @@ A LeRobot dataset read to train on: each frame's observation, with the actions t
     example["actions"]         # (15, 6): one a step at 15 a second, the episode's last repeated past its end
     example["mask"]            # (15,): False there
     example["success"]         # whether its episode is a success
+    example["intervention"]    # (15,): whether a person drove each step
+    data.learned().frames      # the examples a policy learns from, by their numbers
 
 In one sentence: meta/info.json says what each frame holds and where -> the numbers of every frame are read once and
 kept -> example i is frame i's observation, its pictures decoded from their video or their file as it is asked for and
@@ -35,18 +37,32 @@ import threading
 from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import numpy as np
 
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, read_info
+from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, no_action, read_info
 
-__all__ = ["Episodes", "Together", "stats"]
+__all__ = ["Episodes", "Learned", "Together", "stats"]
 
 # how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
 # and megabytes of decoded pictures
 _OPEN_VIDEOS = 64
+# a frame's column that says a person drove it: LeRobot's own name for it, then what other recorders call it
+_DRIVEN = ("intervention", "complementary_info.is_intervention", "is_intervention", "info.is_intervention")
+
+
+class Learned(NamedTuple):
+    """What a policy learns of a dataset, where its loss does not say so itself: the frames that begin a chunk of its
+    actions, by their numbers, and what they are of."""
+
+    frames: np.ndarray
+    whole: int          # episodes learned from end to end
+    taken: int          # episodes a person took over, learned where they drove
+    steps: int          # how many of the frames are of those
+    short: int          # how many times a person drove less than a chunk, from which nothing is learned
+    failures: int       # episodes labelled a failure: nothing is learned of them either
 
 
 class Episodes:
@@ -58,7 +74,7 @@ class Episodes:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
         InvalidRequest, saying why, for a folder that is no dataset, one whose rate `hz` does not divide, or one with no
         episode to train on."""
-        self.folder, self.horizon = Path(folder), int(horizon)
+        self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
         self.fps, features = float(self.info["fps"]), self.info["features"]
         self.stride = round(self.fps / hz) if math.isfinite(self.fps) else 0
@@ -69,7 +85,7 @@ class Episodes:
                 f"export --fps {meant:g}" if self.exported and abs(self.fps - meant) < 0.15 * meant else
                 "train on a dataset whose frame rate is a whole multiple of the policy's hz"))
         if "action" not in features:
-            raise InvalidRequest(f"{folder} holds no action to train on")
+            raise InvalidRequest(f"{folder} has {no_action(features)}")
         with _reading(self.folder):
             self._sent = self._sent_as()
             self._read(features)
@@ -84,8 +100,9 @@ class Episodes:
         episode = int(self.episode[i])
         steps = i + np.arange(self.horizon) * self.stride
         last = int(self.end[episode]) - 1
-        return {"observation": self._observation(i), "actions": self.action[np.minimum(steps, last)],
-                "mask": steps <= last, "success": bool(self.success[episode])}
+        there = np.minimum(steps, last)
+        return {"observation": self._observation(i), "actions": self.action[there], "mask": steps <= last,
+                "success": bool(self.success[episode]), "intervention": self.intervention[there]}
 
     def _observation(self, i: int) -> Any:
         """What a policy is handed of frame i."""
@@ -104,12 +121,38 @@ class Episodes:
 
     @property
     def exported(self) -> bool:
-        """Whether `sequence data export` wrote it: it holds what a policy was handed and what it answered."""
+        """Whether sequence-ai wrote it - `sequence data export`, or connect(record=) - and not another tool."""
         return (self.folder / "meta" / "capture.json").is_file()
 
     def successes(self) -> np.ndarray:
         """The frames of its successes, by their numbers."""
         return np.flatnonzero(self.success[self.episode])
+
+    def learned(self) -> Learned:
+        """What a policy learns of it: of a success, or an episode that has no label, every step; where a person took
+        over in it, only those from which they drove the whole chunk, as the policy's own are what they corrected."""
+        hand, last, driven = self.intervention, self.end[self.episode] - 1, np.ones(len(self), bool)
+        for step in range(self.horizon if hand.any() else 0):
+            at = np.arange(len(self)) + step * self.stride
+            driven &= hand[np.minimum(at, last)] | (at > last)      # past the episode's end there is nothing to drive
+        # one that a person drove from end to end is a demonstration
+        took = self.success & np.logical_or.reduceat(hand, self.start) & ~np.logical_and.reduceat(hand, self.start)
+        won, taken = self.success[self.episode], took[self.episode]
+        frames = won & (driven | ~taken)
+        begins = hand & ~np.r_[False, hand[:-1]]
+        begins[self.start] = hand[self.start]
+        time = np.cumsum(begins & won)                              # which of the times a person drove each frame is of
+        return Learned(np.flatnonzero(frames), int((self.success & ~took).sum()), int(took.sum()),
+                       int((frames & taken).sum()), int(time[-1]) - len(np.unique(time[frames & hand])),
+                       int((~self.success).sum()))
+
+    def acted(self, among: np.ndarray) -> np.ndarray:
+        """The frames whose actions the examples `among` hold, by their numbers."""
+        held, last = np.zeros(len(self), bool), self.end[self.episode[among]] - 1
+        for step in range(self.horizon):
+            at = among + step * self.stride
+            held[at[at <= last]] = True
+        return np.flatnonzero(held)
 
     def columns(self) -> dict:
         """The numbers of every frame but its maps', a frame a row: {where an example has them, its keys in order:
@@ -118,15 +161,18 @@ class Episodes:
             {tuple(sent["key"]) or (k,): self.numbers[k] for k, sent in self._sent.items() if k in self.numbers}
         return {**named, ("actions",): self.action}
 
-    def fingerprint(self) -> str:
-        """What tells this dataset, read at this rate and horizon, from another: a run is gone on with on its own. Its
-        pictures and its maps, too many to read, are told by the names and the sizes of the files they are in."""
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+        """What tells this dataset, read at this rate and horizon (or as if at `hz` and `horizon`), from another: a run
+        is gone on with on its own. Its pictures and its maps, too many to read, are told by the names and the sizes of
+        the files they are in."""
+        stride = self.stride if hz is None else round(self.fps / hz)
         files = sorted((path.relative_to(self.folder).as_posix(), path.stat().st_size)
                        for part in ("data", "videos") for path in (self.folder / part).rglob("*")
                        if path.is_file() and not path.name.startswith("."))
-        h = hashlib.sha256(json.dumps([self.info["features"], self.fps, self.stride, self.horizon,
+        h = hashlib.sha256(json.dumps([self.info["features"], self.fps, stride, horizon or self.horizon,
                                        sorted(self.tasks.items()), files], sort_keys=True).encode())
-        for part in (self.action, self.episode, self.success, self._task_index, *self.numbers.values()):
+        for part in (self.action, self.episode, self.success, self._task_index, *self.numbers.values(),
+                     *([self.intervention] if self.intervention.any() else [])):
             h.update(np.ascontiguousarray(part))
         return h.hexdigest()[:32]
 
@@ -137,7 +183,7 @@ class Episodes:
             import pyarrow.parquet as pq
         except ImportError:
             raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
-                                 hint="pip install 'sequence-ai[train]' torch") from None
+                                 hint="pip install 'sequence-ai[train]'") from None
 
         found = check(self.folder)
         self.left_out, self.unread = found.left_out(), found.unread
@@ -148,9 +194,13 @@ class Episodes:
                    and k not in self.unread]
         self.maps = [k for k in numbers if _wide(features[k])]
         numbers = [k for k in numbers if k not in self.maps]
+        drove = [k for k in _DRIVEN if k in features][:1]
+        if drove and (features[drove[0]]["dtype"] in (*_VISUAL, "string")
+                      or math.prod(features[drove[0]].get("shape") or [1]) != 1):
+            self.unread = {**self.unread, drove.pop(): "it is not one bool a frame, whether a person drove it"}
         tables, kept = [], []
         for file in self.files:
-            table = pq.read_table(file, columns=["action", "episode_index", "task_index", *numbers])
+            table = pq.read_table(file, columns=["action", "episode_index", "task_index", *numbers, *drove])
             kept.append(np.isin(table["episode_index"].to_numpy(), list(self.left_out), invert=True))
             if kept[-1].any():
                 tables.append(table.filter(pa.array(kept[-1])))
@@ -161,7 +211,14 @@ class Episodes:
 
         self.action = self._column("action", table)
         self.numbers = {name: self._column(name, table) for name in numbers}
+        driven = self._column(*drove, table).reshape(-1) if drove else np.zeros(len(self.action), bool)
         index = table["episode_index"].to_numpy()
+        unsaid = np.flatnonzero(~np.isin(driven, (0, 1)))
+        if len(unsaid):
+            raise InvalidRequest(f"{self.folder}: {drove[0]} is neither true nor false at {len(unsaid):,} of its "
+                                 f"frames, the first in episode {index[unsaid[0]]}: write at each whether a person "
+                                 "drove it, or leave the column out")
+        self.intervention = driven.astype(bool)
         self._task_index = table["task_index"].to_numpy()
         self.start = np.flatnonzero(np.r_[True, index[1:] != index[:-1]])   # each episode's first frame, and its end
         self.end = np.r_[self.start[1:], len(index)]
@@ -226,7 +283,7 @@ class Episodes:
         """The observation the robot sent, of its columns: each under its own key again, in its own type."""
         out: dict = {}
         for column, sent in self._sent.items():
-            value, holder = columns[column], out
+            value = columns[column]
             if "dtype" in sent:
                 value = value.astype(sent["dtype"])
             if column in self.cameras and "shape" in sent:          # a video's sides are even, and its own may be odd
@@ -235,10 +292,7 @@ class Episodes:
                 value = value.tolist()
             if not sent["key"]:                                     # an observation that is one array, under no key
                 return value
-            *above, key = sent["key"]
-            for k, after in zip(above, [*above[1:], key]):
-                holder = _put(holder, k, [] if isinstance(after, int) else {})
-            _put(holder, key, value)
+            _nest(out, sent["key"], value)
         return out
 
     # --- its pictures ------------------------------------------------------------------------------------------------
@@ -275,19 +329,21 @@ class Together:
     """Several datasets as one, their frames one after another: a policy's demonstrations, say, and what its own robots
     recorded."""
 
-    def __init__(self, parts: Sequence[Episodes]) -> None:
+    def __init__(self, parts: Sequence[Episodes], named: Optional[Sequence] = None) -> None:
         """`parts`, each read at one rate and horizon. InvalidRequest, naming what differs, for two whose observations
-        or actions are not alike."""
-        self.parts = list(parts)
+        or actions are not alike, each called what `named` has for it (default: its folder)."""
+        self.parts, self.hz, self.horizon = list(parts), parts[0].hz, parts[0].horizon
+        named = named or [part.folder for part in self.parts]
         self.ends = np.cumsum([len(p) for p in self.parts])
         like = _like(self.parts[0])
-        for part in self.parts[1:]:
+        for part, name in zip(self.parts[1:], named[1:]):
             theirs = _like(part)
             differs = sorted(k for k in {*like, *theirs} if like.get(k) != theirs.get(k))
             if differs:
                 said = ", ".join(f"{k} ({like.get(k, 'none')} and {theirs.get(k, 'none')})" for k in differs)
-                raise InvalidRequest(f"{self.parts[0].folder} and {part.folder} cannot be trained on together: they "
-                                     f"differ in {said}")
+                again = _again(self.parts[0], named[0], like, theirs) or _again(part, name, theirs, like)
+                raise InvalidRequest(
+                    f"{named[0]} and {name} cannot be trained on together: they differ in {said}{again}")
 
     def __len__(self) -> int:
         return int(self.ends[-1])
@@ -315,18 +371,31 @@ class Together:
         """The frames of their successes, by their numbers."""
         return np.concatenate([p.successes() + first for p, first in zip(self.parts, [0, *self.ends])])
 
-    def fingerprint(self) -> str:
-        """What tells these datasets, in this order, from others."""
-        return hashlib.sha256("".join(p.fingerprint() for p in self.parts).encode()).hexdigest()[:32]
+    def learned(self) -> Learned:
+        """What a policy learns of each (Episodes.learned)."""
+        each = [p.learned() for p in self.parts]
+        return Learned(np.concatenate([one.frames + first for one, first in zip(each, [0, *self.ends])]),
+                       *(sum(counts) for counts in zip(*(one[1:] for one in each))))
+
+    def acted(self, among: np.ndarray) -> np.ndarray:
+        """The frames whose actions the examples `among` hold, by their numbers."""
+        return np.concatenate([p.acted(among[(among >= first) & (among < end)] - first) + first
+                               for p, first, end in zip(self.parts, [0, *self.ends], self.ends)])
+
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+        """What tells these datasets, in this order, from others (Episodes.fingerprint)."""
+        return hashlib.sha256("".join(p.fingerprint(hz=hz, horizon=horizon) for p in self.parts).encode()
+                              ).hexdigest()[:32]
 
 
 def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
-    """The statistics of `data`'s numbers (Episodes, or Together) over the frames `among` (None: all), nested as an
-    example's observation is, with the actions': {"observation.state": {"mean", "std", "min", "max", "q01", "q99"},
-    ..., "actions": {...}}, each an array of a frame's own shape."""
+    """The statistics of `data`'s numbers (Episodes, or Together) over the examples `among` (None: all), nested as an
+    example's observation is, with the actions' of every step of their chunks: {"observation.state": {"mean", "std",
+    "min", "max", "q01", "q99"}, ..., "actions": {...}}, each an array of a frame's own shape."""
     out: dict = {}
     for at, values in data.columns().items():
-        values = (values if among is None else values[among]).astype(np.float64)
+        frames = among if among is None or at != ("actions",) else data.acted(among)
+        values = (values if frames is None else values[frames]).astype(np.float64)
         q01, q99 = np.quantile(values, [0.01, 0.99], axis=0)
         held = {"mean": values.mean(0), "std": values.std(0), "min": values.min(0), "max": values.max(0),
                 "q01": q01, "q99": q99}
@@ -353,6 +422,18 @@ def _like(data: Episodes) -> dict:
 
     walk(data[0]["observation"], "")
     return shapes
+
+
+def _again(data: Any, name: Any, held: dict, other: dict) -> str:
+    """How the robot whose own steps `data` is, called `name`, is recorded to be like the dataset `other` is of, where
+    a task is all that `held` lacks; "" where a task would not do."""
+    words = next((k for k in held if held[k] == "text" and k not in other), None)
+    rest = {k: v for k, v in held.items() if k != words}
+    # an arm says itself what it hands the policy
+    if hasattr(data, "arm") or "task" in held or {**rest, "task": "text"} != other:
+        return ""
+    task = f'"{words}" as "task"' if words else '"task"'
+    return f": have the robot of {name} send {task} in its observations, and record it again"
 
 
 class _Video:
@@ -464,6 +545,14 @@ def _wide(feature: dict) -> bool:
     """Whether a column of numbers is a map: a depth camera's, a cloud of points. The memory of a machine does not hold
     every frame's, and no statistics are of them."""
     return math.prod(feature.get("shape") or [1]) > _WIDE
+
+
+def _nest(out: dict, keys: Sequence, value: Any) -> None:
+    """`value` put in `out` where `keys` say, one inside the other: each dict or list on the way made."""
+    *above, last = keys
+    for key, after in zip(above, [*above[1:], last]):
+        out = _put(out, key, [] if isinstance(after, int) else {})
+    _put(out, last, value)
 
 
 def _put(holder: Any, key: Any, value: Any) -> Any:

@@ -118,10 +118,139 @@ def test_an_episode_is_a_failure_where_the_dataset_says_so(tmp_path):
     for version in ("v3.0", "v2.1"):
         data = Episodes(lerobot(tmp_path / version, version, labels=[False, True]), hz=20, horizon=2)
         assert data.success.tolist() == [False, True]
-        assert data.successes().tolist() == list(range(LENGTHS[0], TOTAL))
+        assert data.successes().tolist() == data.learned().frames.tolist() == list(range(LENGTHS[0], TOTAL))
         assert not data[0]["success"] and data[TOTAL - 1]["success"]
     with pytest.raises(InvalidRequest, match="1 of its 2 episodes are labelled neither .*: label episode 1 too"):
         Episodes(lerobot(tmp_path / "half", "v2.1", labels=[False, None]), hz=20, horizon=2)
+
+
+# --- the steps a person drove ----------------------------------------------------------------------------------------
+# Each episode's frames, those of it a person drove, and its label.
+DRIVEN = [(7, (), True), (10, range(4, 10), True), (5, (), False), (9, (2, 3), True), (6, (0, 1, 2), True),
+          (5, range(5), False), (12, (0, 1, *range(5, 12)), True), (2, range(2), True), (6, range(6), True)]
+
+
+def driven(folder, version="v2.1", of=DRIVEN, alone=False, name="intervention", **more):
+    """A dataset whose `intervention`, or the column called `name`, says which frames a person drove, as
+    `connect(record=)` and LeRobot write it: a bool a frame, or (`alone`) a list of one."""
+    lerobot(folder, version, lengths=[n for n, _, _ in of], labels=[won for _, _, won in of], **more)
+    hands = np.concatenate([np.isin(np.arange(n), list(hand)) for n, hand, _ in of])
+    add(folder, {name: hands[:, None]})
+    for path in () if alone else (folder / "data").glob("*/*.parquet"):
+        table = pq.read_table(path)
+        at = table.schema.get_field_index(name)
+        pq.write_table(table.set_column(at, name, table[name].combine_chunks().flatten()), path)
+    return folder
+
+
+@pytest.mark.parametrize("alone", [False, True], ids=["a bool", "a list of one"])
+@pytest.mark.parametrize("hz", [20, 10])
+def test_what_is_learned_is_whole_episodes_and_the_chunks_a_person_drove(tmp_path, hz, alone):
+    """Of an episode no person took over, every step; where one did, the steps from which they drove the whole chunk,
+    as many steps of the policy's as it has, less those past the episode's end; of a failure, none. One that a person
+    drove from end to end is a demonstration."""
+    data = Episodes(driven(tmp_path / "d", alone=alone), hz=hz, horizon=3)
+    wanted, first = [], 0
+    for n, hand, won in DRIVEN:
+        for i in range(n):
+            chunk = [i + step * 20 // hz for step in range(3)]
+            example = data[first + i]
+            assert example["intervention"].tolist() == [min(at, n - 1) in hand for at in chunk]
+            if won and (not hand or all(at in hand for at in chunk if at < n)):
+                wanted.append(first + i)
+        first += n
+    learned = data.learned()
+    assert learned.frames.tolist() == wanted
+    assert (learned.whole, learned.taken, learned.failures) == (3, 4, 2)
+    assert learned.steps == len(wanted) - 7 - 2 - 6
+    # of six times: 2 to 4 of an episode's 9 and 0 to 2 of another's 12, and with half the steps a second 0 to 3 of 6
+    assert learned.short == (2 if hz == 20 else 3)
+
+
+@pytest.mark.parametrize("name", ["complementary_info.is_intervention", "is_intervention", "info.is_intervention"])
+def test_what_others_call_the_frames_a_person_drove_is_read_as_that(tmp_path, name):
+    """In one of four of the public datasets that say it: learned whole, what the policy got wrong was learned too."""
+    data = Episodes(driven(tmp_path / "theirs", name=name), hz=20, horizon=3)
+    ours = Episodes(driven(tmp_path / "ours"), hz=20, horizon=3)
+    assert data.intervention.tolist() == ours.intervention.tolist() and ours.intervention.any()
+    assert data.learned().frames.tolist() == ours.learned().frames.tolist()
+    add(tmp_path / "theirs", {"intervention": np.zeros((len(data), 1), bool)})
+    # LeRobot's own name first
+    assert not Episodes(tmp_path / "theirs", hz=20, horizon=3).intervention.any()
+
+
+def test_a_dataset_that_says_nothing_of_a_person_is_learned_as_it_was(tmp_path):
+    data = Episodes(lerobot(tmp_path / "d", "v3.0", labels=[False, True]), hz=20, horizon=3)
+    assert data.learned().frames.tolist() == list(range(LENGTHS[0], TOTAL))
+    assert data.learned()[1:] == (1, 0, 0, 0, 1) and not data[3]["intervention"].any()
+    nobody = Episodes(driven(tmp_path / "nobody", of=[(9, (), None), (5, (), None)]), hz=20, horizon=3)
+    assert nobody.learned().frames.tolist() == list(range(len(nobody)))
+
+
+def test_a_column_of_that_name_that_says_something_else_is_named_and_not_read(tmp_path):
+    folder = add(lerobot(tmp_path / "d", "v3.0"), {"intervention": np.ones((TOTAL, 7), np.float32)})
+    data = Episodes(folder, hz=20, horizon=3)
+    assert "whether a person drove it" in data.unread["intervention"]
+    assert not data[3]["intervention"].any() and len(data.learned().frames) == TOTAL
+
+
+@pytest.mark.parametrize("dtype, none", [
+    ("bool", None), ("int64", None), ("float32", float("nan")), ("int64", 2), ("bool", "")])
+def test_a_frame_that_does_not_say_who_drove_it_is_not_taken_for_a_persons(tmp_path, dtype, none):
+    """A null among numbers is read as nan, which is true to numpy."""
+    folder, kind = lerobot(tmp_path / "d", "v3.0"), {"bool": bool, "int64": int, "float32": float}[dtype]
+    file, whole = folder / "data/chunk-000/file-000.parquet", pq.read_table(folder / "data/chunk-000/file-000.parquet")
+    info = json.loads((folder / "meta/info.json").read_text())
+    info["features"]["intervention"] = {"dtype": dtype, "shape": [1], "names": None}
+    (folder / "meta/info.json").write_text(json.dumps(info))
+    said = [kind(3 <= i < 7) for i in range(TOTAL)]
+    pq.write_table(whole.append_column("intervention", pa.array(said)), file)
+    assert np.flatnonzero(Episodes(folder, hz=20, horizon=1).intervention).tolist() == [3, 4, 5, 6]
+    said[LENGTHS[0] + 2] = none
+    pq.write_table(whole.append_column("intervention", pa.array(said if none != "" else [*map(str, said)])), file)
+    n, first = (TOTAL, 0) if none == "" else (1, 1)
+    with pytest.raises(InvalidRequest, match=f"true nor false at {n} of its frames, the first in episode {first}"):
+        Episodes(folder, hz=20, horizon=1)
+
+
+def test_two_datasets_are_learned_each_by_its_own_steps(tmp_path):
+    parts = [Episodes(folder, hz=20, horizon=3)
+             for folder in (driven(tmp_path / "a"), lerobot(tmp_path / "b", "v3.0"), driven(tmp_path / "c"))]
+    both, each = Together(parts).learned(), [p.learned() for p in parts]
+    starts = np.cumsum([0, *map(len, parts)])
+    assert both.frames.tolist() == [i + first for one, first in zip(each, starts) for i in one.frames.tolist()]
+    assert both[1:] == tuple(sum(n) for n in zip(*(one[1:] for one in each)))
+
+
+def test_the_statistics_are_of_what_is_learned(tmp_path):
+    """Its observations' of the frames a chunk begins at, its actions' of every step of those chunks: the last steps a
+    person drove begin none, and are learned."""
+    for name, parts in (("one", [driven(tmp_path / "d")]), ("two", [driven(tmp_path / "e"), driven(tmp_path / "f")])):
+        parts = [Episodes(folder, hz=20, horizon=3) for folder in parts]
+        parts[-1].action = parts[-1].action * 2 + 50                    # the second's are its own
+        data = parts[0] if name == "one" else Together(parts)
+        among = data.learned().frames
+        held = stats(data, among)
+        begins = np.array([data[i]["observation"]["observation.state"][0] for i in among])
+        taught = {(i, k): data[i]["actions"][k] for i in among for k in np.flatnonzero(data[i]["mask"])}
+        acted = np.stack(list({i + k: action for (i, k), action in taught.items()}.values()))
+        assert held["observation.state"]["mean"] == pytest.approx(begins.mean())
+        for stat in ("mean", "std", "min", "max"):
+            assert held["actions"][stat] == pytest.approx(getattr(acted, stat)(axis=0)), stat
+        assert acted.shape[0] > len(among)
+
+
+def test_a_dataset_nobody_took_over_in_is_the_one_it_was(tmp_path):
+    """A run begun before there was such a column to read goes on."""
+    data = Episodes(lerobot(tmp_path / "d", "v3.0"), hz=20, horizon=3)
+    told, data.intervention = data.fingerprint(), data.intervention[:0]
+    assert data.fingerprint() == told
+
+
+def test_a_dataset_whose_steps_a_person_drove_are_others_is_another(tmp_path):
+    told = [Episodes(driven(tmp_path / str(k), of=[(7, hand, True)]), hz=20, horizon=3).fingerprint()
+            for k, hand in enumerate([(), (1, 2, 3), (1, 2, 3, 4), (1, 2, 3)])]
+    assert told[1] == told[3] and len(set(told)) == 3
 
 
 def test_a_rate_the_dataset_does_not_hold_is_refused(tmp_path):
@@ -195,13 +324,49 @@ def test_two_datasets_are_one_after_the_other_and_alike(tmp_path):
     assert len(both) == 2 * TOTAL and both.success.tolist() == [True, True, False, True]
     assert both[TOTAL + 3]["actions"].tolist() == parts[1][3]["actions"].tolist()
     assert both.successes().tolist() == [*range(TOTAL), *range(TOTAL + LENGTHS[0], 2 * TOTAL)]
-    held = stats(both, both.successes())
+    assert both.learned().frames.tolist() == both.successes().tolist()
+    held = stats(both, both.learned().frames)
     state = np.r_[np.arange(TOTAL), np.arange(LENGTHS[0], TOTAL)]
     assert held["observation.state"]["mean"] == pytest.approx(state.mean())
     assert held["actions"]["min"].tolist() == [0, 1 - TOTAL]
     wide = Episodes(lerobot(tmp_path / "wide", "v3.0", action_width=3), hz=20, horizon=2)
-    with pytest.raises(InvalidRequest, match=r"cannot be trained on together: they differ in actions \(\(2,\) and"):
-        Together([parts[0], wide])
+    with pytest.raises(InvalidRequest) as said:
+        Together([*parts, wide])
+    assert str(said.value) == (f"{parts[0].folder} and {wide.folder} cannot be trained on together: they differ in "
+                               "actions ((2,) and (3,))")
+    with pytest.raises(InvalidRequest, match=r"^hf://org/a and \./wide cannot be trained on together: "):
+        Together([*parts, wide], ["hf://org/a", "./b", "./wide"])
+
+
+def test_a_robots_own_steps_with_no_task_say_what_to_record(tmp_path):
+    """Beside a dataset that has one: what its robot is told to send is what makes the two alike."""
+    def sent(name, **said):
+        rows = []
+        for step in range(4):
+            seen = {"observation.images.top": np.full((48, 64, 3), shade(step), np.uint8),
+                    "observation.state": np.array([step], np.float32), **said}
+            rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20, "observation": seen},
+                     {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                      "outputs": {"actions": [[step, 0.5]]}}]
+        write_steps({"e": rows}, {}, str(tmp_path / name), hz=20)
+        return Episodes(tmp_path / name, hz=20, horizon=2)
+
+    public = Episodes(lerobot(tmp_path / "public", "v3.0"), hz=20, horizon=2)
+    again = ": have the robot of ./runs send {} in its observations, and record it again"
+    none, prompt = sent("none"), sent("prompt", prompt="fold")
+    wrist = sent("wrist", **{"observation.wrist": np.zeros(2, np.float32)})
+    for one, other, differs in (
+            (public, none, "task (text and none)" + again.format('"task"')),
+            (none, public, "task (none and text)" + again.format('"task"')),
+            (public, prompt, "prompt (none and text), task (text and none)" + again.format('"prompt" as "task"')),
+            # a task would not make these alike
+            (public, wrist, "observation.wrist (none and (2,)), task (text and none)"),
+            (none, prompt, "prompt (none and text)")):
+        named = ["hf://org/a" if data is public else "./runs" for data in (one, other)]
+        with pytest.raises(InvalidRequest) as said:
+            Together([one, other], named)
+        assert str(said.value) == f"{named[0]} and {named[1]} cannot be trained on together: they differ in {differs}"
+    assert len(Together([public, sent("task", task="fold")])) == TOTAL + 4
 
 
 def test_what_this_package_wrote_is_what_the_robot_sent(tmp_path):

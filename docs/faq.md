@@ -83,13 +83,13 @@ itself once it answers. Where the server runs already, check, in this order:
 `wait_until_ready()` gives up at its `timeout_s`, or after half an hour:
 
 ```text
-sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing answers at http://127.0.0.1:8000, or this machine's network does not reach it: check that sequence serve runs there and listens on an address this machine reaches - by default it listens on every address of its machine; with --host 127.0.0.1, on that machine alone) after 3s (wait_until_ready timeout_s)
+sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started) after 3s (wait_until_ready timeout_s)
 ```
 
 Without it, the first act gives up sooner, once its tries to open the robot's stream run out:
 
 ```text
-sequence_ai.errors.Unavailable: the server at http://127.0.0.1:8000 could not be reached after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: nothing answers at http://127.0.0.1:8000, or this machine's network does not reach it: check that sequence serve runs there and listens on an address this machine reaches - by default it listens on every address of its machine; with --host 127.0.0.1, on that machine alone)
+sequence_ai.errors.Unavailable: the server at http://127.0.0.1:8000 could not be reached after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started)
 ```
 
 ### `[sequences] loading the video encoder (PyAV): the first run after installing it waits while macOS checks its libraries, once - later runs start at once`
@@ -277,6 +277,44 @@ depends on why that observation did not reach the policy:
 sequence_ai.errors.InvalidRequest: observation 1 of this episode was refused (it cannot be sent: note_user has a key 0 (int); keys are strings: write "0"), so its acts are not answered: each would be answered from an older observation (hint: observe() one without what was refused, or end_episode())
 ```
 
+### `Unavailable: no answer to this act came for ... s, and the observation it would be answered from was made ... s ago ...`
+
+The act waited: its connection dropped, or its server was busy or starting again, or the answer itself took long. By
+then its picture was more than 5 s old, so `act()` hands back no action: the arm would move by a scene that is gone.
+Nothing is broken, and the connection is made again on its own. Hold the arm, read the robot again, and act:
+
+```python
+import sequence_ai
+
+while not done_user():
+    policy_user.observe(read_sensors_user())
+    try:
+        actions_user = policy_user.act()
+    except sequence_ai.Unavailable as failed_user:
+        if failed_user.details.get("reason") not in ("waited", "network"):
+            raise
+        hold_user()  # the next pass reads the robot again
+        print(failed_user)
+        continue
+    play_user(actions_user)
+```
+
+With `connect(observe=read_sensors_user)`, `act()` reads the robot itself: hold the arm, and call it again.
+
+```text
+sequence_ai.errors.Unavailable: no answer to this act came for 7 s, and the observation it would be answered from was made 8 s ago: it was not answered from it, so the robot is not moved by a scene that is gone (hint: hold the arm still, observe() again and act() on this same policy: it is answered from the new observation; or connect(..., observe=your_read_function): act() then reads the robot itself, and again after a wait)
+sequence_ai.errors.Unavailable: this act's answer came back 6.2 s after the picture it was asked with was read - the policy's call took 0.9 s of them, the other 5.3 s, more than the 5 s a picture may be: it is not handed back, so the robot is not moved by a scene that is gone - and it was not asked again (hint: hold the arm still and act() again: it reads the robot anew)
+```
+
+Where the act could not reach its worker again, the error says whether this machine reached the platform, and
+`details["reason"]` is `"network"`. Else `details["held_by"]` says what it waited for: `"answer"` where none came in
+time or one came back too late, `"worker"`, or `"network"` where this machine's network lets nothing through to its
+worker's port.
+
+The same is raised where your own code waited: `act()` after `wait_until_ready()`, or after a pause that followed an
+`act()` that raised, with no `observe()` in between. The message then says how long your robot waited for its policy.
+Read the robot after the wait.
+
 ### `Conflict: observation ... of episode ... was not taken ...`
 
 The server could not take your robot's newest observation, or could not read it after a gap in its video, so it refused
@@ -413,8 +451,9 @@ as they are, every pixel, as your policy is handed them. It is said once a conne
 up for a few seconds - never for a stall, nor while a worker starts - with what each picture comes to, how many a second,
 what the connection carried, and which of `pictures="auto"`'s levels would keep up, as an estimate. The time to
 upload one observation is estimated from the measured rate. When there are recent answers, the SDK also reports the
-median and 90th percentile age of the observations those answers used, measured from `observe()` to answer arrival.
-That measurement includes any time spent queued before the upload and the worker's time to answer.
+median and 90th percentile age of the observations those answers used, measured from `observe()` to answer arrival -
+of fewer than ten answers, the median and the oldest. That measurement includes any time spent queued before the upload
+and the worker's time to answer.
 
 What to do is your choice: `connect(..., pictures="auto")` sends them as video keyframes where the connection asks for
 it - QP 17, 23 or 28, never coarser, as coarse as sequence-ai 0.72 sent them - or send smaller pictures, fewer cameras or
@@ -509,7 +548,9 @@ whole call where it finds one.
 ### `optimize: cuda_graphs off - its outputs differed from eager mode's on run ...`
 
 A graph replayed an output that is not eager mode's byte for byte, so it was taken out and the model runs as it did.
-The check is working as intended.
+The check is working as intended. `its graph's output differed from eager mode's on another input than the one it was
+captured on` is the same, found on the first act given something else: often by a model that keeps what it worked out
+from its input on itself. Hand it to the call as an argument, and it can be graphed.
 
 ### `optimize: whole_graph off - <call>: the policy raised with it on: ...`
 

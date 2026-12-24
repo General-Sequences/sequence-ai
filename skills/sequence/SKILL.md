@@ -13,8 +13,8 @@ with `observe()` and gets its next actions from `act()`. Below, `<...>` and name
 
 ## Rules
 
-1. **Ask before anything that costs money**: a `sequence deploy` without `--dry-run`, or connecting to a deployed
-   policy, which starts a machine. "Deploy it" is not a yes: nobody knew the price yet. Step 4 is the question.
+1. **Ask before anything that costs money**: a `sequence deploy` without `--dry-run`, a training with `--gpu`, or
+   connecting to a deployed policy, which starts a machine. "Deploy it" is no yes: nobody knew the price. Step 4 asks.
 2. **Never move a robot.** What `act()` returns is model output, not a safe command. The user runs the robot's loop.
 3. **Never handle the API key.** It is in `SEQUENCES_API_KEY`. If it is not set, the user makes one at
    https://app.generalsequences.com/keys/ and sets it: never ask for it in chat, print it or save it.

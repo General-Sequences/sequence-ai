@@ -34,6 +34,7 @@ FROM_IPV4 = "0.0.0.0"
 
 from ..errors import (
     AuthError,
+    InvalidRequest,
     Unavailable,
     from_response,
     not_the_platform,
@@ -96,6 +97,121 @@ _STRANGER_WAITS = (0.2, 0.8)
 
 
 _SAID_BY_ITS_STATUS = frozenset({405, 413, 414, 429, 431, 502, 503, 504})
+
+
+_VARIABLE = "SEQUENCES_BASE_URL"
+
+
+def platform_address(base_url: Optional[str] = None) -> tuple[str, Optional[str]]:
+    """The platform's address - `base_url`, else SEQUENCES_BASE_URL's, else the package's own - and which of the first
+    two gave it ("base_url=", "SEQUENCES_BASE_URL"; None: the package's own). InvalidRequest, with nothing sent, for one
+    no call reaches the platform at: in quotes, with no https:// or http:// in front, one no machine can have
+    (address_wrong), or http:// to a name of the platform's, which answers over https:// alone and sends a call there
+    elsewhere."""
+    argument, env = (base_url or "").strip(), _in_the_variable()
+    named = "base_url=" if argument else _VARIABLE if env else None
+    if named is None:
+        return DEFAULT_BASE_URL, None
+    from .own_server import address_wrong, without_user
+
+    given = argument or env
+    bare = given.strip(_KEY_QUOTES).strip()
+    scheme = re.match(r"https?://", bare, re.IGNORECASE)
+    no_address = address_wrong(without_user(bare)) if scheme else None
+    if no_address:
+        raise InvalidRequest(f"{named} is {address_said(given)}, which is no address: {no_address}",
+                             hint=f"correct it, or {_leave_out(named)}")
+    right = bare.rstrip("/")
+    over_http = scheme is not None and scheme[0].lower() == "http://" and re.fullmatch(
+        r"(.*\.)?generalsequences\.com", httpx.URL(bare).host.lower())
+    if scheme is None:
+        right = "https://" + re.sub(r"^(https?:)?/*", "", right, flags=re.IGNORECASE)
+    elif over_http:
+        right = f"https://{right[len('http://'):]}"
+    wrong = ("has a quotation mark at its start or its end" if bare != given
+             else "has no https:// in front of it" if scheme is None
+             else "is http://, and the platform answers over https:// alone" if over_http else None)
+    if wrong is None:
+        return right, named
+    raise InvalidRequest(f"{named} is {address_said(given.rstrip('/'))}, which {wrong}",
+                         hint=f"set it to {address_said(right)}, or {_leave_out(named)}")
+
+
+def address_hint(base: str, named: Optional[str], met: object = None) -> Optional[str]:
+    """What a call that did not reach the platform at `base` is told of that address, where a variable or an argument
+    set it (`named`, platform_address's): a wrong one fails as a network does. None for the platform's own, and where
+    the error it ended in (`met`) is another's: a proxy's, whose words say what to do, or one at another address, where
+    the platform sent the call on to."""
+    if named is None or base == DEFAULT_BASE_URL or _anothers(met, base):
+        return None
+    return (f"the platform's address here is set by {named}, now {address_said(base)}: if that is not the address you "
+            f"meant, correct it, or {_leave_out(named)}")
+
+
+def _anothers(met: object, base: str) -> bool:
+
+    if any(getattr(e, "through", None) not in (None, True) for e in (met, getattr(met, "__cause__", None))):
+        return True
+    try:
+        asked = met.request.url
+    except (AttributeError, RuntimeError):
+        return False
+    return _site(asked) != _site(base)
+
+
+
+
+_ANSWERED: set[str] = set()
+
+
+def command_hint(base: str, met: object) -> Optional[str]:
+    """address_hint for a command, which keeps the address alone, and none of who set it."""
+    if _site(base) in _ANSWERED:
+        return None
+    return address_hint(base, _VARIABLE if base == _in_the_variable().rstrip("/") else "base_url=", met)
+
+
+def another_sites(r: httpx.Response) -> Optional[str]:
+    """address_hint of the variable's address, where a command's call at it was answered by something else than the
+    platform. None for an answer of the platform's, which is noted (_ANSWERED), and for one from anywhere else, such as
+    where a download was sent on to."""
+    try:
+        asked = _site(r.request.url)
+    except (AttributeError, RuntimeError):
+        return None
+    if r.status_code < 300 or _by_the_platform(r):
+        _ANSWERED.add(asked)
+        return None
+    env = _in_the_variable().rstrip("/")
+
+    another = _a_strangers(r) or r.status_code == 405
+    return address_hint(env, _VARIABLE) if another and asked not in _ANSWERED and _at(env, asked) else None
+
+
+def _site(url: "httpx.URL | str") -> str:
+    at = httpx.URL(url)
+    return f"{at.scheme}://{at.host}:{at.port}"
+
+
+def _at(env: str, site: str) -> bool:
+    try:
+        return bool(env) and _site(env) == site
+    except httpx.InvalidURL:
+        return False
+
+
+def _in_the_variable() -> str:
+    return (os.environ.get(_VARIABLE) or "").strip()
+
+
+def _leave_out(named: str) -> str:
+    return f"{'unset it' if named == _VARIABLE else 'leave it out'} to use the platform's own, {DEFAULT_BASE_URL}"
+
+
+def address_said(base: str) -> str:
+    """`base` as an error says it, on one line: what is before its last @ - a user name, a password - masked."""
+    said = re.sub(r"^((?:https?://)?).*@", r"\1***:***@", base, flags=re.IGNORECASE | re.DOTALL)
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in said)
 
 
 def _by_the_platform(r: httpx.Response) -> bool:
@@ -182,7 +298,8 @@ def clean_key(raw: Optional[str], where: str, again: str, ends: str = "") -> Opt
         if not "!" <= char <= "~" or (char in ends and at in (1, len(key))):
             import unicodedata
 
-            what = "a space" if char.isspace() else f"{unicodedata.name(char, 'a character')} ({char})"
+            what = ("a line break" if char in "\r\n" else "a tab" if char == "\t" else "a space" if char.isspace()
+                    else f"{unicodedata.name(char, 'a character')} ({char})")
             raise AuthError(f"the API key in {where} has {what} at character {at} of {len(key)}, which no key has: "
                             f"{again} and set it with nothing around it")
     return key
@@ -273,7 +390,7 @@ class Transport:
         local_address: str | None = None,
         interface: str | None = None,
     ) -> None:
-        self._base = (base_url or os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+        self._base, self._named = platform_address(base_url)
 
 
 
@@ -324,12 +441,20 @@ class Transport:
                        else _proxy.transport(limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300.0))),
         )
 
+    def _check_address(self, met: object = None) -> str | None:
+        """address_hint, until the platform has answered on this transport (`answered`)."""
+        return None if self.answered else address_hint(self._base, self._named, met)
+
+    def _not_reached(self, met: BaseException | str) -> Unavailable:
+        why = met if isinstance(met, str) else error_text(met)
+        return Unavailable(f"could not reach {address_said(self._base)}: {why}", hint=self._check_address(met))
+
     def _timed_out(self, exc: httpx.TimeoutException, timeout_s: float | None) -> Unavailable:
         """What a call of `timeout_s` that timed out raises: which of the two did not come, its connection or its
         answer."""
         waits = self._client.timeout if timeout_s is None else _waits(timeout_s)
         if isinstance(exc, httpx.ConnectTimeout):
-            return Unavailable(f"could not reach {self._base}: no connection in {waits.connect:g} s")
+            return self._not_reached(f"no connection in {waits.connect:g} s")
         return Unavailable(f"request timed out after {waits.read}s")
 
     def post(self, path: str, payload: dict[str, Any],
@@ -368,7 +493,7 @@ class Transport:
 
 
 
-            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
+            raise self._not_reached(exc) from exc
         if metrics is not None:
 
 
@@ -376,16 +501,18 @@ class Transport:
             metrics.rid_echo = r.headers.get(RID_HEADER)
         return self._answer(r)
 
-    def get(self, path: str) -> dict[str, Any]:
-        """GET `path`: its JSON, or its typed error. A read the platform's database did not answer in time, or one too
+    def get(self, path: str, timeout_s: float | None = None) -> dict[str, Any]:
+        """GET `path`: its JSON, or its typed error, each try waiting `timeout_s` in place of the client's own where it is
+        given. A read the platform's database did not answer in time, or one too
         many in a minute (read_again_wait), is asked again here, up to BUSY_TRIES tries - in a robot's process; a
         command line's reads are asked again by RetryReads, which every client of it sends through (send_through),
         never twice over."""
+        waits = {} if timeout_s is None else {"timeout": _waits(timeout_s)}
         for n in range(1, BUSY_TRIES + 1):
             try:
-                r = self._past_strangers(lambda: self._client.get(path))
+                r = self._past_strangers(lambda: self._client.get(path, **waits))
             except httpx.TransportError as exc:
-                raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
+                raise self._not_reached(exc) from exc
             wait = read_again_wait(r) if _THROUGH is None and n < BUSY_TRIES else None
             if wait is None:
                 return self._answer(r)
@@ -397,7 +524,7 @@ class Transport:
         try:
             r = self._past_strangers(lambda: self._client.put(path, json=payload))
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
+            raise self._not_reached(exc) from exc
         return self._answer(r)
 
     def delete(self, path: str) -> dict[str, Any]:
@@ -405,7 +532,7 @@ class Transport:
         try:
             r = self._past_strangers(lambda: self._client.delete(path))
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
+            raise self._not_reached(exc) from exc
         return self._answer(r)
 
     def post_sse(self, path: str, payload: dict[str, Any],
@@ -427,7 +554,7 @@ class Transport:
         except httpx.TimeoutException as exc:
             raise self._timed_out(exc, timeout_s) from exc
         except httpx.TransportError as exc:
-            raise Unavailable(f"could not reach {self._base}: {error_text(exc)}") from exc
+            raise self._not_reached(exc) from exc
         if r.status_code >= 300:
 
             try:
@@ -451,7 +578,7 @@ class Transport:
         except httpx.TimeoutException as exc:
             raise Unavailable(f"the stream stalled for more than {self._client.timeout.read}s") from exc
         except httpx.TransportError as exc:
-            raise Unavailable(f"the stream from {self._base} broke: {error_text(exc)}") from exc
+            raise Unavailable(f"the stream from {address_said(self._base)} broke: {error_text(exc)}") from exc
         finally:
             cm.__exit__(None, None, None)
 
@@ -472,7 +599,7 @@ class Transport:
         (errors.not_the_platform); a worker's own answers go to `_unwrap` alone. `answered`: a word of the platform's
         has come on this transport, which says its address is right (Policy._nothing_of_ours_there)."""
         if _a_strangers(r):
-            raise not_the_platform(r.status_code, text=r.text, headers=r.headers)
+            raise not_the_platform(r.status_code, text=r.text, headers=r.headers, address=self._check_address())
         if r.status_code < 300 or _by_the_platform(r):
             self.answered = True
         try:

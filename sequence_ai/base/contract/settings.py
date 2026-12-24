@@ -167,6 +167,8 @@ SETTINGS: tuple[Setting, ...] = (
     _s("speedups.idle", "bool", "workers", "about", "While no robot is connected, try the speed-ups that keep its "
        "answers bit for bit and run them where faster - set true, on its robots' latest episode too, kept in that "
        "worker's memory alone; false puts back what its deploy's check found."),
+    _s("updates", "bool", "gateway", "about", "Whether the platform's own updates reach it without a redeploy; false "
+       "keeps what runs now until its next deploy, a security fix aside.", default=True),
 )
 
 _BY_KEY = {s.key: s for s in SETTINGS}

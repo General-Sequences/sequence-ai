@@ -1,8 +1,9 @@
 """
 outside.py - what a robot's acts spend outside its worker, which each act tells the worker.
 
-In one sentence: each act its worker answered - its own time (act/policy.py total_ms) less the worker's handler_ms:
-the upload, the download, the encoding and decoding here - goes into its connection's window (the latest WINDOW) → each
+In one sentence: each act its worker answered - its time from the send it was answered on (reporting.CallMetrics.trip_ms)
+less the worker's handler_ms: the upload, the download, the encoding and decoding here, never a try its worker refused
+for a moment, nor the wait after it - goes into its connection's window (the latest WINDOW) → each
 act on that connection says the window's p90, in whole ms and at most MOST_MS, as the X-Seq-Outside-Ms header → the
 worker holds an act for other robots only within what is left of the robot's buffer after that and what its batch takes
 in the worker. Before FIRST acts were measured, the most of them and the connection's /ping round trip (ping_ms, its

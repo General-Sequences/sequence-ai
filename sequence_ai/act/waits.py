@@ -8,20 +8,24 @@ and how to play it, is the caller's own code.
 from __future__ import annotations
 
 import math
+import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as _wait_futures
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
-from urllib.parse import urlsplit
 
 import httpx
 
+from .._core import own_server as _own
 from .._core.capacity import queue_eta as _queue_eta
 from .._core.reporting import CallMetrics
 from .._core.rid import new_rid
 from .._core.warn import warn
+from .._core.worker_addresses import rules_said
 from ..errors import Unavailable
 
 def _not_open_said(missed: Any) -> str:
@@ -49,7 +53,7 @@ def _not_open_said(missed: Any) -> str:
 
 def _span(seconds: float) -> str:
     """A wait in the words a person reads it in: "42 s", "9 min 2 s", "1 h 2 min"."""
-    s = int(max(0.0, seconds))
+    s = int(round(max(0.0, seconds), 3))
     if s < 60:
         return f"{s} s"
     m, s = divmod(s, 60)
@@ -121,17 +125,30 @@ _OBSERVE_HINT = ("; or connect(..., observe=your_read_function): act() then read
 _EPISODE_STARTING = "is still starting episode "
 
 
+_NO_ROOM_AT_ALL = "as much as it holds room for"
+
+
+def _held(held_by: str, act: str) -> str:
+    """What held `act` ("this act", "its act") by waited()'s `held_by`, as a clause a time follows."""
+    if held_by == "answer":
+        return f"no answer to {act} came"
+    who = {"network": "this machine's network", "platform": "the platform"}.get(held_by, "its worker")
+    return f"{who} held {act}"
+
+
 def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str] = None,
            said: Optional[str] = None, stopped: Optional[str] = None) -> Unavailable:
     """What an act raises where a wait for its worker left the newest observation it would go on older than FRESH_S: how
     long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
     to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
     Unavailable, as the docs' does, observes again and is answered.
-    `held_by`: what held the act where it was no worker coming up (DirectConnection.post) - "network", this machine's
-    network: its tries lost to it and the reconnects after them, or its answer held up on the way, past FRESH_S;
-    "worker", its worker (busy with other robots, going away, a copy stuck, a secret rotated); "platform", its lease's
-    renewal, which the act waited for; "away", its picture kept
-    for it while the robot had no connection to its worker, older than FRESH_S as it goes. Said in those words; the same
+    `held_by`: what held the act where it was no worker coming up (DirectConnection.post) - "answer", no answer to it
+    came, or one came late: its worker may have stopped answering or the network between them dropped, which read the
+    same from here, so neither is named; "network", this machine's network, which let no connection through to its
+    worker's port; "worker", its worker (busy with other robots, going away, a copy stuck, a secret rotated);
+    "platform", its lease's renewal, which the act waited for; "away", its picture kept for it while the robot had no
+    connection to its worker, older than FRESH_S as it goes; "robot", the robot, which waited for its policy by its own
+    code before it asked (_RobotsWaits; in no details["held_by"]: nothing held the act). Said in those words; the same
     reason, so every loop that holds its arm at a "waited" observes again and asks afresh.
     WHY: an act on its way as the network drops would otherwise be answered, once the network is back, from the picture
     made before it - sent again on a connection made anew, or its answer arriving late - and move the robot by a scene
@@ -140,7 +157,8 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     and details["cause"]: where copies stop one after another, how long each held an act says nothing of why.
     `said`: its worker's own answer where it did not take the act (429), said first, in its words. Where it had no room
     for it - every copy serving another robot, or none able to take a new episode - the hint is what to do where acting
-    again meets the same; where it was still starting the act's episode (_EPISODE_STARTING), to act again.
+    again meets the same; where it was still starting the act's episode (_EPISODE_STARTING), to act again; where its
+    server had no room for the act or the observations before it (_NO_ROOM_AT_ALL), that is said, and what makes room.
     details["words"]: what held the robot, in words with no seconds in them - the seconds stay in details, for
     programs reading the structured error."""
     details = {"reason": "waited", "waited_s": round(waited_s, 1), "observation_age_s": round(age_s, 1),
@@ -166,6 +184,15 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
                                          "old to move by, so the act was not sent"},
             hint="in a loop, catch it, observe again and act(); in a script, call policy.wait_until_ready() before its "
                  "first observe(), or run it again now" + _OBSERVE_HINT)
+    if held_by == "robot":
+        return Unavailable(
+            f"the newest observation was made {age_s:.0f} s ago, and this robot waited {waited_s:.0f} s for its policy "
+            "after that: this act was not answered from it, so the robot is not moved by a scene that is gone",
+            retryable=True,
+            details={**details, "words": "its robot waited for its policy until the picture its act would be answered "
+                                         "from was too old to move by"},
+            hint="observe() again and act() on this same policy: it is answered from the new observation. After a wait "
+                 "for the policy, as wait_until_ready() is, observe() first" + _OBSERVE_HINT)
     if held_by == "away":
 
 
@@ -178,6 +205,19 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
                               "and grew too old to move by"},
             hint="observe() again and act() on this same policy: it is answered from the new observation"
                  + _OBSERVE_HINT)
+    if said and _NO_ROOM_AT_ALL in said:
+        full = "its server" if said.startswith("the server") else "its worker"
+        took = f"for {waited_s:.0f} s " if waited_s >= 0.5 else ""
+        return Unavailable(
+            f"{full} had no room {took}for what this robot sent: it was reading as much from its robots as it holds at "
+            f"once. The observation this act would be answered from was made {age_s:.0f} s ago, so it was not answered "
+            "from it, and the robot is not moved by a scene that is gone",
+            retryable=True,
+            details={**details, "held_by": held_by,
+                     "words": f"{full} had no room for what this robot sent until the picture its act would be "
+                              "answered from was too old to move by"},
+            hint="hold the arm still and act() again on a new observation: it is answered once there is room; where "
+                 "this goes on, send fewer or smaller pictures, or have fewer robots on it")
     if said and _EPISODE_STARTING not in said:
 
         return Unavailable(
@@ -190,8 +230,8 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
             hint="hold the arm still: with no room on its worker, acting again meets the same - wait for another "
                  "robot's episode there to end, or let the deployment start more workers (its max_gpus, which "
                  "`sequence policy set` raises)")
-    who = {"network": "this machine's network", "platform": "the platform"}.get(held_by, "its worker")
-    what, by = f"{who} held this act", f"{who} held its act"
+    what, by = _held(held_by, "this act"), _held(held_by, "its act")
+    what += " for" if held_by == "answer" else ""
     first = f"{said}: " if said else ""
     return Unavailable(
         f"{first}{what} {waited_s:.0f} s, and the observation it would be answered from was made {age_s:.0f} s ago: it "
@@ -219,17 +259,16 @@ def _nothing_there(exc: Unavailable, server: str) -> bool:
     """Whether a server of the robot's own was not reached because none runs at its address, the network to it being
     fine: an address of this machine's own (127.0.0.1, localhost), which no network is on the way to, or a connection
     its machine refused - it answered that no program listens there."""
-    host = (urlsplit(server).hostname or "").lower()
-    return (host in ("localhost", "::1") or host.startswith("127.")
-            or "refused" in f"{exc.message} {exc.__cause__ or ''}".lower())
+    return _own.here(server) or "refused" in f"{exc.message} {exc.__cause__ or ''}".lower()
 
 
 def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Unavailable:
     """What a call raises where this machine's network did not reach the platform - or `server`, a server of the robot's
     own, by its address - for the `tried_s` it tried (_network): that it is this machine's network, for how long, what
     to do with the arm, and that the same policy goes on once the network is back - it connects again by itself. Where
-    no server runs at `server` (_nothing_there), that is said, and not the network's. Unavailable, details.reason
-    "network" either way, the cause beside it: a loop holds its arm and goes on at both.
+    no server runs at `server` (_nothing_there), that is said, and where nothing came from it, only that: a stuck server
+    and a network that drops read the same. Unavailable, details.reason "network" either way, the cause beside it: a
+    loop holds its arm and goes on at both.
     WHY: a bare "request timed out after 30.0s" says neither whose network dropped nor that the same handle answers
     again, within seconds, once it is back.
     Where the platform answered the act's every reconnect and its worker it named was what this machine's network did
@@ -240,10 +279,15 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
     is said too, and no word to act again, as acting again on that network meets the same.
     details["words"]: the same, with no seconds in them, for a loop that says why it holds its arm (waited())."""
     port =(exc.details or {}).get("worker_port")
-    ports = " or ".join(f"port {p}" for p in (exc.details or {}).get("worker_ports", [port]))
+    each = (exc.details or {}).get("worker_ports", [port])
+    ports = " or ".join(f"port {p}" for p in each)
     if server is not None and _nothing_there(exc, server):
         what, back = f"no server answered at {server}", "it runs again"
         words = f"no server answers at {server}"
+    elif server is not None:
+
+        what, back = f"no answer came from the server at {server}", "it answers again"
+        words = f"no answer comes from the server at {server}"
     elif port is not None and (exc.details or {}).get("answered_before"):
         what = "the platform answered, but its worker no longer answered this machine"
         back = "it answers again or the platform places the robot on another"
@@ -255,7 +299,7 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
         return Unavailable(
             f"the platform answered, but this machine's network did not let it reach its worker, on {ports}{took} "
             f"({exc.message}): hold the arm still - on this network every act meets the same until it lets this "
-            f"machine's connections out to {ports}",
+            f"machine's connections out to {rules_said(each)}",
             status=exc.status, retryable=True, request_id=exc.request_id,
             details={**exc.details, "reason": "network", "tried_s": round(tried_s, 1),
                      "words": f"{words}: {exc.hint}" if exc.hint else words},
@@ -265,15 +309,15 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
         back = "it is reached"
         words = f"the platform answered, but this machine's network does not reach its worker, on {ports}"
     else:
-        where = f"the server at {server}" if server else "the platform"
-        what, back = f"this machine's network did not reach {where}", "the network is back"
-        words = f"this machine's network does not reach {where}"
+        what, back = "this machine's network did not reach the platform", "the network is back"
+        words = "this machine's network does not reach the platform"
 
     retry = f"once {back}"
     if "again_in_s" in exc.details:
         retry = f"after the reconnect wait above and once {back},"
+    took = f" for {tried_s:.0f} s" if tried_s >= 0.5 else ""
     return Unavailable(
-        f"{what} for {tried_s:.0f} s ({exc.message}): hold the arm still, and {retry} call observe() and act() on "
+        f"{what}{took} ({exc.message}): hold the arm still, and {retry} call observe() and act() on "
         "this same policy again - it connects again by itself",
         status=exc.status, retryable=True, request_id=exc.request_id,
         details={**exc.details, "reason": "network", "tried_s": round(tried_s, 1),
@@ -287,12 +331,13 @@ def unreached(exc: Unavailable, tried_s: float, server: str | None = None) -> Un
 def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unavailable:
     """What an act raises where a server of the robot's own was still not up for it at the act's bound (_until_up), by
     what its latest /ping found (OwnGateway.get, `body`): a 503 while it warms up - still not serving; a 503 with no
-    seat for this robot - the server's own why; no connection at all (`stopped`: refused where it answered before;
-    `unreached`: never answered, or no answer in time) - the server not reached, said as that: for how long, how its
-    connections failed, that sequence serve there may have stopped or this machine's network may not let the connection
-    through, and how to check. Unavailable, warming - a loop that holds its arm at it goes on.
-    WHY apart: a server never reached, said as "still not serving", would be put down to the policy, with nothing of
-    the network nor what to check."""
+    seat for this robot - the server's own why; a connection taken and never answered - it may be stuck; a connection
+    refused, or any that failed to this machine's own address - no server answers there, the network not on the way or
+    let through (_nothing_there's rule); else - another machine, and no connection to it - the server not reached, and
+    both what may stop it. Each says for how long and how to check. Unavailable, warming - a loop that holds its arm at
+    it goes on.
+    WHY apart: a server never reached, said as "still not serving", would be put down to the policy, and one that is
+    stopped or stuck, said as the network's, would send its owner to look at a network that is fine."""
     bound = f"{wait_for.after():.0f}"
     status = body.get("status")
     if status == "no_seat":
@@ -303,18 +348,27 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
                            status=503, warming=True)
     address = body.get("address") or getattr(gateway, "base_url", None) or "its address"
     failed = body.get("failed")
+    why = body.get("why") or "check that sequence serve still runs there"
+    hint = f"{why}; from this machine, curl {address}/ping answers once it serves"
+    if failed == "no answer":
+        return Unavailable(
+            f"{model}: the server at {address} took this machine's connections and answered none of them for {bound} s "
+            f"({wait_for.why()}), giving up: it may be stuck", status=503, warming=True,
+            hint=f"see what sequence serve prints there, and start it again if it is stuck; from this machine, curl "
+                 f"{address}/ping answers once it serves")
     seen = ("it answered before, and now its connections were refused" if status == "stopped"
             else "its connections were refused" if failed == "refused"
-            else "its connections had no answer" if failed == "no answer"
+            else "no connection to it was made in time" if failed == "no connection"
             else f"its connections failed ({failed})" if failed
             else "nothing answered there")
-    why = body.get("why")
+    if status == "stopped" or failed == "refused" or _own.here(address):
+        return Unavailable(
+            f"{model}: no server answered at {address} for {bound} s ({wait_for.why()}), giving up: {seen} - sequence "
+            "serve is not running there, or does not listen yet", status=503, warming=True, hint=hint)
     return Unavailable(
         f"{model}: could not reach the server at {address} for {bound} s ({wait_for.why()}), giving up: {seen} - "
         "sequence serve there may have stopped, or this machine's network may not let the connection through",
-        status=503, warming=True,
-        hint=(f"{why}; " if why else "") + f"check that sequence serve still runs at {address} and that this machine's "
-             f"network lets it through: from this machine, curl {address}/ping answers once both hold")
+        status=503, warming=True, hint=hint)
 
 
 
@@ -405,30 +459,107 @@ class Interrupted(BaseException):
     """
 
 
+@dataclass
+class _Waited:
+    """One robot's waits since its newest observation was made, or last answered an act (_RobotsWaits)."""
+    counted_from: float
+    s: float = 0.0
+    since: Optional[float] = None
+    told_no: Optional[float] = None
+
+
+class _RobotsWaits:
+    """How long each robot - an episode - has waited for its policy since its newest observation was made, or last
+    answered an act, other than in the act it asks now: in wait_until_ready(), in its polls of ready(), behind a call
+    that was stopped, and from the start of an act of it that raised. It tells an observation that such a wait left too
+    old to move by from one that is old by the robot's own time (left_old): a slow loop, a state handed over once for
+    many acts, a long chunk still playing."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._of: OrderedDict[Any, _Waited] = OrderedDict()
+
+    def fresh(self, episode: Any, at: float, waited_s: float = 0.0) -> None:
+        """The newest observation of `episode` was made, or answered an act, `at`, its robot having waited `waited_s` of
+        the time since."""
+        with self._lock:
+            self._of[episode] = _Waited(at, waited_s)
+            self._of.move_to_end(episode)
+            while len(self._of) > 256:
+                self._of.popitem(last=False)
+
+    def begin(self, at: float, episode: Any = None) -> None:
+        """The robot of `episode` - every one, None - waits, since `at` where it did not already."""
+        with self._lock:
+            for name, one in self._of.items():
+                if episode in (None, name) and one.since is None:
+                    one.since = max(at, one.counted_from)
+
+    def end(self) -> None:
+        """No robot waits any more."""
+        with self._lock:
+            for one in self._of.values():
+                self._over(one)
+
+    def asked(self, at: float, ready: bool) -> None:
+        """The robot's loop asked ready() `at`, and was told `ready`: told no, it waits once it asks again before it
+        observes. A loop that asks once a pass shows what it is told, and waits for nothing."""
+        with self._lock:
+            for one in self._of.values():
+                if one.told_no is not None and one.since is None:
+                    one.since = max(one.told_no, one.counted_from)
+                if ready:
+                    self._over(one)
+                elif one.told_no is None:
+                    one.told_no = at
+
+    def left_old(self, episode: Any, age_s: Optional[float]) -> Optional[float]:
+        """How long the robot of `episode` has waited, where that is why its newest observation, `age_s` old, is older
+        than FRESH_S: longer than FRESH_S by itself, or all that it is past it. Else None - as for a wait under a fifth
+        of FRESH_S, which a loop within that of FRESH_S by itself would else be refused for at each pass."""
+        with self._lock:
+            one = self._of.get(episode)
+            if one is None or age_s is None or age_s <= FRESH_S:
+                return None
+            waited = min(age_s, one.s + (0.0 if one.since is None else time.monotonic() - one.since))
+        return waited if waited > FRESH_S or (waited >= FRESH_S / 5 and age_s - waited <= FRESH_S) else None
+
+    @staticmethod
+    def _over(one: _Waited) -> None:
+        one.told_no = None
+        if one.since is not None:
+            now = time.monotonic()
+            one.s, one.since, one.counted_from = one.s + now - one.since, None, now
+
+
 class _Waits:
     """The waits under act(), observe() and wait_until_ready(), for `Policy`. Every attribute it reads is set by
     `Policy.__init__`."""
 
-    def _open_connection(self, *, wait_s: float | None = None) -> None:
+    def _open_connection(self, *, wait_s: float | None = None) -> bool:
         """
         Connect, and open the connection to the worker, once the platform says the policy is ready (wait_until_ready),
         so the act the robot then sends at once waits for neither (DirectConnection.connect_ahead). Waited for at most
-        the connection's own timeout, or `wait_s`. A connection that failed, or was still opening then, does not hold the
-        robot: a warning says so and the first act connects, or opens its own. An interrupt() during the wait ends it
-        (Interrupted), as it ends wait_until_ready()'s polling. A transport with no worker connection of its own (the
-        gateway's) has none to open.
+        30 s, connect(timeout_s=) where that is shorter, or `wait_s`. A connection that failed, or was still opening
+        then, does not hold the robot: a warning says so and the first act connects, or opens its own. An interrupt()
+        during the wait ends it (Interrupted), as it ends wait_until_ready()'s polling. A transport with no worker
+        connection of its own (the gateway's) has none to open. Whether the robot has no worker after all - its network
+        stops the one it was given, and the platform has none for it yet: the wait for ready goes on.
         """
         ahead = getattr(self._t, "connect_ahead", None)
         if ahead is None:
-            return
+            return False
 
 
         stop = None if self._interrupt.is_set() else self._interrupt
         missed = ahead(wait=True, wait_s=wait_s, stop=stop)
         if stop is not None and stop.is_set():
             raise Interrupted()
+        if missed is not None and missed.stage == "elsewhere":
+            return True
         if missed is not None:
             warn(_not_open_said(missed))
+        return False
 
     def _own_wait_said(self, *, first: bool = False) -> Any:
         """A wait for a server of the robot's own, said while nothing answers there (OwnGateway.waited_for): what
@@ -621,17 +752,28 @@ class _Waits:
 
         if waits_named is not None:
             more["waits_named"] = waits_named
-        before = getattr(self, "_act_future", None)
-        fut = self._ensure_pool().submit(lambda: self._t.post("/v1/act", payload, rid=rid, metrics=metrics, **more))
+        episode, before = payload.get("episode_id"), getattr(self, "_act_future", None)
+        if before is not None and not before.done():
+            self._robots_waits.begin(time.monotonic(), episode)
+
+        def send() -> Any:
+            waited = self._robots_waits.left_old(episode, self._age(episode))
+            if waited is not None:
+                more["robot_waited"] = waited
+            return self._t.post("/v1/act", payload, rid=rid, metrics=metrics, **more)
+
+        fut = self._ensure_pool().submit(send)
         self._act_future = fut
         with self._own_wait_said(first=True):
             try:
                 return self._watched(fut, give_up)
             finally:
-                if fut.cancelled():
+                if fut.done():
 
 
-                    self._act_future = before
+
+                    self._act_future = before if fut.cancelled() else None
+                del fut
 
     def _watched(self, fut: Any, give_up: Any = None) -> Any:
         """`fut`'s result, the caller's thread watching for interrupt() meanwhile (Interrupted) - and, `give_up` given,
@@ -649,7 +791,10 @@ class _Waits:
             if stop is not None:
                 raise stop
             _wait_futures([fut], timeout=0.02)
-        return fut.result()
+        try:
+            return fut.result()
+        finally:
+            del fut
 
     def _pause(self, seconds: float) -> None:
         """Wait `seconds` before asking again, an interrupt() ending the wait (Interrupted)."""

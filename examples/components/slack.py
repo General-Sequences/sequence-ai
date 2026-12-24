@@ -81,7 +81,7 @@ def one_replica(aligner: "slack.Aligner | None" = None, wait_s: float = 0.0, rou
             sent_at, batch = what
             if aligner:
                 aligner.answered(batch, now)                                              # its responses leave now
-                table.add(len(batch), FORWARD_S[len(batch)] * 1000)                       # and its forward time is kept
+                table.ran(len(batch), FORWARD_S[len(batch)] * 1000)                       # and its forward time is kept
             spare = {name: (came[name] + (buffer_ms - RTT_MS[name]) / 1000 - now) * 1000 for name in batch}
             batches.append((sent_at, batch, now, spare))
             busy = False

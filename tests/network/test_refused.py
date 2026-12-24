@@ -275,7 +275,13 @@ def test_observations_too_large_together_for_one_post_go_in_smaller_ones_each_of
         policy = sequence_ai.connect(url, timeout_s=60)
         for k in range(60):
             policy.observe({"x": np.int64(k), "points": rng.integers(0, 255, 100_000, dtype=np.uint8)})
-        assert policy.act()["seen"] == list(range(60))
+        for made in range(60, 80):              # taken over more than 5 s, the newest is too old to act on: seen again
+            try:
+                seen = policy.act()["seen"]
+                break
+            except sequence_ai.Unavailable:
+                policy.observe({"x": np.int64(made)})
+        assert seen == list(range(made))
         policy.close()
 
 

@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import os
 import platform
 import shutil
 import subprocess
@@ -207,10 +206,13 @@ def _platform() -> Row:
     refused 401 "invalid or revoked api key" by the default one, so the line says which API answered."""
     import httpx
 
-    from sequence_ai._core.transport import DEFAULT_BASE_URL
+    from sequence_ai._core.transport import platform_address
+    from sequence_ai.errors import InvalidRequest
 
-    named = os.environ.get("SEQUENCES_BASE_URL")
-    base = (named or DEFAULT_BASE_URL).rstrip("/")
+    try:
+        base, named = platform_address()
+    except InvalidRequest as e:
+        return Row("no", "GS's platform", str(e))
 
     host = httpx.URL(base).host + (" (SEQUENCES_BASE_URL)" if named else "")
     try:
@@ -228,12 +230,16 @@ def _platform() -> Row:
 def _proxy() -> Row:
     """The way a connection to GS's platform goes from here - directly, or through which proxy, named by which variable
     (proxy.route: this machine's own proxy settings are never gone by) - and that a robot's stream goes the same way
-    to its worker, on port 8080 or, where the proxy refuses that, 443: `sequence check <deployment>` tries both. A proxy
-    this package does not use (SOCKS) is a "no"."""
+    to its worker, on the worker's own port or, where the proxy refuses that, 443: `sequence check <deployment>` tries
+    each. A proxy this package does not use (SOCKS) is a "no"."""
     from sequence_ai._core import proxy
-    from sequence_ai._core.transport import DEFAULT_BASE_URL
+    from sequence_ai._core.transport import platform_address
+    from sequence_ai.errors import InvalidRequest
 
-    base = (os.environ.get("SEQUENCES_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    try:
+        base, _ = platform_address()
+    except InvalidRequest:
+        return Row("--", "proxy", "not looked up: the address of GS's platform is wrong, as its line below says")
     try:
         through = proxy.proxy_for(base)
     except proxy.ProxyFailed as exc:
@@ -241,8 +247,8 @@ def _proxy() -> Row:
     if through is None:
         return Row("--", "proxy", "none for GS's platform: this machine connects to it directly")
     return Row("ok", "proxy", f"GS's platform is reached {proxy.route(base)}; a robot's stream goes through it to its "
-                              "worker's port 8080, or to port 443 where the proxy refuses that and its worker has "
-                              "one - `sequence check <deployment>` tries both")
+                              "worker's own port, or to port 443 where the proxy refuses that and its worker has a "
+                              "name there - `sequence check <deployment>` tries each")
 
 
 def run() -> "tuple[List[Row], int]":

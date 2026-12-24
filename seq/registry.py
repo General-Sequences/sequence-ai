@@ -265,6 +265,17 @@ def _one_annotation(infer: Any, name: str, kind: str) -> str | None:
     return text
 
 
+def _each_error(exc: Exception) -> str:
+    """A pydantic refusal in one line, each of its errors by its field, without pydantic's own footer; any other
+    exception as itself."""
+    try:
+        return "; ".join(": ".join([*(str(part) for part in (e.get("loc") or ())[:1]),
+                                    str(e["msg"]).removeprefix("Value error, ")])
+                         for e in exc.errors())
+    except (AttributeError, LookupError, TypeError):
+        return str(exc)
+
+
 def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] | None = None,
                    episodes: str | None = None) -> PolicySpec:
     """Lower the `@seq.policy` kwargs (+ handles + concurrency) into the wire `PolicySpec`, verbatim/typed.
@@ -369,7 +380,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
     try:
         return PolicySpec(**fields)
     except Exception as exc:
-        raise PolicyDefinitionError(f"invalid @seq.policy declaration: {exc}") from exc
+        raise PolicyDefinitionError(f"invalid @seq.policy declaration: {_each_error(exc)}") from exc
 
 
 
@@ -487,7 +498,7 @@ def with_layout(concurrency: Concurrency | None, gpus_per_replica: Any = None, r
     try:
         return Concurrency(**fields)
     except Exception as exc:
-        raise PolicyDefinitionError(f"invalid card groups: {exc}") from exc
+        raise PolicyDefinitionError(f"invalid card groups: {_each_error(exc)}") from exc
 
 
 

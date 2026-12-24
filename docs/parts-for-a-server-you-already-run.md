@@ -39,7 +39,7 @@ its output out, under an ASGI server that runs WebSockets.
 
 ## In a client of your own
 
-Keep that too, and take single components. Each is one file and imports no other component:
+Keep that too, and take single components. Each is one file and works without the others:
 
 ```python
 import httpx

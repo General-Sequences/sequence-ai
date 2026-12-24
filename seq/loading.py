@@ -58,6 +58,19 @@ _OWN_DISTS = {"seq": "sequence-ai", "sequence_ai": "sequence-ai"}
 _MOVED = {"sequence_base": "sequence_ai.base"}
 
 
+
+
+_PACKAGES = {
+    "attr": "attrs", "bs4": "beautifulsoup4", "cv2": "opencv-python", "dateutil": "python-dateutil",
+    "dotenv": "python-dotenv", "git": "GitPython", "PIL": "pillow", "serial": "pyserial", "skimage": "scikit-image",
+    "sklearn": "scikit-learn", "usb": "pyusb", "yaml": "PyYAML", "zmq": "pyzmq",
+    **{name: name for name in (
+        "accelerate", "av", "diffusers", "einops", "flax", "gymnasium", "h5py", "imageio", "jax", "lerobot",
+        "matplotlib", "mujoco", "numpy", "onnxruntime", "pandas", "peft", "pyrealsense2", "requests", "safetensors",
+        "scipy", "tensorflow", "timm", "torch", "torchaudio", "torchvision", "tqdm", "transformers")},
+}
+
+
 def _version_of(dist: str) -> str:
     """' 0.55.0', the installed release of `dist`, or '' where its metadata cannot be read."""
     from importlib.metadata import PackageNotFoundError, version
@@ -72,8 +85,9 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str, verb: str = "deploy"
     """A package the policy file imports that is not installed here, when that - not the policy module itself - is why
     its import failed: ModuleNotFoundError.name is the missing top-level module, and here it differs from the policy's
     own name. sequence deploy imports the file on this machine to build the deployment, so what it imports at the top must
-    be installed here too; naming the package and the fix beats re-raising "No module named 'numpy'". None when the
-    policy module itself was not found (a different problem, with its own words)."""
+    be installed here too; naming the package and the fix beats re-raising "No module named 'numpy'" - the package by
+    the name pip knows it by, where that is known (_PACKAGES), else the import alone, and where to list its package.
+    None when the policy module itself was not found (a different problem, with its own words)."""
     missing = getattr(exc, "name", None)
     if not missing:
         return None
@@ -90,11 +104,16 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str, verb: str = "deploy"
     if dist:
         return f"imports {missing!r}, which this {dist}{_version_of(dist)} does not have: a module of its own, not a " \
                "package to install"
+    package = _PACKAGES.get(missing)
+    unknown = "check the import's spelling, and install the package it comes from, which pip may know by another name"
     if verb != "deploy":
-        return f"imports {missing!r}, which is not installed here: pip install {missing}"
+        return f"imports {missing!r}, which is not installed here: {f'pip install {package}' if package else unknown}"
+    fix = (f" - pip install {package}" if package else
+           f": {unknown}. List that package in your project's pyproject.toml or requirements.txt, or in the image your "
+           "policy declares, so the deployment has it too")
     return (f"imports {missing!r}, which is not installed here. sequence deploy reads your policy file on this machine to "
-            f"build the deployment, so a package it imports at the top must be installed here too - pip install "
-            f"{missing} (or move a heavy import into the method that uses it)")
+            f"build the deployment, so a package it imports at the top must be installed here too{fix} (or move a "
+            "heavy import into the method that uses it)")
 
 
 def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, Any]:
@@ -122,7 +141,11 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         root, files = path.parent.resolve(), [(path.resolve(), path.name)]
     else:
         if not path.is_dir():
-            raise SeqAuthoringError(f"{folder}: no such folder")
+            from seq.template_fetch import names_a_template
+
+            named = str(folder).partition("@")[0] if verb == "deploy" and names_a_template(str(folder)) else None
+            raise SeqAuthoringError(f"{folder}: no such folder" + (
+                f" - if it is a template, `sequence init {named}` writes its code here first" if named else ""))
         root = path.resolve()
         files = discover.files_of(root)
     found, read = discover.find(files)
