@@ -1,6 +1,6 @@
 ---
 name: sequence
-description: Deploy a robot policy to a cloud GPU with General Sequences and connect a robot to it. Use when the user wants to deploy, host or serve a robot policy, a VLA, or any model that turns camera frames and robot state into actions; mentions General Sequences, sequence-ai or SequenceLink; writes or fixes seq_policy.py or a @seq.policy class; runs sequence deploy, sequence serve or sequence_ai.connect(); or asks what a deployed policy costs, why it failed, or how to stop or delete it.
+description: Deploy a robot policy to a cloud GPU with General Sequences and connect a robot to it. Use when the user wants to deploy, host or serve a robot policy, a VLA, or any model that turns camera frames and robot state into actions; wants one trained or fine-tuned on their own demonstrations; mentions General Sequences, sequence-ai or SequenceLink; writes or fixes seq_policy.py or a @seq.policy class; runs sequence deploy, sequence serve, sequence train or sequence_ai.connect(); or asks what a deployed policy costs, why it failed, or how to stop or delete it.
 license: Apache-2.0
 compatibility: Needs Python 3.10 or later and the internet; deploying needs a General Sequences API key.
 ---
@@ -28,7 +28,7 @@ with `observe()` and gets its next actions from `act()`. Below, `<...>` and name
 In the user's virtual environment, never the system's Python, run `pip install -U sequence-ai`, then
 `sequence init --list`. If one of those templates is this model, start from it: `sequence init <template> <folder>`,
 with the user's checkpoint in its `weights=`. Either way find these in the code, and show the user what you found, with
-file and line. Ask only what the code does not say.
+file and line. Ask only what the code does not say. To train it first: [references/train.md](references/train.md).
 
 | Find | Look at |
 |---|---|

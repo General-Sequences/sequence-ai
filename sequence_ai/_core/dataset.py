@@ -1,17 +1,14 @@
 """
-A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `sequence data export` writes
-from recordings of your own - the files a policy server of your own's recorder saved (sequence_ai.network.record.save) -
-and what sequence-cloud's `sequence policy data export` writes from what it downloads of a deployment's.
+A robot's steps as a dataset: LeRobot v3.0, or every field kept as it was (JSON lines). What `sequence data export`
+writes from recordings of your own: the files a policy server of your own's recorder saved
+(sequence_ai.network.record.save).
 
-In one sentence: each recording's items, read in order (sequence_ai.read_record) → episodes_of: by episode, each
-observation an "observe" row and each act's answer an "act" row placed by its step, each label its episode's →
-write_steps: a frame for every step observed, its marked items (Video, Depth, Tactile) decoded as the worker decodes
-them, each camera frame an image `observation.images.<key>`, every other number an array `observation.<key>`, the action
-its act's answer gives that step, each episode's instruction its task and its label `next.success` on its last frame →
-_write_v30: as LeRobot's own writer lays a dataset out.
-WHY open: the robot's data is the robot's owner's, and turning it into a dataset needs nothing of the platform's.
-
-
+In one sentence: each recording is read through an item at a time, for where in it each step its robots observed is,
+what each act answered from which step, each label and each instruction -> its episodes, in the order they began, are
+read again a step at a time into a dataset's writer (engine/lerobot_writer.py): a frame for every step observed, each
+camera its video, the action the one its acts' answers give that step.
+WHY read twice: what columns a dataset has, its rate, and whether any episode is labelled are known only at the
+recordings' end, and a day of a robot's pictures is more than a machine's memory.
 """
 from __future__ import annotations
 
@@ -19,349 +16,463 @@ import base64
 import glob
 import json
 import os
-import re
-from collections import defaultdict
-from typing import Any, Iterable
+import shutil
+import tempfile
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any, Callable, Iterable, Iterator, Optional
 
-from sequence_ai._core.direct_observe import PROMPT_KEYS
-from sequence_ai.errors import InvalidRequest, MissingPackage
+from sequence_ai._core import recorder
+from sequence_ai.engine.lerobot_writer import VERSION as LEROBOT_VERSION
+from sequence_ai.engine.lerobot_writer import Writer, _dotted, _items, _kind, instruction
+from sequence_ai.errors import InvalidRequest
 
-
-
-
-LEROBOT_VERSION = "v3.0"
-_CHUNK = 1000
-
-
-_DATA_FILE_MB = 100
-
-_QUANTILES = ((0.01, "q01"), (0.10, "q10"), (0.50, "q50"), (0.90, "q90"), (0.99, "q99"))
-
-_STAT_FRAMES = 100
-
-_TASKS_PANDAS = {"index_columns": ["task"], "column_indexes": [{"name": None, "field_name": None,
-                 "pandas_type": "unicode", "numpy_type": "object", "metadata": {"encoding": "UTF-8"}}],
-                 "columns": [{"name": "task_index", "field_name": "task_index", "pandas_type": "int64",
-                              "numpy_type": "int64", "metadata": None},
-                             {"name": "task", "field_name": "task", "pandas_type": "unicode", "numpy_type": "object",
-                              "metadata": None}],
-                 "attributes": {}, "creator": {"library": "pyarrow", "version": "14.0.0"}, "pandas_version": "2.0.0"}
-
-
-def _parquet():
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ImportError:
-        raise MissingPackage("the LeRobot export writes parquet, which needs pyarrow",
-                             hint="pip install 'sequence-ai[data]'") from None
-    return pa, pq
-
-
-def _arrow_type(pa, feature: dict):
-    """A feature's column as LeRobot's own writer types it: an image a struct of its bytes, a vector a list of its
-    length, a 2-D array a list of lists (datasets' Array2D), a single number a value."""
-    shape = list(feature.get("shape") or [1])
-    if feature["dtype"] == "image":
-        return pa.struct([("bytes", pa.binary()), ("path", pa.string())])
-    value = {"float32": pa.float32(), "int64": pa.int64(), "bool": pa.bool_()}[feature["dtype"]]
-    if shape == [1]:
-        return value
-    return pa.list_(value, shape[0]) if len(shape) == 1 else pa.list_(pa.list_(value))
-
-
-def _hf_feature(feature: dict) -> dict:
-    """The feature as datasets names it, in the data files' own metadata, for a reader that takes it from there."""
-    shape = list(feature.get("shape") or [1])
-    if feature["dtype"] == "image":
-        return {"_type": "Image"}
-    if shape == [1]:
-        return {"dtype": feature["dtype"], "_type": "Value"}
-    if len(shape) == 1:
-        return {"feature": {"dtype": feature["dtype"], "_type": "Value"}, "length": shape[0], "_type": "List"}
-    return {"shape": shape, "dtype": feature["dtype"], "_type": f"Array{len(shape)}D"}
-
-
-def _stat_array(values: list, feature: dict):
-    """A feature's values over an episode as one array its stats are taken of - an image's pixels in 0-1, from frames
-    spread over the episode, a channel last - or None when it holds none."""
-    import numpy as np
-
-    if feature["dtype"] == "image":
-        import io
-
-        from PIL import Image
-
-        kept = [v["bytes"] for v in values if isinstance(v, dict) and v.get("bytes")]
-        if not kept:
-            return None
-        pick = np.linspace(0, len(kept) - 1, min(len(kept), _STAT_FRAMES)).round().astype(int)
-        frames = [np.asarray(Image.open(io.BytesIO(kept[i])).convert("RGB")) for i in sorted(set(pick.tolist()))]
-        return np.stack(frames).reshape(-1, 3).astype(np.float64) / 255.0
-    kept = [v for v in values if v is not None]
-    if not kept:
-        return None
-    a = np.asarray(kept, dtype=np.float64)
-    return a.reshape(len(kept), -1) if a.ndim == 1 else a.reshape(-1, a.shape[-1])
-
-
-def _stats(a, feature: dict, frames: int) -> dict:
-    """min, max, mean, std, count and quantiles of `a`, a value a column (its last axis) - an image's as (3, 1, 1)."""
-    import numpy as np
-
-    shape = (3, 1, 1) if feature["dtype"] == "image" else (a.shape[-1],)
-    got = {"min": a.min(0), "max": a.max(0), "mean": a.mean(0), "std": a.std(0),
-           **{name: np.quantile(a, q, axis=0) for q, name in _QUANTILES}}
-    return {**{k: v.reshape(shape).tolist() for k, v in got.items()}, "count": [int(frames)]}
-
-
-def _write_v30(out: str, episodes: list[tuple[dict, dict]], features: dict, tasks: dict[str, int], fps: float,
-               robot_type: str, extra: dict | None = None) -> None:
-    """The episodes - each (its columns, its meta) - as a LeRobot v3.0 dataset: their frames in data/chunk-NNN/file-NNN
-    .parquet, whole episodes a file; meta/episodes/... a row an episode (where its frames are, its tasks, length and
-    stats, with what the platform knows of it - its id and label - beside them); meta/tasks.parquet;
-    meta/stats.json over every frame; meta/info.json. `extra`, what LeRobot has no field for, goes in meta/capture.json.
-    As LeRobot 0.6.1's own writer lays a dataset out (LeRobotDataset.create, save_episode, finalize)."""
-    import numpy as np
-
-    pa, pq = _parquet()
-    names = list(features)
-    schema = pa.schema([pa.field(n, _arrow_type(pa, features[n])) for n in names],
-                       metadata={"huggingface": json.dumps({"info": {"features": {
-                           n: _hf_feature(features[n]) for n in names}}})})
-    rows: dict[str, list] = defaultdict(list)
-    every: dict[str, list] = defaultdict(list)
-    pending, size, file_index, start = [], 0, 0, 0
-
-    def flush() -> None:
-        nonlocal pending, size, file_index
-        if not pending:
-            return
-        chunk = os.path.join(out, "data", f"chunk-{file_index // _CHUNK:03d}")
-        os.makedirs(chunk, exist_ok=True)
-        table = pa.Table.from_batches([b for t in pending for b in t.to_batches()], schema=schema)
-        pq.write_table(table, os.path.join(chunk, f"file-{file_index % _CHUNK:03d}.parquet"))
-        pending, size, file_index = [], 0, file_index + 1
-
-    for cols, meta in episodes:
-        length = len(cols["index"])
-        arrays = []
-        for n in names:
-            values = cols.get(n) or [None] * length
-            if features[n]["dtype"] != "image" and list(features[n].get("shape") or [1]) == [1]:
-                values = [v[0] if isinstance(v, list) and len(v) == 1 else v for v in values]
-            arrays.append(pa.array(values, type=schema.field(n).type))
-        table = pa.Table.from_arrays(arrays, schema=schema)
-        if pending and size + table.nbytes > _DATA_FILE_MB * 2 ** 20:
-            flush()
-        pending.append(table)
-        size += table.nbytes
-        rows["episode_index"].append(meta["episode_index"])
-        rows["tasks"].append(meta["tasks"])
-        rows["length"].append(length)
-        rows["data/chunk_index"].append(file_index // _CHUNK)
-        rows["data/file_index"].append(file_index % _CHUNK)
-        rows["dataset_from_index"].append(start)
-        rows["dataset_to_index"].append(start + length)
-        start += length
-        for n in names:
-            a = _stat_array(cols.get(n) or [], features[n])
-            if a is None:
-                continue
-            every[n].append(a)
-            for stat, value in _stats(a, features[n], length).items():
-                rows[f"stats/{n}/{stat}"].append(value)
-        rows["meta/episodes/chunk_index"].append(0)
-        rows["meta/episodes/file_index"].append(0)
-        for key in ("episode_id", "success", "notes"):
-            rows[key].append(meta.get(key))
-    flush()
-    total = start
-    os.makedirs(os.path.join(out, "meta", "episodes", "chunk-000"), exist_ok=True)
-    pq.write_table(pa.table(dict(rows)), os.path.join(out, "meta", "episodes", "chunk-000", "file-000.parquet"))
-    order = sorted(tasks.items(), key=lambda kv: kv[1])
-    task_table = pa.table({"task_index": pa.array([i for _, i in order], pa.int64()),
-                           "task": pa.array([t for t, _ in order], pa.string())})
-    pq.write_table(task_table.replace_schema_metadata({"pandas": json.dumps(_TASKS_PANDAS)}),
-                   os.path.join(out, "meta", "tasks.parquet"))
-    stats = {n: _stats(np.concatenate(arrays), features[n], total) for n, arrays in every.items()}
-    with open(os.path.join(out, "meta", "stats.json"), "w") as f:
-        json.dump(stats, f, indent=1)
-    info = {"codebase_version": LEROBOT_VERSION, "robot_type": robot_type, "total_episodes": len(episodes),
-            "total_frames": total, "total_tasks": len(tasks), "chunks_size": _CHUNK,
-            "data_files_size_in_mb": _DATA_FILE_MB, "video_files_size_in_mb": 200, "fps": fps,
-            "splits": {"train": f"0:{len(episodes)}"},
-            "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet", "video_path": None,
-            "features": features}
-    with open(os.path.join(out, "meta", "info.json"), "w") as f:
-        json.dump(info, f, indent=2)
-    if extra:
-        with open(os.path.join(out, "meta", "capture.json"), "w") as f:
-            json.dump(extra, f, indent=2)
-
-
-
-
-
-_TASK_KEYS = PROMPT_KEYS
-_TASK_WORDS = ("instruction", "task", "prompt")
 _ACTION_KEYS = ("actions", "action", "rows", "chunk")
+
+
+
+class _Episode:
+    """An episode: when and where each step it observed is, what its acts answered, and what was said of it."""
+
+    def __init__(self) -> None:
+        self.steps: dict = {}
+        self.acts: list = []
+        self.asked = ""
+        self.said: Optional[tuple] = None
+        self.label: Optional[dict] = None
+        self.state: Optional[dict] = None
+
+
+class _Held:
+    """What recordings hold, gathered an item at a time: their episodes, and an observation with every item that one of
+    theirs has."""
+
+    def __init__(self) -> None:
+        self.episodes: dict = defaultdict(_Episode)
+        self.like: Any = None
+
+    def observed(self, episode: str, step: Any, at: float, observation: Any, place: Any) -> None:
+        if not isinstance(step, int):
+            return
+        held = self.episodes[episode]
+        if step not in held.steps or at >= held.steps[step][0]:
+            held.steps[step] = at, place
+        _, text = instruction(observation)
+        if text and (held.said is None or step < held.said[0]):
+            held.said = step, text
+        self.like = _merged(self.like, observation)
+
+    def answered(self, episode: str, step: Any, at: float, outputs: Any, inputs: Any = None) -> None:
+        held, rows = self.episodes[episode], _rows_of(outputs)
+        if rows is not None:
+            held.acts.append((max(int(step or 0) - 1, 0), at, rows))
+        held.asked = held.asked or (inputs.strip() if isinstance(inputs, str) else instruction(inputs)[1] or "")
+
+
+def _merged(like: Any, value: Any) -> Any:
+    """`like`, an observation, with each item of `value`, another, that it does not hold."""
+    if isinstance(like, dict) and isinstance(value, dict) and "__seq__" not in like and "__seq__" not in value:
+        for k, v in value.items():
+            like[k] = _merged(like.get(k), v)
+        return like
+    if isinstance(like, list) and isinstance(value, list) and not all(isinstance(v, (int, float)) for v in like):
+        return [_merged(a, b) for a, b in zip(like, value)] + like[len(value):] + value[len(like):]
+    if isinstance(like, (str, list)):
+        return like if (like.strip() if isinstance(like, str) else like) else value
+    return value if like is None or getattr(like, "size", 1) == 0 else like
+
+
+def _rows_of(outputs: Any) -> Any:
+    """The rows of an act function's answer, (rows, numbers): an array of rows, one row, or the one of those a map holds
+    - its actions, action, rows or chunk, or its only array. None for an answer that is no rows of numbers."""
+    import numpy as np
+
+    if isinstance(outputs, dict):
+        for key in _ACTION_KEYS:
+            if key in outputs:
+                return _rows_of(outputs[key])
+        arrays = [rows for rows in map(_rows_of, outputs.values()) if rows is not None]
+        return arrays[0] if len(arrays) == 1 else None
+    if outputs is None or isinstance(outputs, (str, bytes)):
+        return None
+    try:
+        a = np.asarray(outputs, dtype=np.float64)
+    except (TypeError, ValueError):
+        return None
+    return a.reshape(-1, a.shape[-1]) if a.ndim in (1, 2) and a.size else None
+
 
 
 def write_steps(episodes: dict[str, list[dict]], labels: dict[str, dict], out: str, *,
                 hz: float | None = None) -> dict:
-    """The episodes kept a step at a time (the worker's "observe" and "act" lines) as a LeRobot v3.0 dataset: a frame
-    for every step observed, each once, in step order - and, in meta/episode_states.jsonl, what each policy kept in
-    episode.state at its episode's end (the worker's "state" line), as it was captured: an array or bytes in the tagged
-    form JSON carries them in.
-    Its fps is `hz`, the policy's declared rate, with the pace its robots observed at beside it (observed_fps): that
-    pace was the fps, 2.4 for a policy of hz 10 whose robot observed every 0.4 s - in meta/capture.json, a field
-    LeRobot's info has none of."""
-    import numpy as np
+    """Episodes held as rows, {its id: its rows}, as a LeRobot v3.0 dataset in the folder `out`: a frame for every step
+    observed, in step order. A row is {"kind": "observe", "step", "ts", "observation"}; {"kind": "act", "step", "ts",
+    "outputs"}, with "inputs" where it carried any; or {"kind": "state", "state", "skipped"}, what a policy kept at its
+    episode's end, which goes to meta/episode_states.jsonl. `labels`: {its id: {"success", "notes"}}.
 
-    _parquet()
-    built = []
-    states: dict[str, dict] = {}
-    for episode_id, rows in episodes.items():
-        for r in rows:
-            if r.get("kind") == "state":
-                states[episode_id] = r
-        observed = sorted({r["step"]: r for r in rows if r.get("kind") == "observe" and isinstance(r.get("step"), int)
-                           }.items())
-        streams, frames = None, []
-        for step, r in observed:
-            value = _untagged(r.get("observation"))
-            if _holds_mark(value):
-                marked = _marked()
-                streams = streams or marked.Streams()
-                value = marked.decode(value, streams)
-            frames.append((step, float(r.get("ts") or 0.0), value))
-        answers = []
-        for r in sorted((r for r in rows if r.get("kind") == "act"), key=lambda r: (r.get("step") or 0, r.get("ts") or 0)):
-            outputs = _untagged(r.get("outputs"))
-            got = _rows_of(outputs)
-            if got:
-                answers.append((max(int(r.get("step") or 0) - 1, 0), got))
-        task = _task([_untagged(r.get("inputs")) for r in rows if r.get("kind") == "act" and "inputs" in r],
-                     [fr[2] for fr in frames])
-        if frames:
-            built.append((episode_id, frames, answers, task))
-    leaves: dict[str, tuple[str, list]] = {}
-    for _, frames, _, _ in built:
-        for _, _, value in frames:
-            for name, kind, shape in _leaves(value):
-                leaves.setdefault(name, (kind, shape))
-    named = _feature_names(leaves)
+    Its fps is `hz`, else the pace its robots observed at, which meta/capture.json holds either way. Answers what was
+    written: "episodes", "frames", "labelled", "states", "fps", "fps_from" ("declared", "observed" or "default"),
+    "action_dim", 0 where no act answered, "left_out", what a dataset cannot hold, in words, and "repeated", {a camera:
+    at how many steps it sent no picture, and shows another of its own}."""
+    held = _Held()
+    for episode, rows in episodes.items():
+        for row in rows:
+            kind, at = row.get("kind"), float(row.get("ts") or 0.0)
+            if kind == "observe":
+                held.observed(episode, row.get("step"), at, _untagged(row.get("observation")), row)
+            elif kind == "act":
+                held.answered(episode, row.get("step"), at, _untagged(row.get("outputs")), _untagged(row.get("inputs")))
+            elif kind == "state":
+                held.episodes[episode].state = row
+    for episode, label in labels.items():
+        held.episodes[episode].label = label
+    return _write(held, lambda row: _untagged(row.get("observation")), Path(out), hz)
 
 
-
-    in_state = [] if "observation.state" in named.values() else sorted(
-        (n for n, (kind, shape) in leaves.items() if kind != "image" and len(shape or []) <= 1), key=named.get)
-    state_names = _state_names(in_state, leaves, named)
-    action_dim = next((len(rows[0]) for _, _, answers, _ in built for _, rows in answers), 0)
-    tasks: dict[str, int] = {}
-    index = total = labelled = 0
-    meta_episodes, meta_states, fps_seen, written = [], [], [], []
-    for e, (episode_id, frames, answers, task) in enumerate(sorted(built, key=lambda b: b[1][0][1])):
-        task_index = tasks.setdefault(task, len(tasks))
-        label = labels.get(episode_id)
-        labelled += label is not None
-        t0 = frames[0][1]
-        if len(frames) > 1 and frames[-1][1] > t0:
-            fps_seen.append((len(frames) - 1) / (frames[-1][1] - t0))
-        cols: dict[str, list] = defaultdict(list)
-        for i, (step, ts, value) in enumerate(frames):
-            got = dict((name, leaf) for name, leaf in _leaf_values(value))
-            for name, (kind, _) in leaves.items():
-                v = got.get(name)
-                if kind == "image":
-                    cols[named[name]].append({"bytes": _png(v) if v is not None else None, "path": None})
-                else:
-                    cols[named[name]].append(np.atleast_1d(np.asarray(v, dtype=np.float32)).tolist()
-                                             if v is not None else None)
-            if in_state:
-                parts = [got.get(n) for n in in_state]
-                cols["observation.state"].append(
-                    None if any(v is None for v in parts) else
-                    np.concatenate([np.atleast_1d(np.asarray(v, dtype=np.float32)).ravel() for v in parts]).tolist())
-            cols["action"].append(_action_at(step, answers))
-            cols["timestamp"].append(float(ts - t0))
-            cols["frame_index"].append(i)
-            cols["episode_index"].append(e)
-            cols["index"].append(index)
-            cols["task_index"].append(task_index)
-            last = i == len(frames) - 1
-            cols["next.done"].append(last)
-            cols["next.success"].append(bool(last and label and label.get("success")))
-            index += 1
-        total += len(frames)
-        meta_episodes.append({"episode_index": e, "tasks": [task], "length": len(frames), "episode_id": episode_id,
-                              **({"success": bool(label.get("success")), "notes": label.get("notes") or ""}
-                                 if label else {})})
-        written.append((cols, meta_episodes[-1]))
-        if episode_id in states:
-            kept = states[episode_id]
-            meta_states.append({"episode_index": e, "episode_id": episode_id, "state": kept.get("state"),
-                                "skipped": kept.get("skipped") or []})
-    features: dict[str, Any] = {
-        **({"observation.state": {"dtype": "float32", "shape": [len(state_names)], "names": state_names}}
-           if in_state else {}),
-        **{named[n]: ({"dtype": "image", "shape": shape, "names": ["height", "width", "channel"]} if k == "image"
-                      else {"dtype": "float32", "shape": shape or [1], "names": None})
-           for n, (k, shape) in leaves.items()},
-        "action": {"dtype": "float32", "shape": [action_dim], "names": None},
-        "timestamp": {"dtype": "float32", "shape": [1], "names": None},
-        "frame_index": {"dtype": "int64", "shape": [1], "names": None},
-        "episode_index": {"dtype": "int64", "shape": [1], "names": None},
-        "index": {"dtype": "int64", "shape": [1], "names": None},
-        "task_index": {"dtype": "int64", "shape": [1], "names": None},
-        "next.done": {"dtype": "bool", "shape": [1], "names": None},
-        "next.success": {"dtype": "bool", "shape": [1], "names": None},
-    }
-
-    observed = round(sum(fps_seen) / len(fps_seen), 1) if fps_seen else None
+def _write(held: _Held, load: Callable, out: Path, hz: Optional[float]) -> dict:
+    """The dataset of what is `held`, each observation as `load` reads it again by its place: in `out` once all of it is
+    written, and nothing of it there before."""
+    takes, paces = {}, []
+    for name, take in held.episodes.items():
+        if take.steps:
+            take.steps = dict(sorted(take.steps.items()))
+            take.acts.sort(key=lambda act: act[:2])
+            takes[name], times = take, [at for at, _ in take.steps.values()]
+            if times[-1] > times[0]:
+                paces.append((len(times) - 1) / (times[-1] - times[0]))
+    observed = round(sum(paces) / len(paces), 1) if paces else None
     fps = float(hz) if hz else (observed or 10.0)
-    _write_v30(out, written, features, tasks, fps, "unknown",
-               extra={"observed_fps": observed} if observed is not None else None)
-    if meta_states:
-        with open(os.path.join(out, "meta", "episode_states.jsonl"), "w") as f:
-            f.writelines(json.dumps(m) + "\n" for m in meta_states)
-    return {"episodes": len(meta_episodes), "frames": total, "labelled": labelled, "states": len(meta_states),
-            "fps": fps, "fps_from": "declared" if hz else "observed" if observed is not None else "default"}
+    width = next((take.acts[0][2].shape[1] for take in takes.values() if take.acts), 0)
+    silent = [name for name, take in takes.items() if width and not take.acts]
+    order = sorted((name for name in takes if name not in silent),
+                   key=lambda name: next(iter(takes[name].steps.values()))[0])
+    labelled = any(takes[name].label is not None for name in order)
+    _replaceable(out, held.episodes)
+    cut, states, written, repeated = 0, [], [], Counter()
+    cameras = [keys for keys, value in _items(held.like) if _kind(value)[0] == "video"]
+    beside = next(p for p in (out, *out.absolute().parents) if p.is_dir())
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=beside) as aside:
+        with Writer(Path(aside) / "dataset", fps=fps, like=held.like) as writer:
+            for name in order:
+                frames = _add(writer, name, takes[name], load, labelled, cameras, repeated)
+                cut += len(takes[name].steps) - frames
+                if not frames:
+                    continue
+                if takes[name].state:
+                    states.append({"episode_index": len(written), "episode_id": name,
+                                   "state": takes[name].state.get("state"),
+                                   "skipped": takes[name].state.get("skipped") or []})
+                written.append(name)
+        if not written:
+            raise InvalidRequest("the recordings hold no keyframe of their robots' video, which its other frames are "
+                                 "decoded from: record from before an episode begins")
+        if states:
+            (writer.folder / "meta" / "episode_states.jsonl").write_text("".join(json.dumps(s) + "\n" for s in states))
+        _replace(out, writer.folder)
+    left_out = []
+    if cut:
+        left_out.append(f"{cut} step(s) with a picture that is decoded from video the recordings do not hold")
+    if silent:
+        named = ", ".join(silent[:5]) + (f" and {len(silent) - 5} more" if len(silent) > 5 else "")
+        left_out.append(f"{len(silent)} episode(s) that no act answered: {named}")
+    return {"episodes": len(written), "frames": writer.frames,
+            "labelled": sum(takes[name].label is not None for name in written), "states": len(states), "fps": fps,
+            "fps_from": "declared" if hz else "observed" if observed is not None else "default", "action_dim": width,
+            "left_out": left_out, "repeated": {_dotted(keys): n for keys, n in repeated.items()}}
 
 
-def _state_names(in_state: list, leaves: dict, named: dict) -> list[str]:
-    """observation.state's names, a number each: a column's own name for a number, `<name>.<i>` for a vector's."""
-    out = []
-    for n in in_state:
-        base, size = named[n][len("observation."):], (leaves[n][1] or [1])[0]
-        out += [base] if size <= 1 else [f"{base}.{i}" for i in range(size)]
+def _add(out: Writer, name: str, take: _Episode, load: Callable, labelled: bool, cameras: list,
+         repeated: Counter) -> int:
+    """One episode added to a dataset: how many frames of it, 0 where none of its pictures can be seen."""
+    starts, won = [start for start, _, _ in take.acts], bool(take.label and take.label.get("success"))
+    steps, frames = _shown(take, load, cameras, repeated), 0
+    after = next(steps, None)
+    while after is not None:
+        (step, at, observation), after = after, next(steps, None)
+        action = None
+        if take.acts:
+
+
+            start, _, rows = take.acts[max(bisect_right(starts, step) - 1, 0)]
+            action = rows[min(max(step - start, 0), len(rows) - 1)]
+        task = instruction(observation)[1] or (None if frames else take.asked or (take.said or (0, None))[1])
+        try:
+            out.add(observation, action, at=at, task=task,
+                    **({"next.success": won and after is None} if labelled else {}))
+        except InvalidRequest as unlike:
+            raise InvalidRequest(f"episode {name}, step {step}: {unlike.message}",
+                                 hint="--format jsonl keeps every step as it was sent") from None
+        frames += 1
+    if frames:
+        said = take.label is not None
+        out.end_episode(won if said else None, episode_id=name, notes=(take.label.get("notes") or "") if said else None)
+    return frames
+
+
+def _shown(take: _Episode, load: Callable, cameras: list, repeated: Counter) -> Iterator[tuple]:
+    """(step, when, its observation) for each step of an episode whose pictures can be seen, its robot's video as the
+    dataset takes it. A video holds a picture at every step: one of the `cameras` that sent none at a step shows the one
+    before it there, or the first it sent where there was none yet, and `repeated` counts them."""
+    streams: dict = defaultdict(_Stream)
+    last: dict = {}
+    for step, (at, place) in take.steps.items():
+        observation = load(place)
+
+        if not all([streams[keys].holds(frame) for keys, frame in _frames(observation)]):
+            continue
+        observation = _given(observation, streams)
+        for keys in cameras:
+            sent = _picture(observation, keys)
+            if sent is None:
+                sent = streams[keys].again() if keys in streams else None
+                sent = last.get(keys) if sent is None else sent
+                sent = _first(take, load, keys, step) if sent is None else sent
+                if sent is None:
+                    continue
+                observation = _put(observation, keys, sent)
+                repeated[keys] += 1
+            last[keys] = None if isinstance(sent, dict) else sent
+        yield step, at, observation
+
+
+def _picture(observation: Any, keys: tuple) -> Any:
+    """What an observation holds under `keys`, None for nothing that a dataset has a column for."""
+    for key in keys:
+        try:
+            observation = observation[key]
+        except (KeyError, IndexError, TypeError):
+            return None
+    return next((value for _, value in _items(observation)), None)
+
+
+def _first(take: _Episode, load: Callable, keys: tuple, after: int) -> Any:
+    """The first picture a camera sent in an episode, `after` a step; None where it sent none."""
+    from sequence_ai._core.marked_observe import _codec
+
+    for step, (_, place) in take.steps.items():
+        sent = _picture(load(place), keys) if step > after else None
+        if isinstance(sent, dict):
+            sent = _codec().decode(sent, _codec().Streams()) if sent["kf"] else None
+        if sent is not None:
+            return sent
+    return None
+
+
+def _put(observation: Any, keys: tuple, picture: Any) -> Any:
+    """An observation with a picture under `keys`, beside what it holds."""
+    if not keys:
+        return picture
+    key, *rest = keys
+    if isinstance(observation, list) and isinstance(key, int):
+        out: Any = observation + [None] * (key + 1 - len(observation))
+    else:
+        out = dict(observation) if isinstance(observation, dict) else {}
+    under = out[key] if isinstance(out, list) else out.get(key)
+    out[key] = _put(under, tuple(rest), picture)
     return out
 
 
-def _marked():
-    """The observation format's decoders the worker used on the same items: the codec observe() encodes with
-    (marked_observe._codec, the one way this package reaches sequence_ai.base), with PyAV and zstandard beside it."""
-    from sequence_ai._core.marked_observe import _codec
+class _Stream:
+    """A camera's video as its robot encoded it, a frame at a time as they were sent. Each goes into the dataset as it
+    is; where the frame it is decoded from did not, the picture it shows does."""
 
+    def __init__(self) -> None:
+        self._run: list = []
+        self._seen, self._decoder = 0, None
+        self._shows: Any = None
+        self._last: Optional[int] = None
+
+    def holds(self, frame: dict) -> bool:
+        """The next frame: whether what was sent decodes it."""
+        if frame["kf"]:
+            self._run, self._seen, self._decoder = [], 0, None
+        elif not self._run or int(frame["n"]) != int(self._run[-1]["n"]) + 1:
+            self._run = []
+            return False
+        self._run.append(frame)
+        return True
+
+    def given(self) -> Any:
+        """The last frame, as the dataset takes it."""
+        frame = self._run[-1]
+        if frame["kf"] or int(frame["n"]) - 1 == self._last:
+            self._last = int(frame["n"])
+            return frame
+        return self.again()
+
+    def again(self) -> Any:
+        """What the last frame shows, for a step with none of its own: the next frame does not go in as it is."""
+        from sequence_ai._core.marked_observe import _codec
+
+        self._last, marked = None, _codec()
+        self._decoder = self._decoder or marked.Streams()
+        for sent in self._run[self._seen:]:
+            self._shows = marked.decode(sent, self._decoder)
+        self._seen = len(self._run)
+        return self._shows
+
+
+def _is_video(value: dict) -> bool:
+    return "__seq__" in value and value.get("codec") == "h264"
+
+
+def _frames(value: Any, keys: tuple = ()) -> Iterator[tuple]:
+    """(its keys, the frame) for each frame of a robot's video in an observation."""
+    if isinstance(value, dict) and _is_video(value):
+        yield keys, value
+    elif isinstance(value, (dict, list)):
+        for k, v in value.items() if isinstance(value, dict) else enumerate(value):
+            yield from _frames(v, (*keys, k))
+
+
+def _given(value: Any, streams: dict, keys: tuple = ()) -> Any:
+    """An observation with each frame of its robot's video as the dataset takes it."""
+    if isinstance(value, dict):
+        return streams[keys].given() if _is_video(value) else \
+            {k: _given(v, streams, (*keys, k)) for k, v in value.items()}
+    return [_given(v, streams, (*keys, i)) for i, v in enumerate(value)] if isinstance(value, list) else value
+
+
+
+def _replaceable(out: Path, episodes: dict) -> None:
+    """InvalidRequest for a dataset in `out` that is not this export's to write over: one written another way, or one
+    with a label given it since, which its recordings do not hold."""
+    if not (out / "meta" / "info.json").is_file():
+        return
+    import pyarrow.parquet as pq
+
+    files = sorted((out / "meta" / "episodes").glob("*/*.parquet"))
+    if not files or any("episode_id" not in pq.read_schema(path).names for path in files):
+        raise InvalidRequest(f"{out} holds a dataset that was not exported from recordings: name another folder")
+    for path in files:
+        for row in pq.read_table(path, columns=["episode_id", "success", "notes"]).to_pylist():
+            name, given = row["episode_id"], row["success"]
+            label = episodes[name].label if name in episodes else None
+
+            since = given != (label and bool(label.get("success"))) if name in episodes else row["notes"] is None
+            if given is not None and since:
+                raise InvalidRequest(f"{out} holds a label its recordings do not, episode {name}'s, which writing over "
+                                     "it would lose: name another folder")
+
+
+def _replace(out: Path, new: Path) -> None:
+    """The dataset in `new` moved to `out`, in the place of the one an export wrote there before; what else `out` holds
+    stays."""
+    info = out / "meta" / "info.json"
+    if info.is_file():
+        info.unlink()
+        (out / "meta" / "episode_states.jsonl").unlink(missing_ok=True)
+        for old in ("data/chunk-*", "videos/*/chunk-*", "meta/episodes/chunk-*"):
+            for folder in out.glob(old):
+                shutil.rmtree(folder)
+    for path in sorted((p for p in new.rglob("*") if p.is_file()), key=lambda p: p.name == info.name):
+        at = out / path.relative_to(new)
+        at.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, at)
+
+
+
+def recordings(paths: Iterable[str]) -> list[str]:
+    """Each recording a path names: a file as it is, a folder's in name order, whatever they are called."""
+    out: list[str] = []
+    for path in paths:
+        if os.path.isdir(path):
+            out += [p for p in sorted(glob.glob(os.path.join(path, "*"))) if os.path.isfile(p) and recorder.begins(p)]
+        elif os.path.isfile(path):
+            out.append(path)
+        else:
+            raise InvalidRequest(f"{path}: no such file or folder")
+    if not out:
+        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a file a recorder saved "
+                             "(sequence_ai.network.record.save)")
+    return out
+
+
+def _read(files: list[str]) -> _Held:
+    """What the recordings `files` hold, each observation's place (its file, its item's place in it, which of the item's
+    it is). A policy server's recorder (engine.recorder) writes each observation and each act as it came, under "t"; an
+    older recording, under "kind", each act ("step") with the observations sent since the one before it, and an
+    episode's end with those after its last act."""
+    held = _Held()
+    for path in files:
+        for offset, size, item in recorder.placed(path):
+            kind, episode, at = item.get("kind") or item.get("t"), item.get("episode"), float(item.get("at") or 0.0)
+            if not isinstance(episode, str) or not episode:
+                continue
+            if kind == "label":
+                held.episodes[episode].label = {"success": item.get("success"), "notes": item.get("notes")}
+            elif kind == "observe":
+                held.observed(episode, item.get("step"), at, item.get("observation"), (path, offset, size, None))
+            elif kind in ("step", "end"):
+                for i, pair in enumerate(item.get("observations") or ()):
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                        held.observed(episode, pair[0], at, pair[1], (path, offset, size, i))
+            if kind in ("act", "step") and item.get("action") is not None:
+                held.answered(episode, item.get("step"), at, item["action"])
+    return held
+
+
+class _Observations:
+    """The observations of recordings, read again by their places."""
+
+    def __init__(self) -> None:
+        self._file: Any = None
+        self._at: tuple = ()
+        self._item: dict = {}
+
+    def __call__(self, place: tuple) -> Any:
+        *at, i = place
+        if tuple(at) != self._at:
+            if self._at[:1] != (at[0],):
+                self.close()
+                self._file = open(at[0], "rb")
+            self._at, self._item = tuple(at), recorder.item_at(self._file, *at[1:])
+        return self._item["observation"] if i is None else self._item["observations"][i][1]
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+
+
+def export(paths: Iterable[str], out: str, *, fmt: str = "lerobot", fps: float | None = None, echo: Any = None) -> dict:
+    """`sequence data export`: the recordings `paths` name as a LeRobot v3.0 dataset in `out`, at `fps` - unset, the
+    pace its robots observed at - or (fmt "jsonl") every item of each as a line of JSON, its arrays and bytes in the
+    tagged form JSON carries them in (_tagged), a file a recording."""
+    echo = echo or print
+    files = recordings(list(paths))
+    if fmt == "jsonl":
+        os.makedirs(out, exist_ok=True)
+        lines = 0
+        for path in files:
+            dest = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + ".jsonl")
+            with open(dest, "w") as f:
+                for item in recorder.read(path):
+                    f.write(json.dumps(_tagged(item)) + "\n")
+                    lines += 1
+        echo(f"wrote {len(files)} file(s), {lines} line(s), to {out}")
+        return {"files": len(files), "lines": lines}
+    if fmt != "lerobot":
+        raise InvalidRequest(f"--format is lerobot or jsonl, not {fmt!r}")
+    held, observations = _read(files), _Observations()
+    if not any(take.steps for take in held.episodes.values()):
+        raise InvalidRequest(f"no observation in {len(files)} recording(s), so there is no dataset to write: record "
+                             "while a robot runs, connected to the server")
     try:
-        marked = _codec()
-        import av
-        if not _zstd_here():
-            raise ImportError("no zstd here", name="zstandard")
-    except (ImportError, MissingPackage) as exc:
-        raise MissingPackage(f"this dataset's steps hold Video, Depth or Tactile items, and decoding them needs "
-                             f"what is missing here ({getattr(exc, 'name', None) or exc})",
-                             hint="pip install -U sequence-ai, on Python 3.10 or later") from None
-    return marked
-
-
-def _zstd_here() -> bool:
-    """Whether this machine has zstd for an item's bytes: Python 3.14's compression.zstd, else zstandard installed - the
-    robot's posts' own (compress._codec)."""
-    from sequence_ai._core.compress import _codec as _posts
-
-    return _posts()[0] == "zstd"
+        summary = _write(held, observations, Path(out), fps)
+    finally:
+        observations.close()
+    echo(f"wrote a LeRobot {LEROBOT_VERSION} dataset to {out}: {summary['episodes']} episode(s), "
+         f"{summary['frames']} frame(s), {summary['labelled']} labelled, at {summary['fps']:g} fps"
+         + (" - the pace its robots observed at" if summary["fps_from"] == "observed" else ""))
+    if not summary["action_dim"]:
+        echo("no act answered any of its steps: it has no action column")
+    for camera, n in summary["repeated"].items():
+        echo(f"{camera} sent no picture at {n} of {summary['frames']} steps: each shows the one before it, or the first "
+             "one where there was none yet")
+    for left in summary["left_out"]:
+        echo(f"left out {left}")
+    return summary
 
 
 def _untagged(value: Any) -> Any:
@@ -379,248 +490,6 @@ def _untagged(value: Any) -> Any:
     if isinstance(value, list):
         return [_untagged(v) for v in value]
     return value
-
-
-def _holds_mark(value: Any) -> bool:
-    """Whether `value` holds a marked item, by its mark alone: a "depth" map of either version counts, since
-    marked.decode tells the two apart by "v" (codec.marked.decode_one)."""
-    if isinstance(value, dict):
-        return value.get("__seq__") in ("video", "depth", "tactile") or any(_holds_mark(v) for v in value.values())
-    if isinstance(value, list):
-        return any(_holds_mark(v) for v in value)
-    return False
-
-
-def _leaf_values(value: Any, prefix: str = ""):
-    """(name, value) for each item of an observation a dataset has a column for: nested keys joined by dots."""
-    import numpy as np
-
-    if isinstance(value, dict):
-        for k, v in value.items():
-            yield from _leaf_values(v, f"{prefix}{k}" if not prefix else f"{prefix}.{k}")
-        return
-    if isinstance(value, np.ndarray):
-        if value.dtype.kind in "uifb":
-            yield prefix, value
-        return
-    if isinstance(value, list):
-        if value and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value):
-            yield prefix, value
-        else:
-            for i, v in enumerate(value):
-                yield from _leaf_values(v, f"{prefix}.{i}" if prefix else str(i))
-        return
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        yield prefix, [value]
-
-
-def _leaves(value: Any):
-    """(name, kind, shape) for each column `value` gives: an RGB frame an image, any other number an array."""
-    import numpy as np
-
-    for name, v in _leaf_values(value):
-        a = np.asarray(v)
-        if a.dtype == np.uint8 and a.ndim == 3 and a.shape[2] == 3:
-            yield name, "image", list(a.shape)
-        else:
-            yield name, "array", list(a.shape)
-
-
-def _png(frame: Any) -> bytes:
-    import io
-
-    import numpy as np
-    from PIL import Image
-
-    a = np.asarray(frame)
-    if a.dtype != np.uint8 or a.ndim != 3:
-        return b""
-    buf = io.BytesIO()
-    Image.fromarray(a).save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def _rows_of(outputs: Any) -> list[list[float]] | None:
-    """The rows of an act function's answer: an array of rows, one row, or the one of those a map holds - its actions,
-    action, rows or chunk, or its only array. None for an answer that is no rows of numbers."""
-    import numpy as np
-
-    if isinstance(outputs, dict):
-        for key in _ACTION_KEYS:
-            if key in outputs:
-                return _rows_of(outputs[key])
-        arrays = [v for v in outputs.values() if _rows_of(v)]
-        return _rows_of(arrays[0]) if len(arrays) == 1 else None
-    if outputs is None or isinstance(outputs, (str, bytes)):
-        return None
-    try:
-        a = np.asarray(outputs, dtype=np.float64)
-    except (TypeError, ValueError):
-        return None
-    if a.ndim == 1 and a.size:
-        return [a.tolist()]
-    if a.ndim == 2 and a.size:
-        return a.tolist()
-    return None
-
-
-def _action_at(step: int, answers: list) -> list:
-    """The action an episode's answers give `step` (the module's rule): the newest answer that starts at or before it,
-    its row for the step - its last past its end - or, before the first answer, that answer's first row."""
-    if not answers:
-        return []
-    start, rows = answers[0]
-    for s, r in answers:
-        if s > step:
-            break
-        start, rows = s, r
-    return [float(v) for v in rows[min(max(step - start, 0), len(rows) - 1)]]
-
-
-def _task(inputs: list, observations: list) -> str:
-    """An episode's instruction: what an act carried as a sentence alone; else the first non-empty string under a key
-    named instruction, task, prompt or language_instruction, at any depth - as its acts carried it, then as its steps
-    observed it; else under a key that holds one of those words; "unspecified" where none did. Before, a key had to be
-    named so exactly, at the top.
-"""
-    for value in inputs:
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    said = [_said(v) for v in [*inputs, *observations]]
-    for named, _ in said:
-        if named:
-            return named
-    for _, worded in said:
-        if worded:
-            return worded
-    return "unspecified"
-
-
-def _said(value: Any) -> tuple[str | None, str | None]:
-    """The first non-empty string `value` holds under a key named as an instruction is (_TASK_KEYS), and the first under
-    a key holding one of _TASK_WORDS - each key read by its last part, "/" and "." apart."""
-    named = worded = None
-    if not isinstance(value, dict):
-        return named, worded
-    for key, v in value.items():
-        last = re.split(r"[./]", str(key))[-1].lower()
-        if isinstance(v, str) and v.strip():
-            if named is None and last in _TASK_KEYS:
-                named = v.strip()
-            if worded is None and any(w in last for w in _TASK_WORDS):
-                worded = v.strip()
-        elif isinstance(v, dict):
-            inner_named, inner_worded = _said(v)
-            named, worded = named or inner_named, worded or inner_worded
-    return named, worded
-
-
-def _feature_names(leaves: dict) -> dict:
-    """Each leaf's column as LeRobot names them: a camera frame `observation.images.<key>`, any other array
-    `observation.<key>` - its key as the robot sent it, nested keys joined by ".", with "/" made "." and an
-    "observation" of its own in front left out. A key written as a template's, "observation/exterior_image_1_left",
-    came out `observation.images.observation/exterior_image_1_left`; it is `observation.images.exterior_image_1_left`.
-    Two that would come out the same keep their keys whole, then a number.
-
-"""
-    out: dict[str, str] = {}
-    taken: set[str] = set()
-    for name, (kind, _) in leaves.items():
-        parts = [p for p in re.split(r"[./]", name) if p] or [name]
-        trimmed = parts[1:] if len(parts) > 1 and parts[0].lower() == "observation" else parts
-        head = "observation.images." if kind == "image" else "observation."
-        column = head + ".".join(trimmed)
-        if column in taken:
-            column = head + ".".join(parts)
-        n = 2
-        while column in taken:
-            column, n = f"{head}{'.'.join(parts)}_{n}", n + 1
-        taken.add(column)
-        out[name] = column
-    return out
-
-
-
-
-def _row_of(kind: str, episode: str, step: Any, at: Any, **value: Any) -> dict:
-    """One of write_steps' rows, as a worker's capture writes it: its kind, episode, step and time."""
-    return {"kind": kind, "episode_id": episode, "step": step, "ts": at, **value}
-
-
-def episodes_of(items: Iterable[dict]) -> tuple[dict[str, list[dict]], dict[str, dict]]:
-    """A recording's items (sequence_ai.read_record) as write_steps takes them - by episode, in time order - with each
-    episode's label: a recording holds each act ("step") with the observations sent since the one before it, and an
-    episode's end with those after its last act. A gap is no row."""
-    episodes: dict[str, list[dict]] = defaultdict(list)
-    labels: dict[str, dict] = {}
-    for item in items:
-        kind, episode = item.get("kind"), item.get("episode")
-        if not isinstance(episode, str) or not episode:
-            continue
-        at = item.get("at")
-        if kind == "label":
-            labels[episode] = {"episode_id": episode, "success": bool(item.get("success")),
-                               "notes": item.get("notes") or ""}
-        elif kind in ("step", "end"):
-            for pair in item.get("observations") or ():
-                if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                    episodes[episode].append(_row_of("observe", episode, pair[0], at, observation=pair[1]))
-            if kind == "step" and item.get("action") is not None:
-                episodes[episode].append(_row_of("act", episode, item.get("step"), at, outputs=item.get("action")))
-    for rows in episodes.values():
-        rows.sort(key=lambda r: (r.get("ts") or 0.0, r["kind"] != "observe"))
-    return dict(episodes), labels
-
-
-def recordings(paths: Iterable[str]) -> list[str]:
-    """Each recording a path names: a file as it is, a folder's *.msgpack files in name order."""
-    out: list[str] = []
-    for path in paths:
-        if os.path.isdir(path):
-            out += sorted(glob.glob(os.path.join(path, "*.msgpack")))
-        elif os.path.isfile(path):
-            out.append(path)
-        else:
-            raise InvalidRequest(f"{path}: no such file or folder")
-    if not out:
-        raise InvalidRequest(f"no recording in {', '.join(paths)}: a recording is a .msgpack file a recorder saved "
-                             "(sequence_ai.network.record.save)")
-    return out
-
-
-def export(paths: Iterable[str], out: str, *, fmt: str = "lerobot", fps: float | None = None, echo: Any = None) -> dict:
-    """`sequence data export`: the recordings `paths` name as a LeRobot v3.0 dataset in `out`, at `fps` - unset, the pace
-    its robots observed at - or (fmt "jsonl") every item of each as a line of JSON, its arrays and bytes in the tagged
-    form JSON carries them in (_tagged), a file a recording."""
-    from sequence_ai._core import recorder
-
-    echo = echo or print
-    files = recordings(list(paths))
-    if fmt == "jsonl":
-        os.makedirs(out, exist_ok=True)
-        lines = 0
-        for path in files:
-            dest = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + ".jsonl")
-            with open(dest, "w") as f:
-                for item in recorder.read(path):
-                    f.write(json.dumps(_tagged(item)) + "\n")
-                    lines += 1
-        echo(f"wrote {len(files)} file(s), {lines} line(s), to {out}")
-        return {"files": len(files), "lines": lines}
-    if fmt != "lerobot":
-        raise InvalidRequest(f"--format is lerobot or jsonl, not {fmt!r}")
-    items: list[dict] = []
-    for path in files:
-        items.extend(recorder.read(path))
-    episodes, labels = episodes_of(items)
-    if not episodes:
-        echo(f"no episodes in {len(files)} recording(s): no observation was recorded")
-        return {"episodes": 0, "frames": 0}
-    summary = write_steps(episodes, labels, out, hz=fps)
-    echo(f"wrote a LeRobot {LEROBOT_VERSION} dataset to {out}: {summary['episodes']} episode(s), "
-         f"{summary['frames']} frame(s), {summary['labelled']} labelled, at {summary['fps']:g} fps"
-         + (" - the pace its robots observed at" if summary.get("fps_from") == "observed" else ""))
-    return summary
 
 
 def _tagged(value: Any) -> Any:

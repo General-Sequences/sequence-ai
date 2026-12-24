@@ -5,8 +5,8 @@ In one sentence: an amount in US dollars → two decimals from $1 (`$12.40`, `$1
 `$0.4200`), `$0.00` for none, `<$0.0001` for one that is not none but rounds to nothing, a credit below zero with its
 sign first (`-$5.00`); a price - a card's hour, a core-hour, a GiB-hour, a GB-month - → the same, but to the cent where
 it is a whole number of cents (`$0.84`, `$0.12`), four places only where it has a fraction of one (`$0.0396`), and an
-hour's said by the hour (`$0.84/h`) - usage is billed by the second, and a price is always said by the hour; a plan's fee
-and its monthly credit → whole dollars (`$20`, as in "$20 a month"). Rounded as
+hour's said by the hour (`$0.84/h`) - usage is billed by the second, and a price is always said by the hour; a month's
+free credit → whole dollars (`$5`, as in "$5 a month"). Rounded as
 the console rounds, so the two never differ in a last digit: from $1 the figure as written rounded half up (its
 toLocaleString: $3.465 is $3.47, where Python's own format says $3.46), under $1 the number itself rounded half up (its
 toFixed: $0.03125 is $0.0313).
@@ -55,7 +55,7 @@ def per_hour(v: Any) -> str:
 
 
 def whole(v: Any) -> str:
-    """A plan's monthly fee or its monthly credit: whole dollars (`$20`)."""
+    """A month's free credit: whole dollars (`$5`)."""
     return f"${Decimal(repr(float(v or 0))).quantize(_DOLLAR, rounding=ROUND_HALF_UP):,}"
 
 

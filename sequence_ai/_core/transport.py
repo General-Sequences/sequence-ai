@@ -75,9 +75,10 @@ def database_busy_wait(response: httpx.Response) -> Optional[float]:
 
 
 def rate_limited_wait(response: httpx.Response) -> Optional[float]:
-    """Seconds to wait before asking a read again when `response` is the gateway's 429 for a key over its requests a
-    minute, its Retry-After the seconds until the minute frees one (at most BUSY_MAX_S); else None - a 429 naming no
-    wait is the caller's.
+    """Seconds to wait before asking a read again when `response` is the gateway's 429 for a key, or all of its
+    account's keys together, over their requests a minute, its Retry-After the seconds until the minute frees one (at
+    most BUSY_MAX_S); else None - a 429 naming no wait is the caller's.
+
 """
     if response.status_code != 429:
         return None
@@ -114,8 +115,8 @@ def _a_strangers(r: httpx.Response) -> bool:
 
 
 def read_again_wait(response: httpx.Response) -> Optional[float]:
-    """Seconds to wait before asking a read again - the platform's database busy (database_busy_wait), its key over its
-    requests a minute (rate_limited_wait) - else None."""
+    """Seconds to wait before asking a read again - the platform's database busy (database_busy_wait), too many requests
+    made in a minute (rate_limited_wait) - else None."""
     wait = database_busy_wait(response)
     return wait if wait is not None else rate_limited_wait(response)
 
@@ -376,9 +377,9 @@ class Transport:
         return self._answer(r)
 
     def get(self, path: str) -> dict[str, Any]:
-        """GET `path`: its JSON, or its typed error. A read the platform's database did not answer in time, or its key
-        over its requests a minute (read_again_wait), is asked again here, up to BUSY_TRIES tries - in a robot's process;
-        a command line's reads are asked again by RetryReads, which every client of it sends through (send_through),
+        """GET `path`: its JSON, or its typed error. A read the platform's database did not answer in time, or one too
+        many in a minute (read_again_wait), is asked again here, up to BUSY_TRIES tries - in a robot's process; a
+        command line's reads are asked again by RetryReads, which every client of it sends through (send_through),
         never twice over."""
         for n in range(1, BUSY_TRIES + 1):
             try:

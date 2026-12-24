@@ -7,10 +7,14 @@ after it - the robot's stream, its observations as it makes them, sequence_ai.Vi
 sending again what the server names missing - is the platform's data plane as it is.
 
 In one sentence: Policy → DirectConnection → OwnGateway.post("/v1/act/connect") answers {worker_url: the address,
-direct_secret: the token, cert_fingerprint: the pin, lease} at once, with no request → _WorkerTransport opens its stream
-to the address (plain TCP for http://; for https://, TLS that accepts the certificate connect(fingerprint=) pins and no
-other, pinned_tls.py) → every act, post and episode's end goes there; a ready poll (wait_until_ready) asks the server's
-GET /ping, naming the robot, which says 503 while it warms up, or while it has no seat for that robot (serve(hz=...)).
+direct_secret: the token, cert_fingerprint: the pin, lease} with no request of the platform → _WorkerTransport opens its
+stream to the address (plain TCP for http://; for https://, TLS that accepts the certificate connect(fingerprint=) pins
+and no other, pinned_tls.py) → every act, post and episode's end goes there; a ready poll (wait_until_ready) asks the
+server's GET /ping, naming the robot, which says 503 while it warms up, or while it has no seat for that robot
+(serve(hz=...)).
+A rented GPU's server at an https:// address may be reached with nothing in between, where DNS says its port is outside
+(srv): each ping and each stream is dialled there while the server answers there (ask, way), at its name else - its name
+all the same in every header, certificate check, message and episode.
 
 WHY the platform's own client, not a second one: a robot's code, what it can do and the numbers it measures are the same
 whether its GPU is its own or the platform's - only what connect() is given changes.
@@ -19,12 +23,13 @@ whether its GPU is its own or the platform's - only what connect() is given chan
 from __future__ import annotations
 
 import contextlib
+import queue
 import re
 import socket
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -32,6 +37,7 @@ import httpx
 from ..errors import (AuthError, InvalidRequest, NotFound, PermissionDenied, SequencesError, StreamRefused,
                       Unavailable)
 from . import proxy as _proxy
+from . import srv
 from .pinned_tls import build_pinned_ssl_context
 from .server_token import asked_for
 from .transport import error_text
@@ -55,6 +61,20 @@ PUT_IN = ("put the address of the machine running sequence serve in its place - 
 
 
 _SAY_AFTER_S, _SAY_EVERY_S = 3.0, 15.0
+
+
+
+
+TLS_ALONE = True
+
+
+_LOOK_S = 1.0
+
+_SEEN_S = 5.0
+
+
+_found: Dict[Tuple[str, int], Tuple[Optional[Tuple[str, int]], float, bool]] = {}
+_NOT_YET = (None, float("-inf"), False)
 
 
 def placeholder(host: Optional[str]) -> bool:
@@ -92,6 +112,109 @@ def unreached_why(url: str) -> str:
             "machine; with --host 127.0.0.1, on that machine alone")
 
 
+def ask(url: str, headers: dict, *, verify: Any, timeout_s: float) -> httpx.Response:
+    """The server at `url` asked its GET /ping, within `timeout_s`: a rented GPU's where its port is outside (_look),
+    and where that is no way to it, as any server's, at its address - through the proxy that address has, as the robot's
+    stream to it goes (proxy.client). Raises what its address met."""
+    gpu, until = _gpu(url), time.monotonic() + timeout_s
+    if gpu is not None:
+        _, answer = _look(url, gpu, headers, verify, timeout_s)
+        if answer is not None:
+            return answer
+        timeout_s = max(0.05, until - time.monotonic())
+    try:
+        with _proxy.client(timeout=timeout_s, verify=verify) as asking:
+            return asking.get(f"{url}/ping", headers=headers)
+    except httpx.HTTPError:
+        if gpu is not None:
+            _found.pop(gpu, None)
+        raise
+
+
+def look(url: str, headers: dict, verify: Any, timeout_s: float) -> Optional[Tuple[str, int]]:
+    """The (address, port) the next stream to `url` is to be dialled at in place of `url`'s own: a rented GPU's port
+    outside, where its server answers there; None for any other server. Seen now - within a share of `timeout_s`, the
+    wait it is part of (_LOOK_S) - unless a ping just saw it, and never what a stream opened by: the next one opens
+    after a break, and that port may have changed."""
+    gpu = _gpu(url)
+    if gpu is None:
+        return None
+    at, seen, opened = _found.get(gpu, _NOT_YET)
+    if opened or time.monotonic() - seen > _SEEN_S:
+        _found.pop(gpu, None)
+        at, _ = _look(url, gpu, headers, verify, timeout_s)
+    return at
+
+
+def way(url: str, headers: dict, verify: Any, timeout_s: float) -> Optional[Tuple[str, int]]:
+    """look(), for a stream to `url` that opens by it now."""
+    at, gpu = look(url, headers, verify, timeout_s), _gpu(url)
+    if gpu is not None:
+        _found[gpu] = (at, time.monotonic(), True)
+    return at
+
+
+def _gpu(url: str) -> Optional[Tuple[str, int]]:
+    """`url`'s host and port where that is a GPU rented on the platform, by its name (srv.ours), and its port outside may
+    be gone by (TLS_ALONE); None for any other."""
+    parts = urlsplit(url)
+    if not srv.ours(parts.hostname) or TLS_ALONE and parts.scheme.lower() != "https":
+        return None
+    return parts.hostname or "", parts.port or (443 if parts.scheme.lower() == "https" else 80)
+
+
+def _look(url: str, gpu: Tuple[str, int], headers: dict, verify: Any,
+          timeout_s: float) -> Tuple[Optional[Tuple[str, int]], Optional[httpx.Response]]:
+    """Where a rented GPU's port is outside, and its server's answer there to GET /ping: where it just answered, else
+    where DNS says now. (None, None) where there is no such place, or the server there is not it. Which it was is kept
+    (_found)."""
+    until = time.monotonic() + min(_LOOK_S, timeout_s / 3)
+    at, seen, opened = _found.get(gpu, _NOT_YET)
+    if time.monotonic() - seen > _SEEN_S:
+        at, opened = None if _proxied(url) else srv.direct(*gpu, until - time.monotonic()), False
+    elif at is None:
+        return None, None
+    at, answer = _there(url, at, headers, verify, until - time.monotonic()) if at is not None else (None, None)
+    _found[gpu] = (at, time.monotonic(), opened)
+    return at, answer
+
+
+def _there(url: str, at: Tuple[str, int], headers: dict, verify: Any,
+           within_s: float) -> Tuple[Optional[Tuple[str, int]], Optional[httpx.Response]]:
+    """The server at `url` asked its GET /ping at `at`, within `within_s` in all: the address and port that answered, so
+    the stream after it looks none up, and the answer - serve()'s own word (ready, warming up, no seat yet), where the
+    certificate is its server's: that number may be another machine's by now (TLS_ALONE). (None, None) else.
+    WHY on a thread: this system's lookup of an address keeps to no bound of its caller's."""
+    came: queue.SimpleQueue = queue.SimpleQueue()
+    within_s = max(0.05, within_s)
+
+    def run() -> None:
+        answered: tuple = (None, None)
+        try:
+            address = socket.getaddrinfo(*at, type=socket.SOCK_STREAM)[0][4][:2]
+            with _proxy.client(timeout=within_s, verify=verify) as asking:
+                said = asking.get(f"{url}/ping", headers=headers, extensions={_proxy.DIAL: address})
+            if said.status_code in (200, 503) and "x-seq-server" in said.headers:
+                answered = address, said
+        except Exception:
+            pass
+        came.put(answered)
+
+    threading.Thread(target=run, daemon=True, name="seq-own-look").start()
+    try:
+        return came.get(timeout=within_s)
+    except queue.Empty:
+        return None, None
+
+
+def _proxied(url: str) -> bool:
+    """Whether a proxy applies to `url`: its connections go through it to its name, or are refused in its words."""
+    try:
+        return _proxy.proxy_for(url) is not None
+    except _proxy.ProxyFailed:
+        return True
+
+
 class OwnGateway:
     """The control plane a DirectConnection asks, for a server at `url` (module docstring). `token`: serve()'s token,
     sent as the worker's secret (None: the server asks for none); `fingerprint`: the SHA-256 of the certificate an
@@ -124,14 +247,17 @@ class OwnGateway:
             self._take_play(pinged)
             self._asked = pinged.status_code == 200
 
-    def post(self, path: str, body: Any = None, **_: Any) -> dict:
+    def post(self, path: str, body: Any = None, *, timeout_s: Optional[float] = None, **_: Any) -> dict:
         """The control plane's answers: a connect - the server at the address, and how its robots play an answer where
         it says that (_declared); a seat's keepalive, a release - nothing to keep or give back."""
         if path.startswith("/v1/act/connect"):
-            return {"worker_url": self.base_url, "direct_secret": self._token or "",
+            said = {"worker_url": self.base_url, "direct_secret": self._token or "",
                     "cert_fingerprint": self._fingerprint, "lease": {"epoch": 1, "ttl_s": _LEASE_S}, "params": {},
                     "keepalive": None,
                     **self._declared()}
+
+            look(self.base_url, *self._asking(), timeout_s or self._timeout_s)
+            return said
         if path.startswith(("/v1/act/keepalive", "/v1/act/release")):
             return {}
         raise NotFound(f"{path} is the platform's: a server of your own at {self.base_url} has no such thing")
@@ -151,16 +277,12 @@ class OwnGateway:
 """
         if not path.startswith("/v1/act/ready"):
             raise NotFound(f"{path} is the platform's: a server of your own at {self.base_url} has no such thing")
-        headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
+        headers, verify = self._asking()
         session = (parse_qs(urlsplit(path).query).get("session") or [""])[0]
         if session:
             headers["X-Seq-Session"] = session
-
-        verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
         try:
-
-            with _proxy.client(timeout=self._timeout_s, verify=verify) as asking:
-                r = asking.get(f"{self.base_url}/ping", headers=headers)
+            r = ask(self.base_url, headers, verify=verify, timeout_s=self._timeout_s)
         except httpx.HTTPError as exc:
 
 
@@ -296,14 +418,18 @@ class OwnGateway:
         says none."""
         if not self._plays and not self._asked:
             self._asked = True
-            headers = {"Authorization": f"Bearer {self._token}"} if self._token else {}
-            verify: Any = build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True
+            headers, verify = self._asking()
             try:
-                with _proxy.client(timeout=self._timeout_s, verify=verify) as asking:
-                    self._take_play(asking.get(f"{self.base_url}/ping", headers=headers))
+                self._take_play(ask(self.base_url, headers, verify=verify, timeout_s=self._timeout_s))
             except httpx.HTTPError:
                 pass
         return dict(self._plays)
+
+    def _asking(self) -> Tuple[dict, Any]:
+        """What its pings carry and how its certificate is checked: the token goes only where the connection is checked
+        as the stream's is, pinned where a fingerprint is given."""
+        return ({"Authorization": f"Bearer {self._token}"} if self._token else {},
+                build_pinned_ssl_context(self._fingerprint) if self._fingerprint else True)
 
     def close(self) -> None:
         """Nothing held: no gateway connection to close."""

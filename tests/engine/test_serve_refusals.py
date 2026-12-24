@@ -37,7 +37,7 @@ from sequence_ai.engine.failed import FailedEpisodes  # noqa: E402
 from sequence_ai.engine.obs_format import EPISODES_KEPT  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
 from sequence_ai.engine.stack import Unstackable  # noqa: E402
-from sequence_ai.network import msgpack_io  # noqa: E402
+from sequence_ai.network import frames, msgpack_io  # noqa: E402
 from tests.engine.test_episodes import _copy  # noqa: E402
 from tests.engine.test_serve import _ACT, _OBSERVE, _request, _run  # noqa: E402
 
@@ -51,8 +51,33 @@ class GripperStuck(Exception):
     """An exception of a policy's own."""
 
 
+def _open(how, camera):
+    """A camera a robot sent as bytes, opened as a policy opens one."""
+    if how == "lets it through":
+        frames.screen(camera)
+    if how == "decodes it":
+        frames.decode(camera)
+    try:
+        frames.screen(camera)
+    except frames.PictureRefused as why:
+        if how == "says it in its own words":              # as the official templates do
+            raise ValueError(f"camera `wrist` is refused: {why}") from None
+        if how == "says it without from":
+            raise ValueError(f"camera `wrist` is refused: {why}")  # noqa: B904 - as many a policy writes it
+        if how == "says it twice over":
+            try:
+                raise ValueError(f"wrist: {why}") from why
+            except ValueError as mine:
+                raise ValueError(f"camera `wrist` is refused: {mine}") from mine
+        if how == "slips as it goes on without it":
+            return int("the last picture")
+        raise RuntimeError("the picture to use in its place is not loaded") from why
+
+
 def _do(what, x):
     """What an observation asks of the policy: an answer, or to fail in the way it names."""
+    if what.startswith("open: "):
+        _open(what[len("open: "):], x)
     if what == "refuse":                     # as a policy's own check of its robot does
         raise ConversionError("`robot` is 'so101', not 'arx_x5'")
     if what == "raise a built-in":
@@ -170,6 +195,40 @@ def test_an_observation_without_the_keys_a_class_reads_by_name_is_a_400_that_nam
     status, refused = _asked("class", [frame])
     assert (status, refused["code"], refused["details"], refused["detail"]) == (
         400, "invalid_request", {"reason": "observation"}, said)
+
+
+GIF = b"GIF89a" + bytes(32)
+REFUSED = "not a JPEG or PNG image"
+
+
+@pytest.mark.parametrize("kind", EVERY_KIND)
+@pytest.mark.parametrize("how, said", [
+    ("lets it through", REFUSED), ("decodes it", REFUSED),
+    ("says it in its own words", f"camera `wrist` is refused: {REFUSED}"),
+    ("says it without from", f"camera `wrist` is refused: {REFUSED}"),
+    ("says it twice over", f"camera `wrist` is refused: wrist: {REFUSED}"),
+])
+def test_a_camera_the_policy_refuses_is_its_robots_a_400_in_the_policys_words(kind, how, said, caplog):
+    """The robot sent the picture, so it is the robot's to put right, whoever's words say so: the refusal frames.screen
+    or frames.decode raised, or a ValueError of the policy's own raised over it. It was a 500, the policy's failure."""
+    with caplog.at_level("WARNING", logger="sequence_ai.serve"):
+        status, refused = _asked(kind, [{"do_user": f"open: {how}", "x_user": GIF}])
+    assert (status, refused["code"], refused["details"]) == (400, "invalid_request", {"reason": "observation"}), refused
+    assert refused["detail"] == (f"frame 0 was refused: {said}" if kind == "class that observes" else said)
+    assert not [r for r in caplog.records if r.exc_info], "a robot's error is no traceback in the server's log"
+
+
+@pytest.mark.parametrize("kind", EVERY_KIND)
+@pytest.mark.parametrize("how, said", [
+    ("goes on without it", "the picture to use in its place is not loaded"),
+    ("slips as it goes on without it", "invalid literal for int() with base 10: 'the last picture'"),   # a ValueError
+])
+def test_what_goes_wrong_once_the_policy_has_refused_a_camera_is_the_policys_own(kind, how, said, caplog):
+    with caplog.at_level("WARNING", logger="sequence_ai.serve"):
+        status, refused = _asked(kind, [{"do_user": f"open: {how}", "x_user": GIF}])
+    assert (status, refused["code"]) == (500, "policy_error")
+    assert said in refused["detail"]
+    assert [r for r in caplog.records if r.exc_info], "its traceback is in the server's log"
 
 
 # ── the policy's: 500, with what it raised ─────────────────────────────────────────────────────────────────────────

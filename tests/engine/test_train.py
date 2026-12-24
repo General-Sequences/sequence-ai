@@ -1,0 +1,1026 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
+# SPDX-License-Identifier: Apache-2.0
+"""A policy trained by its own loss and optimizer: a run a machine is taken from ends with the weights an unbroken one
+does, and what training changed, laid over the policy, answers as the trained one."""
+import copy
+import json
+import os
+import shutil
+import signal
+import sys
+import threading
+import time
+import weakref
+
+import numpy as np
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("safetensors")
+pytest.importorskip("sequence_ai.base")         # how the loss is handed its observations is the contract's
+
+from sequence_ai.engine import train, trained  # noqa: E402
+from sequence_ai.errors import InvalidRequest  # noqa: E402
+
+STEPS = 24
+
+
+class Data:
+    """Frames of a robot whose next two actions are a line of its state; `stop_at`: the example that has this machine
+    told to stop as it is read."""
+
+    def __init__(self, stop_at=None):
+        rng = np.random.default_rng(3)
+        self.state = rng.normal(size=(50, 3)).astype(np.float32)
+        self.stop_at, self.read = stop_at, 0
+
+    def __len__(self):
+        return len(self.state)
+
+    def __getitem__(self, i):
+        self.read += 1
+        if self.read == self.stop_at:
+            os.kill(os.getpid(), signal.SIGTERM)
+        x = self.state[i]
+        return {"observation": {"state": x, "task": f"task {i}"}, "actions": np.stack([x[:2], x[1:]]),
+                "mask": np.array([True, i % 5 != 0]), "success": i % 2 == 0}
+
+    def fingerprint(self):
+        return "the same data"
+
+    @property
+    def success(self):
+        return np.arange(len(self)) % 2 == 0                                # each frame an episode of its own
+
+    def successes(self):
+        return np.flatnonzero(self.success)
+
+    def columns(self):
+        return {("state",): self.state, ("actions",): self.state[:, :2]}
+
+
+class Policy:
+    """A small policy with all that must come back after a machine is gone: dropout's random numbers, batch
+    normalization's running statistics, an optimizer's moments and a learning rate that falls."""
+
+    def __init__(self, dtype=None):
+        torch.manual_seed(0)
+        self.model = torch.nn.Sequential(torch.nn.Linear(3, 16), torch.nn.BatchNorm1d(16), torch.nn.Dropout(0.2),
+                                         torch.nn.Linear(16, 4)).eval()
+        if dtype is not None:
+            self.model.to(dtype)
+        self.handed = []
+
+    def answer(self, state):
+        return self.model(torch.as_tensor(state)).reshape(-1, 2, 2)
+
+    def loss(self, obs, actions, *, mask, success):
+        self.handed.append((obs, actions, mask, success))
+        value = ((self.answer(obs["state"]) - actions).square().mean(-1) * mask).mean()
+        return value, {"wins": success.float().mean()}
+
+    def optimizer(self, params, *, steps):
+        made = torch.optim.AdamW(params, lr=1e-2)
+        return made, torch.optim.lr_scheduler.CosineAnnealingLR(made, steps)
+
+
+def run(policy, out, data=None, **changed):
+    said = []
+    how = {"loss": "loss", "optimizer": "optimizer", "steps": STEPS, "batch_size": 8, "threads": 0, **changed}
+    path = train.run(policy, data or Data(), out=out, say=said.append, **how)
+    return path, said
+
+
+def stopped(policy, out, at=10, **changed):
+    """A run of `policy` in `out` whose machine is told to stop as the batch of step `at` is read."""
+    with pytest.raises(train.Stopped, match=f"stopped at step {at} of 24"):
+        run(policy, out, Data(stop_at=(at - 1) * 8 + 1), **changed)
+
+
+def tensors(path):
+    from safetensors.torch import load_file
+
+    return load_file(path)
+
+
+def ends_as(whole, again):
+    """Whether two runs' files hold the same weights, bit for bit."""
+    a, b = tensors(whole), tensors(again)
+    return a.keys() == b.keys() and all(torch.equal(a[n], b[n]) for n in a)
+
+
+@pytest.mark.parametrize("lora", [None, {"rank": 2, "alpha": 4.0, "on": None}], ids=["every weight", "lora"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_a_run_whose_machine_is_taken_ends_as_an_unbroken_one(tmp_path, lora, dtype):
+    whole, _ = run(Policy(dtype), tmp_path / "whole", lora=lora)
+    stopped(Policy(dtype), tmp_path / "taken", lora=lora)
+    again, said = run(Policy(dtype), tmp_path / "taken", lora=lora)
+    assert "going on from step 10 of 24" in said
+    assert ends_as(whole, again)
+    assert not (tmp_path / "taken" / train.CHECKPOINT).exists()
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="a Mac's own GPU")
+def test_a_run_on_a_macs_gpu_goes_on_with_the_random_numbers_it_was_at(tmp_path):
+    class There(Policy):
+        def __init__(self):
+            super().__init__()
+            self.model.to("mps")
+
+        def answer(self, state):
+            return super().answer(torch.as_tensor(state).to("mps"))
+
+    whole, _ = run(There(), tmp_path / "whole")
+    stopped(There(), tmp_path / "taken")
+    torch.rand(7, device="mps")
+    assert ends_as(whole, run(There(), tmp_path / "taken")[0])
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_a_run_told_to_stop_leaves_what_it_had_learned(tmp_path, dtype):
+    out = tmp_path / "taken"
+    with pytest.raises(train.Stopped) as said:
+        run(Policy(dtype), out, Data(stop_at=9 * 8 + 1), about={"policy": "towels"})
+    assert str(said.value) == f"stopped at step 10 of 24, written in {out}"
+    about = trained.about(out)
+    assert (about["step"], about["steps"], about["policy"]) == (10, STEPS, "towels")
+    learned = torch.load(out / train.CHECKPOINT, weights_only=True)["tensors"]
+    served = Policy(dtype)
+    trained.lay(out, served)
+    for name, tensor in (*served.model.named_parameters(), *served.model.named_buffers()):
+        assert torch.equal(tensor, learned[f"model.{name}"].to(tensor.dtype)), name
+    train.not_finished(out)                                             # and it is gone on with
+    run(Policy(dtype), out, about={"policy": "towels"})
+    assert "step" not in trained.about(out)
+    with pytest.raises(InvalidRequest, match="taken holds a finished run: name another folder, or remove that one"):
+        train.not_finished(out)
+
+
+def test_a_run_told_to_stop_writes_its_checkpoint_first(tmp_path):
+    """A machine is gone soon after it says so: what it had learned is in the one as in the other."""
+    (tmp_path / f".{trained.FILE}").mkdir()                             # where the other is written first
+    with pytest.raises(BaseException, match="(?i)directory"):
+        run(Policy(), tmp_path, Data(stop_at=9 * 8 + 1))
+    assert (tmp_path / train.STEP).read_text() == "10"
+
+
+@pytest.mark.parametrize("name, held", [
+    (train.CHECKPOINT, {"model": {"weight": torch.zeros(3)}}), (train.CHECKPOINT, [1, 2]),
+    (train.LOG, '{"step": 1, "loss": 0.3}\n'), (train.LOG, "epoch 1\n"), (trained.FILE, "a policy's own")])
+def test_what_another_program_wrote_is_not_written_over(tmp_path, name, held):
+    path = tmp_path / name
+    path.write_text(held) if isinstance(held, str) else torch.save(held, path)
+    before = path.read_bytes()
+    for refused in (train.not_finished, lambda out: run(Policy(), out)):
+        with pytest.raises(InvalidRequest, match=f"{name} is no file of a run's: name another folder"):
+            refused(tmp_path)
+    assert path.read_bytes() == before and [f.name for f in tmp_path.iterdir()] == [name]
+
+
+def test_a_folder_that_cannot_be_written_in_is_said_before_anything_is_read(tmp_path):
+    (tmp_path / "file").write_text("")
+    for out in (tmp_path / "file", tmp_path / "file" / "deeper"):
+        with pytest.raises(InvalidRequest, match="file is a file: name a folder"):
+            train.not_finished(out)
+    (tmp_path / "closed").mkdir()
+    (tmp_path / "closed").chmod(0o500)
+    if not os.access(tmp_path / "closed", os.W_OK):                     # an administrator's process may, all the same
+        with pytest.raises(InvalidRequest, match="closed cannot be written in: name another folder"):
+            train.not_finished(tmp_path / "closed" / "new")
+    (tmp_path / "killed").mkdir()
+    (tmp_path / "killed" / train.LOG).touch()                           # one that was before its first step was taken
+    for out in (tmp_path / "new" / "deeper", tmp_path, tmp_path / "killed", "."):
+        train.not_finished(out)
+    assert not (tmp_path / "new").exists()
+
+
+class Asking(Data):
+    """Asks this machine's run in `out` for a checkpoint as the batch of step 10 is read (`asks`), and as that of step
+    16 is keeps the folder in `kept` as it is then: what a machine that ends there leaves."""
+
+    def __init__(self, out, kept, asks=True):
+        super().__init__()
+        self.out, self.kept, self.asks = out, kept, asks
+
+    def __getitem__(self, i):
+        if self.read == 9 * 8 and self.asks:
+            os.kill(os.getpid(), signal.SIGUSR1)
+        if self.read == 15 * 8:
+            until = time.monotonic() + 20
+            while not (self.out / train.STEP).exists() and time.monotonic() < until:
+                time.sleep(0.01)
+            shutil.copytree(self.out, self.kept)
+        return super().__getitem__(i)
+
+
+@pytest.fixture
+def own_handler():
+    """This process's own handler of the signal a run is asked for a checkpoint by, which a run puts back."""
+    def mine(*_):
+        pass
+
+    before = signal.signal(signal.SIGUSR1, mine)
+    yield mine
+    signal.signal(signal.SIGUSR1, before)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="this system has no such signal")
+def test_a_run_asked_for_a_checkpoint_writes_it_and_goes_on(tmp_path, own_handler):
+    whole, _ = run(Policy(), tmp_path / "whole")
+    out, kept = tmp_path / "asked", tmp_path / "kept"
+    asked, _ = run(Policy(), out, Asking(out, kept))
+    assert (kept / train.CHECKPOINT).is_file() and (kept / train.STEP).read_text() == "10"
+    assert not trained.holds(kept)
+    assert {f.name for f in out.iterdir()} == {trained.FILE, train.LOG}              # none kept: the run is over
+    assert signal.getsignal(signal.SIGUSR1) is own_handler
+    again, said = run(Policy(), kept)
+    assert "going on from step 10 of 24" in said
+    for path in (asked, again):
+        a, b = tensors(whole), tensors(path)
+        assert a.keys() == b.keys() and all(torch.equal(a[n], b[n]) for n in a)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="this system has no such signal")
+def test_the_log_of_a_run_gone_on_with_holds_each_step_once(tmp_path, own_handler):
+    """Of one that was killed: past its checkpoint it had taken five steps more, and was writing of a sixth."""
+    kept = tmp_path / "kept"
+    run(Policy(), tmp_path / "asked", Asking(tmp_path / "asked", kept))
+    with open(kept / train.LOG, "a") as log:
+        log.write('{"step": 16, "of')
+    assert [json.loads(line)["step"] for line in (kept / train.LOG).read_text().splitlines()[:-1]] == [*range(1, 16)]
+    run(Policy(), kept)
+    assert [json.loads(line)["step"] for line in (kept / train.LOG).read_text().splitlines()] == [*range(1, STEPS + 1)]
+
+
+def test_a_checkpoint_is_written_as_the_run_goes_on(tmp_path, monkeypatch):
+    """One nobody asked for: a machine may be gone with no word of it."""
+    monkeypatch.setattr(train, "SOONEST_S", 0.0)
+    whole, _ = run(Policy(), tmp_path / "whole")
+    out, kept = tmp_path / "out", tmp_path / "kept"
+    run(Policy(), out, Asking(out, kept, asks=False))
+    step = int((kept / train.STEP).read_text())
+    assert 1 <= step < 16
+    again, said = run(Policy(), kept)
+    assert f"going on from step {step} of 24" in said and ends_as(whole, again)
+
+
+class Waiting(Data):
+    """Has the checkpoints begun before step 16 written by then, or found that they cannot be."""
+
+    def __getitem__(self, i):
+        if self.read == 15 * 8:
+            for thread in threading.enumerate():
+                if thread.name == "checkpoint":
+                    thread.join()
+        return super().__getitem__(i)
+
+
+def test_a_checkpoint_that_cannot_be_written_stops_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "SOONEST_S", 0.0)
+    (tmp_path / "checkpoint.part").mkdir()                                      # where it is written first
+    with pytest.raises(OSError, match="checkpoint.part"):
+        run(Policy(), tmp_path, Waiting())
+
+
+def by_numpy(made, steps):
+    return torch.optim.lr_scheduler.LambdaLR(made, lambda step: 0.5 * (1 + np.cos(np.pi * step / steps)))
+
+
+def one_after_another(made, steps):
+    kinds = torch.optim.lr_scheduler
+    return kinds.SequentialLR(made, [kinds.LinearLR(made, 0.1, 1.0, 12), kinds.MultiStepLR(made, [3, 6])], [12])
+
+
+@pytest.mark.parametrize("schedule", [by_numpy, one_after_another])
+def test_a_schedule_goes_on_from_where_it_was(tmp_path, schedule):
+    class Scheduled(Policy):
+        def optimizer(self, params, *, steps):
+            made = torch.optim.AdamW(params, lr=np.float64(1e-2))
+            return made, schedule(made, steps)
+
+    whole, _ = run(Scheduled(), tmp_path / "whole")
+    stopped(Scheduled(), tmp_path / "taken")
+    assert ends_as(whole, run(Scheduled(), tmp_path / "taken")[0])
+
+
+class Mark:
+    """A class of somebody's own, which a checkpoint is read back without."""
+
+
+class Marking(torch.optim.SGD):
+    def step(self, closure=None):
+        super().step(closure)
+        self.state[self.param_groups[0]["params"][0]]["seen"] = [1, Mark()]
+
+
+class Marked(torch.optim.lr_scheduler.ConstantLR):
+    def __init__(self, optimizer):
+        super().__init__(optimizer)
+        self.mark = Mark()
+
+
+def marking(params):
+    return Marking(params, lr=1e-2)
+
+
+def marked(params):
+    made = torch.optim.SGD(params, lr=1e-2)
+    return made, Marked(made)
+
+
+def noted(params):
+    return torch.optim.SGD([{"params": params, "note": lambda: 0}], lr=1e-2)
+
+
+@pytest.mark.parametrize("made, says", [
+    (marking, r"the state of the optimizer Marking holds \['state'\]\[0\]\['seen'\]\[1\], of type Mark, which no"),
+    (marked, r"the state of the scheduler Marked holds \['mark'\], of type Mark, which no checkpoint gives back"),
+    (noted, r"the state of the optimizer SGD holds \['param_groups'\]\[0\]\['note'\], of type function, which no"),
+], ids=["an optimizer's", "a scheduler's", "what cannot be written"])
+def test_a_run_no_checkpoint_would_give_back_says_so_at_its_first(tmp_path, monkeypatch, made, says):
+    """And not once its machine is gone, and what it had learned with it."""
+    class Odd(Policy):
+        def optimizer(self, params):
+            return made(params)
+
+    monkeypatch.setattr(train, "SOONEST_S", 0.0)
+    with pytest.raises(InvalidRequest, match=says):
+        run(Odd(), tmp_path, Waiting())
+    assert {f.name for f in tmp_path.iterdir()} == {train.LOG}
+
+
+def test_a_checkpoint_somebody_else_made_runs_no_code(tmp_path):
+    class Runs:
+        def __reduce__(self):
+            return os.mkdir, (str(tmp_path / "ran"),)
+
+    (tmp_path / "out").mkdir()
+    torch.save({"recipe": Runs()}, tmp_path / "out" / train.CHECKPOINT)
+    with pytest.raises(InvalidRequest, match="checkpoint.pt cannot be read"):
+        run(Policy(), tmp_path / "out")
+    assert not (tmp_path / "ran").exists()
+
+
+def test_a_run_that_ends_leaves_no_checkpoint(tmp_path):
+    stopped(Policy(), tmp_path)
+    (tmp_path / "checkpoint.part").write_bytes(b"one it was writing as it was killed")
+    run(Policy(), tmp_path)
+    assert {f.name for f in tmp_path.iterdir()} == {trained.FILE, train.LOG}
+
+
+def test_what_a_run_learned_is_on_the_disk_before_its_checkpoint_goes(tmp_path, monkeypatch):
+    """A machine that loses its power as a run ends has one or the other."""
+    on_disk, fsync = set(), os.fsync
+
+    def noted(fd):
+        fsync(fd)
+        on_disk.add(os.fstat(fd).st_ino)
+
+    monkeypatch.setattr(os, "fsync", noted)
+    path, _ = run(Policy(), tmp_path)
+    assert path.stat().st_ino in on_disk
+
+
+@pytest.mark.parametrize("left", [0.0, 0.5], ids=["nothing", "half"])
+def test_a_checkpoint_cut_short_says_what_to_do(tmp_path, left):
+    stopped(Policy(), tmp_path)
+    path = tmp_path / train.CHECKPOINT
+    held = path.read_bytes()
+    path.write_bytes(held[:int(len(held) * left)])
+    with pytest.raises(InvalidRequest, match="checkpoint.pt cannot be read .*: name another folder, or remove it, and"):
+        run(Policy(), tmp_path)
+
+
+class Breaks(Policy):
+    """A loss that is a number at each step, whose gradient at its call `at` is none: a square root's, at zero."""
+
+    def __init__(self, at=None):
+        super().__init__()
+        self.at, self.calls = at, 0
+
+    def loss(self, obs, actions):
+        self.calls += 1
+        value = (self.answer(obs["state"]) - actions).square().mean()
+        return value + torch.sqrt((self.model[0].weight * 0).sum()) if self.calls == self.at else value
+
+
+def test_weights_that_are_no_numbers_are_never_written(tmp_path):
+    with pytest.raises(InvalidRequest, match="model.0.weight holds nan by step 24: lower the learning rate"):
+        run(Breaks(at=24), tmp_path / "last")
+    assert not trained.holds(tmp_path / "last")
+    whole, _ = run(Breaks(), tmp_path / "whole")
+    out = tmp_path / "taken"
+    stopped(Breaks(), out)
+    kept = (out / train.CHECKPOINT).read_bytes()
+    with pytest.raises(InvalidRequest, match="model.0.weight holds nan by step 12"):
+        run(Breaks(at=2), out, Data(stop_at=9))                     # told to stop there, and so to write it
+    assert (out / train.CHECKPOINT).read_bytes() == kept
+    again, said = run(Breaks(), out)
+    assert "going on from step 10 of 24" in said and ends_as(whole, again)
+
+
+@pytest.mark.parametrize("lora", [None, {"rank": 2, "alpha": 4.0, "on": None}], ids=["every weight", "lora"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_what_changed_laid_over_the_policy_answers_as_the_trained_one(tmp_path, lora, dtype):
+    policy, state = Policy(dtype), torch.randn(5, 3).to(dtype)
+    before = policy.answer(state).detach().clone()
+    run(policy, tmp_path, lora=lora)
+    fresh = Policy(dtype)
+    kept = {n: t.dtype for n, t in trained.tensors_of(fresh).items()}
+    trained.lay(tmp_path, fresh)
+    assert {n: t.dtype for n, t in trained.tensors_of(fresh).items()} == kept
+    if lora is None:
+        policy.model.to(dtype)                                           # trained in float32, kept as it was
+    with torch.no_grad():
+        got = fresh.answer(state)
+        assert torch.allclose(got, policy.answer(state).to(dtype), atol=1e-6 if dtype is torch.float32 else 0.05)
+        assert not torch.allclose(got, before, atol=1e-3)
+
+
+def test_whoever_reads_the_folder_reads_what_changed(tmp_path):
+    """A server under a user of its own, or a container's: safetensors leaves its file to its owner alone."""
+    path, _ = run(Policy(), tmp_path, steps=1)
+    assert path.stat().st_mode == (tmp_path / train.LOG).stat().st_mode
+
+
+class Plain(Policy):
+    """Two layers and no more, which learn a line of the state as closely as the numbers they compute in allow."""
+
+    def __init__(self, dtype=torch.float32):
+        torch.manual_seed(0)
+        self.model = torch.nn.Sequential(torch.nn.Linear(3, 64), torch.nn.ReLU(), torch.nn.Linear(64, 4)).to(dtype)
+
+    def answer(self, state):
+        return self.model(torch.as_tensor(state).to(self.model[0].weight.dtype)).float().reshape(-1, 2, 2)
+
+    def loss(self, obs, actions):
+        return (self.answer(obs["state"]) - actions).square().mean()
+
+    def optimizer(self, params):
+        return torch.optim.AdamW(params, lr=1e-2)
+
+
+@pytest.mark.parametrize("lora", [None, {"rank": 8, "alpha": 8.0, "on": None}], ids=["every weight", "lora"])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_it_learns(tmp_path, dtype, lora):
+    data = Data()
+    wanted = torch.as_tensor(np.stack([data[i]["actions"] for i in range(len(data))]))
+
+    def error(p):
+        with torch.no_grad():
+            return float((p.answer(data.state) - wanted).square().mean())
+
+    run(Plain(dtype), tmp_path, data, steps=120, batch_size=16, lora=lora)
+    fresh = Plain(dtype)
+    before = error(fresh)
+    trained.lay(tmp_path, fresh)
+    assert error(fresh) < before / 20
+
+
+def test_a_weight_trained_beside_a_part_in_half_precision_is_each_steps_own(tmp_path):
+    """The loss of a step is of the weights as the one before it left them."""
+    class Beside(Plain):
+        def __init__(self):
+            super().__init__()
+            self.eye = torch.nn.Linear(3, 3).to(torch.bfloat16).requires_grad_(False)
+            self.seen = []
+
+        def loss(self, obs, actions):
+            value = super().loss(obs, actions)
+            with torch.no_grad(), torch.autocast("cpu", torch.bfloat16, cache_enabled=False):
+                self.seen.append((float(value), float(super().loss(obs, actions))))
+            return value
+
+    policy = Beside()
+    run(policy, tmp_path, steps=5)
+    assert [a for a, _ in policy.seen] == [b for _, b in policy.seen]
+
+
+def test_an_optimizers_own_arithmetic_is_in_its_weights_precision(tmp_path):
+    """One that keeps a product of its gradients, as Shampoo does and Muon."""
+    class Products(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {"lr": 1e-2})
+
+        @torch.no_grad()
+        def step(self):
+            for p in self.param_groups[0]["params"]:
+                held = self.state[p].setdefault("product", torch.zeros(len(p), len(p)))
+                held.lerp_(p.grad.reshape(len(p), -1) @ p.grad.reshape(len(p), -1).T, 0.1)
+                p.add_(p.grad, alpha=-1e-2)
+
+    class Made(Plain):
+        def optimizer(self, params):
+            return Products(params)
+
+    run(Made(torch.bfloat16), tmp_path, steps=2)
+
+
+def test_a_step_too_small_for_half_precision_is_kept(tmp_path):
+    class Slow(Plain):
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=2e-5)
+
+    run(Slow(torch.bfloat16), tmp_path, steps=200)
+    was = Slow(torch.bfloat16).model[0].weight
+    assert float((tensors(tmp_path / trained.FILE)["model.0.weight"] != was).float().mean()) > 0.02
+
+
+def test_the_loss_is_handed_the_batch_as_it_asks(tmp_path):
+    policy = Policy()
+    run(policy, tmp_path, steps=2)
+    obs, actions, mask, success = policy.handed[0]
+    assert obs["state"].shape == (8, 3) and isinstance(obs["state"], np.ndarray) and len(obs["task"]) == 8
+    assert actions.shape == (8, 2, 2) and actions.dtype is torch.float32
+    assert mask.shape == (8, 2) and mask.dtype is torch.bool and success.shape == (8,)
+    for state, wanted, seen, task, won in zip(obs["state"], actions, mask, obs["task"], success):
+        i = int(task.split()[1])
+        assert np.array_equal(state, Data().state[i]) and torch.equal(wanted[0], torch.as_tensor(state[:2]))
+        assert bool(seen[1]) == (i % 5 != 0) and bool(won) == (i % 2 == 0)
+
+
+def test_a_failure_is_learned_from_only_by_a_loss_that_asks(tmp_path):
+    class Plain(Policy):
+        def loss(self, obs, actions):
+            self.handed.append([int(t.split()[1]) for t in obs["task"]])
+            return (self.answer(obs["state"]) - actions).square().mean()
+
+    policy = Plain()
+    _, said = run(policy, tmp_path / "plain", steps=12)
+    drawn = [i for batch in policy.handed for i in batch]
+    assert set(drawn) == set(range(0, 50, 2)) and any("25 of 50 episodes are labelled a failure" in s for s in said)
+    asks = Policy()
+    run(asks, tmp_path / "asks", steps=12)
+    assert not all(success.all() for *_, success in asks.handed)
+
+
+def test_every_frame_is_drawn_once_before_any_again():
+    batches = train.Batches(Data(), 8, steps=STEPS)
+    drawn = [i for step in range(STEPS) for i in batches.frames(step)]
+    assert sorted(drawn[:50]) == list(range(50)) and sorted(drawn[50:100]) == list(range(50))
+    assert drawn[:50] != drawn[50:100]
+    assert train.Batches(Data(), 8, steps=STEPS).frames(17) == batches.frames(17)
+
+
+def test_threads_read_the_batches_in_their_order():
+    one, many = (train.Batches(Data(), 8, steps=STEPS, start=3, threads=n) for n in (0, 4))
+    a, b = list(one), list(many)
+    assert len(a) == len(b) == STEPS - 3
+    assert all(x[0]["task"] == y[0]["task"] and np.array_equal(x[1], y[1]) for x, y in zip(a, b))
+
+
+def sent(i):
+    """What robot `i` sends: arrays, lists, numbers and text, a window of its own length, and a part of its own."""
+    rng = np.random.default_rng(i)
+    return {"state": rng.normal(size=3).astype(np.float32), "exact": rng.normal(size=2), "task": f"task {i}",
+            "row": [0.5 * i, 1.0], "lift": 0.25 * i, "count": i, "open": i % 2 == 0,
+            "arms": [rng.normal(size=2), rng.normal(size=2)], "past": rng.normal(size=(1 + i % 3, 2)),
+            "cameras": {"top": rng.integers(256, size=(8, 6, 3), dtype=np.uint8)}, **({"extra": 1.0} if i % 4 else {})}
+
+
+class Sent(Data):
+    def __getitem__(self, i):
+        return {**super().__getitem__(i), "observation": sent(i)}
+
+
+def alike(a, b):
+    """Whether two values are of one type, at any depth, and hold the same."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return list(a) == list(b) and all(alike(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(map(alike, a, b))
+    if isinstance(a, torch.Tensor):
+        return a.dtype == b.dtype and a.device == b.device and torch.equal(a, b)
+    return a.dtype == b.dtype and np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
+
+
+@pytest.mark.parametrize("collate", [True, False], ids=["stacked", "a list"])
+@pytest.mark.parametrize("note", [dict, dict[str, torch.Tensor]], ids=["as sent", "tensors"])
+def test_a_loss_is_handed_a_batch_as_infer_is(tmp_path, collate, note):
+    """The same eight observations: by the server that answers their robots, and by a run that trains on them."""
+    from types import SimpleNamespace
+
+    from sequence_ai.base import SeqFlags
+    from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec
+    from sequence_ai.engine.adapter import RegisteredAdapter
+
+    class Keeps(Plain):
+        def infer(self, obs: note):
+            self.served = obs
+            return [0.0] * 8
+
+        def loss(self, obs: note, actions):
+            self.trained = obs
+            states = obs["state"] if collate else [o["state"] for o in obs]
+            return (self.answer(torch.stack([torch.as_tensor(s) for s in states])) - actions).square().mean()
+
+    Keeps.infer.__seq_concurrent__ = {"sizes": [8], "collate": collate}
+    spec = PolicySpec(name="keeps", gpu="cpu", image=ImageSpec(base="python:3.11-slim"))
+    adapter = RegisteredAdapter(Keeps, SimpleNamespace(cls=Keeps, registration=PolicyRegistration(
+        spec=spec, handler_ref=f"{__name__}:Keeps", bindings={SeqFlags.INFER: "infer"})))
+    adapter.load(None)
+    run(adapter.built, tmp_path, Sent(), steps=1)
+    drawn = train.Batches(Data(), 8, steps=1, among=Data().successes()).frames(0)
+    for i in drawn:
+        adapter.observe(sent(i), episode_id=f"e{i}", seq=0)
+    assert adapter.infer_batch(seeds=[None] * 8, episode_ids=[f"e{i}" for i in drawn], params=[None] * 8) == [0.0] * 8
+    assert alike(adapter.built.served, adapter.built.trained)
+
+
+def test_a_loss_by_the_names_of_its_inputs(tmp_path):
+    class ByName(Policy):
+        def loss(self, state, task, actions):
+            assert len(task) == len(state) == len(actions) == 8
+            return (self.answer(state) - actions).square().mean()
+
+    run(ByName(), tmp_path, steps=2)
+
+
+def test_a_run_of_another_recipe_is_not_gone_on_with(tmp_path):
+    with pytest.raises(train.Stopped):
+        run(Policy(), tmp_path, Data(stop_at=9))
+    with pytest.raises(InvalidRequest, match=r"a run that differs in batch_size \(8 there, 4 here\): name another"):
+        run(Policy(), tmp_path, batch_size=4)
+    run(Policy(), tmp_path)
+    with pytest.raises(InvalidRequest, match="holds a finished run"):
+        run(Policy(), tmp_path)
+
+
+def test_a_run_goes_on_from_the_weights_it_was_given(tmp_path):
+    """Every one of them trained, the checkpoint would put the first ones' in place of the others', and say nothing."""
+    def about(weights, datasets):
+        return {"policy": "towels", "weights": [weights], "datasets": datasets}
+
+    whole, _ = run(Policy(), tmp_path / "whole")
+    with pytest.raises(train.Stopped):
+        run(Policy(), tmp_path / "taken", Data(stop_at=9), about=about("hf://org/a", ["there"]))
+    with pytest.raises(InvalidRequest, match=r"in weights \(\['hf://org/a'\] there, \['hf://org/b'\] here\): name"):
+        run(Policy(), tmp_path / "taken", about=about("hf://org/b", ["there"]))
+    again, _ = run(Policy(), tmp_path / "taken", about=about("hf://org/a", ["moved/here"]))         # the same data
+    assert ends_as(whole, again) and trained.about(tmp_path / "taken")["datasets"] == ["moved/here"]
+
+
+def test_a_loss_that_cannot_train_says_why(tmp_path):
+    class Gone(Policy):
+        def loss(self, obs, actions):
+            return super().loss(obs, actions, mask=1.0, success=torch.ones(8))[0] * float("nan")
+
+    class Number(Policy):
+        def loss(self, obs, actions):
+            return 0.5
+
+    with pytest.raises(InvalidRequest, match="the loss is nan by step 1"):
+        run(Gone(), tmp_path / "a")
+    with pytest.raises(InvalidRequest, match="Number.loss returned float 0.5: a loss is one number"):
+        run(Number(), tmp_path / "b")
+
+
+@pytest.mark.parametrize("returns, says", [
+    (lambda loss: None, "returned None: a loss is one number"),
+    (lambda loss: {"loss": loss}, "returned a dict: a loss is one number, .*, or a tuple of it and more to log"),
+    (lambda loss: (loss, loss, loss), "returned a tuple of 3: a loss is one number"),
+    (lambda loss: loss.expand(2), r"returned a tensor of shape \(2,\): a loss is one number"),
+    (lambda loss: (loss, loss), r"returned a tensor of shape \(\) beside its loss: more to log is {name: number}"),
+    (lambda loss: (loss, {"a": 1.0, "each": loss.expand(3)}),
+     r"returned a tensor of shape \(3,\) as 'each' beside its loss: more to log is {name: number}"),
+    (lambda loss: (loss, {"said": "well"}), "returned str 'well' as 'said' beside its loss"),
+], ids=["none", "a dict", "three", "a vector", "a tensor beside", "a vector beside", "text beside"])
+def test_what_a_loss_may_return(tmp_path, returns, says):
+    class Odd(Plain):
+        def loss(self, obs, actions):
+            return returns(super().loss(obs, actions))
+
+    with pytest.raises(InvalidRequest, match=f"Odd.loss {says}"):
+        run(Odd(), tmp_path)
+
+
+def test_what_a_loss_measured_beside_itself_is_let_go_before_the_next(tmp_path):
+    """The numbers alone are kept: the graph of what a loss only logs holds what it was computed from, and no backward
+    frees that, so a batch would need the room of two."""
+    kept, alive = [], []
+
+    class Aside(Plain):
+        def loss(self, obs, actions):
+            alive.extend(one() is not None for one in kept[-1:])
+            made = torch.ones(4, requires_grad=True).exp()
+            kept.append(weakref.ref(made))
+            return super().loss(obs, actions), {"aside": made.square().mean()}
+
+    run(Aside(), tmp_path)
+    assert alive == [False] * 23
+
+
+def test_the_log_holds_numbers_of_what_it_measured(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(train.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(train, "SOONEST_S", 1e9)
+    monkeypatch.setattr(train, "_LOG_POINTS", 6)                        # a line every four steps
+
+    class Timed(Plain):
+        calls = 0
+
+        def loss(self, obs, actions):
+            self.calls += 1
+            clock[0] += 60.0 if self.calls == 1 else 0.5                # what the first makes ready is made once
+            now_and_then = {} if self.calls % 2 else {"even": np.float32(self.calls)}
+            return super().loss(obs, actions), {"ratio": float("nan"), "step": 99, "loss": 7.0, **now_and_then}
+
+        def optimizer(self, params):
+            return torch.optim.AdamW(params, lr=torch.tensor(1e-2))
+
+    def no_number(said):
+        raise AssertionError(f"{said} is no JSON")
+
+    _, said = run(Timed(), tmp_path)
+    lines = [json.loads(line, parse_constant=no_number) for line in (tmp_path / train.LOG).read_text().splitlines()]
+    assert [line["step"] for line in lines] == [4, 8, 12, 16, 20, 24]
+    assert [line["even"] for line in lines] == [3, 7, 11, 15, 19, 23]
+    assert all(line["ratio"] is None and 0 < line["loss"] < 7 for line in lines)
+    assert all(line["lr"] == pytest.approx(1e-2) and line["steps_s"] == 2.0 for line in lines)
+    first = next(s for s in said if s.startswith("step "))
+    assert first.startswith("step 4 of 24  loss ") and first.endswith("  2 steps/s  10 s left")
+
+
+def test_weights_with_no_place_in_the_policy_change_nothing(tmp_path):
+    run(Policy(), tmp_path, steps=2)
+    other = Policy()
+    other.model[3] = torch.nn.Linear(16, 6)
+    before = copy.deepcopy(other.model.state_dict())
+    with pytest.raises(InvalidRequest, match="another version of this policy: 2 of its .* model.3.bias among them"):
+        trained.lay(tmp_path, other)
+    assert all(torch.equal(before[n], t) for n, t in other.model.state_dict().items())
+
+
+@pytest.mark.parametrize("lora", [None, {"rank": 2, "alpha": 4.0, "on": None}], ids=["part of the weights", "lora"])
+def test_it_is_laid_over_the_weights_it_was_trained_from_alone(tmp_path, lora):
+    policy = Policy()
+    if lora is None:
+        policy.model[0].requires_grad_(False)
+    run(policy, tmp_path, steps=2, lora=lora)
+    trained.lay(tmp_path, Policy())
+    other = Policy()
+    with torch.no_grad():
+        other.model[0].weight.add_(0.1)
+    before = copy.deepcopy(other.model.state_dict())
+    with pytest.raises(InvalidRequest, match="trained from other weights than these .*model.0.weight among them"):
+        trained.lay(tmp_path, other)
+    assert all(torch.equal(before[n], t) for n, t in other.model.state_dict().items())
+
+
+class Two(Policy):
+    """An action head beside a trunk, whose last layer's weight is its embedding's too, and two optimizers."""
+
+    def __init__(self, dtype=None):
+        super().__init__(dtype)
+        torch.manual_seed(1)
+        self.words = torch.nn.Embedding(16, 16)
+        self.read = torch.nn.Linear(16, 16, bias=False)
+        self.read.weight = self.words.weight
+        self.head = torch.nn.Sequential(torch.nn.Linear(4, 16), torch.nn.BatchNorm1d(16), torch.nn.Linear(16, 4))
+        for module in (self.words, self.head):
+            module.to(dtype or torch.float32).eval()
+
+    def answer(self, state):
+        return self.head(self.model(torch.as_tensor(state))).reshape(-1, 2, 2)
+
+    def optimizer(self, params, *, steps):
+        flat = [p for p in params if p.dim() == 1]
+        made = (torch.optim.SGD([p for p in params if p.dim() > 1], lr=1e-2, momentum=0.9),
+                *([torch.optim.AdamW(flat, lr=1e-2)] if flat else []))
+        return *made, *(torch.optim.lr_scheduler.CosineAnnealingLR(m, steps) for m in made)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["float32", "bfloat16"])
+def test_a_part_named_whole_is_trained_itself_beside_a_lora_on_the_rest(tmp_path, dtype):
+    lora = {"rank": 2, "alpha": 2.0, "on": None, "whole": r"^head\."}
+    policy, state = Two(dtype), torch.randn(5, 3).to(dtype)
+    path, said = run(policy, tmp_path, lora=lora)
+    held = tensors(path)
+    assert {n for n in held if n.endswith(".lora_A")} == {"model.0.lora_A", "model.3.lora_A"}   # the tied layer: none
+    assert {"head.0.weight", "head.1.running_mean", "head.2.bias"} < held.keys() and "model.0.weight" not in held
+    assert "(LoRA of rank 2 on 2 layers)" in said[0]
+    fresh, before = Two(dtype), Two(dtype)
+    trained.lay(tmp_path, fresh)
+    for module in (policy.head, policy.model):
+        module.to(dtype)
+    with torch.no_grad():
+        got = fresh.answer(state)
+        assert torch.allclose(got, policy.answer(state), atol=1e-6 if dtype is torch.float32 else 0.05)
+        assert not torch.allclose(got, before.answer(state), atol=1e-3)
+    assert torch.equal(fresh.words.weight, before.words.weight)
+
+
+def test_two_optimizers_and_their_schedules_go_on_as_they_were(tmp_path):
+    lora = {"rank": 2, "alpha": 2.0, "on": None, "whole": "head"}
+    whole, _ = run(Two(), tmp_path / "whole", lora=lora)
+    with pytest.raises(train.Stopped):
+        run(Two(), tmp_path / "taken", Data(stop_at=9 * 8 + 1), lora=lora)
+    again, _ = run(Two(), tmp_path / "taken", lora=lora)
+    a, b = tensors(whole), tensors(again)
+    assert a.keys() == b.keys() and all(torch.equal(a[n], b[n]) for n in a)
+
+
+def test_what_an_optimizer_may_be(tmp_path):
+    class Twice(Policy):
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-2), torch.optim.AdamW(params[:1], lr=1e-2)
+
+    class Rate(Policy):
+        def optimizer(self, params):
+            return 1e-4
+
+    with pytest.raises(InvalidRequest, match="Twice.optimizer gives model.0.weight to two optimizers"):
+        run(Twice(), tmp_path / "a")
+    with pytest.raises(InvalidRequest, match="Rate.optimizer returned float 0.0001: return a torch optimizer, or a"):
+        run(Rate(), tmp_path / "b")
+
+    class Nothing(Policy):
+        def optimizer(self, params):
+            torch.optim.AdamW(params, lr=1e-4)
+
+    with pytest.raises(InvalidRequest, match="Nothing.optimizer returned None: return a torch optimizer"):
+        run(Nothing(), tmp_path / "c")
+
+
+class Apart(Plain):
+    """Keeps a part of what it answers by where no torch module holds it."""
+
+    def __init__(self):
+        super().__init__()
+        self.scale = torch.nn.Parameter(torch.ones(1))
+        self.heads = [torch.nn.Linear(4, 4)]
+
+    def answer(self, state):
+        return (super().answer(state) * self.scale).flatten(1)
+
+    def loss(self, obs, actions):
+        return (self.answer(obs["state"]) - actions.flatten(1)).square().mean()
+
+
+class Listed(Apart):
+    def answer(self, state):
+        return self.heads[0](super().answer(state) / self.scale)
+
+
+@pytest.mark.parametrize("make, handed, says", [
+    (Apart, lambda p, params: [*params, p.scale], "Apart.optimizer steps self.scale, which is in none"),
+    (Listed, lambda p, params: [*params, *p.heads[0].parameters()],
+     r"Listed.optimizer steps a weight of shape \(4, 4\), which is in none"),
+    (Apart, lambda p, params: params, "Apart.loss is computed with self.scale, which is in none of the policy's torch"),
+    (Listed, lambda p, params: params, r"Listed.loss is computed with a weight of shape \(4, 4\), which is in none"),
+], ids=["a weight", "a list's", "a weight not handed", "a list's not handed"])
+def test_a_weight_no_module_holds_is_not_lost_without_a_word(tmp_path, make, handed, says):
+    """It would be trained and not kept, or not even trained."""
+    policy = make()
+    policy.optimizer = lambda params: torch.optim.AdamW(handed(policy, params), lr=1e-2)
+    with pytest.raises(InvalidRequest, match=f"{says}.*ParameterList"):
+        run(policy, tmp_path / "whole")
+    if handed(policy, []) == []:
+        run(policy, tmp_path / "lora", lora={"rank": 2, "alpha": 2.0, "on": None})      # which leaves it as it is
+
+
+def test_an_optimizer_steps_the_weights_it_is_handed(tmp_path):
+    class Other(Plain):
+        def optimizer(self, params):
+            return torch.optim.AdamW([self.model[0].weight], lr=1e-2)
+
+    class Thawed(Plain):
+        def __init__(self):
+            super().__init__()
+            self.model[0].requires_grad_(False)
+
+        def optimizer(self, params):
+            return torch.optim.AdamW([*params, self.model[0].weight.requires_grad_(True)], lr=1e-2)
+
+    lora = {"rank": 2, "alpha": 2.0, "on": None}
+    with pytest.raises(InvalidRequest, match="Other.optimizer steps none of the 4 weights to train, which it is"):
+        run(Other(), tmp_path / "a", lora=lora)
+    run(Other(), tmp_path / "b")                                        # one of them, which is said
+    with pytest.raises(InvalidRequest, match="Thawed.optimizer steps model.0.weight, which took no gradient as the"):
+        run(Thawed(), tmp_path / "c")
+
+
+def test_a_weight_that_takes_no_step_is_named(tmp_path):
+    class Some(Two):
+        def optimizer(self, params, *, steps):
+            return torch.optim.SGD(params[:-1], lr=1e-2)
+
+    policy, before = Some(), Some()
+    _, said = run(policy, tmp_path)
+    assert [s for s in said if "weights, which stay as they are" in s] == [
+        "the loss does not reach 1 of the 13 weights, which stay as they are: words.weight",
+        "the optimizer was not given 1 of the 13 weights, which stay as they are: head.2.bias"]
+    assert torch.equal(policy.words.weight, before.words.weight)
+    assert torch.equal(policy.head[2].bias, before.head[2].bias)
+
+
+def test_the_gradients_norm_is_held_to_the_one_asked_for(tmp_path):
+    class Plain(Policy):
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1.0)
+
+    def moved(out, **how):
+        policy, before = Plain(), Plain()
+        run(policy, tmp_path / out, steps=1, **how)
+        return float(torch.cat([(a - b).detach().reshape(-1) for a, b in zip(policy.model.parameters(),
+                                                                             before.model.parameters())]).norm())
+
+    assert moved("free") > 0.02 and moved("held", clip_norm=0.01) == pytest.approx(0.01, rel=1e-3)
+    assert moved("above", clip_norm=1e6) == moved("again")
+
+
+def test_a_run_begins_where_an_earlier_one_ended(tmp_path):
+    lora = {"rank": 2, "alpha": 4.0, "on": None, "whole": None}
+    run(Policy(), tmp_path / "first", lora=lora)
+    run(Policy(), tmp_path / "second", lora=lora, steps=1, begin=tmp_path / "first")
+    first, second, fresh = (tensors(p) for p in (tmp_path / "first" / trained.FILE, tmp_path / "second" / trained.FILE,
+                                                 run(Policy(), tmp_path / "fresh", lora=lora, steps=1)[0]))
+    b = "model.0.lora_B"                                            # zero before any step: each moves it by one
+    assert (second[b] - first[b]).abs().max() < 0.011 < first[b].abs().max() and not torch.equal(first[b], second[b])
+    assert fresh[b].abs().max() < 0.011
+    served = Policy()                                       # laid over the policy's own weights, as the first is
+    trained.lay(tmp_path / "second", served)
+    with pytest.raises(InvalidRequest, match="trained other weights than this policy trains now"):
+        run(Policy(), tmp_path / "third", begin=tmp_path / "first")
+    other = Policy()
+    with torch.no_grad():
+        other.model[0].weight.add_(0.1)
+    with pytest.raises(InvalidRequest, match="trained from other weights than these"):
+        run(other, tmp_path / "third", lora=lora, begin=tmp_path / "first")
+
+
+def test_a_run_is_gone_on_with_by_the_code_it_was_begun_with(tmp_path):
+    class Changed(Policy):
+        def loss(self, obs, actions):
+            return (self.answer(obs["state"]) - actions).abs().mean()
+
+    class Faster(Policy):
+        rate = 1e-2
+
+        def optimizer(self, params):
+            return torch.optim.AdamW(params, lr=self.rate)
+
+    with pytest.raises(train.Stopped):
+        run(Policy(), tmp_path / "a", Data(stop_at=9))
+    with pytest.raises(InvalidRequest, match=r"differs in episodes \('all' there, 'successes' here\) and loss: name"):
+        run(Changed(), tmp_path / "a")
+    with pytest.raises(train.Stopped):
+        run(Faster(), tmp_path / "b", Data(stop_at=9))
+    Faster.rate = 1e-1                                              # the same code, and another number
+    with pytest.raises(InvalidRequest, match="holds a run that differs in optimizer: name another folder, or remove"):
+        run(Faster(), tmp_path / "b")
+
+
+def test_a_batch_the_gpu_has_no_room_for_says_what_to_lower(tmp_path):
+    class Big(Policy):
+        def loss(self, obs, actions):
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+
+    with pytest.raises(InvalidRequest, match="a batch of 8 does not fit the GPU's memory: lower batch_size"):
+        run(Big(), tmp_path)
+
+
+def test_a_policy_with_nothing_of_torchs_says_so(tmp_path):
+    class Jax:
+        def __init__(self):
+            self.params = {"w": np.zeros(3)}
+
+        loss, optimizer = Policy.loss, Policy.optimizer
+
+    with pytest.raises(InvalidRequest, match="Jax holds no torch module in its attributes"):
+        run(Jax(), tmp_path / "a")
+    with pytest.raises(InvalidRequest, match="no weight of the policy has 'hed' in its name: they begin model.0, mode"):
+        run(Policy(), tmp_path / "b", lora={"rank": 2, "alpha": 2.0, "on": None, "whole": "hed"})
+    with pytest.raises(InvalidRequest, match="no linear layer of the policy has 'attn' in its name: its weights begin"):
+        run(Policy(), tmp_path / "c", lora={"rank": 2, "alpha": 2.0, "on": "attn"})
+
+
+def test_a_policy_loaded_in_inference_mode_trains(tmp_path):
+    with torch.inference_mode():
+        policy = Policy()
+    run(policy, tmp_path, steps=2)
+
+
+def test_a_checkpoint_costs_little_of_a_run():
+    assert train.interval(0.01) == train.SOONEST_S
+    assert 1000 < train.interval(30) < 2000
+
+
+def test_a_machine_that_only_serves_needs_no_safetensors(tmp_path, monkeypatch):
+    """Read as safetensors itself reads it, in every dtype a weight is kept in, and an empty one."""
+    held = {f"model.{n}": (torch.arange(6) - 2).reshape(2, 3).to(dtype) for n, dtype in enumerate(
+        (torch.float64, torch.float32, torch.float16, torch.bfloat16, torch.int64, torch.uint8, torch.bool))}
+    held.update({"model.none": torch.empty(0), "model.count": torch.tensor(7)})
+    path = trained.save(None, trained.Trained(held), tmp_path / "all", {"policy": "towels"})
+    theirs = tensors(path)
+    run(Policy(), tmp_path / "run", steps=2, lora={"rank": 2, "alpha": 4.0, "on": None})
+    with monkeypatch.context() as without:
+        for name in ("safetensors", "safetensors.torch"):
+            without.setitem(sys.modules, name, None)
+        ours = trained.read(path.parent)
+        assert trained.about(path.parent)["policy"] == "towels"
+        assert trained.lay(tmp_path / "run", Policy())
+    assert ours.keys() == theirs.keys() == held.keys()
+    assert all(torch.equal(ours[n], theirs[n]) and ours[n].dtype == theirs[n].dtype for n in held)

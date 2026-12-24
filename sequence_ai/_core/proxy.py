@@ -10,7 +10,8 @@ once) → a request goes through httpx's proxy transport for that proxy, a socke
 refusal is said with the proxy (no user or password in it), the variable it came from, the step and what to do - a
 403 with how to go around it (NO_PROXY), never gone around by itself. A connection made directly that fails, where this
 machine's own proxy settings name a proxy or a PAC script, says them beside its failure - never as its cause - and
-that HTTPS_PROXY is what sequence-ai goes by.
+that HTTPS_PROXY is what sequence-ai goes by. One made directly may be dialled at another address than its host's (DIAL,
+connect's `dial`): a rented GPU's port outside (own_server.way), in a connection its host's own in all else.
 WHY the environment alone: what a machine's settings name is for its browsers, and a robot's process may not be meant
 to go by it; reading it would decide for the user how this package goes out.
 
@@ -56,6 +57,8 @@ _HEAD_MOST = 32 * 1024
 SYSTEM = "this machine's proxy settings"
 
 _AROUND = "set NO_PROXY=* for this robot's process to make its connections directly"
+
+DIAL = "seq.dial"
 
 
 ALWAYS_DIRECT = True
@@ -534,8 +537,14 @@ class _Routed(httpx.BaseTransport):
             proxy = proxy_for(str(request.url))
         except ProxyFailed as exc:
             raise _marked(httpx.ProxyError(str(exc), request=request), exc.proxy) from None
+        sent, at = request, request.extensions.get(DIAL)
+        if at is not None and proxy is None:
+
+            sent = httpx.Request(request.method, request.url.copy_with(host=at[0], port=at[1]), headers=request.headers,
+                                 stream=request.stream,
+                                 extensions={**request.extensions, "sni_hostname": request.url.host})
         try:
-            return self._for(proxy).handle_request(request)
+            return self._for(proxy).handle_request(sent)
         except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
             said = _said_as(proxy, exc, request.url)
             if said is None:
@@ -645,15 +654,16 @@ def _through(proxy: Proxy, host: str, port: int, deadline: float, bind: Optional
     return sock, status, reason, headers
 
 
-def connect(host: str, port: int, timeout_s: float, *, scheme: str = "https",
-            bind: Optional[str] = None) -> socket.socket:
+def connect(host: str, port: int, timeout_s: float, *, scheme: str = "https", bind: Optional[str] = None,
+            dial: Optional[Tuple[str, int]] = None) -> socket.socket:
     """A TCP connection to `host`:`port` - a robot's stream, a terminal, a tunnel - directly, or through the proxy its
     URL has (`scheme`'s): the socket, past the proxy's answer, for the caller's TLS and its own protocol, within
     `timeout_s` in all. What is said of it names its port alone, never its address (a worker's may name the machine
     it runs on). `bind`: the network interface the connection leaves by (network.bind). Anything the proxy refuses - a
     403 to a port other than 443 among them - or a proxy not reached raises ProxyFailed in words that say it and how to go
     around it (NO_PROXY); none is gone around. One made directly that fails raises as it failed, this machine's own proxy
-    settings said once beside it where they name one (_beside)."""
+    settings said once beside it where they name one (_beside). `dial`: the (address, port) one made directly is dialled
+    at in place of `host`:`port`; that failing, nothing is said here, as its caller goes by `host` next."""
     deadline = time.monotonic() + timeout_s
     proxy = proxy_for(f"{scheme}://{_authority(host, port)}")
     if bind is not None and proxy is not None and _own(proxy.host):
@@ -669,9 +679,9 @@ def connect(host: str, port: int, timeout_s: float, *, scheme: str = "https",
                f"directly, {_AROUND}" if status == 403 else said.replace(f" to port {port}", ""))
         raise ProxyFailed(said, proxy, met)
     try:
-        return _open(host, port, max(0.001, deadline - time.monotonic()), bind)
+        return _open(*(dial or (host, port)), max(0.001, deadline - time.monotonic()), bind)
     except OSError:
-        beside = _beside(host)
+        beside = _beside(host) if dial is None else None
         if beside is not None:
 
             _say_once(("beside", beside), f"a connection made directly to port {port} failed. "

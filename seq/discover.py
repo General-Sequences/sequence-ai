@@ -344,7 +344,7 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
                                 f"and an arm goes up with `sequence arm push {folder}`")
     if verb == "deploy":
         _one_kind_a_file(found)
-    if verb == "serve":
+    if verb in ("serve", "train"):
 
         found = [f for f in found if f.kind == "policy"]
     if not found:

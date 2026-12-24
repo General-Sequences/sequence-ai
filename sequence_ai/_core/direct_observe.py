@@ -149,9 +149,11 @@ class _ObservationStream:
             raise
         with self._lock:
 
+
+            at = min(n, self._numbers.get(episode_id, 0) - 1)
             kept = self._seen_at.get(episode_id)
-            if kept is None or n >= kept[0]:
-                self._seen_at[episode_id] = (n, handed, away and not reachable)
+            if kept is None or at >= kept[0]:
+                self._seen_at[episode_id] = (at, handed, away and not reachable)
                 self._seen_at.move_to_end(episode_id)
                 while len(self._seen_at) > _SEEN_KEPT:
                     self._seen_at.popitem(last=False)
@@ -566,6 +568,11 @@ class _ObservationStream:
             self._held[episode_id] = [(i, _observe.frame(i, f[len(_observe.frame(n, b"")):]))
                                       for i, (n, f) in enumerate(held)]
         self._numbers[episode_id] = len(held)
+        seen = self._seen_at.get(episode_id)
+        if seen is not None:
+
+
+            self._seen_at[episode_id] = (len(held) - 1, *seen[1:])
 
     def _observed_act(self, payload: dict, worker: "_WorkerTransport", own: tuple, asked: str, until: float, *,
                       again: bool = False) -> None:
@@ -671,7 +678,8 @@ class _ObservationStream:
         `held_by`: what held it - None, a worker coming up; "network", this machine's network (its tries lost, its
         answer late); "worker", its worker (busy, going away, its copy stuck); "away", its picture kept for it while the
         robot had no connection to its worker (DirectConnection.post) - said in its words. `said`: its worker's own
-        answer where it had no room for the act (waits.waited)."""
+        answer where it did not take the act (waits.waited). Held by its worker, or by one coming up, once a copy of the
+        policy had stopped under the robot (_lose_episode), it is told that first: what it waited for."""
         from ..act.waits import waited
 
         with self._lock:
@@ -679,11 +687,13 @@ class _ObservationStream:
             held = self._held.get(episode_id)
             if held:
                 self._held[episode_id] = [(s, None) for s, _ in held]
-            self._unsent[episode_id] = (n, "waited", True, (waited_s, age_s, held_by))
+            stopped = self._copy_stopped if held_by in (None, "worker") else None
+            self._unsent[episode_id] = (n, "waited", True, (waited_s, age_s, held_by, stopped))
         if held:
 
             _marked.unsent(self, episode_id)
-        return raised if raised is not None else waited(waited_s, age_s, n, held_by=held_by, said=said)
+        return raised if raised is not None else waited(waited_s, age_s, n, held_by=held_by, said=said,
+                                                        stopped=stopped)
 
     def arm_raised(self, episode_id: str, exc: BaseException) -> None:
         """The robot's arm raised converting what it handed observe() (connect(arm=): its observation(raw)), `exc`: the
@@ -743,7 +753,8 @@ class _ObservationStream:
 
             from ..act.waits import waited
 
-            raise waited(after_wait[0], after_wait[1], n, held_by=after_wait[2] if len(after_wait) > 2 else None)
+            waited_s, age_s, held_by, stopped = (*after_wait, None, None)[:4]
+            raise waited(waited_s, age_s, n, held_by=held_by, stopped=stopped)
         said = (f"observation {n} of this episode was {'not sent' if retry else 'refused'} ({why}), so its acts are not "
                 "answered: each would be answered from an older observation")
         details = {"reason": "observation", "observation": n}

@@ -25,6 +25,7 @@ from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, Poli
 from sequence_ai.engine import adapter, record  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.engine.failed import SAID  # noqa: E402
+from sequence_ai.network.frames import PictureRefused, screen  # noqa: E402
 
 HOOKED = {SeqFlags.INFER: "act", SeqFlags.OBSERVE: "update", SeqFlags.ON_EPISODE: "on_episode"}
 
@@ -274,3 +275,19 @@ def test_a_policy_that_marks_seq_reset_is_refused_where_it_is_loaded_in_the_sdks
     with pytest.raises(TypeError, match=r"^_Hooked\.on_episode: @seq\.reset is gone: use @seq\.on_episode") as refused:
         _adapter({SeqFlags.INFER: "act", SeqFlags.RESET: "on_episode"})
     assert str(refused.value) == f"_Hooked.on_episode: {RESET_GONE}"
+
+
+def test_a_camera_the_policy_refused_leaves_its_act_as_the_robots_to_put_right():
+    """A deployment's worker answers 400 for a ConversionError the adapter raises, and 500 for whatever else."""
+    class Opens:
+        def act(self, obs):
+            try:
+                screen(obs["front"])
+            except PictureRefused as why:
+                raise ValueError(f"camera `front` is refused: {why}") from None
+
+    a = _adapter({SeqFlags.INFER: "act"}, cls=Opens)
+    a.observe({"front": b"GIF89a" + bytes(32)}, episode_id="e", seq=0)
+    with pytest.raises(ConversionError, match="^camera `front` is refused: not a JPEG or PNG image$") as refused:
+        a.infer(episode_id="e")
+    assert refused.value.reason == "observation"

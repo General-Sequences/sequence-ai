@@ -29,7 +29,10 @@ CUDA_BUILDS = ("cu132", "cu130", "cu129", "cu128", "cu126", "cu124", "cu121", "c
 DRIVER_CUDA = 13
 
 
-CARD_OLDEST = {"RTX-PRO-6000": 128, "H100": 118}
+CARD_OLDEST = {"RTX-PRO-6000": 128, "B300": 128, "H100": 118}
+
+
+NOT_OFFERED = frozenset({"B300"})
 
 TORCH = ("torch", "torchvision", "torchaudio")
 
@@ -324,6 +327,8 @@ def refusal(lines: list[str], card: str | None, held: dict[str, str] | None = No
     and by the gateway as it takes a deploy or a change: one table, one sentence, wherever a deploy is refused for it."""
     name = str(card or "").split(":")[0].strip().upper()
     if name in _NO_GPU:
+        return None
+    if name in NOT_OFFERED:
         return None
     oldest = CARD_OLDEST.get(name, 0)
     read = _Read(list(lines or []))

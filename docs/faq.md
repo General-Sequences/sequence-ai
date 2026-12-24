@@ -138,26 +138,39 @@ network's way out is through it. This machine's own addresses (`localhost`, `127
   to the proxy unencrypted; an error shows them as `***:***`. One that signs in by NTLM or Kerberos alone needs a local
   helper such as px or cntlm.
 - A proxy that inspects TLS shows a certificate of its own: point `SSL_CERT_FILE` at your company's CA bundle for the
-  platform's address. A worker's certificate is pinned, so the connection to its port 8080 must be left uninspected.
+  platform's address. A worker's certificate is pinned, so its connection must be left uninspected:
+  `*.w.gpu.generalsequences.com` on port 443, and port 8080 where your robots go by it.
 - A PAC file is not read: set `HTTPS_PROXY` to the proxy it names.
 - `sequence doctor` says which proxy reaches the platform, and `sequence check <deployment>` which way a robot's stream
   goes.
 
 ### `the platform answered, but this machine's network did not let it reach its worker, on port 8080 ...`
 
-A robot reaches the platform at port 443 and its worker at port 8080, on one WebSocket (wss); `sequence policy shell`
-and `sequence connect` reach the worker there too. Many company networks let port 443 alone out: a proxy that allows
-`CONNECT` to 443 alone, as Squid's stock rules do, or a firewall that drops or refuses the rest, where the words in
-brackets say the stream did not open in time or the worker could not be reached. Ask your network admin to let
-connections out to port 8080 - through a proxy, `CONNECT` to port 8080: the workers' addresses change with each
-machine, so it is the port that is allowed, not an address - or run the robot on a network that reaches it. Until
-then `connect()` and `wait_until_ready()` warn with the port and what to let through, and `act()` raises `Unavailable`
-(`details["reason"]` `"network"`, `details["worker_port"]` `8080`): acting again on that network meets the same.
-Nothing goes around a proxy by itself: where your network lets connections out directly, `NO_PROXY=*` in the robot's
-process makes them directly.
+A robot reaches its worker on one WebSocket (wss), at port 8080 or, where this machine's network stops that port, at
+port 443. It goes there by itself, and says so once on stderr:
 
 ```text
-sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080, for 6 s (worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through - ask your network admin to allow CONNECT to port 8080, or, where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 (hint: a firewall or a proxy may stop this machine's connections to port 8080: ask your network admin to let WebSocket (wss) connections out to port 8080, or run the robot on a network that reaches it)
+[sequences] the proxy http://proxy.example:3128 (HTTPS_PROXY) did not let the robot through to its worker on port 8080, so it goes by port 443: nothing to change. To use port 8080, ask your network admin to let it through.
+```
+
+This error is for a network that stops both, and the words in brackets say what stopped each: a proxy or a firewall that
+lets out only what it lists, or one that inspects TLS on port 443 and shows a certificate that is not the worker's. Ask
+your network admin for one rule: let connections out to `*.w.gpu.generalsequences.com` on port 443 (through a proxy,
+`CONNECT` to it), with no TLS inspection. Workers have their names under it, so the rule stands for all of them; port
+8080 to any address does as well. `sequence check <deployment>`, run on the robot, tries both ports and says what stops
+each.
+
+Until one is let through, `connect()` and `wait_until_ready()` warn with what to ask for, and `act()` raises
+`Unavailable` (`details["reason"]` `"network"`, `details["worker_ports"]` `[8080, 443]`): acting again on that network
+meets the same. Where your network lets connections out directly, `NO_PROXY=*` in the robot's process makes them
+directly.
+
+`sequence policy shell` and `sequence connect` reach a worker at port 8080 alone, as does `sequence-ai` 0.76.0 and
+earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone comes from one
+of those: ask for that port, or run the robot on a network that lets it out.
+
+```text
+sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080 or port 443, for 6 s (worker unreachable after 4 reconnect attempts: the stream to the worker did not open: on port 8080 and port 443, the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT (403 Forbidden) - where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 or port 443 (hint: a firewall or a proxy may stop this machine's connections to port 8080 or port 443: ask your network admin to let WebSocket (wss) connections out to *.w.gpu.generalsequences.com on port 443, with no TLS inspection, or to port 8080, or run the robot on a network that reaches it)
 ```
 
 ## Sending and reading
@@ -180,9 +193,10 @@ message and its traceback, on `.remote_traceback` - the policy's own frames, dow
 `sequence serve` and from a deployed policy alike. `sequence serve` names them by their paths on your machine, and the
 terminal it runs in prints them as well; a deployed policy names the files you deployed by their paths in that folder
 (`policy.py`), the platform's frames and the libraries' left out, and `sequence policy logs <name>` has the whole of
-it, under the request id the message names. The server goes on answering the next acts. A built-in exception, such as
-`KeyError`, comes back as itself; any other as `PolicyError`, whose `exception_type` names it with its module:
-`policy.GripperStuck`.
+it, under the request id the message names. One of the platform's own, such as a robot-use agent, sends no traceback:
+its hint says to tell General Sequences the request's id. The server goes on answering the next acts. A built-in
+exception, such as `KeyError`, comes back as itself; any other as `PolicyError`, whose `exception_type` names it with
+its module: `policy.GripperStuck`.
 
 ```text
 KeyError: "the policy raised KeyError: 'camera' (its traceback: this error's remote_traceback, and the log of the server that answered)"

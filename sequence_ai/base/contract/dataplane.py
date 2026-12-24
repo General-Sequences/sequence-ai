@@ -379,8 +379,8 @@ REASONS: dict[str, Reason] = {
     "secret_deleted": Reason(424, "dependency_missing", "a secret the deployment names was deleted: the worker serves "
                              "nothing", "raise"),
     "no_place": Reason(429, "busy", "no copy takes the act's new episode", "give its seat back and connect again"),
-    "copy_busy": Reason(429, "busy", "the episode's observations are here, its copy still runs an earlier call",
-                        "again after a backoff"),
+    "copy_busy": Reason(429, "busy", "the episode's observations are here, and its copy still runs an earlier call, or "
+                        "its worker is still starting the episode on one", "again after a backoff"),
     "draining": Reason(503, "unavailable", "the worker shuts down", "move to its standby, or connect again"),
     "gpu_out_of_memory": Reason(503, "unavailable", "the copy serving the act ran out of GPU memory",
                                 "the act again in a new episode, once"),

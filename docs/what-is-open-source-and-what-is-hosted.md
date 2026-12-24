@@ -18,8 +18,11 @@ Everything a robot and its GPU run, and what a policy is written with:
   `connect(..., arm="./my_policy_user/arm")`, with no account (`sequence_ai/arms/`).
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
+- **Training:** `sequence train`, which [trains a policy on your own data](how-do-i-train-a-policy-on-my-own-data.md)
+  on a machine of yours, by the `@seq.loss`, `@seq.optimizer` and `@seq.lora` on its class.
 - **Datasets:** `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
-  `sequence data export`, which makes a LeRobot dataset of what it saved.
+  `sequence data export`, which makes a LeRobot dataset of what it saved. `sequence data show` says what a dataset
+  holds, and `sequence data label` labels its episodes successes or failures.
 - **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
   your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its

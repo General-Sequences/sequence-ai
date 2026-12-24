@@ -67,7 +67,7 @@ INFO:     Started server process [32800]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     optimize: nothing turned on - the policy holds no torch module
-INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 3
+INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 10
 INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
 INFO:     ready
 ```

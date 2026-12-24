@@ -7,10 +7,11 @@ and URDF reader in `sequence_ai/arms/`. A change here is almost always a change 
 [`llms.txt`](llms.txt) maps the files; each module's docstring is its reference.
 
 The rest of the package, `seq/` and the modules of `sequence_ai/` outside those three directories, holds what a policy is
-written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code
-under the connection. It is developed in General Sequences' own repository and published here, as it ships, at each
-release: its files carry no comments and its tests are not here. Do not edit it in a pull request; propose the change in
-an issue. The client of General Sequences' hosted service is `sequence-cloud`, which is not in this repository.
+written with, `sequence init`, `sequence train`, `sequence serve` and `sequence weights get`, `chat(server=...)`,
+`check` and the code under the connection. It is developed in General Sequences' own repository and published here, as
+it ships, at each release: its files carry no comments and its tests are not here. Do not edit it in a pull request;
+propose the change in an issue. The client of General Sequences' hosted service is `sequence-cloud`, which is not in
+this repository.
 
 ## Set up and test
 
@@ -34,11 +35,15 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
   `cuda_graphs.py`, `xla.py`, `compiled.py`, `fused.py`, `fp8.py`, `cfg_parallel.py` and `pipeline_parallel.py`, the last
   three on `fused.py`'s patches. What `serve.py` keeps of a robot's episodes is in files of its own beside it
   (`data_plane.py`, `episodes.py`, `stream.py` and the ones they import).
+- `sequence_ai/engine/train.py`, `lerobot.py` and `trained.py` are `sequence train`'s: the run, the dataset it reads
+  and the file of weights it writes. `lerobot_check.py` (with `mp4.py`) and `lerobot_writer.py` are `sequence data`'s:
+  what a dataset holds, and a robot's recordings written as one.
 - `bench/`: the tool that measures a link. Standard library only; it imports nothing from the package.
 - `examples/`: `first_action.py` is one action from the toy policy; `quickstart_policy/` and `quickstart_robot.py` are
   the quickstart, a policy served with `sequence serve` and the robot's own loop; `quickstart_batching.py` batches five
-  robots; `pytorch_policy/` is a PyTorch model in a policy class; `openpi_fast.py` is openpi's loading and `infer()`
-  for a batch, faster, a file a user puts beside an openpi policy, and `serve_openpi_batched.py` serves with it;
+  robots; `pytorch_policy/` is a PyTorch model in a policy class; `train_policy/` is one trained by `sequence train`
+  and served; `openpi_fast.py` is openpi's loading and `infer()` for a batch, faster, a file a user puts beside an
+  openpi policy, and `serve_openpi_batched.py` serves with it;
   `serve_with_replicas.py` uses three inference components together; `graph_a_module.py` and `check_on_a_gpu.py` run
   `optimize()`; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;
   `fleet_on_serve.py` runs four robots in front of `serve(hz=...)`; `components/` has a file for each component.

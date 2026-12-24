@@ -43,12 +43,13 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import msgpack_io as _msgpack
+from . import own_server as _own
 from . import proxy as _proxy
 
 PATH = "/stream"
@@ -85,6 +86,9 @@ PIECE_BYTES = 16 * 1024
 
 MOST_HELD_BYTES = 64 << 20
 MOST_ANSWERS_BEGUN = 1024
+
+
+_OUTSIDE_S = 2.0
 
 THROUGH_HEADER = "x-seq-stream-through"
 
@@ -173,26 +177,43 @@ def open_stream(base_url: str, context: ssl.SSLContext, headers: dict, *, timeou
     anything but 101, StreamClosed when no answer came or it does not accept the key, and what the connect or handshake
     raised. `quiet_s`/`on_quiet`: its watch for a line gone silent; `on_push`/`on_end`: what the worker pushes and the
     stream's end (WorkerStream). `trace`: told as its TCP connect and TLS handshake begin and end, by httpcore's names
-    (worker_transport._ConnectionTrace). `bind`: the network interface its connection leaves by (open_websocket)."""
-    sock, answered, rest = open_websocket(base_url, context, headers, timeout_s=timeout_s, path=path, options=options,
-                                          trace=trace, bind=bind)
+    (worker_transport._ConnectionTrace). `bind`: the network interface its connection leaves by (open_websocket). A
+    rented GPU's is dialled where its port is outside, where its server answers there (own_server.way) - at its name
+    where no stream opens there, which is then all that is said of it."""
+    until, opened = time.monotonic() + timeout_s, None
+    token = {name: value for name, value in headers.items() if name == "Authorization"}
+    at = _own.way(base_url, token, context if context is not None else True, timeout_s)
+    if at is not None:
+        within_s = min(_OUTSIDE_S, (until - time.monotonic()) / 2)
+        try:
+            opened = open_websocket(base_url, context, headers, timeout_s=within_s, path=path, options=options,
+                                    trace=trace, bind=bind, dial=at)
+        except Exception:
+            at = None
+    if opened is None:
+        opened = open_websocket(base_url, context, headers, timeout_s=max(0.001, until - time.monotonic()), path=path,
+                                options=options, trace=trace, bind=bind)
+    sock, answered, rest = opened
     try:
-        return WorkerStream(sock, answered, rest, quiet_s=quiet_s, on_quiet=on_quiet, on_push=on_push, on_end=on_end)
+        stream = WorkerStream(sock, answered, rest, quiet_s=quiet_s, on_quiet=on_quiet, on_push=on_push, on_end=on_end)
     except BaseException:
         sock.close()
         raise
+    stream.dialled = at
+    return stream
 
 
 def open_websocket(base_url: str, context: Optional[ssl.SSLContext], headers: dict, *, timeout_s: float, path: str,
-                   options: Optional[list] = None, trace: Any = None,
-                   bind: Optional[str] = None) -> tuple[socket.socket, dict, bytes]:
+                   options: Optional[list] = None, trace: Any = None, bind: Optional[str] = None,
+                   dial: Optional[Tuple[str, int]] = None) -> tuple[socket.socket, dict, bytes]:
     """One TLS connection to the machine at `base_url`, upgraded to a WebSocket at GET `path` (with its query) - a robot's
     stream (open_stream), a terminal (seq/terminal.py): its socket, the upgrade's answer's headers lowercased, and what
     came after them. Raised as open_stream says, within `timeout_s` in all. `context` None: a plain TCP connection (port
     80 unless the URL names one) - a policy server of the robot's own at an http:// address. `bind`: the network
     interface its connection leaves by, whatever this machine's default route (network.bind) - one of a robot's uplinks
     (lines_stream). Its TCP connection goes through the proxy the address has where one does (proxy.connect), which
-    raises proxy.ProxyFailed, in words that say why, where that proxy does not make it."""
+    raises proxy.ProxyFailed, in words that say why, where that proxy does not make it. `dial`: the (address, port) one
+    made directly is dialled at in place of the address's own (own_server.way)."""
     def told(event: str) -> None:
         if trace is not None:
             trace(event, {})
@@ -203,7 +224,7 @@ def open_websocket(base_url: str, context: Optional[ssl.SSLContext], headers: di
     told("connection.connect_tcp.started")
 
 
-    raw = _proxy.connect(host, port, timeout_s, scheme="https" if context is not None else "http", bind=bind)
+    raw = _proxy.connect(host, port, timeout_s, scheme="https" if context is not None else "http", bind=bind, dial=dial)
     told("connection.connect_tcp.complete")
     try:
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -365,6 +386,9 @@ class WorkerStream:
     came for `quiet_s` (from the opening, or the last act's answer), and again only after another came. `on_push`: each
     whole message the worker pushes, {"t": ...} (a recorder's records: network/record.py, _core/recorder.py),
     called on the stream's own thread - it must not wait; `on_end(why)`: once, as the stream ends."""
+
+
+    dialled: Optional[Tuple[str, int]] = None
 
     def __init__(self, sock: socket.socket, said: dict, rest: bytes = b"", *, quiet_s: Optional[float] = None,
                  on_quiet: Optional[Callable[[], None]] = None, on_push: Optional[Callable[[dict], None]] = None,

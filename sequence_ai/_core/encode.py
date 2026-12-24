@@ -37,6 +37,20 @@ from typing import Any
 
 DEFAULT_JPEG_QUALITY = 95
 
+
+def _rgb(img: Any) -> Any:
+    """A PIL image as RGB. ValueError for one with values over 255, as a depth map has: Pillow cuts each at 255, so the
+    policy would be sent a white picture."""
+    if img.mode == "RGB":
+        return img
+    if img.mode[0] in "IF":
+        most = (img if img.mode in ("I", "F") else img.convert("I")).getextrema()[1]
+        if most > 255:
+            raise ValueError(f"a depth map, or another array of values over 255 (its largest is {most:g}), where a "
+                             "picture is taken: send the array as it is, or scale it to 8 bits first")
+    return img.convert("RGB")
+
+
 def encode(frame: Any, *, quality: int = DEFAULT_JPEG_QUALITY) -> str:
     """
     One camera frame to a base64 JPEG, for an input that carries its frames as text.
@@ -59,9 +73,7 @@ def encode(frame: Any, *, quality: int = DEFAULT_JPEG_QUALITY) -> str:
             "pip install -U sequence-ai. Pass an already-encoded base64 str or bytes to avoid it."
         ) from e
 
-    img = frame if hasattr(frame, "save") else Image.fromarray(frame)
-    if img.mode != "RGB":
-        img = img.convert("RGB")
+    img = _rgb(frame if hasattr(frame, "save") else Image.fromarray(frame))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return base64.b64encode(buf.getvalue()).decode()
@@ -93,7 +105,7 @@ def _to_image(frame: Any) -> Any:
         img = frame
     else:
         img = Image.fromarray(frame)
-    return img if img.mode == "RGB" else img.convert("RGB")
+    return _rgb(img)
 
 
 def resize_image(frame: Any, width: int, height: int, *, mode: str, filter: str) -> Any:

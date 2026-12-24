@@ -7,8 +7,9 @@ In one sentence: `sequence arm check <folder>` and `sequence arm push <folder>` 
 names exactly one @seq.arm class with its two methods, what those methods - and the methods and functions of arm.py
 they call - read is defined (a name nothing defines, a name imported from a file of the folder that has none: each
 raises when it runs), its package can be made, and its URDF (hardware=) passes the four checks any URDF is held to →
-with a sample() on the class, observation(raw) and action(native, raw) run once on it → every problem said at once, or
-the class's declaration handed back → a robot's connect(arm=) imports the same arm.py from its download with arm_class.
+with a sample() on the class, observation(raw) and action(native, raw) run once on it, and with a recorded(row) and a
+sample_recorded(), how far a recorded frame's command comes back from its native → every problem said at once, or the
+class's declaration handed back → a robot's connect(arm=) imports the same arm.py from its download with arm_class.
 
 What is read without running it is read as Python reads it when the method runs: a module imported inside a method
 that is not installed here - a robot's own driver, on the robot alone - is a note, never a problem, and nothing else is
@@ -48,8 +49,13 @@ ENTRY = "arm.py"
 RAN = "observation(raw) and action(native, raw) ran once on sample()"
 NOT_RUN = ("not run: its class has no sample() - give it one that returns (raw, native) and the check runs "
            "observation(raw) and action(native, raw) once")
-# What a robot calls of an arm: made with no arguments, observation and action - and sample, which the check runs.
-_CALLED = ("__init__", "observation", "action", "sample")
+# The same of recorded(row), said after it where the class has one.
+BACK = "recorded(row) ran once on sample_recorded(), and action(native, raw) gave its command back"
+NOT_BACK = ("recorded(row) not run: its class has no sample_recorded() - give it one that returns (row, command), a "
+            "frame as a dataset holds it and what the robot was sent then")
+# What is called of an arm: made with no arguments, observation and action by its robot, recorded by training - and
+# sample and sample_recorded, which the check runs.
+_CALLED = ("__init__", "observation", "action", "recorded", "sample", "sample_recorded")
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -349,7 +355,7 @@ def _imports(node: ast.AST, where: str, root: Path) -> Tuple[List[str], List[str
 
 
 def _read(cls: type, root: Path) -> Tuple[List[str], List[str]]:
-    """(problems, notes) of the code a robot runs of the arm `cls` in `root`'s arm.py: its methods a robot calls
+    """(problems, notes) of the code that runs of the arm `cls` in `root`'s arm.py: its methods others call
     (_CALLED) and each method of the class and function of arm.py they call, by what they read - each name read as
     a module's that the module does not define and that is no builtin, with its line - and import (_imports). Nothing
     where the class is not arm.py's own top-level class, whose code is read here."""
@@ -436,9 +442,40 @@ def _run(cls: type, root: Path) -> Tuple[List[str], str]:
     return [], RAN
 
 
+def _run_back(cls: type, root: Path) -> Tuple[List[str], str]:
+    """(problems, what the report says of it) of recorded(row): run once on the frame sample_recorded() returns, what
+    it made of it through observation(raw) and action(native, raw), and the command that gave beside the one the
+    sample says the robot was sent - how far apart, said and never judged: an arm may close a gripper part way, or
+    keep a joint's speed under its most."""
+    # imported here: it needs numpy, which `import seq` never loads
+    from .recorded import Row, Unfit, apart, one_step
+
+    if not callable(getattr(cls, "sample_recorded", None)):
+        return [], NOT_BACK
+    arm, doing = cls(), "sample_recorded()"
+    try:
+        got = arm.sample_recorded()
+        if not (isinstance(got, tuple) and len(got) == 2):
+            raise Unfit(f"sample_recorded() returns (row, command), a pair, and it returned {type(got).__name__}")
+        row, command = got
+        doing = "recorded(row) on sample_recorded()"
+        raw, native, _ = one_step(arm.recorded(Row.of(row)))
+        doing = "observation(raw) on what recorded(row) made"
+        arm.observation(raw)
+        doing = "action(native, raw) on what recorded(row) made"
+        off, where = apart(arm.action(native, raw), command)
+    except Unfit as exc:
+        return [str(exc)], NOT_BACK
+    except Exception as exc:  # noqa: BLE001 - whatever the arm's own code raises is said, with its line
+        return [f"{doing} raised {_raised(exc, root)}"], NOT_BACK
+    # under a billionth is a double's rounding, there and back
+    return [], f"{BACK} {'exactly' if off < 1e-9 else f'{off:.3g} off at {where}'}"
+
+
 def checked(folder: PathLike, name: Optional[str] = None) -> Tuple[ArmDeclaration, List[str], str]:
     """check(folder, name), with what the report says beside it: (the declaration, its notes - each module a method
-    imports that is not installed here -, and what running it came to: RAN, or NOT_RUN without a sample())."""
+    imports that is not installed here -, and what running it came to: RAN, or NOT_RUN without a sample(), and after
+    it, where it has a recorded, BACK or NOT_BACK)."""
     return _checked(folder, name)
 
 
@@ -447,7 +484,8 @@ def check(folder: PathLike, name: Optional[str] = None) -> ArmDeclaration:
     arm is pushed as: its arm.py imports and names one @seq.arm class (with `name`, that name), whose observation and
     action are there, and what they and what they call read is defined (_read); its package can be made (pack's
     files: no symlink, nothing but regular files); its URDF, where it says one (hardware=), is a file of the folder and
-    passes the four checks of check_urdf; with a sample(), observation and action run once on it (_run).
+    passes the four checks of check_urdf; with a sample(), observation and action run once on it (_run), and with a
+    recorded and a sample_recorded(), it as well (_run_back).
     SeqAuthoringError saying every problem at once, a line each, where there is any. Imports arm.py: runs its code, as
     a robot will."""
     return _checked(folder, name)[0]
@@ -456,7 +494,7 @@ def check(folder: PathLike, name: Optional[str] = None) -> ArmDeclaration:
 def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> Tuple[ArmDeclaration, List[str], str]:
     """check()'s work, and its notes and what running it came to (checked); `to`, what the folder is checked to be - an
     arm to push, or to run (robot._local: a folder of the robot's connected to as it is)."""
-    from seq.arm import ARM_ATTR
+    from seq.arm import ARM_ATTR, reads_rows
     from sequence_ai.arms.package import _one_file_each, files_of
 
     root = Path(folder)
@@ -478,6 +516,9 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
         # run once on its sample, where it has one: what static reading cannot see raises here
         found, ran = _run(cls, root)
         problems += found
+        if not problems and reads_rows(cls):
+            found, back = _run_back(cls, root)
+            problems, ran = found, f"{ran}; {back}"
     try:
         # its files as pack takes them: two that are one file on macOS or Windows said here, before a push
         _one_file_each(files_of(root))

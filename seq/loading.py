@@ -68,7 +68,7 @@ def _version_of(dist: str) -> str:
         return ""
 
 
-def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
+def _missing_dependency(exc: ModuleNotFoundError, own: str, verb: str = "deploy") -> str | None:
     """A package the policy file imports that is not installed here, when that - not the policy module itself - is why
     its import failed: ModuleNotFoundError.name is the missing top-level module, and here it differs from the policy's
     own name. sequence deploy imports the file on this machine to build the deployment, so what it imports at the top must
@@ -90,6 +90,8 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str) -> str | None:
     if dist:
         return f"imports {missing!r}, which this {dist}{_version_of(dist)} does not have: a module of its own, not a " \
                "package to install"
+    if verb != "deploy":
+        return f"imports {missing!r}, which is not installed here: pip install {missing}"
     return (f"imports {missing!r}, which is not installed here. sequence deploy reads your policy file on this machine to "
             f"build the deployment, so a package it imports at the top must be installed here too - pip install "
             f"{missing} (or move a heavy import into the method that uses it)")
@@ -111,7 +113,9 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         takes_a_folder = SeqAuthoringError(f"sequence {verb} takes a folder, all of whose files are its code: "
                                            f"sequence {verb} {place} - the folder {path.name} is in (add --name "
                                            f"<name> when it holds several)")
-        if verb not in ("serve", "deploy") or not path.is_file():
+        if verb in ("serve", "train") and not path.exists():
+            raise SeqAuthoringError(f"{folder}: no such file")
+        if verb not in ("serve", "train", "deploy") or not path.is_file():
             raise takes_a_folder
 
 
@@ -156,7 +160,7 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
     except SeqAuthoringError:
         raise
     except ModuleNotFoundError as exc:
-        dep = _missing_dependency(exc, chosen.module)
+        dep = _missing_dependency(exc, chosen.module, verb)
         raise SeqAuthoringError(f"{discover.shown(root, chosen.path)}: {dep}" if dep else
                                 f"{discover.shown(root, chosen.path)}: failed to import — {exc}"
                                 f"{_newer_contract(exc)}") from exc

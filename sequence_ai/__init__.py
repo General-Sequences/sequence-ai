@@ -150,9 +150,14 @@ if TYPE_CHECKING:
         from seq import concurrent as concurrent
         from seq import config as config
         from seq import container_policy as container_policy
+        from seq import data_label as data_label
+        from seq import data_show as data_show
         from seq import infer as infer
+        from seq import lora as lora
+        from seq import loss as loss
         from seq import observe as observe
         from seq import on_episode as on_episode
+        from seq import optimizer as optimizer
         from seq import plan as plan
         from seq import policy as policy
         from seq import registration as registration
@@ -160,6 +165,8 @@ if TYPE_CHECKING:
         from seq import robot_description as robot_description
         from seq import sample as sample
         from seq import shutdown as shutdown
+        from seq import stats as stats
+        from seq import train as train
 
 
 
@@ -229,8 +236,8 @@ _CLOUD_NAMES = frozenset((
 
 _SEQ_NAMES = frozenset((
     "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
-    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "arm", "robot_description",
-    "Image", "Volume", "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted",
+    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "lora", "stats",
+    "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted",
     "DeploymentState", "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
 ))
 
@@ -378,9 +385,8 @@ def connect(
                 act waits for that call to end before it calls the function, and it waits for that and for its answer
                 5 s at most from when it began, raising then - Unavailable, details.reason "waited" - so your loop has
                 its control back: an answer that comes after is handed to no act. What it raises is raised as it is. A loop may still observe()
-                between acts, for a policy that reads every step. The platform's robot-use agents, which think a step
-                for up to 30 s, take none yet: connect() refuses one (InvalidRequest). None: act() goes on what
-                observe() handed over, as ever
+                between acts, for a policy that reads every step. None: act() goes on what observe() handed over, as
+                ever
     move        the function that writes one step to your motors - arm_user.move_to - which policy.move(step) calls,
                 once, on the thread that called it, with the step as it was handed, after checking it: every number
                 finite, and what limits= declares. A step that fails is not written: move() raises StepRefused saying
@@ -477,8 +483,6 @@ def connect(
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
                              hint=install())
-    if observe is not None:
-        _no_robot_agent(api, (model, *more), api_key=api_key, base_url=base_url)
 
 
     return _ready(api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
@@ -489,43 +493,6 @@ def connect(
 
                               **({"language_model": language_model} if language_model is not None else {})),
                   observe, wait, gate, unlimited)
-
-
-def _no_robot_agent(api: Any, names: tuple, *, api_key: str | None, base_url: str | None) -> None:
-    """connect(observe=) refused, before anything else is asked, for a name the platform's catalogue lists as one of its
-    robot-use agents: a row on its act endpoint - the one kind of act row it lists, the platform's own, an account's
-    policy never being a catalogue model - by its id, an alias, or the last segment of either, as the platform finds one
-    (platform_models.model_of: "a full id, an alias of one, or the bare name"), spelled as the platform spells it: its
-    catalogue resolves a name as written (catalog_db resolve), so a spelling it would not take goes to it, to be answered
-    as it answers any. By the catalogue's word alone, never by how a name looks. A deployment of an account's own by an agent's bare name ("hexashell"), which
-    the platform connects to before its agent, is refused too: the catalogue cannot tell the two apart.
-    WHY: a robot-use agent thinks a step for up to 30 s, and the step it gives is planned from the picture its act was
-    asked with: act() under observe= hands back nothing past 5 s of that picture, while the agent goes on as if the step
-    was taken - so it takes no observe= until the act and the agent carry the picture's age between them
-    (a version to come).
-
-
-    
-
-
-"""
-
-
-
-    agents: dict = {}
-    for row in api.models(endpoint="act", api_key=api_key, base_url=base_url):
-        for said in (row.id, *(row.raw.get("aliases") or ())):
-            if isinstance(said, str) and said:
-                agents[said] = agents[said.rsplit("/", 1)[-1]] = row.id
-    for name in names:
-
-        agent = agents.get(name)
-        if agent is not None:
-            raise InvalidRequest(
-                f"{name} is one of the platform's robot-use agents, which think a step for up to 30 s - longer than "
-                "the 5 s a picture may be used - so it takes no connect(observe=) yet: connect to it without observe=, "
-                "as https://generalsequences.com/docs/robot-agents/ shows; a version to come takes it",
-                details={"reason": "robot_agent", "model": agent})
 
 
 def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
@@ -644,15 +611,13 @@ def _pinged(url: str, token: str | None, timeout_s: float | None, fingerprint: s
     another certificate raises CertPinError, at once."""
     import httpx
 
-    from ._core import proxy
+    from ._core.own_server import ask
     from ._core.pinned_tls import build_pinned_ssl_context
 
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     verify: Any = build_pinned_ssl_context(fingerprint) if fingerprint else True
     try:
-
-        with proxy.client(timeout=min(_ASK_S, timeout_s or _ASK_S), verify=verify) as asking:
-            return asking.get(f"{url}/ping", headers=headers)
+        return ask(url.rstrip("/"), headers, verify=verify, timeout_s=min(_ASK_S, timeout_s or _ASK_S))
     except httpx.HTTPError:
         return None
     except CertPinError as refused:

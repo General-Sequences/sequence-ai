@@ -16,7 +16,8 @@ had>` and `&robot=<one robot's id>` → it is sent {"t": "hello", "first", "next
 comes; records the window let go before it read them are said first, how many, as {"t": "gap"}.
 
 A record: {"t": "observe", "n", "at", "robot", "episode", "step", "observation"} - or {"t": "act", "n", "at", "robot",
-"episode", "step" (the newest observation it was answered from, None for an act that carried its own), "action"}.
+"episode", "step" (how many of its episode's observations came before it, None for an act that carried its own),
+"action"}.
 
 WHY in memory: a robot's frames and its policy's answers are already on the server, and where they are kept is the
 owner's choice - a step goes from here to their recorder in one hop, and nothing of it is written on the server.
@@ -68,8 +69,8 @@ class Window:
         self._keep({"t": "observe", "robot": robot, "episode": episode, "step": step, "observation": observation})
 
     def act(self, robot: str, episode: Optional[str], step: Optional[int], action: Any) -> None:
-        """One act and what it answered: `step`, the newest observation of `episode` it was answered from (None for an
-        act that carried its own)."""
+        """One act and what it answered: `step`, how many observations of `episode` came before it (None for an act that
+        carried its own)."""
         self._keep({"t": "act", "robot": robot, "episode": episode, "step": step, "action": action})
 
     def _keep(self, record: dict) -> None:

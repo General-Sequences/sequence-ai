@@ -53,7 +53,7 @@ from sequence_ai.base.contract.observe import FRAMES_MISSING, FRAMES_OVER_LIMIT,
 from ..network import msgpack_io
 from . import obs_format, record
 from .adapter import _unread
-from .convert import ConversionError, InputsRejected, refusal
+from .convert import ConversionError, InputsRejected, picture_refused, refusal
 from .failed import LET_GO, SAID, FailedEpisodes
 from .stream import OBSERVATION_LEFT_OUT, EpisodeFailed, StreamError, StreamStore
 
@@ -121,18 +121,19 @@ class Refused(Exception):
     @classmethod
     def of(cls, e: BaseException) -> "Refused":
         """The refusal of an act that raised `e`, as the hosted platform's worker answers it: 400 invalid_request and
-        its reason where the observations are not what the policy reads (convert.InputsRejected), the robot's to put
-        right; 500 policy_error for anything else, which the policy raised, naming its type - by its name alone for a
-        built-in, with its module for any other, and none for one of this package's own - its message and its
-        traceback from the policy's first frame on (_policy_traceback), as the docs say a local server's error carries
-        it. An episode whose observation failed (EpisodeFailed) is refused as it says: as either of those, or, of an
-        observation that never reached the policy, 409 episode_lost, which a robot's client starts another episode
-        on."""
+        its reason where the observations are not what the policy reads (convert.InputsRejected), a picture the policy
+        refused among them (convert.picture_refused), the robot's to put right; 500 policy_error for anything else,
+        which the policy raised, naming its type - by its name alone for a built-in, with its module for any other, and
+        none for one of this package's own - its message and its traceback from the policy's first frame on
+        (_policy_traceback), as the docs say a local server's error carries it. An episode whose observation failed
+        (EpisodeFailed) is refused as it says: as either of those, or, of an observation that never reached the policy,
+        409 episode_lost, which a robot's client starts another episode on."""
         if isinstance(e, EpisodeFailed):
             if e.kind == "lost":
                 return cls(ErrorCode.CONFLICT, str(e)[:_DETAIL_MOST],
                            details={"reason": "episode_lost", "episode_id": e.episode_id, "cause": e.cause})
             e = ConversionError(str(e), e.reason) if e.kind == "inputs" else RuntimeError(str(e))
+        e = picture_refused(e) or e
         if isinstance(e, InputsRejected):
             return cls(ErrorCode.INVALID_REQUEST, str(e)[:_DETAIL_MOST], details={"reason": e.reason})
         kind, message = type(e), str(e)
@@ -168,9 +169,7 @@ def _policy_traceback(e: BaseException) -> Optional[str]:
     called among them - its last _TRACEBACK_MOST characters; None where no frame of it is the policy's.
     WHY sent: the docs say a policy's exception from a server of the user's own carries its traceback, and serve() sent
     its type and message alone - a robot's program read `.remote_traceback` as None. The platform's workers send theirs
-    alike, the frames of the deployed files alone.
-    Where this comes from, and the test that holds it: sequence_ai.errors._policy_exception,
-    tests/test_policy_error_said.py."""
+    alike, the frames of the deployed files alone. The test that holds it: tests/test_policy_error_said.py."""
     tb = e.__traceback__
     while tb is not None and _none_of_the_policys(tb.tb_frame.f_code.co_filename):
         tb = tb.tb_next

@@ -31,8 +31,10 @@ import re
 import sys
 from typing import Any
 
-__all__ =["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "refusal", "tensor_array",
-           "wants_tensors"]
+from sequence_ai.network.frames import PictureRefused
+
+__all__ =["ConversionError", "Conversions", "InputsRejected", "arrays", "of", "picture_refused", "refusal",
+           "tensor_array", "wants_tensors"]
 
 
 class InputsRejected(ValueError):
@@ -51,6 +53,23 @@ class InputsRejected(ValueError):
 class ConversionError(InputsRejected):
     """An observation that does not hold what its policy declares it reads, said by key and why: the caller's error
     (400), as inputs that are not the robot-arm preset's Observation are."""
+
+
+def picture_refused(error: BaseException) -> ConversionError | None:
+    """What a policy's `error` is answered as where it says no more than that a picture was refused: the refusal
+    frames.screen or frames.decode raised (PictureRefused), or a ValueError of the policy's own raised over it - `from`
+    it, `from None`, or with its words in its own - the robot's to put right, in the words the policy used. None for any
+    other: one that is no ValueError, or that came up as the policy handled the refusal and says nothing of it, is what
+    went wrong as the policy went on without the picture, its own, said with its traceback."""
+    over: BaseException | None = error
+    while isinstance(over, ValueError) and not isinstance(over, InputsRejected):
+        if isinstance(over, PictureRefused):
+            return ConversionError(str(error))
+        under = over.__cause__ or over.__context__
+        if over.__cause__ is None and not over.__suppress_context__ and str(under) not in str(over):
+            return None
+        over = under
+    return None
 
 
 def refusal(error: BaseException) -> dict:

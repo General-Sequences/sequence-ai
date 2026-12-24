@@ -125,8 +125,8 @@ def _unanswered(exc: Unavailable) -> bool:
     """Whether a ready poll, or the connect wait_until_ready() sends, went unanswered for the moment - its read timed out
     or its connection was cut on the way (the transport's "could not reach"), or the gateway answered 502, 503 or 504,
     or something other than the platform answered in its place (errors.not_the_platform) - rather than answered for
-    good: refused, out of credit, the key's requests a minute (said with how to poll, _ready_body), a line or a wait for
-    its card the platform ended, a start its worker said will not serve."""
+    good: refused, out of credit, too many requests in a minute (said with how to poll, _ready_body), a line or a wait
+    for its card the platform ended, a start its worker said will not serve."""
     reason = (exc.details or {}).get("reason")
     if reason == NOT_THE_PLATFORM:
         return True
@@ -1128,7 +1128,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
 
-                if metrics.rid_echo is not None and metrics.rid_echo != rid:
+                if metrics.rid_echo is not None and metrics.rid_echo != metrics.rid:
                     metrics.rid_mismatch = True
                     warn("the worker answered this act under another request id than the one it was sent, so "
                          "`sequence policy logs --rid` cannot join the worker's lines to it")

@@ -10,6 +10,8 @@ into the robot's commands: @seq.arm(name=..., hardware=...) on a class with two 
             ...
         def action(self, native, state):     # what its policy answered, and the robot's raw state -> its commands
             ...
+        def recorded(self, row):             # where it has one: a frame a dataset holds of the robot -> (raw, native),
+            ...                              # which `sequence train --arm` trains its policy on
 
 In one sentence: `sequence arm push <folder>` uploads the folder as what my-panda-user holds from then on, its
 sha256 its own → a robot connects with seq.connect("<policy>", arm="my-panda-user") → a machine that keeps no copy
@@ -87,6 +89,12 @@ def _takes(fn: Any, count: int) -> bool:
     return True
 
 
+def reads_rows(cls: type) -> bool:
+    """Whether the arm class `cls` has recorded(self, row), as a dataset is read with. A robot never calls it, so an arm
+    with something else of that name connects as it is."""
+    return callable(getattr(cls, "recorded", None)) and _takes(inspect.getattr_static(cls, "recorded"), 1)
+
+
 def _shaped(cls: type, name: str) -> None:
     """SeqAuthoringError where the @seq.arm class `cls` lacks observation(raw) or action(native, state), or cannot be
     made with no arguments: each said before its folder is pushed, not on the robot."""
@@ -119,6 +127,9 @@ def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
     the robot's commands - and is made with no arguments. Both run in the robot's own process; what either raises is
     raised to the robot's code. A policy that needs to know the robot reads it from the data: put
     seq.robot_description(...) into what observation returns.
+    It may have recorded(self, row), the way back, for a dataset of the robot's own units: one frame of it, `row` ->
+    (raw, native), what the robot observed as observation takes it, and what the policy would have answered for the
+    command the frame holds, one step of it (sequence_ai.arms.recorded).
     SeqAuthoringError, as the class is decorated, for a name, a hardware path or a class that is none of these."""
     if not isinstance(name, str) or not _ID.fullmatch(name):
         raise SeqAuthoringError(f"@seq.arm(name={name!r}): an arm's name is lowercase letters, digits and dashes, 2 to "

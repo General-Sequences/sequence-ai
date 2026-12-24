@@ -22,13 +22,13 @@ class Model:
     """One entry of `models()`: everything on the platform a user can start from, told apart by `kind`.
 
     kind="model"    — a model the platform serves itself, called with a key (GET /v1/models): `endpoint` is "act" (a
-                      robot-use agent), "chat" or "decide", the rest of the row (pricing, supported_parameters, ...) is
-                      in `raw`.
+                      robot-use agent), "policy" (a policy the platform runs, connected by name with nothing to deploy),
+                      "chat" or "decide", the rest of the row (pricing, supported_parameters, ...) is in `raw`.
     kind="template" — a starting point for `sequence init <name>` (GET /v1/templates): `template_kind` is "policy",
                       `version` its one version, `usage` the command; it has no endpoint.
 
-    A robot policy has no entry: it runs as its own deployment, and what it reads and returns is its own, not a
-    catalogue row."""
+    A robot policy you deploy has no entry: it runs as its own deployment, and what it reads and returns is its own, not
+    a catalogue row."""
 
     id: str
     endpoint: str

@@ -111,6 +111,23 @@ def test_every_kind_of_frame_is_accepted():
         assert out.mode == "RGB" and out.tobytes() == want
 
 
+@pytest.mark.parametrize("module", ["sequence_ai.network.frames", "sequence_ai._core.encode",
+                                    "sequence_ai.base.codec.image"])
+@pytest.mark.parametrize("depth", [np.linspace(300, 4000, 48 * 64).reshape(48, 64).astype(kind)
+                                   for kind in ("uint16", "int32", "float32")], ids=["uint16", "int32", "float32"])
+def test_a_depth_map_is_refused_where_a_picture_is_encoded_or_resized(module, depth):
+    """Pillow's convert("RGB") cuts each value at 255: the policy was sent a white picture."""
+    tools = pytest.importorskip(module)                     # the contract's is on Python 3.10 or later
+    for frame in (depth, Image.fromarray(depth)):
+        with pytest.raises(ValueError, match="a depth map"):
+            tools.encode(frame)
+        with pytest.raises(ValueError, match="a depth map"):
+            tools.resize_image(frame, 32, 32, mode="pad", filter="bilinear")
+    # values a picture has, in a wider type: encoded as they were
+    small = (depth / 4000 * 255).astype("uint16")
+    assert tools.encode(small) == tools.encode(small.astype("uint8"))
+
+
 def test_image_size_reads_a_jpeg_or_png_header():
     img = Image.fromarray(_frame(360, 640))
     exif = Image.Exif()

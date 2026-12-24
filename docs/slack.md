@@ -46,8 +46,8 @@ the margin before that.
   request (`outside_ms`, an integer number of ms from 0 to 5000), and a fixed RTT is assumed for a robot that reports
   nothing. A robot that sent its request late reports the playback time it has left (`left_ms`), and that value is used
   in place of its buffer.
-- **Batch times are measured, not estimated.** `measure` runs each listed size once untimed, then three times. `Table`
-  keeps the latest 64 forward passes of each size: their p95 is what a batch is taken to last, for waiting decisions
+- **Batch times are measured, not estimated.** `measure` runs each listed size once untimed, then ten times. `Table`
+  keeps the latest 64 forward passes of each size: their p90 is what a batch is taken to last, for waiting decisions
   and on the clock, and their p50 is what it counts for in the load.
   `Served` keeps what a batch took in the server once dispatched, including the handling around the forward pass; a
   size with 8 answered requests is timed by that.
@@ -157,7 +157,7 @@ loop in about fifty lines, on a simulated clock.
 | `playback` | a policy's `hz`, N and k as `play_s`, `buffer_s`, `step_s` (and `wait_s`) |
 | `per_replica` | the capacity of a replica whose robots all have the same RTT |
 | `in_time`, `on_a_clock`, `starts`, `kept_only` | whether robots with these RTTs are answered in time, over the starts; one run on the clock; the starts a number of robots is run from; on one thread, answer only the verdicts already kept and raise `NotKept` for the rest, so a server's loop never runs the clock |
-| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it |
+| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower |
 | `Aligner` | `arrived`, `hold_s`, `split`, `answered`, `left`, `due`, `outsides_ms`, `replay` |
 | `outside_ms`, `left_ms` | what a robot reported, parsed as an integer number of ms, or `None` |
 
@@ -274,7 +274,8 @@ Sequences serves with. It has not been compared with either.
 | `IN_TIME_MIN` | 0.95 | with `worst=False`, the share of a fleet's responses that must be back before their buffer runs out, over the starts; by default none may be late in any start |
 | `CLOCK_BITS`, `CLOCK_RTT_MS` | 6, 10 | the clock's resolution: a batch time rounded up to 6 significant bits (at most 1/32, about 3%), an RTT up to 10 ms |
 | `WINDOW` | 64 | the runs kept for each batch size |
-| `RUNS` | 3 | the timed runs of each size, after one untimed |
+| `RUNS` | 10 | the timed runs of each size, after one untimed |
+| `SEAT_BAND` | 1.05 | how many times their median the batches are taken to last where `seat_banded` counts the free seats |
 | `SERVED_MIN` | 8 | the answered requests after which a size is timed by what its batches took |
 | `OUTSIDE_MAX_MS`, `LEFT_MAX_MS` | 5000, 600000 | the largest values a robot may report for its RTT, and for the playback time it has left |
 | `WAIT_MAX_S` | 60 | the longest `max_wait_s` |

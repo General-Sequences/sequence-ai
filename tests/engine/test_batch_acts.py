@@ -17,12 +17,14 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import io
 import json
 import threading
 import types
 
 import numpy as np
 import pytest
+from PIL import Image
 
 pytest.importorskip("sequence_ai.base")
 
@@ -34,6 +36,7 @@ from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.engine.episodes import PolicyCopy, _Act  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
 from sequence_ai.engine.stack import Unstackable, shape  # noqa: E402
+from sequence_ai.network.frames import PictureRefused, screen  # noqa: E402
 
 RESERVED = {"seq.observations": 1}                      # a key of the platform's: a frame holding one is refused
 
@@ -130,6 +133,30 @@ def test_an_act_whose_observe_function_raised_fails_alone_beside_one():
     assert outcomes[1:] == [2, 1] and a._inst.calls == [["e1", "e3"]]
     assert _said(outcomes)[0] == "RuntimeError: observe raised at frame 1: KeyError: 'wrist_user'"
     assert not outcomes[0].together and a._episodes["bad"].steps == 0
+
+
+def test_an_act_whose_camera_the_policy_refused_is_its_robots_error_when_it_goes_alone():
+    """In a call of several nobody knows whose picture it was, so the server runs each again alone: there the one
+    refused is its robot's to put right, and the other is answered."""
+    class Opens:
+        def infer(self, obs):
+            for camera in obs:
+                try:
+                    screen(camera["front"])
+                except PictureRefused as why:
+                    raise ValueError(f"camera `front` is refused: {why}") from None
+            return ["acted"] * len(obs)
+
+    a = _adapter(Opens, collate=False)
+    picture = io.BytesIO()
+    Image.new("RGB", (8, 6)).save(picture, "PNG")
+    _seen(a, good={"front": picture.getvalue()}, bad={"front": b"GIF89a" + bytes(32)})
+    said = "ConversionError: camera `front` is refused: not a JPEG or PNG image"
+    together = _batch(a, "good", "bad")
+    assert _said(together) == [said, said] and all(o.together for o in together)
+    assert _said(_batch(a, "good")) == ["acted"]
+    (alone,) = _batch(a, "bad")
+    assert _said([alone]) == [said] and not alone.together and alone.error.reason == "observation"
 
 
 def test_an_act_whose_episode_could_not_begin_fails_alone():

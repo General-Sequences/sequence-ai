@@ -86,6 +86,7 @@ class _Episodes:
             self._numbers.pop(episode_id, None)
             self._held.pop(episode_id, None)
             self._last_seen.pop(episode_id, None)
+            self._seen_at.pop(episode_id, None)
             self._tables.pop(episode_id, None)
             self._drop_kept_back(episode_id)
             self._ended_turn(episode_id)
@@ -124,7 +125,7 @@ class _Episodes:
 
 
                     if self._worker is not None:
-                        self._worker.gone = True
+                        self._worker.gone, self._dialable = True, None
                 except Exception:
                     pass
         finally:
@@ -320,6 +321,8 @@ class _Episodes:
         mark cleared, nothing else to free - so the act goes again under the new id. Best effort: an end that does not
         arrive leaves the mark to run out."""
         with self._lock:
+
+            self._copy_stopped = cause if cause in _STATE_GONE else None
             left = self._rotate_episode(stopped=cause or "unknown cause")
         if left:
             worker.post_episode_end(left)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import io
 import os
 import pathlib
+import random
 import struct
 import subprocess
 import sys
@@ -365,3 +366,54 @@ def resident_growth(entry: str, picture: bytes, folder: pathlib.Path, *, text: b
     assert done.returncode == 0, done.stderr
     grown, outcome = done.stdout.split()
     return int(grown), outcome
+
+
+def _without(jpeg: bytes, marker: int) -> bytes:
+    """`jpeg` without its segments of `marker` before its image data."""
+    kept, i = [jpeg[:2]], 2
+    while jpeg[i + 1] != 0xDA:
+        end = i + 2 + int.from_bytes(jpeg[i + 2:i + 4], "big")
+        kept.append(b"" if jpeg[i + 1] == marker else jpeg[i:end])
+        i = end
+    return b"".join(kept) + jpeg[i:]
+
+
+def _set(picture: bytes, at: int, value: int) -> bytes:
+    return picture[:at] + bytes((value,)) + picture[at + 1:]
+
+
+def undecodable() -> dict[str, tuple[bytes, str]]:
+    """Pictures laid out as a PNG or a JPEG whose header no decoder reads: name -> (its bytes, the words of its
+    refusal). Pillow refuses each, but the palette PNG with no palette, which it makes black."""
+    png, jpeg = saved(gradient(), "PNG"), saved(gradient(), "JPEG")
+    size, rest = png[16:24], png[33:]                            # its width and height, its chunks after the IHDR
+    frame = jpeg.index(b"\xff\xc0") + 4                          # its frame header: precision, height, width, channels
+
+    def header(*fields: int) -> bytes:                           # `png` with these for its last five bytes of IHDR
+        return png[:8] + _chunk(b"IHDR", size + bytes(fields)) + rest
+
+    return {
+        "png of 3 bits a channel": (header(3, 2, 0, 0, 0), "bit depth 3 and colour type 2"),
+        "png of colour type 5": (header(8, 5, 0, 0, 0), "bit depth 8 and colour type 5"),
+        "png of another filter method": (header(8, 2, 0, 1, 0), "filter method 1"),
+        "png of a palette without one": (header(8, 3, 0, 0, 0), "no palette"),
+        "png whose header fails its checksum": (_set(png, 29, png[29] ^ 1), "IHDR fails its checksum"),
+        "png of no pixels": (png[:8] + _chunk(b"IHDR", bytes(4) + png[20:29]) + rest, "0 x 48 pixels"),
+        "jpeg of 12 bits a channel": (_set(jpeg, frame, 12), "12 bits a channel"),
+        "jpeg of two channels": (_set(jpeg, frame + 5, 2), "frame header"),
+        "jpeg of a sampling factor of 0": (_set(jpeg, frame + 7, 0), "sampling factor"),
+        "jpeg of no quantization table": (_without(jpeg, 0xDB), "quantization table"),
+        "jpeg of no pixels": (_set(_set(jpeg, frame + 1, 0), frame + 2, 0), "64 x 0 pixels"),
+    }
+
+
+def broken_inside() -> dict[str, bytes]:
+    """PNGs whose layout and checksums are right and whose image data does not decompress."""
+    png = saved(gradient(), "PNG")
+    data = zlib.compress(random.Random(1).randbytes(48 * (1 + 64 * 3)))
+    half = len(data) // 2
+    return {
+        "png of data that is not compressed": png[:33] + _chunk(b"IDAT", b"not compressed" * 40) + _chunk(b"IEND", b""),
+        "png of data broken half way": (png[:33] + _chunk(b"IDAT", data[:half] + b"\x00\xff\x13\x77" * 8 + data[half:])
+                                        + _chunk(b"IEND", b"")),
+    }

@@ -182,7 +182,9 @@ shows how to get the same numbers for your own link.
   they are, and `connect()` warns once where the address is a public one. Start the server with `sequence serve --tls`
   and connect to its `https://` address with the fingerprint it prints,
   `sequence_ai.connect(url, token="...", fingerprint="...")`: the robot accepts that certificate alone. It is kept in
-  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint.
+  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint. Connect to a GPU you rent this way
+  too: once you remove it, its address can pass to somebody else's machine, and a robot still running sends your token
+  to your own server or to nobody.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
   the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
   unless `connect(timeout_s=...)` says longer.

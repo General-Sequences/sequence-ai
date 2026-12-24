@@ -7,6 +7,7 @@ and how to play it, is the caller's own code.
 """
 from __future__ import annotations
 
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as _wait_futures
@@ -117,26 +118,44 @@ _OBSERVE_HINT = ("; or connect(..., observe=your_read_function): act() then read
                  "wait")
 
 
+_EPISODE_STARTING = "is still starting episode "
+
+
 def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str] = None,
-           said: Optional[str] = None) -> Unavailable:
+           said: Optional[str] = None, stopped: Optional[str] = None) -> Unavailable:
     """What an act raises where a wait for its worker left the newest observation it would go on older than FRESH_S: how
     long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
     to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
     Unavailable, as the docs' does, observes again and is answered.
     `held_by`: what held the act where it was no worker coming up (DirectConnection.post) - "network", this machine's
     network: its tries lost to it and the reconnects after them, or its answer held up on the way, past FRESH_S;
-    "worker", its worker (busy with other robots, going away, a copy stuck, a secret rotated); "away", its picture kept
+    "worker", its worker (busy with other robots, going away, a copy stuck, a secret rotated); "platform", its lease's
+    renewal, which the act waited for; "away", its picture kept
     for it while the robot had no connection to its worker, older than FRESH_S as it goes. Said in those words; the same
     reason, so every loop that holds its arm at a "waited" observes again and asks afresh.
     WHY: an act on its way as the network drops would otherwise be answered, once the network is back, from the picture
     made before it - sent again on a connection made anew, or its answer arriving late - and move the robot by a scene
     long gone.
-    `said`: its worker's own answer where it had no room for the act - every copy serving another robot, or none able to
-    take a new episode (429) - said first, in its words, and the hint what to do where acting again meets the same.
+    `stopped`: what the copy of the policy the robot was on stopped of, where no act was answered since - said first,
+    and details["cause"]: where copies stop one after another, how long each held an act says nothing of why.
+    `said`: its worker's own answer where it did not take the act (429), said first, in its words. Where it had no room
+    for it - every copy serving another robot, or none able to take a new episode - the hint is what to do where acting
+    again meets the same; where it was still starting the act's episode (_EPISODE_STARTING), to act again.
     details["words"]: what held the robot, in words with no seconds in them - the seconds stay in details, for
     programs reading the structured error."""
     details = {"reason": "waited", "waited_s": round(waited_s, 1), "observation_age_s": round(age_s, 1),
                "observation": number}
+    if stopped and (not said or _EPISODE_STARTING in said):
+        why = ("a batch this robot's act was in failed" if stopped == "batch_failed" else
+               f"the copy of the policy that held this episode stopped ({stopped})")
+        return Unavailable(
+            f"{why}, and this act waited {waited_s:.0f} s: the observation it would be answered from was made "
+            f"{age_s:.0f} s ago, so it was not answered from it, and the robot is not moved by a scene that is gone",
+            retryable=True,
+            details={**details, **({"held_by": held_by} if held_by else {}), "cause": stopped,
+                     "words": f"{why}, and the picture its act would be answered from grew too old to move by"},
+            hint="hold the arm still, observe() again and act() on this same policy: it is answered from the new "
+                 "observation" + _OBSERVE_HINT)
     if held_by is None:
         return Unavailable(
             f"waited {waited_s:.0f} s for its worker to come up, and the newest observation was made {age_s:.0f} s "
@@ -159,7 +178,7 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
                               "and grew too old to move by"},
             hint="observe() again and act() on this same policy: it is answered from the new observation"
                  + _OBSERVE_HINT)
-    if said:
+    if said and _EPISODE_STARTING not in said:
 
         return Unavailable(
             f"{said}: its worker held this act {waited_s:.0f} s, and the observation it would be answered from was "
@@ -171,11 +190,12 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
             hint="hold the arm still: with no room on its worker, acting again meets the same - wait for another "
                  "robot's episode there to end, or let the deployment start more workers (its max_gpus, which "
                  "`sequence policy set` raises)")
-    what = "this machine's network held this act" if held_by == "network" else "its worker held this act"
-    by = "this machine's network held its act" if held_by == "network" else "its worker held its act"
+    who = {"network": "this machine's network", "platform": "the platform"}.get(held_by, "its worker")
+    what, by = f"{who} held this act", f"{who} held its act"
+    first = f"{said}: " if said else ""
     return Unavailable(
-        f"{what} {waited_s:.0f} s, and the observation it would be answered from was made {age_s:.0f} s ago: it was "
-        "not answered from it, so the robot is not moved by a scene that is gone",
+        f"{first}{what} {waited_s:.0f} s, and the observation it would be answered from was made {age_s:.0f} s ago: it "
+        "was not answered from it, so the robot is not moved by a scene that is gone",
         retryable=True,
         details={**details, "held_by": held_by,
                  "words": f"{by} until the picture it would be answered from was too old to move by"},
@@ -534,12 +554,18 @@ class _Waits:
             raise exc
 
         wait = max(1.0, float(exc.retry_after_s or 5.0))
-        if time.monotonic() + wait > wait_for.deadline:
+        left = wait_for.deadline - time.monotonic()
+        if wait > left:
 
             gpu = _gpu_said(exc.details.get("gpu"))
+            eta = exc.details.get("eta_s")
+
+            gave_up = (f"ready in about {math.ceil(eta)} s, more than the {math.floor(left)} s left of {wait_for.why()}: "
+                       "given up now"
+                       if isinstance(eta, (int, float)) and eta > left > 1.0 else
+                       f"still warming after {wait_for.after_text()}s ({wait_for.why()}), giving up")
             raise self._gave_up(Unavailable(
-                f"{exc.message}; still warming after {wait_for.after_text()}s ({wait_for.why()}), giving up"
-                + (f"; {gpu}" if gpu else ""),
+                f"{exc.message}; {gave_up}" + (f"; {gpu}" if gpu else ""),
                 status=exc.status, body=exc.body, hint=exc.hint, details=exc.details,
                 retry_after_s=exc.retry_after_s, warming=True, job_id=exc.job_id,
             )) from exc

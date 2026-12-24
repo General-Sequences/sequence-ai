@@ -249,29 +249,34 @@ class Reporter:
                 out.append(self._buf.popleft())
             return out
 
-    def _flush_once(self) -> None:
+    def _flush_once(self) -> int:
+        """One batch sent: how many reports went in it."""
         batch = self._drain(self._batch_size)
         if not batch:
-            return
+            return 0
         try:
             self._send(batch)
         except Exception:
             pass
+        return len(batch)
 
     def _loop(self) -> None:
         while True:
             self._wake.wait(self._flush_interval_s)
             self._wake.clear()
 
-            while True:
-                with self._lock:
-                    remaining = len(self._buf)
-                if remaining == 0:
+
+            with self._lock:
+                waiting = len(self._buf)
+            while waiting > 0:
+                sent = self._flush_once()
+                if not sent:
                     break
-                self._flush_once()
+                waiting -= sent
             if self._closed:
 
-                self._flush_once()
+                while self._flush_once():
+                    pass
                 return
 
     def close(self) -> None:

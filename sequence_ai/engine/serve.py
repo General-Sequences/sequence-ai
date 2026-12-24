@@ -156,7 +156,7 @@ except ImportError:                     # none: App() says what to install (_dat
 from .batcher import Batcher, Failed, output_of
 from .owned import own
 from .stream_intake import FORMAT as STREAM_FORMAT
-from .stream_intake import StreamIntake
+from .stream_intake import INFLIGHT_BYTES, Admission, StreamIntake
 
 __all__ = ["App", "serve", "time_policy", "TOKEN_ENV", "LIMIT", "KEEP_ALIVE_S"]
 
@@ -761,9 +761,12 @@ class App:
         # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
         latest = getattr(self._plane.copy, "takes_latest", False)
         self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
+        # what all its robots' streams hold at once: eight times its limit where that is more, so that a server given a
+        # larger one has room for a request that large
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
                                     carried=(b"authorization", b"x-seq-session", b"user-agent", b"host"),
-                                    on_stream=self._on_stream, most=self._limit)
+                                    on_stream=self._on_stream, most=self._limit,
+                                    admission=Admission(max(INFLIGHT_BYTES, 8 * self._limit)))
         # what it says it is, on every response (SERVER_HEADER) and, at more length, in its ping's answer
         self._version, self._began = _version(), time.monotonic()
         self._name = getattr(policy, "__qualname__", None) or type(policy).__name__
@@ -1581,7 +1584,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     example    an observation the policy is run on before /ping says ready, at each batch size, and that GET /example
                hands out (the check command uses it)
     limit      the most bytes a request's body, or a message of a robot's stream, may hold, and a post's compressed
-               items turned back: 128 MiB
+               items turned back: 128 MiB. Its robots' streams hold eight times that at once between them, or 1 GiB if
+               that is more: an observation or act past it is answered 429 busy, and its robot sends it again
     log_level  uvicorn's and this module's: "info" says where it listens and how the warm-up went
     record     False: the server keeps nothing of the robots' steps for a recorder (GET /record, engine.recorder); else
                the last minute of them, in memory, for network.record to read as they come

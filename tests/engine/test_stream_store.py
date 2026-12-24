@@ -19,7 +19,7 @@ import pytest
 pytest.importorskip("sequence_ai.base")       # engine.stream reads the contract's codec and limits: Python 3.10+
 
 from sequence_ai.engine.failed import SAID, FailedEpisodes  # noqa: E402
-from sequence_ai.engine.stream import EpisodeFailed, StreamError, StreamStore  # noqa: E402
+from sequence_ai.engine.stream import Deferred, EpisodeFailed, StreamError, StreamStore  # noqa: E402
 
 
 def frames_through(observe):
@@ -639,6 +639,93 @@ def test_a_policy_that_observes_is_sent_each_frame_in_order_and_its_act_waits_fo
         await store.before("e1", 3)                                      # once 0..2 went
         await asyncio.gather(first, second)
         assert seen == [("e1", 0, 0), ("e1", 1, 1), ("e1", 2, 2)] and store.bytes == 0
+
+    asyncio.run(main())
+
+
+async def _busy(store, n: int) -> StreamError:
+    """What an act at `n` is told where every observation before it is here and its copy has not taken them all."""
+    with pytest.raises(StreamError) as busy:
+        await asyncio.wait_for(store.before("e1", n), timeout=2.0)
+    assert busy.value.busy and not busy.value.missing and not busy.value.left_out
+    return busy.value
+
+
+@pytest.mark.parametrize("first", [0, 1, 57], ids=["new", "its first left out", "moved here part way"])
+def test_an_act_whose_episode_no_copy_has_yet_is_told_that_and_of_no_earlier_call(first):
+    """The server is still finding the episode a copy: its observe has neither returned nor raised, and none of the
+    observations is in a copy's queue. No copy is in a call of it, and more GPUs would not make it sooner."""
+    async def main():
+        store, placed = StreamStore(wait_s=0.1), asyncio.Event()
+
+        async def observe(eid, frames, handed):
+            await placed.wait()
+            return [{"ok": True} for _ in frames]
+
+        n = first + 2
+        if first == 1:
+            store.put("e1", [], [0], 0)                          # its number alone in a post: nothing for a copy
+            await store.forward("e1", observe)
+        store.put("e1", _frames(first, first + 1), [], 200)
+        going = asyncio.ensure_future(store.forward("e1", observe))
+        told = await _busy(store, n)
+        assert "observations before this act are here" in str(told)
+        assert "this server is still starting episode e1 on a copy of the policy" in str(told)
+        assert "earlier call" not in str(told) and "max_gpus" not in str(told)
+        assert not told.no_place                                 # its robot waits for it here
+        placed.set()
+        await going
+        assert await store.before("e1", n) == n
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("has", ["read its first", "its first queued", "its state read back", "nothing forwarded"])
+def test_an_act_whose_copy_has_its_episode_is_told_of_the_earlier_call(has):
+    """Its newest observation waits for a copy that has the episode: one that read what came before, has it in its
+    queue, or was given the state the episode goes on from. So is one whose observations nothing is forwarding."""
+    async def main():
+        store, free = StreamStore(wait_s=0.1), asyncio.Event()
+
+        async def observe(eid, frames, handed):
+            if has == "its first queued":
+                handed()
+            if frames[-1][0] > 0 or has == "its first queued":
+                await free.wait()                                # its copy in an earlier call
+            return [{"ok": True} for _ in frames]
+
+        going = []
+        if has == "its state read back":
+            store.resume("e1", 0)
+        for seq in (0, 1):
+            store.put("e1", _frames(seq), [], 100)
+            if has != "nothing forwarded":
+                going.append(asyncio.ensure_future(store.forward("e1", observe)))
+                await asyncio.sleep(0.01)
+        told = await _busy(store, 2)
+        assert "still busy with an earlier call" in str(told) and not told.no_place
+        free.set()
+        await asyncio.gather(*going)
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("no_place", [True, False], ids=["full for it", "its copy starting"])
+def test_an_act_whose_episode_no_copy_can_take_yet_is_told_why(no_place):
+    async def main():
+        store = StreamStore(wait_s=0.1)
+
+        async def observe(eid, frames, handed):
+            raise Deferred("a place frees when an episode ends", no_place=no_place)
+
+        store.put("e1", _frames(0, 1), [], 200)
+        going = asyncio.ensure_future(store.forward("e1", observe))
+        told = await _busy(store, 2)
+        assert str(told) == ("the observations before this act are here, but no copy of the policy here can take "
+                             "episode e1 yet: a place frees when an episode ends")
+        assert told.no_place is no_place
+        store.end("e1")
+        await going
 
     asyncio.run(main())
 

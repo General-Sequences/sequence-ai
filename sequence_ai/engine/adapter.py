@@ -27,13 +27,16 @@ unless set), and, through engine.plan_clock, `plan_clock.described(exc)`, how an
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import os
+import random
 import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from functools import partial
 from typing import Any
 
@@ -45,10 +48,33 @@ from . import convert, obs_format, plan_clock, record, stack
 from . import robot_view as robot
 from . import thumbnails as view
 from .batcher import Failed, output_of
-from .convert import ConversionError, refusal
+from .convert import ConversionError, picture_refused, refusal
 from .failed import LET_GO, SAID, FailedEpisodes
 from .owned import own
 from .stream import OBSERVATION_LEFT_OUT, OBSERVATION_LOST
+
+# what the constructor of a policy that is trained draws from: no seed anyone writes, so one it sets is told from it
+SEED = 2_718_281_828
+
+
+@contextlib.contextmanager
+def _drawing_the_same() -> Iterator[None]:
+    """While a policy is built to be trained, or for what training changed of it to be laid over it, its constructor
+    draws the same numbers at each build: a layer it makes at random is the one the rest was trained over. The process
+    draws its own again after it, but for a seed the constructor set torch."""
+    import numpy as np
+    import torch
+
+    random.seed(SEED)
+    np.random.seed(SEED)
+    torch.manual_seed(SEED)                                 # every GPU's too
+    try:
+        yield
+    finally:
+        random.seed()
+        np.random.seed()
+        if torch.initial_seed() == SEED:
+            torch.seed()
 
 
 def io_mode_of(infer: Any) -> str:
@@ -301,13 +327,29 @@ class RegisteredAdapter:
         """The method its decorator marks for `flag`, as its errors say it: "Model.get_action"."""
         return f"{type(self._inst).__name__}.{self._names.get(flag)}"
 
-    def load(self, weights_dir: Any) -> None:
+    def load(self, weights_dir: Any, *, trained: Any = None, training: bool = False) -> None:
         """Built now - its constructor is its load, run where the weights are staged: by `cls()`, or by its constructor
-        with the author's arguments when it declares them (init=, construct)."""
+        with the author's arguments when it declares them (init=, construct). `weights_dir`: their folder, or
+        {name: folder}. `trained`: the folder of what `sequence train` changed of them, laid over them - one of
+        `weights_dir` where it is among those (engine.trained.apart). `training`: it is built to be trained."""
         if self._inst is None:
-            self._bind(construct(self._cls, self._constructor, base_dir=self._base_dir, weights=weights_dir))
+            from .trained import apart, lay
+
+            if trained is None:
+                trained, weights_dir = apart(weights_dir, self._spec)
+            with _drawing_the_same() if training or trained is not None else contextlib.nullcontext():
+                built = construct(self._cls, self._constructor, base_dir=self._base_dir, weights=weights_dir,
+                                  training=training)
+            self._bind(built)
+            if trained is not None:
+                lay(trained, self._inst)
         # what it declares of its inputs and answers, done where its code runs, last before its code (engine.convert)
         self._convert = convert.of(self._infer, io_mode=self.io_mode, observe=self._observe)
+
+    @property
+    def built(self) -> Any:
+        """The instance of the policy's class it runs, once loaded."""
+        return self._inst
 
     def sample(self) -> list | None:
         """Its sample episode, when it names one (sample_of); played as an episode of its own, so its
@@ -357,7 +399,13 @@ class RegisteredAdapter:
         # keyword argument 'episode'"
         if "episode" in self._infer_kw:
             kwargs["episode"] = episode if episode is not None else self._made(episode_id or "")
-        out = self._act(latest, kwargs, episode_id)
+        try:
+            out = self._act(latest, kwargs, episode_id)
+        except ValueError as exc:
+            refused = picture_refused(exc)
+            if refused is None:
+                raise
+            raise refused from exc
         answer = self._convert.answer(out) if self._convert is not None else out
         if episode is not None:
             if self._records:
@@ -422,7 +470,7 @@ class RegisteredAdapter:
                                {**self._at(episode_id, seq, episode), **self._observing(params)})
                 return {"ok": True}
             except Exception as exc:  # noqa: BLE001 - the robot's frame or the policy's own error, said by the next act
-                self._fail(episode_id, seq, exc)
+                self._fail(episode_id, seq, picture_refused(exc) or exc)
         return refusal(self.failure(episode_id))
 
     def _act(self, latest, kwargs: dict, episode_id: str | None):
@@ -850,7 +898,7 @@ class RegisteredAdapter:
                     answers = [self._convert.answer(a, alone=False) for a in answers]
             except Exception as exc:  # noqa: BLE001 - this call's acts' failure: the other calls' stand
                 for i in part:
-                    out[i] = Failed(exc, together=len(part) > 1)
+                    out[i] = Failed(picture_refused(exc) or exc, together=len(part) > 1)
                 continue
             for i, answer in zip(part, answers):
                 out[i] = answer
@@ -1045,17 +1093,18 @@ def _say(line: str) -> None:
     say(line)
 
 
-def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any) -> object:
+def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any, training: bool = False) -> object:
     """A policy's instance, as its load builds it: `cls()`, or - a class that declares its constructor's arguments
     (init=, a PolicyConstructor) - its constructor called with them, its config files read from `base_dir` and
-    "{weights}" filled with `weights` (sequence_ai.base.construct.build)."""
+    "{weights}" filled with `weights` (sequence_ai.base.construct.build). Built to be trained, one with a parameter
+    `training` is handed True: what training alone wants of a model - gradient checkpointing, weights kept in float32 -
+    it does there."""
+    from sequence_ai.base.construct import build, taken
+
+    given = {"training": True} if training else {}
     if constructor is None:
-        return cls()
-    from sequence_ai.base.construct import build
-
-    return build(cls, constructor, base_dir=base_dir, weights=weights)
-
-
+        return cls(**taken(cls, given))
+    return build(cls, constructor, base_dir=base_dir, weights=weights, given=given)
 
 
 class _Unseen(RuntimeError):

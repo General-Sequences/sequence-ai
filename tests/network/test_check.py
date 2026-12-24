@@ -12,9 +12,11 @@ much slower than its usual ones sent again on another connection.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -366,6 +368,93 @@ def test_a_server_that_answers_its_ping_but_does_not_say_it_is_serve_may_be_anot
         rows, status = check.run(url, observation=observation(), pings=2)
     server = by_name(rows)["server"]
     assert server.status == "no" and "is not one serve() runs" in server.detail and status == 2
+
+
+class GripperStuck(Exception):
+    pass
+
+
+BEFORE_THE_ACT = ["server", "round trip", "route", "send window", "Wi-Fi power saving", "pings when idle"]
+
+
+@pytest.mark.parametrize("raised, said", [
+    (KeyError("camera"), "KeyError: 'camera'"),
+    (RuntimeError("joint 3 is out of range\x1b[2J"), "RuntimeError: joint 3 is out of range[2J"),
+    (GripperStuck("closed at 12 N"), f"{__name__}.GripperStuck: closed at 12 N"),
+], ids=["KeyError", "RuntimeError", "a type of its own"])
+def test_a_policy_that_raises_has_the_lines_before_its_act_then_what_it_raised(tmp_path, capsys, raised, said):
+    """A built-in exception comes back as itself and any other as PolicyError: `sequence check` says either alike, its
+    traceback under the line - with nothing in it that a terminal acts on - and exits 1."""
+    from seq import cli
+
+    def policy(observation: dict) -> dict:
+        raise type(raised)(*raised.args)
+
+    (tmp_path / "observation.json").write_text('{"state": [0.1]}')
+    with serving_on(serving.App(policy)) as url:
+        status = cli.main(["check", url, "--observation", str(tmp_path / "observation.json")])
+    out, err = capsys.readouterr()
+    assert (status, err) == (1, "")
+    assert re.findall(r"^  (?:ok|no|--) +(.+?)  ", out, re.M) == [*BEFORE_THE_ACT, "act"]
+    line, _, traceback = out.partition("\nTraceback (most recent call last):\n")
+    assert line.endswith(f"failed: the policy raised {said} "
+                         "(its traceback: below, and the log of the server that answered)")
+    assert "\n    raise type(raised)(*raised.args)\n" in traceback and traceback.endswith(f"{said}\n")
+    assert "\x1b" not in out
+
+
+@pytest.mark.parametrize("hint, traceback, said", [
+    ("its logs keep the error and the lines it raised in", True,
+     "(its traceback: below) (hint: its logs keep the error and the lines it raised in: sequence policy logs "
+     "my_policy_user) [policy_error, request r-0123abcd]"),
+    ("tell General Sequences this request's id", False,
+     "(hint: tell General Sequences this request's id) [policy_error, request r-0123abcd]"),
+], ids=["your own", "a robot-use agent"])
+def test_a_deployment_whose_policy_raises_says_what_to_do_of_it(monkeypatch, hint, traceback, said):
+    """The platform's hint and the request's id, as its workers answer them: your own deployment's logs are read by a
+    command, which its line gives; a robot-use agent's are not yours, and its worker sends no traceback."""
+    import sequence_ai
+    from sequence_ai.engine import data_plane
+
+    answered = data_plane.Refused.body
+
+    def body(self, robot: str = "") -> bytes:
+        answer = {**json.loads(answered(self, robot)), "hint": hint, "request_id": "r-0123abcd"}
+        if not traceback:
+            del answer["details"]["exception"]["traceback"]
+        return json.dumps(answer).encode()
+
+    def policy(observation: dict) -> dict:
+        raise KeyError("camera")
+
+    monkeypatch.setattr(data_plane.Refused, "body", body)
+    with serving_on(serving.App(policy)) as url:
+        monkeypatch.setattr(sequence_ai, "first", lambda group: Platform(url) if group == "sequence_ai.api" else None)
+        rows, status = check.run("my_policy_user", observation=observation(), pings=2)
+    assert status == 1 and [row.name for row in rows] == [*BEFORE_THE_ACT, "act"]
+    line, _, under = rows[-1].detail.partition("\n")
+    assert line == f"an act on the observation from --observation failed: the policy raised KeyError: 'camera' {said}"
+    assert under.startswith("Traceback (most recent call last):\n") if traceback else under == ""
+
+
+def test_it_prints_its_lines_where_seq_cannot_be_imported():
+    """On Python 3.9 sequence-ai is the robot's client alone, and importing seq raises: `python -m sequence_ai.check` is
+    how such a robot checks its server."""
+    without = ("import sys; sys.modules.update({'seq': None, 'seq.cli': None}); from sequence_ai.check import main; "
+               "main(sys.argv[1:])")
+    with serving_on(serving.App(model)) as url:
+        ran = subprocess.run([sys.executable, "-c", without, url, "--wait", "10"], capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert re.findall(r"^  (?:ok|no|--) +(.+?)  ", ran.stdout, re.M)[:3] == BEFORE_THE_ACT[:3], ran.stdout
+
+
+def test_an_error_of_the_checks_own_is_not_said_as_the_policys(monkeypatch):
+    def broken(*args, **options):
+        raise KeyError("a bug here")
+
+    monkeypatch.setattr(check, "_pings_in_inference", broken)
+    with serving_on(serving.App(model)) as url, pytest.raises(KeyError, match="a bug here"):
+        check.run(url, observation=observation(), pings=2)
 
 
 @pytest.mark.filterwarnings("ignore::UserWarning")         # wait_until_ready() warns that the stream did not open

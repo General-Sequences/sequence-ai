@@ -2,15 +2,16 @@
 Why a request found no GPU, in one sentence each, and the short phrase a queued robot's notice uses.
 
 In one sentence: a refused or queued connect carries `details.reason` and its numbers -> `explain()` turns them into
-the sentence a person reads (which limit binds, how many GPUs serving, build checks, shells and the GPUs you added hold,
-how many more this needs, what to do) -> `errors.from_response` puts that sentence on the exception, and `seq` prints
-the same words.
+the sentence a person reads (what is short, how long this robot waited for it, what to do) -> `errors.from_response`
+puts that sentence on the exception, and `seq` prints the same words. An account at one of its own limits - Policies,
+Inference, GPU Routing, CPU machines - reads the platform's sentence and hint as they came, the same words the console
+shows.
 
-WHY one sentence per reason rather than the status code: the three ways to be short of a GPU look alike from outside
-(a 409 or a 503) and have opposite remedies. The account's own cap is fixed by stopping something of yours; GPUs not
-available right now are not yours to fix, only to wait out; a deployment's one card type, when it is not available, is
-waited for - a deployment runs on its one card and never switches - for as long as the platform's start wait lets it.
-A caller handed "503" cannot tell which.
+WHY one sentence per reason rather than the status code: the ways to be short of a GPU look alike from outside (a 409 or
+a 503) and have opposite remedies. The account's own limit is fixed by stopping something of yours, or by asking for
+more; GPUs not available right now are not yours to fix, only to wait out; a deployment's one card type, when it is not
+available, is waited for - a deployment runs on its one card and never switches - for as long as the platform's start
+wait lets it. A caller handed "503" cannot tell which.
 
 
 Httpx-free and Python 3.9-clean like the rest of the client: it only formats numbers the server sent.
@@ -26,10 +27,7 @@ from typing import Any, Mapping, Optional
 from .late import wait_steps
 
 
-
-
-SHORTFALL = ("gpu_limit_reached", "gpu_busy", "gpu_low_stock", "deployment_full", "robots_full", "in_line",
-             "queue_timeout")
+SHORTFALL = ("gpu_busy", "gpu_low_stock", "deployment_full", "robots_full", "in_line", "queue_timeout")
 
 
 def count(value: Any) -> str:
@@ -45,20 +43,14 @@ def count(value: Any) -> str:
 
 
 
-
-
 _PARTS = (("build", "build checks"), ("shell", "shells"), ("gpu", "GPUs"))
 
 
 def held(in_use: Optional[Mapping[str, Any]]) -> str:
-    """What holds the account's GPU cards, each part the platform reports said, 0 among them: 'serving 6, build
-    checks 1, shells 0, GPUs 2'. GET /v1/account and every gpu_limit_reached answer report them, and they add up to the
-    cards held; a count it could not read says 'unknown'; a part the in_use does not carry is left out.
-
-
-
- 
-"""
+    """What holds the account's GPUs, each part the platform reports said, 0 among them: 'serving 6, build checks 1,
+    shells 0'. GET /v1/account and every gpu_limit_reached answer report them, and they add up to the cards held; a count
+    it could not read says 'unknown'; a part the in_use does not carry is left out. The "eval" an older platform sends is
+    never said: no eval holds a card."""
     u = in_use if isinstance(in_use, Mapping) else {}
     words = f"serving {count(u.get('serving'))}"
     return words + "".join(f", {name} {count(u.get(key))}" for key, name in _PARTS if key in u)
@@ -166,27 +158,6 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
     reason = d.get("reason")
     queued = d.get("queue_position") is not None
     in_line = f"you are queued at position {count(d.get('queue_position'))}"
-    if reason == "gpu_limit_reached":
-        limit, requested, short = d.get("limit"), d.get("requested"), d.get("short")
-        try:
-            never_fits = int(requested) > int(limit)
-        except (TypeError, ValueError):
-            never_fits = False
-        if never_fits:
-            return (f"This needs {count(requested)} GPU cards at once and your account's limit is {count(limit)}; "
-                    "lay it out on fewer cards.")
-        need = f"this needs {count(requested)}" + (f", {count(short)} more than are free" if short else "")
-
-
-
-        used = d.get("in_use") if isinstance(d.get("in_use"), Mapping) else {}
-
-
-        ways = ((["remove a GPU (`sequence gpu rm`)"] if (used.get("gpu") or 0) > 0 else []) + ["stop a deployment"]
-                + (["wait for a build check to finish"] if (used.get("build") or 0) > 0 else []))
-        either = " or ".join(ways) if len(ways) < 3 else f"{ways[0]}, {ways[1]}, or {ways[2]}"
-        then = f"; {in_line} until enough free up." if queued else f"; {either}, then try again."
-        return f"Your account's {count(limit)} GPU cards are in use ({held(d.get('in_use'))}) and {need}{then}"
     if reason == "gpu_busy" and not (queued and d.get("gpu")):
         return ("Its card is not available right now (your account's limit is not the problem); "
                 + (f"{in_line}." if queued else f"try again {_when(retry_after_s)}."))
@@ -238,13 +209,17 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
 
 def queue_phrase(reason: Optional[str], details: Optional[Mapping[str, Any]] = None) -> str:
     """Why a robot is queued, as the few words its notice carries; one in line for a card the platform has none of
-    anywhere (its answer's `details`, card_out_said) hears which card."""
+    anywhere (its answer's `details`, card_out_said) hears which card, one for a machine of the platform's own that is at
+    its limit, which one that is - an agent or a policy the platform runs."""
     d = details if isinstance(details, Mapping) else {}
     if reason == "gpu_low_stock" and d.get("every_place_out") is True and d.get("gpu"):
         return f"{d['gpu']} is not available right now"
+    if reason == "platform_full" and d.get("scope") == "model" and d.get("model"):
+        return f"{d['model']} is at the most machines it may use now"
     return {"gpu_busy": "its card is not available right now",
             "gpu_low_stock": "its card is not available right now",
-            "gpu_limit_reached": "your account's GPU cards are all in use",
+            "gpu_limit_reached": "your account's GPUs in Inference are all in use",
+            "container_limit_reached": "your account's CPU machines are all in use",
             "deployment_full": "the deployment holds its max_gpus and every slot is taken",
             "robots_full": "the deployment has its max_robots robots connected",
             "in_line": "every seat on the deployment's workers is taken",

@@ -1,0 +1,498 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
+# SPDX-License-Identifier: Apache-2.0
+"""
+A LeRobot dataset read to train on: each frame's observation, with the actions that followed it.
+
+    from sequence_ai.engine.lerobot import Episodes
+
+    data = Episodes("towels", hz=15, horizon=15)       # a folder in LeRobot's v3.0 or v2.1 form
+    example = data[1200]
+    example["observation"]     # {"observation.images.top": (480, 640, 3) uint8, "observation.state": ..., "task": ...}
+    example["actions"]         # (15, 6): one a step at 15 a second, the episode's last repeated past its end
+    example["mask"]            # (15,): False there
+    example["success"]         # whether its episode is a success
+
+In one sentence: meta/info.json says what each frame holds and where -> the numbers of every frame are read once and
+kept -> example i is frame i's observation, its pictures decoded from their video or their file as it is asked for and
+its maps (a depth camera's numbers, a cloud of points) read from theirs, and the next `horizon` actions, each a step of
+the policy's own rate after the last.
+
+A dataset `sequence data export` wrote gives each observation under the names the robot sent it by, so a policy is
+trained on what it will be handed. An episode is a failure where the dataset says so of it (lerobot_check): `success` in
+its meta/episodes, else a column of its frames that is true of some episode and of no frame of this one. A dataset that
+says it of none is one of demonstrations. An episode that cannot be trained on - its video cut short, a NaN among its
+actions - is left out, and `left_out` says why.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import math
+import os
+import threading
+from collections import OrderedDict
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+from ..errors import InvalidRequest, MissingPackage
+from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, read_info
+
+__all__ = ["Episodes", "Together", "stats"]
+
+# how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
+# and megabytes of decoded pictures
+_OPEN_VIDEOS = 64
+
+
+class Episodes:
+    """A LeRobot dataset, a frame an example: len() of them, each read by its number. `left_out` says why of each
+    episode, by its number in the dataset, that is not among them, and `unread` of each column of the observations that
+    an example leaves out."""
+
+    def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int) -> None:
+        """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
+        InvalidRequest, saying why, for a folder that is no dataset, one whose rate `hz` does not divide, or one with no
+        episode to train on."""
+        self.folder, self.horizon = Path(folder), int(horizon)
+        self.info = read_info(self.folder)
+        self.fps, features = float(self.info["fps"]), self.info["features"]
+        self.stride = round(self.fps / hz) if math.isfinite(self.fps) else 0
+        if self.stride < 1 or abs(self.stride * hz - self.fps) > 1e-6 * self.fps:
+            meant = max(1, self.stride) * hz                # of a robot that runs late, at the policy's rate
+            raise InvalidRequest(f"{folder} holds {self.fps:g} frames a second and the policy plays {hz:g}: " + (
+                f"if its robot was to observe {meant:g} a second and ran late, write it again with sequence data "
+                f"export --fps {meant:g}" if self.exported and abs(self.fps - meant) < 0.15 * meant else
+                "train on a dataset whose frame rate is a whole multiple of the policy's hz"))
+        if "action" not in features:
+            raise InvalidRequest(f"{folder} holds no action to train on")
+        with _reading(self.folder):
+            self._sent = self._sent_as()
+            self._read(features)
+            for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
+                values = self.numbers[column]
+                self.numbers[column] = values.reshape(len(values), *self._sent[column].get("shape", values.shape[1:]))
+
+    def __len__(self) -> int:
+        return len(self.action)
+
+    def __getitem__(self, i: int) -> dict:
+        episode = int(self.episode[i])
+        steps = i + np.arange(self.horizon) * self.stride
+        last = int(self.end[episode]) - 1
+        return {"observation": self._observation(i), "actions": self.action[np.minimum(steps, last)],
+                "mask": steps <= last, "success": bool(self.success[episode])}
+
+    def _observation(self, i: int) -> Any:
+        """What a policy is handed of frame i."""
+        observation = {k: v[i].copy() for k, v in self.numbers.items()}
+        for column in self.maps:
+            observation[column] = self._map(column, i)
+        for camera in self.cameras:
+            observation[camera] = self._picture(camera, int(self.episode[i]), i)
+        observation["task"] = self.tasks.get(int(self._task_index[i]), "")
+        return self._as_sent(observation) if self._sent else observation
+
+    @property
+    def episodes(self) -> int:
+        """How many episodes it holds."""
+        return len(self.start)
+
+    @property
+    def exported(self) -> bool:
+        """Whether `sequence data export` wrote it: it holds what a policy was handed and what it answered."""
+        return (self.folder / "meta" / "capture.json").is_file()
+
+    def successes(self) -> np.ndarray:
+        """The frames of its successes, by their numbers."""
+        return np.flatnonzero(self.success[self.episode])
+
+    def columns(self) -> dict:
+        """The numbers of every frame but its maps', a frame a row: {where an example has them, its keys in order:
+        array}, the actions under ("actions",)."""
+        named = {(k,): v for k, v in self.numbers.items()} if not self._sent else \
+            {tuple(sent["key"]) or (k,): self.numbers[k] for k, sent in self._sent.items() if k in self.numbers}
+        return {**named, ("actions",): self.action}
+
+    def fingerprint(self) -> str:
+        """What tells this dataset, read at this rate and horizon, from another: a run is gone on with on its own. Its
+        pictures and its maps, too many to read, are told by the names and the sizes of the files they are in."""
+        files = sorted((path.relative_to(self.folder).as_posix(), path.stat().st_size)
+                       for part in ("data", "videos") for path in (self.folder / part).rglob("*")
+                       if path.is_file() and not path.name.startswith("."))
+        h = hashlib.sha256(json.dumps([self.info["features"], self.fps, self.stride, self.horizon,
+                                       sorted(self.tasks.items()), files], sort_keys=True).encode())
+        for part in (self.action, self.episode, self.success, self._task_index, *self.numbers.values()):
+            h.update(np.ascontiguousarray(part))
+        return h.hexdigest()[:32]
+
+    # --- the numbers of every frame ---------------------------------------------------------------------------------
+    def _read(self, features: dict) -> None:
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
+                                 hint="pip install 'sequence-ai[train]' torch") from None
+
+        found = check(self.folder)
+        self.left_out, self.unread = found.left_out(), found.unread
+        self.cameras = [k for k, f in features.items() if k.startswith("observation.") and f["dtype"] in _VISUAL
+                        and k not in self.unread]
+        self.files = [f for f in data_files(self.folder) if f not in found.unread_files]
+        numbers = [k for k, f in features.items() if k.startswith("observation.") and f["dtype"] not in _VISUAL
+                   and k not in self.unread]
+        self.maps = [k for k in numbers if _wide(features[k])]
+        numbers = [k for k in numbers if k not in self.maps]
+        tables, kept = [], []
+        for file in self.files:
+            table = pq.read_table(file, columns=["action", "episode_index", "task_index", *numbers])
+            kept.append(np.isin(table["episode_index"].to_numpy(), list(self.left_out), invert=True))
+            if kept[-1].any():
+                tables.append(table.filter(pa.array(kept[-1])))
+        self._rows = np.cumsum([0, *map(len, kept)])                        # each file's first row, among all of them,
+        self._kept = np.flatnonzero(np.concatenate(kept))                    # and each frame's
+        # a column that came to hold a wider number is of another type in the files of before
+        table = pa.concat_tables(tables, promote_options="permissive")
+
+        self.action = self._column("action", table)
+        self.numbers = {name: self._column(name, table) for name in numbers}
+        index = table["episode_index"].to_numpy()
+        self._task_index = table["task_index"].to_numpy()
+        self.start = np.flatnonzero(np.r_[True, index[1:] != index[:-1]])   # each episode's first frame, and its end
+        self.end = np.r_[self.start[1:], len(index)]
+        self.episode = np.repeat(np.arange(len(self.start)), self.end - self.start)
+        self.tasks, self._episodes = found.tasks, found.said
+        self._own_index = index[self.start]                                 # each episode's number in the dataset
+        # a dataset that labels none is one of demonstrations
+        self.success = np.array([found.success[int(e)] is not False for e in self._own_index])
+
+    def _column(self, name: str, table: Any = None) -> np.ndarray:
+        """A column's value in every frame, a frame a row: of `table`, or read from its files."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        if table is None:
+            table = pa.concat_tables([pq.read_table(f, columns=[name]) for f in self.files],
+                                     promote_options="permissive").take(self._kept)
+        return self._values(name, table[name])
+
+    def _map(self, name: str, i: int) -> np.ndarray:
+        """Frame i's numbers of a column too wide to keep every frame's."""
+        path, row = self._row_of(i)
+        with _reading(path):
+            return self._values(name, _files().column(path, name).slice(row, 1))[0].copy()
+
+    def _values(self, name: str, held: Any) -> np.ndarray:
+        """What some rows of a column hold, a row each in the shape the dataset says."""
+        import pyarrow as pa
+
+        shape, flat = self.info["features"][name].get("shape") or [1], held.combine_chunks()
+        while pa.types.is_list(flat.type) or pa.types.is_large_list(flat.type) \
+                or pa.types.is_fixed_size_list(flat.type):
+            flat = flat.flatten()
+        values = flat.to_numpy(zero_copy_only=False)
+        if values.dtype == np.float64 and name not in self._sent:       # what a robot sent is handed back as it was
+            values = values.astype(np.float32)
+        if len(values) != len(held) * int(np.prod(shape)):
+            raise InvalidRequest(f"{self.folder}: some frames have no {name}")
+        return values.reshape(len(held), *shape)
+
+    def _row_of(self, i: int) -> tuple:
+        """(the file that holds frame i, which of its rows it is)."""
+        i = int(self._kept[i])
+        file = int(np.searchsorted(self._rows, i, side="right")) - 1
+        return self.files[file], i - int(self._rows[file])
+
+    def _sent_as(self) -> dict:
+        """{a column: {"key": where the robot's observation held it, "dtype", "shape", and "plain" where it was a list
+        or a number of Python's own and no array}} of a dataset `sequence data export` wrote; empty for any other."""
+        path = self.folder / "meta" / "capture.json"
+        if not path.is_file():
+            return {}
+        with _reading(path):
+            sent_as = json.loads(path.read_text()).get("sent_as") or {}
+            for column, sent in sent_as.items():
+                dtype = np.dtype(sent.get("dtype", "f4"))
+                if dtype.kind not in "biuf" or dtype.itemsize > 8:
+                    raise InvalidRequest(f"{path}: {column} was sent as {dtype}, and an observation holds numbers")
+        return sent_as
+
+    def _as_sent(self, columns: dict) -> dict:
+        """The observation the robot sent, of its columns: each under its own key again, in its own type."""
+        out: dict = {}
+        for column, sent in self._sent.items():
+            value, holder = columns[column], out
+            if "dtype" in sent:
+                value = value.astype(sent["dtype"])
+            if column in self.cameras and "shape" in sent:          # a video's sides are even, and its own may be odd
+                value = value[:sent["shape"][0], :sent["shape"][1]]
+            if sent.get("plain"):
+                value = value.tolist()
+            if not sent["key"]:                                     # an observation that is one array, under no key
+                return value
+            *above, key = sent["key"]
+            for k, after in zip(above, [*above[1:], key]):
+                holder = _put(holder, k, [] if isinstance(after, int) else {})
+            _put(holder, key, value)
+        return out
+
+    # --- its pictures ------------------------------------------------------------------------------------------------
+    def _picture(self, camera: str, episode: int, i: int) -> np.ndarray:
+        """Frame i of `camera`, (height, width, 3) uint8; of a depth camera's pictures, (height, width) distances."""
+        if self.info["features"][camera]["dtype"] == "image":
+            return self._still(camera, i)
+        own = int(self._own_index[episode])
+        meta = self._episodes.get(own, {})
+        place = {"video_key": camera, "episode_index": own,
+                 "episode_chunk": own // int(self.info.get("chunks_size", 1000)),
+                 "chunk_index": meta.get(f"videos/{camera}/chunk_index", 0),
+                 "file_index": meta.get(f"videos/{camera}/file_index", 0)}
+        at = float(meta.get(f"videos/{camera}/from_timestamp") or 0.0) + (i - int(self.start[episode])) / self.fps
+        path = _inside(self.folder, self.info["video_path"], place)
+        with _reading(path), _files().video(path) as video:
+            return video.at(at, 0.5 / self.fps)
+
+    def _still(self, camera: str, i: int) -> np.ndarray:
+        from PIL import Image
+
+        path, row = self._row_of(i)
+        with _reading(path):
+            held = _files().column(path, camera)[row].as_py()
+        if held["bytes"] is None:
+            path = _inside(self.folder, held["path"], {})
+        with _reading(path):
+            image = Image.open(path if held["bytes"] is None else io.BytesIO(held["bytes"]))
+            # 16 bits or a float a pixel (PIL's modes I;16, I, F) is a depth camera's: its distances, and no shades
+            return np.array(image) if image.mode[0] in "IF" else np.asarray(image.convert("RGB"))
+
+
+class Together:
+    """Several datasets as one, their frames one after another: a policy's demonstrations, say, and what its own robots
+    recorded."""
+
+    def __init__(self, parts: Sequence[Episodes]) -> None:
+        """`parts`, each read at one rate and horizon. InvalidRequest, naming what differs, for two whose observations
+        or actions are not alike."""
+        self.parts = list(parts)
+        self.ends = np.cumsum([len(p) for p in self.parts])
+        like = _like(self.parts[0])
+        for part in self.parts[1:]:
+            theirs = _like(part)
+            differs = sorted(k for k in {*like, *theirs} if like.get(k) != theirs.get(k))
+            if differs:
+                said = ", ".join(f"{k} ({like.get(k, 'none')} and {theirs.get(k, 'none')})" for k in differs)
+                raise InvalidRequest(f"{self.parts[0].folder} and {part.folder} cannot be trained on together: they "
+                                     f"differ in {said}")
+
+    def __len__(self) -> int:
+        return int(self.ends[-1])
+
+    def __getitem__(self, i: int) -> dict:
+        part = int(np.searchsorted(self.ends, i, side="right"))
+        return self.parts[part][i - (int(self.ends[part - 1]) if part else 0)]
+
+    @property
+    def episodes(self) -> int:
+        """How many episodes they hold."""
+        return sum(p.episodes for p in self.parts)
+
+    @property
+    def success(self) -> np.ndarray:
+        """Whether each episode is labelled a success, in their order."""
+        return np.concatenate([p.success for p in self.parts])
+
+    def columns(self) -> dict:
+        """The numbers of every frame of each, in their order (Episodes.columns)."""
+        each = [p.columns() for p in self.parts]
+        return {at: np.concatenate([columns[at] for columns in each]) for at in each[0]}
+
+    def successes(self) -> np.ndarray:
+        """The frames of their successes, by their numbers."""
+        return np.concatenate([p.successes() + first for p, first in zip(self.parts, [0, *self.ends])])
+
+    def fingerprint(self) -> str:
+        """What tells these datasets, in this order, from others."""
+        return hashlib.sha256("".join(p.fingerprint() for p in self.parts).encode()).hexdigest()[:32]
+
+
+def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
+    """The statistics of `data`'s numbers (Episodes, or Together) over the frames `among` (None: all), nested as an
+    example's observation is, with the actions': {"observation.state": {"mean", "std", "min", "max", "q01", "q99"},
+    ..., "actions": {...}}, each an array of a frame's own shape."""
+    out: dict = {}
+    for at, values in data.columns().items():
+        values = (values if among is None else values[among]).astype(np.float64)
+        q01, q99 = np.quantile(values, [0.01, 0.99], axis=0)
+        held = {"mean": values.mean(0), "std": values.std(0), "min": values.min(0), "max": values.max(0),
+                "q01": q01, "q99": q99}
+        holder = out
+        for key in at[:-1]:
+            holder = holder.setdefault(key, {})
+        holder[at[-1]] = {k: np.asarray(v, dtype=np.float32) for k, v in held.items()}
+    return out
+
+
+def _like(data: Episodes) -> dict:
+    """The shape of each value of an example of `data`, by its name in the observation the policy is handed."""
+    shapes = {"actions": data.action.shape[1:]}
+
+    def walk(value: Any, name: str) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, f"{name}.{k}" if name else str(k))
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, f"{name}.{i}")
+        else:
+            shapes[name] = "text" if isinstance(value, str) else value.shape
+
+    walk(data[0]["observation"], "")
+    return shapes
+
+
+class _Video:
+    """One video file, read a frame at a time at any time in it."""
+
+    def __init__(self, path: Path) -> None:
+        import av
+
+        self.path = path
+        self.container = av.open(os.path.abspath(path))     # a relative http:/there/a.mp4 would be asked of the network
+        self.stream = self.container.streams.video[0]
+        self.stream.codec_context.thread_count = 1      # a frame at random is a keyframe and one or two after it
+        self.frames: Optional[Iterator] = None
+        self.time = -1.0
+
+    def at(self, t: float, within: float) -> np.ndarray:
+        """The frame shown at `t` seconds, `within` seconds of it."""
+        # read on from the last frame where it is just before this one, else from the keyframe before it
+        if self.frames is None or not self.time < t - within <= self.time + 4 * within:
+            self.container.seek(max(0, int((t - within) / self.stream.time_base)), stream=self.stream)
+            self.frames = self.container.decode(self.stream)
+        for frame in self.frames:
+            self.time = float(frame.pts * self.stream.time_base)
+            if self.time > t - within:
+                if self.time >= t + within:
+                    break
+                return frame.to_ndarray(format="rgb24")
+        self.frames = None
+        raise InvalidRequest(f"{self.path} has no frame at {t:.3f} s")
+
+    def close(self) -> None:
+        """The file let go."""
+        self.container.close()
+
+
+class _Files:
+    """What a process has open to read pictures from, whichever dataset and thread asks: videos, each read by one
+    thread at a time, and the columns of parquet files that hold pictures or maps."""
+
+    def __init__(self) -> None:
+        self.process, self.lock, self.unpacking = os.getpid(), threading.Lock(), threading.Lock()
+        self.idle: OrderedDict = OrderedDict()      # {a file: its videos that no thread reads now}, the last read last
+        self.videos = 0                             # how many are open, those a thread reads now among them
+        self.columns: dict = {}                     # {(a parquet file, a column of it): its values}
+
+    @contextlib.contextmanager
+    def video(self, path: Path) -> Iterator[_Video]:
+        """The video at `path`, no other thread's until this one is done with it."""
+        file = _file(path)
+        with self.lock:
+            idle = self.idle.pop(file, [])
+            video = idle.pop() if idle else None
+            if idle:
+                self.idle[file] = idle
+            self.videos += video is None
+            unused = self._longest_idle() if self.videos > _OPEN_VIDEOS else None
+        if unused is not None:
+            unused.close()
+        try:
+            video = video or _Video(path)
+            yield video
+        finally:
+            with self.lock:
+                if video is None:                       # it did not open
+                    self.videos -= 1
+                else:
+                    self.idle.setdefault(file, []).append(video)
+                    self.idle.move_to_end(file)
+
+    def _longest_idle(self) -> Optional[_Video]:
+        for file, idle in self.idle.items():
+            video = idle.pop(0)
+            if not idle:
+                del self.idle[file]
+            self.videos -= 1
+            return video
+        return None
+
+    def column(self, path: Path, name: str) -> Any:
+        """The values of the column `name` of the parquet file at `path`, read through memory. One is unpacked at a
+        time: it is as much as a file holds, and every thread asks for one at once as a training begins."""
+        held = _file(path), name
+        if held not in self.columns:
+            with self.unpacking:
+                if held not in self.columns:
+                    self.columns[held] = _mapped(path, name)
+        return self.columns[held]
+
+
+_FILES = _Files()
+
+
+def _files() -> _Files:
+    """This process's: one forked from another opens its own, as the two would move each other's place in a file."""
+    global _FILES
+    if _FILES.process != os.getpid():
+        _FILES = _Files()
+    return _FILES
+
+
+def _file(path: Path) -> tuple:
+    """Which file is at `path` now: a dataset may be written again where the one that was read is, and a path may start
+    from another directory than it did."""
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def _wide(feature: dict) -> bool:
+    """Whether a column of numbers is a map: a depth camera's, a cloud of points. The memory of a machine does not hold
+    every frame's, and no statistics are of them."""
+    return math.prod(feature.get("shape") or [1]) > _WIDE
+
+
+def _put(holder: Any, key: Any, value: Any) -> Any:
+    """`value` at `key` of a dict or a list, where nothing is there yet: what is there then."""
+    if isinstance(holder, dict):
+        return holder.setdefault(key, value)
+    holder.extend([None] * (key - len(holder)))                     # places that held what is no column
+    if key == len(holder):
+        holder.append(value)
+    return holder[key]
+
+
+def _mapped(path: Path, column: str) -> Any:
+    """`column` of a parquet file as an arrow file in the cache, read from there through memory: a parquet file's
+    pictures and maps are read a hundred megabytes at a time, whichever of them is asked for."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from .compiled import CACHE
+
+    st = path.stat()
+    named = hashlib.sha256(json.dumps([str(path.resolve()), column, st.st_size, st.st_mtime_ns]).encode()).hexdigest()
+    kept = CACHE / "datasets" / f"{named[:32]}.arrow"
+    if not kept.is_file():
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        part = kept.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        with pq.ParquetFile(path) as packed, pa.OSFile(str(part), "wb") as f:
+            with pa.ipc.new_file(f, pa.schema([packed.schema_arrow.field(column)])) as writer:
+                for rows in packed.iter_batches(batch_size=256, columns=[column]):
+                    writer.write_batch(rows.select([column]))
+        os.replace(part, kept)
+    return pa.ipc.open_file(pa.memory_map(str(kept))).read_all()[column]

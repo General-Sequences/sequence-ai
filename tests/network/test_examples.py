@@ -296,7 +296,8 @@ def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when
     finally:
         program.kill()
         program.wait()
-    lines = err.strip().splitlines()
+    # but for the line a robot that waited for the server's warm-up says of it
+    lines = [line for line in err.splitlines() if line.strip() and "is warming up" not in line]
     assert program.returncode == 130 and "Traceback" not in err, err[-3000:]
     assert len(lines) == 1 and lines[0].startswith("cancelled: Ctrl+C stopped the robots"), err[-3000:]
     assert out.strip() == "robots still driving: 0" and took < 5, (out, took)

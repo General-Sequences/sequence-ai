@@ -6,6 +6,7 @@ An arm - one robot - as a folder its author pushes and its robot runs (@seq.arm,
     package      an arm's folder as one .tar.gz, the same bytes for the same files, and its sha256 (pack, unpack)
     check        what a folder must be before it is pushed: its arm.py, its one @seq.arm class, its URDF's four checks
     robot        an arm by its name loaded on a robot from the platform: downloaded, checked, cached, made (load)
+    recorded     a dataset of a robot's own units read as its policy's, by its arm's recorded(row) (Recorded)
     description  what a robot is, as data an arm puts into its observations (seq.robot_description)
     arm_urdf     any URDF read into memory: its links, its joints and the tree they make
 """

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,16 +26,13 @@ from seq.cli_json import _print_json
 from seq.cli_parser import _OVERVIEW, build_parser
 from seq.errors import SeqAuthoringError
 from sequence_ai._core.plugins import first
+from sequence_ai._core.printable import printable as _printable
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "weights", "data", "check", "doctor", "skill")
+_OWN = ("init", "serve", "train", "weights", "data", "check", "doctor", "skill")
 
 _OPEN_FLAGS = {"unauthenticated": "set SEQUENCES_API_KEY"}
-
-
-
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     BrokenPipeError traceback."""
     from sequence_ai._core import proxy, transport
 
-    _line_by_line(sys.stdout)
+    _as_printed(sys.stdout)
 
     out = _Watched(sys.stdout)
     sys.stdout = out
@@ -142,14 +139,18 @@ def _reader_gone(out: _Watched) -> bool:
 
 
 
-def _line_by_line(stream: Any) -> None:
-    """Each line `seq` prints written as it is printed, whatever its stdout is: a script's, CI's or a pipe's would
-    hold it until it filled, and a command that waits - `sequence gpu logs --follow` - would keep its lines from whoever
-    reads them until it ended. A stream that cannot be set so is left as it is."""
-    if getattr(stream, "line_buffering", True):
-        return
+def _as_printed(stream: Any) -> None:
+    """What `sequence` prints written as it is printed, whatever its stdout is. Each line at once: a script's, CI's or a
+    pipe's would hold it until it filled, and a command that waits - `sequence gpu logs --follow` - would keep its lines
+    from whoever reads them until it ended. A character stdout's encoding has none of as its escape, as Python writes
+    stderr: on Windows one sent to a file is cp1252, where a city's name ("İzmir") would end `sequence gpu add` in a
+    UnicodeEncodeError with its GPU running. A stream that cannot be set so is left as it is."""
     try:
-        stream.reconfigure(line_buffering=True)
+        want: dict[str, Any] = {} if getattr(stream, "line_buffering", True) else {"line_buffering": True}
+        if getattr(stream, "errors", None) == "strict":
+            want["errors"] = "backslashreplace"
+        if want:
+            stream.reconfigure(**want)
     except (AttributeError, ValueError, OSError):
         pass
 
@@ -167,6 +168,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     argv, command = plugin.split(argv) if plugin is not None else (argv, None)
     args = ap.parse_args(argv)
+    if args.cmd == "train":
+        args.typed = argv
     if command is not None:
         args.command = command
     if not args.cmd:
@@ -177,7 +180,7 @@ def _main(argv: list[str] | None = None) -> int:
         group.print_help()
         return 2
 
-    if args.json and not (plugin is not None and plugin.json_ok(args)):
+    if args.json and _command(args) != "data show" and not (plugin is not None and plugin.json_ok(args)):
         return _failed(plugin, InvalidRequest(f"`sequence {_command(args)}` has no JSON output"), as_json=True)
     if plugin is not None:
         plugin.prepare(args)
@@ -233,12 +236,6 @@ def _failed(plugin: Any, exc: BaseException, command: str | None = None, *, as_j
     if plugin is not None:
         return plugin.report(exc, command)
     return _report(exc, command, own=_OPEN_FLAGS.get(getattr(exc, "code", None)))
-
-
-def _printable(text: str) -> str:
-    """What a terminal may be handed of `text`: Unicode's control characters (Cc) but a line break and a tab left out
-    (_CONTROL), as sequence-cloud prints what a machine, a build or a policy wrote."""
-    return _CONTROL.sub("", text)
 
 
 def _report(exc: BaseException, command: str | None = None, *, titles: dict | None = None, said: Any = (),
@@ -321,11 +318,21 @@ def _dispatch(args: argparse.Namespace) -> int:
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
                                  pipeline_parallel=args.pipeline_parallel)
-    if args.cmd == "data":
-        from sequence_ai._core import dataset
+    if args.cmd == "train":
+        from seq import train_local
+        from sequence_ai.engine.train import Stopped
 
-        dataset.export(args.recordings, args.out, fmt=args.format, fps=args.fps)
+        folder = _served(args.folder, args.base_url, "sequence train")
+        try:
+            out = train_local.train_folder(folder, args.name, dataset=args.dataset, arm=args.arm, weights=args.weights,
+                                           out=args.out, base_url=args.base_url)
+        except Stopped as stopped:
+            raise Stopped(f"{stopped}\n`{shlex.join(['sequence', *args.typed])}` goes on from there\n"
+                          f"`{_serves(args, stopped.out)}` serves it as it is") from None
+        print(f"trained: `{_serves(args, out)}` serves it")
         return 0
+    if args.cmd == "data":
+        return _cmd_data(args)
     if args.cmd == "check":
         from sequence_ai import check
 
@@ -345,14 +352,48 @@ def _dispatch(args: argparse.Namespace) -> int:
     return _cmd_weights(args)
 
 
+def _serves(args: argparse.Namespace, out: Any) -> str:
+    """The command that serves what `args`, a `sequence train`, wrote in `out`: over the policy's own weights it named,
+    which `out` does not hold."""
+    from seq.serve_local import part_and_folder
+    from sequence_ai.engine.trained import holds
+
+    own = [w for w in args.weights or () if not holds(part_and_folder(w)[1])]
+    return shlex.join(["sequence", "serve", args.folder, *(["--name", args.name] if args.name else []),
+                       *(word for one in (*own, str(out)) for word in ("--weights", one))])
+
+
+def _cmd_data(args: argparse.Namespace) -> int:
+    """`sequence data show|label|export`: a dataset looked through, its episodes labelled, or one made of recordings."""
+    if args.data_cmd == "export":
+        from sequence_ai._core import dataset
+
+        dataset.export(args.recordings, args.out, fmt=args.format, fps=args.fps)
+        return 0
+    from seq import data_local
+
+    if args.data_cmd == "show":
+        shown = data_local.data_show(args.folder, say=lambda line: print(line, file=sys.stderr))
+        if args.json:
+            _print_json(shown)
+        else:
+            print("\n".join(data_local.shown_lines(shown)))
+        return 0
+    chosen = list(dict.fromkeys(data_local.episodes_named(args.episodes)))
+    now = list(data_local.data_label(args.folder, chosen, success=args.success).values())
+    print(f"{len(chosen):,} episode{'s' * (len(chosen) != 1)} labelled a {'success' if args.success else 'failure'}: "
+          f"now {now.count(True):,} succeeded, {now.count(False):,} failed, {now.count(None):,} not labelled")
+    return 0
+
+
 def _command(args: argparse.Namespace) -> str:
     sub = getattr(args, f"{args.cmd}_cmd", None)
     return f"{args.cmd} {sub}" if sub else args.cmd
 
 
-def _served(given: str, base_url: str | None) -> str:
+def _served(given: str, base_url: str | None, command: str = "sequence serve") -> str:
     """
-    What `sequence serve <given>` serves: the folder or .py file of that name here - or, where there is none and
+    What `sequence serve <given>` serves, or `sequence train <given>` trains (`command`): the folder or .py file of that name here - or, where there is none and
     the name is a template's (pi05-droid), that template's code as `sequence init` writes it, kept on this
     machine (template_fetch.keep), whose weights `sequence serve` then downloads with your key as it does for any folder.
 
@@ -369,7 +410,7 @@ def _served(given: str, base_url: str | None) -> str:
 
     if Path(given).exists() or not template_fetch.names_a_template(given):
         return given
-    name = template_fetch.template_name(given, "sequence serve")
+    name = template_fetch.template_name(given, command)
     got = template_fetch.fetch(name, base_url)
     if got is None:
         raise NotFound(f"{given}: no such folder, and no template by that name",

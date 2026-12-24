@@ -10,7 +10,7 @@ WHY one module: every command shows a time the same way - in your own zone, name
 console do.
 Usage and bills are the exception: `sequence usage` and a policy's monthly budget go by the billing period, the UTC
 month, and say UTC, as the console's Usage pages and invoices do; and every day of the bill - the free credit's renewal
-(`sequence account`), a credit's day, a plan's end and an invoice's period - is the UTC day and says UTC
+(`sequence account`), a credit's day and an invoice's period - is the UTC day and says UTC
 (`utc=True`), as the console's Billing page says them.
 `--json` prints what the gateway sent (ISO with offsets, epoch numbers), for scripts; nothing here touches it.
 """

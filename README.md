@@ -322,6 +322,7 @@ Network layer:
 ```
 sequence_ai/
   engine/        inference layer: serve · optimize · load · cuda_graphs · batcher · replicas · slack
+                 training: train · trained · lerobot · lerobot_check · lerobot_writer · mp4
   network/       network layer
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
@@ -332,7 +333,7 @@ sequence_ai/
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
   base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
-seq/             sequence init, serve and weights get, and the decorators a policy is written with
+seq/             sequence init, train, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
 examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component
 docs/            one page per question, the measurements, the FAQ
@@ -356,6 +357,8 @@ tools/           writes llms-full.txt
   - [Should I run two replicas of a policy on one GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md)
   - [How do I use the inference components with openpi, LeRobot or GR00T?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md)
   - [`slack`: scheduling by the slack an action chunk leaves](https://github.com/General-Sequences/sequence-ai/blob/main/docs/slack.md)
+- Training
+  - [How do I train a policy on my own data?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-train-a-policy-on-my-own-data.md)
 - Network layer
   - [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
   - [How do I serve my own model?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-my-own-model.md)

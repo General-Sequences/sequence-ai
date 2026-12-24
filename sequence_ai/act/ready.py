@@ -88,11 +88,11 @@ class _Ready:
         it in line. A worker started for it is
         billed from the moment its machine has its GPU, its start included.
 
-        Poll it every few seconds - as `wait_until_ready()` does (`poll_s`, 5 s). Each poll is one request on your key's
-        requests a minute (600 on Starter; the other plans: https://generalsequences.com/pricing/), which every robot on
-        the key shares, with its connects and keepalives; acts go to the worker and do not count. A robot polling every
-        0.5 s spends 120 of them a minute: five such robots fill Starter's, and the key's requests are refused (429)
-        until the minute rolls on.
+        Poll it every few seconds - as `wait_until_ready()` does (`poll_s`, 5 s). Each poll is one request, and a key
+        makes up to 2,400 requests a minute, which every robot on it shares, with its connects and keepalives; acts go
+        to the worker and do not count. All of an account's keys together make up to 24,000. A robot polling every
+        0.5 s spends 120 of them a minute: twenty such robots spend all of a key's, and the key's requests are refused
+        (429) until the minute rolls on.
 
         While a worker's start is getting its GPU it is (False, None), and the returned Ready's eta_unknown is
         "waiting_for_card", since how long that takes is not known in advance. Once it has its GPU, eta counts down to
@@ -146,9 +146,9 @@ class _Ready:
 
 
             raise Unavailable(
-                f"{exc.message} - ready() polls count against the key's requests a minute, with every robot's on "
-                "the key: poll every few seconds, as wait_until_ready() does (every 5 s), or at the line's "
-                "retry_after_s", status=exc.status, code=exc.code, body=exc.body, details=exc.details,
+                f"{exc.message} - each ready() poll is a request, and so is each of your other robots': poll every few "
+                "seconds, as wait_until_ready() does (every 5 s), or at the line's retry_after_s",
+                status=exc.status, code=exc.code, body=exc.body, details=exc.details,
                 retry_after_s=exc.retry_after_s, request_id=exc.request_id, hint=exc.hint) from exc
 
     def wait_until_ready(self, timeout_s: float | None = None, poll_s: float = 5.0) -> float:

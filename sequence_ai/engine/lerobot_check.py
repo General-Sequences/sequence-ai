@@ -1,0 +1,647 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
+# SPDX-License-Identifier: Apache-2.0
+"""
+What a LeRobot dataset holds, and which of its episodes cannot be trained on: read from its metadata, its numbers and
+its videos' own tables, no picture decoded.
+
+    from sequence_ai.engine.lerobot_check import check
+
+    found = check("towels")         # a folder in LeRobot's v3.0 or v2.1 form
+    found.wrong                     # [{"episode": 3, "file": "videos/...", "why": "the video has 43 of its 50 frames"}]
+    found.suspicious                # the same of what is trained on and worth a look: nothing moves in it
+    found.success                   # {0: True, 1: False, 2: None}: each episode's label
+
+In one sentence: meta/episodes says how many frames each episode has, in which rows, and at which seconds of which
+video -> the numbers of every frame are read, and of each video the table that says when its frames are shown -> an
+episode whose frames are not all there, not in order or not numbers is listed by its number, with the file and the
+reason. What is wrong of every episode is listed once, under none: "episode": None.
+
+WHY by episode: one take whose video was cut short is no reason to train on none of the four hundred others.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+from ..errors import InvalidRequest, MissingPackage, SequencesError
+from .mp4 import shown
+
+__all__ = ["Found", "check", "data_files", "listed", "read_info"]
+
+_VISUAL = ("video", "image")
+_WON = ("next.success", "is_episode_successful", "is_success")      # a frame's columns that say its episode succeeded
+_LABELS = "a label is True, False, 1, 0 or nothing"
+_WIDE = 1024                    # a column of more numbers a frame is a map, a depth camera's: they are not read here
+_SHORT_S = 1.0                  # an episode shorter than this holds hardly one chunk of actions
+_STILL = 0.01                   # of the dataset's range: an episode in which every number moves by less is still
+_THREADS = 8
+
+
+@dataclass
+class Found:
+    """What check() read of a dataset, each episode by its number."""
+
+    folder: Path
+    info: dict                                          # meta/info.json
+    said: dict = field(default_factory=dict)            # {an episode: its row of meta/episodes, but for its statistics}
+    frames: dict = field(default_factory=dict)          # {an episode: how many frames its data holds}
+    success: dict = field(default_factory=dict)         # {an episode: True, False, or None where nothing labels it}
+    tasks: dict = field(default_factory=dict)           # {task_index: the task in words}
+    episode_tasks: dict = field(default_factory=dict)   # {an episode: the task_index of each task its frames are of}
+    wrong: list = field(default_factory=list)           # [{"episode", "file", "why"}]: what cannot be trained on
+    suspicious: list = field(default_factory=list)      # the same of what is worth a look
+    unread: dict = field(default_factory=dict)          # {a column of the observations no example holds: why}
+    unread_files: set = field(default_factory=set)      # the data files that cannot be read
+
+    def left_out(self) -> dict:
+        """{an episode that cannot be trained on: why}. InvalidRequest where none can."""
+        why: dict = {}
+        for each in self.wrong:
+            why.setdefault(each["episode"], f"{each['why']} ({each['file']})" if each["file"] else each["why"])
+        if None in why:
+            raise InvalidRequest(f"{self.folder}: {why[None]}")
+        if len(why) == len(self.frames):
+            first = "; ".join(f"episode {n}: {said}" for n, said in list(why.items())[:3])
+            raise InvalidRequest(f"{self.folder}: none of its {len(why)} episodes can be trained on: {first}")
+        return why
+
+
+def read_info(folder: str | os.PathLike) -> dict:
+    """A dataset's meta/info.json. InvalidRequest for a folder with none, one that does not say its frames' rate and
+    columns, or a dataset in a form that is not read."""
+    path = Path(folder) / "meta" / "info.json"
+    if not path.is_file():
+        raise InvalidRequest(f"{folder} is no LeRobot dataset: it has no meta/info.json")
+    with _reading(path):
+        info = json.loads(path.read_text())
+        version, fps = str(info.get("codebase_version", "")), float(info["fps"])
+        for feature in dict(info["features"]).values():
+            feature["dtype"], int(np.prod(feature.get("shape") or [1]))
+    if not version.startswith(("v3.", "v2.")):
+        raise InvalidRequest(f"{folder} is a LeRobot {version or 'dataset of no version'}: v3.0 and v2.1 are read")
+    if not (math.isfinite(fps) and fps > 0):
+        raise InvalidRequest(f"{folder} holds {fps:g} frames a second, by its meta/info.json: no such rate is played")
+    return info
+
+
+def data_files(folder: Path) -> list:
+    """The files of a dataset's frames, in the order of their rows. InvalidRequest where it has none."""
+    files = sorted(p for p in (folder / "data").glob("*/*.parquet") if not p.name.startswith("."))
+    if not files:
+        raise InvalidRequest(f"{folder} holds no data/*/*.parquet file")
+    return files
+
+
+def listed(folder: Path) -> dict:
+    """A dataset's own list of its episodes: {each file of it: its rows, but for their statistics}. InvalidRequest where
+    there is none, or one that cannot be read."""
+    import pyarrow.parquet as pq
+
+    out: dict = {}
+    if not str(read_info(folder)["codebase_version"]).startswith("v3."):
+        files = [folder / "meta" / "episodes.jsonl"]
+    else:
+        files = sorted(p for p in (folder / "meta" / "episodes").glob("*/*.parquet") if not p.name.startswith("."))
+        if not files:
+            raise InvalidRequest(f"{folder} has no meta/episodes, which says where each episode is")
+    for path in files:
+        try:
+            if path.suffix == ".jsonl":
+                out[path] = _lines(path)
+            else:
+                file = pq.ParquetFile(path)
+                out[path] = file.read(columns=[c for c in file.schema_arrow.names if not c.startswith("stats/")]
+                                      ).to_pylist()
+            for row in out[path]:
+                row["episode_index"] = int(row["episode_index"])
+        except (OSError, ValueError, KeyError) as exc:
+            raise InvalidRequest(f"{folder}: {path.relative_to(folder).as_posix()}: {_why(exc, path)}") from None
+    return out
+
+
+def check(folder: str | os.PathLike) -> Found:
+    """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
+    is no such dataset."""
+    try:
+        import pyarrow  # noqa: F401
+    except ImportError:
+        raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
+                             hint="pip install 'sequence-ai[data]'") from None
+    with _reading(Path(folder)):
+        return _Check(Path(folder)).run()
+
+
+@dataclass
+class _Rows:
+    """What a data file holds of one episode, rows that stand one after another."""
+
+    file: str
+    first: Optional[int]                                # its first row in the dataset, where that is known
+    n: int
+    index: Optional[tuple]                              # from and to which number its frames count themselves
+    tasks: list
+    won: dict                                           # {a column of _WON: what it says of the episode}
+    wrong: list                                         # why its numbers cannot be trained on
+    blank: dict                                         # {a column with no number in it from end to end: the same}
+    low: np.ndarray                                     # each number's least and most
+    high: np.ndarray
+    pace: float                                         # frames a second, by their timestamps; 0 where they say none
+    digest: Any                                         # of its numbers, and then of its videos' frames
+
+
+class _Check:
+    """One look through a dataset."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder, info = folder, read_info(folder)
+        self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
+        seen = {k: f for k, f in info["features"].items() if k.startswith("observation.") or k == "action"}
+        self.found = Found(folder, info, unread={k: _unread(f) for k, f in seen.items() if _unread(f)})
+        seen = {k: f for k, f in seen.items() if k not in self.found.unread}
+        self.videos = [k for k, f in seen.items() if f["dtype"] == "video"]
+        self.images = [k for k, f in seen.items() if f["dtype"] == "image"]
+        numbers = {k: int(np.prod(f.get("shape") or [1])) for k, f in seen.items() if f["dtype"] not in _VISUAL}
+        self.numbers = {k: n for k, n in numbers.items() if n <= _WIDE}
+        self.maps = [k for k in numbers if k not in self.numbers]
+        self.won = [k for k in _WON if k in info["features"]]
+        self.rows: dict = {}                            # {an episode: [_Rows]}
+
+    def run(self) -> Found:
+        """Everything looked at, once."""
+        found = self.found
+        self._meta()
+        with ThreadPoolExecutor(_THREADS) as pool:
+            unread = self._data(pool)
+            for n in sorted({*found.said, *self.rows}):
+                self._episode(n, unread)
+            self._labels()
+            self._videos(pool)
+        self._look()
+        good = self._good()
+        blank = [n for n in good if found.success[n] is None]
+        if blank and len(blank) < len(good):
+            named, others = _named(blank)
+            label = " ".join(["sequence data label", shlex.quote(str(self.folder)), *named])
+            self._wrong(None, "", f"{len(blank)} of its {len(good)} episodes are labelled neither a success nor a "
+                                  f"failure: label episode{'s' * (len(blank) > 1)} {' '.join(named)}"
+                                  f"{f' and {others:,} more' if others else ''} too, with `{label} --success` or "
+                                  f"`{label} --failed`")
+        total = len(found.frames)
+        for why in {each["why"]: None for each in found.wrong}:         # said of every episode, it is the dataset's
+            alike = [each for each in found.wrong if each["why"] == why]
+            if 1 < total == len({each["episode"] for each in alike}):
+                found.wrong = [{**alike[0], "episode": None}, *(each for each in found.wrong if each["why"] != why)]
+        found.wrong.sort(key=lambda each: -1 if each["episode"] is None else each["episode"])
+        return found
+
+    def _wrong(self, episode: Optional[int], file: str, why: str) -> None:
+        self.found.wrong.append({"episode": episode, "file": file, "why": why})
+
+    def _odd(self, episode: Optional[int], why: str, file: str = "") -> None:
+        self.found.suspicious.append({"episode": episode, "file": file, "why": why})
+
+    def _good(self) -> list:
+        """The episodes nothing is wrong of so far."""
+        broken = {each["episode"] for each in self.found.wrong}
+        return [n for n in sorted(self.rows) if n not in broken]
+
+    # --- what it says of itself ---------------------------------------------------------------------------------------
+    def _meta(self) -> None:
+        """The list of its episodes and that of its tasks."""
+        for row in (row for rows in listed(self.folder).values() for row in rows):
+            if row["episode_index"] in self.found.said:
+                self._wrong(row["episode_index"], "", "meta/episodes lists it twice")
+            self.found.said[row["episode_index"]] = row
+        if "action" not in {*self.numbers, *self.maps}:
+            self._wrong(None, "meta/info.json", "it holds no action to train on")
+        path = self.folder / "meta" / ("tasks.parquet" if self.v3 else "tasks.jsonl")
+        try:
+            self.found.tasks = _tasks(path)
+        except (OSError, ValueError, KeyError) as exc:
+            self._wrong(None, f"meta/{path.name}", _why(exc, path))
+
+    # --- the numbers of every frame -----------------------------------------------------------------------------------
+    def _data(self, pool: Any) -> dict:
+        """Every data file read, its episodes put in `rows`: {a file that cannot be read: why}."""
+        unread, at = {}, 0
+        files = data_files(self.folder)
+        for path, got in zip(files, pool.map(self._file, files)):
+            if isinstance(got, str):
+                unread[self._name(path)], at = got, None                # which rows the next ones are is not known then
+                self.found.unread_files.add(path)
+                continue
+            episodes, count, label = got
+            if label:
+                self._wrong(None, self._name(path), label)
+            for n, rows in episodes:
+                rows.first = None if at is None else at + rows.first
+                self.rows.setdefault(n, []).append(rows)
+            at = None if at is None else at + count
+        # a column with no number in any episode is one that nobody filled in: no policy is trained on it
+        parts = [rows for each in self.rows.values() for rows in each]
+        for column in {c: None for rows in parts for c in rows.blank}:
+            if all(column in rows.blank for rows in parts):
+                self._odd(None, f"{column} holds no number in any episode")
+                continue
+            for rows in parts:
+                rows.wrong += [rows.blank[column]] if column in rows.blank else []
+        return unread
+
+    def _file(self, path: Path) -> Any:
+        """([(an episode, its _Rows)], how many rows there are, what is wrong of its labels) of a data file, or why it
+        cannot be read."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        needed = ["episode_index", "task_index", *self.numbers]
+        try:
+            file = pq.ParquetFile(pa.memory_map(str(path)))         # a path would be asked first what it is a path of
+            there = file.schema_arrow.names
+            gone = [c for c in (*needed, *self.maps, *self.images) if c not in there]
+            if gone:
+                raise ValueError(f"it has no column {', '.join(gone)}")
+            table = file.read(columns=[*needed, *(c for c in ("frame_index", "timestamp", "index", *self.won)
+                                                  if c in there)], use_threads=False)
+            absent = {**{c: _absent(file, c, c) for c in self.maps},
+                      **{c: _absent(file, c, f"{c}.bytes") for c in self.images}}
+        except (OSError, ValueError) as exc:
+            return _why(exc, path)
+        columns, label = {}, ""
+        for name in table.column_names:
+            try:
+                columns[name] = _votes(table[name]) if name in self.won else _numbers(table[name],
+                                                                                      self.numbers.get(name, 1))
+            except ValueError as exc:
+                label = f"{name} is {exc} at a frame: {_LABELS}"
+        episode = np.nan_to_num(columns["episode_index"][0][:, 0], nan=-1).astype(np.int64)
+        starts = np.flatnonzero(np.r_[True, episode[1:] != episode[:-1]][:len(episode)])
+        name = self._name(path)
+        return [(int(episode[a]), self._rows(name, columns, absent, int(a), int(b)))
+                for a, b in zip(starts, [*starts[1:], len(episode)])], len(episode), label
+
+    def _rows(self, file: str, columns: dict, absent: dict, a: int, b: int) -> _Rows:
+        """Rows a to b of a data file, an episode's."""
+        held = {c: tuple(part[a:b] for part in parts) for c, parts in columns.items()}
+        digest, wrong, blank = hashlib.blake2b(digest_size=16), [], {}
+        for c, width in self.numbers.items():
+            why = _unfit(c, *held[c], width)
+            if why and c not in ("action", "observation.state") and np.isnan(held[c][0]).all() and held[c][1].all():
+                blank[c] = why
+            elif why:
+                wrong.append(why)
+            digest.update(held[c][0].tobytes())
+        wrong += [f"frame {np.flatnonzero(gone[a:b])[0]} has no {c}" for c, gone in absent.items()
+                  if gone is not None and gone[a:b].any()]
+        numbers = np.concatenate([held[c][0] for c in self.numbers] or [np.zeros((b - a, 1))], axis=1)
+        index = held["index"][0][:, 0] if "index" in held else None
+        frame, at = (held[c][0][:, 0] if c in held else None for c in ("frame_index", "timestamp"))
+        took = float(at[-1] - at[0]) if at is not None else 0
+        return _Rows(file, a, b - a, None if index is None else (index[0], index[-1] + 1),
+                     np.unique(held["task_index"][0]).tolist(),
+                     {c: _said(held[c][0]) for c in self.won if c in held}, [*wrong, *self._in_time(frame, at)], blank,
+                     numbers.min(axis=0), numbers.max(axis=0), (b - a - 1) / took if took > 0 else 0.0, digest)
+
+    def _in_time(self, frame: Optional[np.ndarray], at: Optional[np.ndarray]) -> Iterable[str]:
+        """What is wrong of when an episode's frames are. A picture in a video is found by its frame's place among the
+        episode's rows, which are then one a picture from the first on; without one they only are to be in order."""
+        if frame is not None:
+            step = np.diff(frame)
+            off = np.flatnonzero(step != 1 if self.videos else step <= 0)
+            if len(off):
+                yield f"frame {frame[off[0] + 1]:g} comes after frame {frame[off[0]]:g}"
+        if at is not None and self.videos:
+            off = np.flatnonzero(~(np.abs(at - np.arange(len(at)) / self.fps) < 0.5 / self.fps))
+            if len(off):
+                yield (f"frame {off[0]} is at {at[off[0]]:.3f} s by its timestamp, and at {self.fps:g} frames a second "
+                       f"it is at {off[0] / self.fps:.3f} s")
+
+    # --- an episode ---------------------------------------------------------------------------------------------------
+    def _episode(self, n: int, unread: dict) -> None:
+        """What meta/episodes says of episode n, held to its rows."""
+        said, rows = self.found.said.get(n, {}), self.rows.get(n, [])
+        self.found.frames[n] = sum(r.n for r in rows)
+        self.found.episode_tasks[n] = sorted({int(t) for r in rows for t in r.tasks if t == t})
+        where, length = self._place(n, said), said.get("length")
+        if not rows:
+            where = where or next(iter(unread), "")         # nothing says where they are: in a file that is not read
+            self._wrong(n, where, unread.get(where) or (
+                "the file is not there" if where and not (self.folder / where).is_file() else
+                f"none of its {length} frames is in the data" if length else "it has no frame"))
+            return
+        first, others = rows[0], rows[1:]
+        for why in first.wrong:
+            self._wrong(n, first.file, why)
+        begin, end = said.get("dataset_from_index"), said.get("dataset_to_index")
+        own = None if first.first is None else (first.first, first.first + first.n)
+        unknown = [t for t in first.tasks if t not in self.found.tasks]
+        if others:
+            self._wrong(n, others[0].file, f"its rows are in {len(rows)} places of the data, not one after another")
+        elif n not in self.found.said:
+            self._wrong(n, first.file, "meta/episodes does not list it")
+        elif length not in (None, first.n):
+            self._wrong(n, first.file, f"meta/episodes says it has {length} frames, and its data has {first.n}")
+        elif None not in (begin, end) and (own or first.index) and (begin, end) not in (own, first.index):
+            self._wrong(n, first.file, "meta/episodes says its rows are {} to {}, and they are {:g} to {:g}".format(
+                begin, end, *(own or first.index)))
+        elif where not in ("", first.file):
+            self._wrong(n, where, f"meta/episodes says it is in this file, and it is in {first.file}")
+        if unknown and self.found.tasks:
+            self._wrong(n, first.file, f"it is of task {unknown[0]:g}, which meta/tasks."
+                                       f"{'parquet' if self.v3 else 'jsonl'} does not name")
+
+    def _place(self, n: int, said: dict) -> str:
+        """The file an episode's rows are in, by what the dataset says of it; empty where it does not say."""
+        held = {"chunk_index": said.get("data/chunk_index"), "file_index": said.get("data/file_index")}
+        if self.v3 and None in held.values():
+            return ""
+        path = self.found.info.get("data_path") or (
+            "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet" if self.v3 else
+            "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet")
+        chunk = n // int(self.found.info.get("chunks_size", 1000))
+        return self._name(_inside(self.folder, path, {**held, "episode_index": n, "episode_chunk": chunk}))
+
+    def _labels(self) -> None:
+        """Each episode's label: that of meta/episodes, else of the frames' own column where it says one of them won."""
+        labels = {}
+        for n in self.found.frames:
+            value = self.found.said.get(n, {}).get("success")
+            try:
+                labels[n] = _label(value)
+            except ValueError as exc:
+                self._wrong(None, "", f"episode {n}'s success is {exc} in meta/episodes: {_LABELS}")
+                labels[n] = None
+        for column in self.won:
+            if all(label is None for label in labels.values()):
+                each = {n: next((r.won.get(column) for r in self.rows.get(n, ())), None) for n in labels}
+                # false of every frame it has is a column nobody filled in: public sets of demonstrations hold one
+                labels = each if any(each.values()) else labels
+        self.found.success = labels
+
+    # --- its videos ---------------------------------------------------------------------------------------------------
+    def _videos(self, pool: Any) -> None:
+        """Each episode's frames looked for in its videos, where a reader looks for them."""
+        wanted: dict = {}
+        for n in self._good():
+            for camera in self.videos:
+                try:
+                    path, *span = self._span(n, camera)
+                    wanted.setdefault(path, []).append((n, *span))
+                except ValueError as exc:
+                    self._wrong(n, "", str(exc))
+        for path, got in zip(wanted, pool.map(self._shown, wanted)):
+            for n, begin, end in wanted[path]:
+                why = got if isinstance(got, str) else self._held(self.rows[n][0], begin, end, *got)
+                if why:
+                    self._wrong(n, path, why)
+        good = set(self._good())
+        for path, parts in wanted.items():              # frames two have in common, though not all: whose are they?
+            parts = sorted((begin, n) for n, begin, _ in parts if n in good)
+            for (begin, n), (after, m) in zip(parts, parts[1:]):
+                both = round((begin - after) * self.fps) + self.found.frames[n]
+                if 0 < both < min(self.found.frames[n], self.found.frames[m]):
+                    self._odd(m, f"its first {both} frames of the video are episode {n}'s last", path)
+
+    def _span(self, n: int, camera: str) -> tuple:
+        """(an episode's video, from which second of it, to which or None). ValueError where that is not said."""
+        said, path = self.found.said.get(n, {}), self.found.info.get("video_path")
+        if not path:
+            raise ValueError("meta/info.json says no video_path, where the videos are")
+        chunk = n // int(self.found.info.get("chunks_size", 1000))
+        held = {k: said.get(f"videos/{camera}/{k}") for k in ("chunk_index", "file_index", "from_timestamp")}
+        if self.v3 and None in held.values():
+            raise ValueError(f"meta/episodes does not say where its video of {camera} is")
+        path = _inside(self.folder, path, {**held, "video_key": camera, "episode_chunk": chunk, "episode_index": n})
+        return (self._name(path), float(held["from_timestamp"] or 0),
+                said.get(f"videos/{camera}/to_timestamp") if self.v3 else None)
+
+    def _shown(self, path: str) -> Any:
+        """(when the frames of one of its videos are shown, their sizes), or why it has none."""
+        try:
+            return shown(self.folder / path)
+        except (OSError, ValueError) as exc:
+            return _why(exc, self.folder / path)
+
+    def _held(self, rows: _Rows, begin: float, end: Optional[float], times: np.ndarray, sizes: np.ndarray) -> str:
+        """Why an episode's frames are not in its video from `begin` on; empty where each is."""
+        half, at = 0.5 / self.fps, begin + np.arange(rows.n) / self.fps
+        k = np.searchsorted(times, at - half, side="right")         # the frame a reader takes: the first after that
+        there = np.append(times, np.inf)[k] < at + half
+        if not there.all():
+            return f"the video has {int(there.sum()) or 'none'} of its {rows.n} frames"
+        rows.digest.update(sizes[k].tobytes())
+        if end is not None and end - begin < (rows.n - 0.5) / self.fps:
+            return (f"meta/episodes gives it {end - begin:.2f} s of the video, and its {rows.n} frames are "
+                    f"{rows.n / self.fps:.2f} s")
+        return ""
+
+    # --- the whole ----------------------------------------------------------------------------------------------------
+    def _look(self) -> None:
+        """What is worth a look in the episodes nothing is wrong of."""
+        rows = {n: self.rows[n][0] for n in self._good()}
+        if not rows:
+            return
+        low, high = np.stack([r.low for r in rows.values()]), np.stack([r.high for r in rows.values()])
+        with np.errstate(invalid="ignore"):                         # of a column nobody filled in
+            moves = (high - low > _STILL * (high.max(axis=0) - low.min(axis=0))).any(axis=1)
+        seen: dict = {}
+        for (n, r), moved in zip(rows.items(), moves):
+            if r.n / self.fps < _SHORT_S:
+                self._odd(n, f"it is {r.n / self.fps:.2g} s long")
+            if not moved:
+                self._odd(n, "nothing moves in it: its action and its state stay where they are")
+            alike = seen.setdefault((r.n, r.digest.digest()), [])
+            if alike and self._stills(alike[0]) == self._stills(n):
+                self._odd(n, f"it is episode {alike[0]} again, byte for byte")
+            alike.append(n)
+        paces = [r.pace for r in rows.values() if r.pace]
+        if paces and not self.videos and not 0.9 < np.median(paces) / self.fps < 1.1:
+            self._odd(None, f"its timestamps are {np.median(paces):.3g} frames a second, and meta/info.json says "
+                            f"{self.fps:g}")
+        self.found.suspicious.sort(key=lambda each: -1 if each["episode"] is None else each["episode"])
+
+    def _stills(self, n: int) -> list:
+        """What tells the pictures of an episode that are kept in its data file."""
+        import pyarrow.parquet as pq
+
+        if not self.images:
+            return []
+        held = pq.read_table(self.folder / self.rows[n][0].file, columns=self.images,
+                             filters=[("episode_index", "=", n)])
+        return [hashlib.sha256(b"".join(p["bytes"] or str(p["path"]).encode() for p in held[c].to_pylist())).digest()
+                for c in self.images]
+
+    def _name(self, path: Path) -> str:
+        return "/".join(path.parts[len(self.folder.parts):])
+
+
+# --- a frame's numbers ------------------------------------------------------------------------------------------------
+def _numbers(column: Any, width: int) -> tuple:
+    """(the numbers of each row, `width` of them; how many each row has) of a column: NaN for what is none."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+    held = column.combine_chunks()
+    widths, ends = np.broadcast_to(1, len(held)), None
+    if pa.types.is_fixed_size_list(held.type) and not held.null_count:
+        widths, held = np.broadcast_to(held.type.list_size, len(held)), held.flatten()
+    while hasattr(held.type, "value_type"):                         # lists, of lists, to the numbers in them
+        inside = pc.fill_null(pc.list_value_length(held), 0).to_numpy(zero_copy_only=False)
+        ends = np.append(0, np.cumsum(widths)) if ends is None else ends
+        ends, held = np.append(0, np.cumsum(inside))[ends], held.flatten()
+        widths = np.diff(ends)
+    if held.null_count or pa.types.is_boolean(held.type):
+        held = held.cast(pa.float64())
+    values = held.to_numpy(zero_copy_only=False)
+    right = widths == width
+    if not right.all():
+        whole = np.full((len(widths), width), np.nan)
+        whole[right] = values[np.repeat(right, widths)].reshape(-1, width)
+        values = whole
+    return values.reshape(-1, width), widths
+
+
+def _unfit(name: str, values: np.ndarray, widths: np.ndarray, width: int) -> str:
+    """Why an episode's numbers of a column cannot be trained on; empty where they can."""
+    finite = np.isfinite(values)
+    bad = np.flatnonzero(~finite.all(axis=1))
+    if not len(bad):
+        return ""
+    k, more = bad[0], f", and at {len(bad) - 1} more" if len(bad) > 1 else ""
+    if not widths[k]:
+        return f"frame {k} has no {name}"
+    if widths[k] != width:
+        return f"{name} is {widths[k]} numbers a frame, and meta/info.json says {width}"
+    return f"{name} is {values[k][~finite[k]][0]:g} at frame {k}{more}"
+
+
+def _absent(file: Any, column: str, leaf: str) -> Optional[np.ndarray]:
+    """Which rows of a parquet file hold nothing in a column whose values are large, by what the file says of its part
+    `leaf`; None for no row, without the column read."""
+    import pyarrow.compute as pc
+
+    meta = file.metadata
+    leaves = [i for i in range(meta.num_columns) if f"{meta.schema.column(i).path}.".startswith(f"{leaf}.")]
+    said = [meta.row_group(g).column(i).statistics for g in range(meta.num_row_groups) for i in leaves]
+    if not any(s is not None and s.null_count for s in said):
+        return None
+    held = file.read(columns=[column])[column].combine_chunks()
+    if leaf == column:
+        return held.is_null().to_numpy(zero_copy_only=False)
+    return pc.and_(*(pc.struct_field(held, k).is_null() for k in ("bytes", "path"))).to_numpy(zero_copy_only=False)
+
+
+def _named(numbers: Iterable[int], most: int = 10) -> tuple:
+    """Episodes by their numbers: (as `sequence data label` takes them, ["3", "7", "12-20"], the first of many; how
+    many others there are)."""
+    runs: list = []
+    for n in sorted(numbers):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    return [f"{a}-{b}" if b > a else f"{a}" for a, b in runs[:most]], sum(b - a + 1 for a, b in runs[most:])
+
+
+def _label(value: Any) -> Optional[bool]:
+    """An episode's label, as a dataset may keep it: None for none. ValueError, holding it, for what is no label."""
+    if value is None or value == "" or value != value:
+        return None
+    if isinstance(value, (bool, int, float)) and value in (0, 1):
+        return bool(value)
+    raise ValueError(repr(value))
+
+
+def _votes(column: Any) -> tuple:
+    """(what each frame of a column of labels says: 1, 0, or -1 for nothing,). ValueError, holding it, for what is no
+    label."""
+    held = column.combine_chunks()
+    while hasattr(held.type, "value_type"):
+        held = held.flatten()
+    coded = held.dictionary_encode()
+    votes = [{True: 1, False: 0, None: -1}[_label(value)] for value in coded.dictionary.to_pylist()]
+    return (np.array([*votes, -1])[coded.indices.fill_null(len(votes)).to_numpy(zero_copy_only=False)],)
+
+
+def _said(votes: np.ndarray) -> Optional[bool]:
+    """What an episode's frames say of it: it won where one of them does."""
+    most = votes.max(initial=-1)
+    return None if most < 0 else bool(most)
+
+
+# --- files ------------------------------------------------------------------------------------------------------------
+@contextlib.contextmanager
+def _reading(path: Path) -> Iterator[None]:
+    """What a library raises of a file of the dataset that is missing or broken, as InvalidRequest that names it."""
+    try:
+        yield
+    except (SequencesError, MemoryError):
+        raise
+    except Exception as exc:
+        said = str(exc).partition("\n")[0]
+        raise InvalidRequest(f"{path!s:.300} cannot be read, and the dataset may not be whole: {type(exc).__name__}: "
+                             f"{said:.300}") from exc
+
+
+def _inside(folder: Path, named: Any, of: dict) -> Path:
+    """The file of a dataset that it calls `named`, each "{file_index:03d}" there filled from `of`. InvalidRequest for
+    one outside `folder`: a dataset may be anybody's, downloaded, and names what of this machine is read."""
+    name = re.sub(r"\{(\w+)(?::0(\d)d)?\}", lambda at: str(of.get(at[1], at[0])).zfill(int(at[2] or 0)), str(named))
+    name = os.path.normpath(name)
+    if os.path.isabs(name) or name.split(os.sep)[0] == os.pardir:
+        raise InvalidRequest(f"{folder} names a file outside itself, {name:.300}, which is not read")
+    return folder / name
+
+
+def _unread(feature: dict) -> Optional[str]:
+    """Why an example leaves a column of the observations out, where it does."""
+    if feature["dtype"] == "string":
+        return "words, where a policy is handed its episode's task"
+    said = {**(feature.get("video_info") or {}), **(feature.get("info") or {})}
+    if feature["dtype"] == "video" and (said.get("is_depth_map") or said.get("video.is_depth_map")
+                                        or str(said.get("video.pix_fmt")).startswith("gray1")):
+        return "depth packed into the shades of a video, which are not its distances"
+    return None
+
+
+def _tasks(path: Path) -> dict:
+    """{task_index: the task in words}, of a dataset's table of them. ValueError for one that does not say them."""
+    if path.suffix == ".jsonl":
+        return {int(line["task_index"]): line["task"] for line in _lines(path)}
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(path)
+    names = table.column_names
+    # LeRobot keeps the words as the index of a pandas table, which it named only later
+    index = json.loads((table.schema.metadata or {}).get(b"pandas", b"{}")).get("index_columns", [])
+    words = next((c for c in ("task", *index, "__index_level_0__") if isinstance(c, str) and c in names), "task")
+    for column, what in ((words, "the words"), ("task_index", "the number")):
+        if column not in names:
+            raise ValueError(f"it has no column {column}, {what} of each task: it has {', '.join(names)}")
+    return {n: text for n, text in zip(table["task_index"].to_pylist(), table[words].to_pylist()) if text is not None}
+
+
+def _lines(path: Path) -> list:
+    return [json.loads(line) for line in path.read_bytes().splitlines() if line.strip()]
+
+
+def _why(exc: Exception, path: Path) -> str:
+    """Why a file cannot be read, in a few words."""
+    if isinstance(exc, FileNotFoundError):
+        return "the file is not there"
+    with open(path, "rb") as f:
+        if f.read(20).startswith(b"version https://git-"):
+            return "it is a Git LFS pointer, not the file it stands for: run git lfs pull"
+    said = f"it has no {exc}" if isinstance(exc, KeyError) else (str(exc).splitlines() or [""])[0].rstrip(".")
+    return f"it cannot be read: {said}"

@@ -560,9 +560,9 @@ class _VideoDecoder(Decoder):
             raise MarkedError(f"{m.get(MARK)} frame {n} decoded to nothing")
         import numpy as np
 
-        rgb = frames[-1].to_ndarray(format="rgb24")
+
         h, w = int(m["h"]), int(m["w"])
-        return rgb if rgb.shape[:2] == (h, w) else np.ascontiguousarray(rgb[:h, :w])
+        return np.ascontiguousarray(frames[-1].to_ndarray(format="rgb24")[:h, :w])
 
 
 def decode_one(m: dict) -> Any:

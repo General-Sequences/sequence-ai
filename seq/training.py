@@ -1,0 +1,258 @@
+
+
+"""
+How a policy trains, written on the policy itself: the method that gives its loss, the one that makes its optimizer,
+and LoRA.
+
+    @seq.policy(name="towels", hz=30, action_chunk_valid_len=50, weights="hf://org/base",
+                init={"weights_dir": "{weights}"})
+    class Towels_user(seq.Policy):
+        def __init__(self, weights_dir): ...
+
+        @seq.infer
+        def infer(self, obs): ...                       # an observation in, its actions out
+
+        @seq.lora(rank=16)                              # without this line every weight is trained
+        @seq.loss(steps=20_000, batch_size=64)
+        def loss(self, obs, actions): ...               # the same observations, the actions that followed -> the loss
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.AdamW(params, lr=1e-4)
+
+        @seq.stats                                      # for a policy that normalizes by the data it is trained on
+        def stats(self, stats):
+            self.norm = stats                           # {"observation.state": {"mean", "std", ...}, "actions": ...}
+
+`sequence train <folder> --dataset <dataset>` trains it. The recipe is the policy's code; the data and the GPU are the
+command's. A constructor with a parameter `training` - def __init__(self, weights_dir, *, training=False) - is handed
+True there: gradient checkpointing, or weights kept in float32, which serving has no use for.
+
+The marks ride on the methods, as @seq.concurrent's does: no worker reads them, so a policy that trains deploys as one
+that does not.
+"""
+from __future__ import annotations
+
+import functools
+import inspect
+import re
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from seq.errors import PolicyDefinitionError
+from sequence_ai.base.by_name import takes_by_name
+
+__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats"]
+
+_LOSS, _OPTIMIZER, _LORA, _STATS = "__seq_loss__", "__seq_optimizer__", "__seq_lora__", "__seq_stats__"
+
+HOW_LOSS = "@seq.loss(steps=20_000, batch_size=64) on the method that returns the loss"
+_HOW = {_LOSS: HOW_LOSS,
+        _OPTIMIZER: "@seq.optimizer on the method that returns the optimizer",
+        _LORA: "@seq.lora(rank=16) on the @seq.loss method",
+        _STATS: "@seq.stats on a method that takes the statistics: def stats(self, stats)"}
+
+_CALLED = {_LOSS: ("the observations", ("actions", "mask", "success"), "(self, obs, actions)"),
+           _OPTIMIZER: ("the weights to train", ("steps",), "(self, params)"),
+           _STATS: ("the statistics", (), "(self, stats)")}
+
+
+@dataclass(frozen=True)
+class Lora:
+    """LoRA as @seq.lora(...) said it."""
+
+    rank: int
+    alpha: float
+    on: str | None
+    whole: str | None
+
+
+@dataclass(frozen=True)
+class Recipe:
+    """How a policy class trains: the names of its loss and optimizer methods, and their numbers."""
+
+    loss: str
+    steps: int
+    batch_size: int
+    action_chunk_len: int | None
+    optimizer: str
+    clip_norm: float | None
+    lora: Lora | None
+
+
+def _written_as(attr: str) -> Callable[[Any], Any]:
+    """On a decorator of this file: called with arguments it has not, it says how it is written."""
+    def wrap(decorator: Any) -> Any:
+        signature = inspect.signature(decorator)
+
+        @functools.wraps(decorator)
+        def checked(*args: Any, **kwargs: Any) -> Any:
+            try:
+                signature.bind(*args, **kwargs)
+            except TypeError as exc:
+                raise PolicyDefinitionError(f"{_seq(attr)}: {exc}: write {_HOW[attr]}") from None
+            return decorator(*args, **kwargs)
+
+        return checked
+
+    return wrap
+
+
+@_written_as(_LOSS)
+def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
+         action_chunk_len: Any = None) -> Callable[[Any], Any]:
+    """`@seq.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs, actions).
+
+    `obs` is a batch of observations as infer is handed them - each array with a first axis of batch_size, text a list -
+    and `actions` the actions that followed each, (batch_size, steps, numbers a step), a torch tensor on the policy's
+    device: as many steps as an answer is played, action_chunk_valid_len, or `action_chunk_len` for a model that
+    answers more than are. It returns one number, a torch tensor, or (that, {name: number}) with more to log. By name
+    it may also take `mask`, (batch_size, steps), False past an episode's end, where the episode's last action is
+    repeated; and `success`, (batch_size,), whether each comes from an episode labelled a success: a loss that takes it
+    is handed the failures too, which are left out of any other's."""
+    if fn is not None or steps is None or batch_size is None:
+        raise PolicyDefinitionError(f"@seq.loss needs its steps and batch size: write {HOW_LOSS}")
+    said = {"steps": _whole("@seq.loss(steps=...)", steps),
+            "batch_size": _whole("@seq.loss(batch_size=...)", batch_size),
+            "action_chunk_len": None if action_chunk_len is None else
+            _whole("@seq.loss(action_chunk_len=...)", action_chunk_len)}
+    return _mark(_LOSS, said)
+
+
+@_written_as(_OPTIMIZER)
+def optimizer(fn: Any = None, *, clip_norm: Any = None) -> Any:
+    """`@seq.optimizer` on the method that makes the optimizer: `def optimizer(self, params)`, handed the weights that
+    are trained, returns any torch optimizer. Several - Muon for the matrices and AdamW for the rest - and their
+    learning rate schedulers go in a tuple; each is stepped once a step. One that takes `steps` by name is handed how
+    many there are. `@seq.optimizer(clip_norm=1.0)`: the gradients scaled down where their norm, all together, is above
+    it (default: never)."""
+    mark = _mark(_OPTIMIZER, {"clip_norm": _above_0("@seq.optimizer(clip_norm=...)", clip_norm)})
+    return mark if fn is None else mark(fn)
+
+
+@_written_as(_LORA)
+def lora(fn: Any = None, *, rank: Any = None, alpha: Any = None, on: Any = None,
+         whole: Any = None) -> Callable[[Any], Any]:
+    """`@seq.lora(rank=16)` on the @seq.loss method, above it or below: the policy's weights stay as they are, and what
+    is trained is two small matrices on each linear layer, of this rank. `whole="action_head"`: the weights whose name
+    holds it are trained themselves (default: none). `on`: what the names of the layers that get a LoRA must hold
+    (default: every linear layer). Both are regular expressions, and a name is where the weight is on the policy,
+    model.action_head.0.weight for self.model's. `alpha`: the two are scaled by alpha / rank (default: rank, a scale of
+    1). It is of that one method: a policy built on another, whose loss is written again without it, trains every
+    weight."""
+    if fn is not None or rank is None:
+        raise PolicyDefinitionError(f"@seq.lora needs its rank: write {_HOW[_LORA]}")
+    rank = _whole("@seq.lora(rank=...)", rank)
+    alpha = _above_0("@seq.lora(alpha=...)", alpha)
+    for what, given in (("on", on), ("whole", whole)):
+        try:
+            re.compile(given or "")
+        except (TypeError, re.error) as exc:
+            raise PolicyDefinitionError(f"@seq.lora({what}=...) is a regular expression, got {given!r}: "
+                                        f"{exc}") from None
+    return _mark(_LORA, {"rank": rank, "alpha": alpha or float(rank), "on": on, "whole": whole})
+
+
+@_written_as(_STATS)
+def stats(fn: Any) -> Any:
+    """`@seq.stats` on the method that keeps what the policy normalizes by: `def stats(self, stats)`, called before
+    training with the statistics of the data - {"observation.state": {"mean", "std", "min", "max", "q01", "q99"}, ...,
+    "actions": {...}}, numpy arrays named as the observations are - and again, with the same, wherever the trained
+    policy is built to serve. Without it a policy normalizes as its own code does, trained or not."""
+    return _mark(_STATS, {})(fn)
+
+
+def trains(cls: type) -> bool:
+    """Whether `cls` says a loss to train it by."""
+    return _marked(cls, _LOSS) is not None
+
+
+def recipe(cls: type) -> Recipe | None:
+    """How `cls` trains, from its marks - its own methods' and those it inherits, the nearest first - or None for a
+    policy with no @seq.loss. PolicyDefinitionError, saying what to write, for marks that do not make a recipe."""
+    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _LORA, _STATS)}
+    if found[_LOSS] is None:
+        for attr, marked in found.items():
+            if marked is not None:
+                raise PolicyDefinitionError(f"{cls.__name__} has {_seq(attr)} and no loss to train: write {HOW_LOSS}")
+        return None
+    name, method = found[_LOSS]
+    for klass in cls.__mro__:
+        for other, fn in vars(klass).items():
+            if hasattr(fn, _LORA) and not hasattr(fn, _LOSS):
+                raise PolicyDefinitionError(f"{klass.__name__}.{other}: @seq.lora goes on the @seq.loss method, {name}")
+    if found[_OPTIMIZER] is None:
+        raise PolicyDefinitionError(f"{cls.__name__} has a @seq.loss and no optimizer: add\n"
+                                    "    @seq.optimizer\n"
+                                    "    def optimizer(self, params):\n"
+                                    "        return torch.optim.AdamW(params, lr=1e-4)")
+    for attr in _CALLED:
+        if found[attr] is not None:
+            _callable_as(getattr(cls, found[attr][0]), attr)
+    lora_said = getattr(method, _LORA, None)
+    return Recipe(loss=name, optimizer=found[_OPTIMIZER][0], lora=Lora(**lora_said) if lora_said else None,
+                  **getattr(found[_OPTIMIZER][1], _OPTIMIZER), **getattr(method, _LOSS))
+
+
+def _seq(attr: str) -> str:
+    """A mark's decorator as it is written: "@seq.loss"."""
+    return f"@seq.{attr.strip('_').removeprefix('seq_')}"
+
+
+def _marked(cls: type, attr: str) -> tuple[str, Any] | None:
+    """(its name, it) of the method of `cls` marked `attr`; two in one class are refused."""
+    for klass in cls.__mro__:
+        found = [(n, f) for n, f in vars(klass).items() if inspect.isfunction(f) and hasattr(f, attr)]
+        if len(found) > 1:
+            raise PolicyDefinitionError(f"{klass.__name__} marks {' and '.join(n for n, _ in found)} {_seq(attr)}: "
+                                        "it goes on one method")
+        if found:
+            return found[0]
+    return None
+
+
+def _callable_as(fn: Any, attr: str) -> None:
+    """PolicyDefinitionError, saying what to write, unless the method `fn` can be called as the one `attr` marks is."""
+    first, by_name, written = _CALLED[attr]
+    what, how = fn.__qualname__.rpartition("<locals>.")[2], f"write def {fn.__name__}{written}"
+    params = list(inspect.signature(fn).parameters.values())[1:]
+    if attr == _LOSS:
+        if not any(p.name == "actions" or p.kind is p.VAR_KEYWORD for p in params):
+            raise PolicyDefinitionError(f"{what} takes no actions: {how} - the actions that followed each observation")
+        if takes_by_name(params, frozenset(by_name)):
+            return
+    where = [p for p in params if p.kind not in (p.KEYWORD_ONLY, p.VAR_KEYWORD)][:1]
+    if not where or where[0].name in by_name:
+        raise PolicyDefinitionError(f"{what} is handed {first} first: {how}")
+    asks = [p.name for p in params if p not in where and p.name not in by_name and p.default is p.empty
+            and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
+    if asks:
+        may = f"beside its first argument it may take {', '.join(by_name)}" if by_name else how
+        raise PolicyDefinitionError(f"{what} asks for {' and '.join(asks)}, which nothing hands it: {may}")
+
+
+def _whole(what: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise PolicyDefinitionError(f"{what} is a whole number from 1, got {value!r}")
+    return value
+
+
+def _above_0(what: str, value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+        raise PolicyDefinitionError(f"{what} is a number above 0, got {value!r}")
+    return float(value)
+
+
+def _mark(attr: str, said: dict) -> Callable[[Any], Any]:
+    def decorator(target: Any) -> Any:
+        fn = getattr(target, "raw_fn", target)
+        if not inspect.isfunction(fn):
+            raise PolicyDefinitionError(f"write {_HOW[attr]}, not on {type(target).__name__} {target!r}")
+        if attr in _CALLED:
+            _callable_as(fn, attr)
+        setattr(fn, attr, dict(said))
+        return target
+
+    return decorator

@@ -37,6 +37,7 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
     server time         whether the server says how long it took (handler_ms in each act's answer) of an act, the
                         rest of which was outside it: the network, and this machine
     first act           how long the first act took, against the next ones: a model compiled on its first inference
+    act                 in place of those three where an act failed: why, and the policy's traceback where it raised
 
 The lines that send an act - pings in inference, server time, first act - send it as a robot does, on its stream: the
 observation handed over (policy.observe), then the act (policy.act). They need an observation - `--observation` (a file
@@ -73,7 +74,8 @@ PING = "/ping"
 
 
 class Row(NamedTuple):
-    """One line: `status` "ok", "no" or "--", the thing checked, and what was found."""
+    """One line: `status` "ok", "no" or "--", the thing checked, and what was found - under it, the traceback of a
+    policy that raised."""
     status: str
     name: str
     detail: str
@@ -317,6 +319,20 @@ def _ports_row(goes_by: str, addresses: tuple, verify: Any) -> Row:
                               + " and ".join(f"port {worker_addresses.port_of(a)}" for a in addresses) + " through")
 
 
+def _act_failed(e: Exception, source: str, name: Optional[str]) -> str:
+    """What the robot's client raised for an act, in words for whoever reads a line of it, not the error itself: a
+    policy's traceback, there an attribute, is put under the line; and where the hint is to read the logs of the
+    deployment `name`, the command that does."""
+
+    said = str(e.args[0]) if isinstance(e, KeyError) and e.args else str(e)
+    hint, under = getattr(e, "hint", None), getattr(e, "remote_traceback", None)
+    if name is not None and getattr(e, "code", None) == "policy_error" and "logs" in (hint or ""):
+        said = said.replace(hint, f"{hint}: sequence policy logs {name}")
+    if under:
+        said = said.replace("this error's remote_traceback", "below") + "\n" + under.rstrip()
+    return f"an act on the observation from {source} failed: {said}"
+
+
 def _unsaid(text: str, url: Optional[str]) -> str:
     """`text` with a deployment's worker's address taken out of it, "its worker" in its place."""
     if not url:
@@ -480,10 +496,12 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                 first = time.perf_counter() - began
                 row, totals = _pings_in_inference(url, headers, PING, act, idle, verify=verify,
                                                   totals_said=name is None)
-            except SequencesError as e:
+            except Exception as e:
 
-                said = f"an act on the observation from {source} failed: {e}"
-                rows.append(Row("no", "act", _unsaid(said, url if name is not None else None)))
+
+                if not isinstance(e, SequencesError) and getattr(e, "code", None) != "policy_error":
+                    raise
+                rows.append(Row("no", "act", _unsaid(_act_failed(e, source, name), url if name is not None else None)))
                 return rows, 1
             rows.append(row)
             took = statistics.median(t for t, _ in totals)
@@ -542,13 +560,16 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
 def report(args: argparse.Namespace) -> int:
     """The check of `args` (add_arguments'), its lines printed: the exit status - what `sequence check` and `python -m
     sequence_ai.check` both end with."""
+    from ._core.printable import printable
+
     observation = _observation_from(args.observation) if args.observation else None
     rows, status = run(args.target, token=args.token, api_key=args.api_key, observation=observation, wait_s=args.wait,
                        fingerprint=args.fingerprint)
     width = max(len(row.name) for row in rows)
     print(f"sequence-ai check: {args.target}\n")
     for row in rows:
-        print(f"  {row.status:<3} {row.name:<{width}}  {row.detail}")
+
+        print(printable(f"  {row.status:<3} {row.name:<{width}}  {row.detail}"))
     return status
 
 

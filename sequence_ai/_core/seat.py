@@ -240,6 +240,8 @@ def _keep_alive(ref: "weakref.ref[DirectConnection]", stop: threading.Event) -> 
         said = conn._keep_seat()
         if said == "kept":
             conn._renew_ahead()
+        elif said == "unreached":
+            conn._renew_behind()
         if conn._switched:
             conn._report_switch()
         conn._keep_standby()
@@ -268,6 +270,8 @@ class _KeptSeat:
         try:
 
             _give_back(self._hold, within_s=RELEASE_TRY_S)
+            with self._lock:
+                self._heard_to(self._asked_n + 1)
             self._reconnect(worker, backoff_attempt=attempt)
         finally:
             with self._lock:
@@ -286,11 +290,12 @@ class _KeptSeat:
         """One keepalive (POST /v1/act/keepalive): the seat this session holds is kept seat_ttl_s more, and a seat holds
         its worker, an act or none, for as long as this client lives. When the platform says the seat is gone ("held":
         false - released, run out, or its worker stopped), keepalives stop, the robot is told (_say_seat_went), and the
-        next act renews at once, which seats the robot again or puts it in line. Unreached: nothing changes; the seat
-        lasts its seat_ttl_s and the keepalive tries again soon (_keep_alive). A kept seat's answer may say its worker is
-        leaving (`rotate`, as a renewal does): the robot is told once and moves at its next episode boundary. What it
-        came to - "kept", "gone", "unreached" or "off" (none asked for, or the robot gave its seat back itself: _reseat,
-        close(), its program's end). Never raises."""
+        next act renews at once, which seats the robot again or puts it in line - beside the act while its worker
+        answers, else before it (_asks_first). Unreached: nothing changes; the seat lasts its seat_ttl_s and the
+        keepalive tries again soon (_keep_alive). A kept seat's answer may say its worker is leaving (`rotate`, as a
+        renewal does): the robot is told once and moves at its next episode boundary. What it came to - "kept", "gone",
+        "unreached" or "off" (none asked for, or the robot gave its seat back itself: _reseat, close(), its program's
+        end). Never raises."""
         given_back = self._given_back
         if not self._seat_kept or self._reseating:
             return "off"
@@ -311,14 +316,17 @@ class _KeptSeat:
             serving = body.get("version")
             with self._lock:
                 self._seat_kept = False
+                self._drop_moved()
 
                 if self._worker is not None:
                     self._lease_deadline = time.monotonic()
                 if self._another_version(serving):
                     self._ended = {"reason": "new_version", "version": serving, "on_version": self._epoch}
+                if body.get("why") is not None:
+                    self._renew_first = True
             self._say_seat_went(body.get("why"), serving)
             return "gone"
-        self._kept_at = time.time()
+        self._kept_at, self._kept_mono = time.time(), time.monotonic()
         if "request_timeout_s" in body:
 
 
@@ -353,8 +361,9 @@ class _KeptSeat:
         return "kept"
 
     def _another_version(self, serving: Any) -> bool:
-        """Whether `serving`, the version the platform says serves, is another than the one this robot was on."""
-        return self._epoch is not None and isinstance(serving, int) and serving != self._epoch
+        """Whether `serving`, the version the platform says serves, is another than the one this robot was on - which a
+        robot moved to another worker of it has as text, "1" for 1."""
+        return self._epoch is not None and isinstance(serving, int) and str(serving) != str(self._epoch)
 
     def _may_hold(self) -> bool:
         """Whether the platform may still hold this robot's seat: within seat_ttl_s, by the wall clock, of the last time
@@ -403,7 +412,7 @@ class _KeptSeat:
             return
         self._keepalive_every_s = float(asked["every_s"])
         self._seat_kept = True
-        self._kept_at = time.time()
+        self._kept_at, self._kept_mono = time.time(), time.monotonic()
         ttl = asked.get("seat_ttl_s")
         if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0:
             self._seat_ttl_s = float(ttl)

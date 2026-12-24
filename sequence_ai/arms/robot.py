@@ -286,6 +286,7 @@ _LISTED = "`sequence arm ls` lists them all"
 _WITH_KEY = {
     "connect": ("for its first download: this machine keeps it then, and its robots run it with no key and no network",
                 "set SEQUENCES_API_KEY once, connect, and connect after it with no key"),
+    "train": ("for its first download: this machine keeps it then", "set SEQUENCES_API_KEY, then train again"),
     "pull": ("to pull it", "set SEQUENCES_API_KEY, then pull it again"),
     "show": ("to show it", "set SEQUENCES_API_KEY, then show it again")}
 
@@ -305,9 +306,10 @@ def _platform_arms(get: Callable[[str], Any]) -> list:
 
 def no_arm(name: str, exc: Exception, get: Callable[[str], Any], doing: str) -> SequencesError:
     """What is told of an arm the platform did not hand over, the same words wherever its name was typed - `doing`:
-    "connect" (connect(arm=)), "pull", "show" (`sequence arm <doing>`). First what is wrong with the name: where the
-    platform said it has no arm by it (NO_ARM), the closest of the names its refusal lists, else of those `get` lists
-    (_platform_arms), as "did you mean" - a typo is the likelier cause -, and `sequence arm ls`, which lists them all.
+    "connect" (connect(arm=)), "train" (`sequence train --arm`), "pull", "show" (`sequence arm <doing>`). First what is
+    wrong with the name: where the platform said it has no arm by it (NO_ARM), the closest of the names its refusal
+    lists, else of those `get` lists (_platform_arms), as "did you mean" - a typo is the likelier cause -, and `sequence
+    arm ls`, which lists them all.
     Asked with no key, then the key: an arm of the account's is read with it - by a robot once, kept on this machine
     then. The platform's status, request id and reason go with it.
     A NotFound where the platform has no arm by the name, asked with a key or with none: no key makes one; an AuthError
@@ -566,13 +568,13 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
 
 
 def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = None,
-         timeout_s: Optional[float] = None) -> RobotArm:
+         timeout_s: Optional[float] = None, doing: str = "connect") -> RobotArm:
     """The arm `ref` names - "name" - as this machine runs it, made: the copy it keeps of it, from the platform
     `base_url` names and whose the arm is - the robot's key's account's first, then the platform's own; with no key, the
     platform's own, else the one account's it keeps it for - its files the same as when it was kept: nothing asked of
     the platform, no key, no network. Else its newest content, asked of the platform (_newest), downloaded, checked and
     kept for every connect after. Its arm.py imported and its one @seq.arm class - whose name must be `name` - made
-    with no arguments. Called once a connect().
+    with no arguments. Called once a connect(), and once a `sequence train --arm` (`doing`: "train").
     Raises InvalidRequest for a name that is no arm's before anything is asked, and where this machine keeps the arm
     for more than one account and no key says whose; MissingPackage on Python 3.9, where an arm's arm.py cannot import
     seq; NotFound for an arm the platform does not have - with no key, any name that is none of the platform's own
@@ -590,7 +592,7 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
                              f"needs Python 3.10 or later (this is {sys.version_info[0]}.{sys.version_info[1]})",
                              hint="run the robot on Python 3.10 or later: pip install -U sequence-ai there")
     if isinstance(named, Path):
-        return _local(ref, named)
+        return _local(ref, named, doing)
     name = named
     env, key = _env(base_url), _key(api_key)
     known = _scope_of(env, key) if key else _keyless(env, name)
@@ -600,7 +602,7 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
         if kept is not None:
             return _made(name, *kept, official=scope == "platform")
     try:
-        sha, folder, scope = _newest(ref, name, key, base_url, timeout_s, env)
+        sha, folder, scope = _newest(ref, name, key, base_url, timeout_s, env, doing)
     except SequencesError as exc:
         # a key this machine has not seen, and a platform that does not answer: the copy a robot with no key runs here
         scope = _keyless(env, name) if key and not known and _unreached(exc) else None
@@ -744,12 +746,13 @@ def _local_copy(folder: Path) -> Tuple[str, Path]:
     return sha, copy
 
 
-def _local(ref: Any, folder: Path) -> RobotArm:
+def _local(ref: Any, folder: Path, doing: str) -> RobotArm:
     """connect(arm="./my_policy_user/arm"): the arm in `folder`, a folder of this machine, as it is at this connect -
     checked as `sequence arm push` checks it, every problem raised at once (SeqAuthoringError); the package a push would
     make of it kept by its sha256, as a download is (_local_copy), and that copy made (_made), so an edit after this
     connect runs at the next one, never mixed into this one. Nothing asked of the platform, no key, nothing noted as the
-    copy a name runs. Said once at the robot's line; its report {name, sha256, local: true} (RobotArm.said).
+    copy a name runs. Said once at the robot's line as it connects; its report {name, sha256, local: true}
+    (RobotArm.said).
     WHY a copy and not the folder itself: what the report says ran is what runs - a file the arm imports as it runs is
     read from the copy, never from the folder edited since."""
     from .._core.warn import warn
@@ -765,8 +768,9 @@ def _local(ref: Any, folder: Path) -> RobotArm:
     arm = _made(name, sha, copy, source=folder)
     # said without its sha256, so a folder is said once at a line however often it connects, as Python says a warning
     # (policy.arm.sha256 and the report say which content ran)
-    warn(f"arm={shown!r}: running the local folder {folder} as it is at this connect, not an arm pushed to the "
-         "platform")
+    if doing == "connect":
+        warn(f"arm={shown!r}: running the local folder {folder} as it is at this connect, not an arm pushed to the "
+             "platform")
     return arm
 
 

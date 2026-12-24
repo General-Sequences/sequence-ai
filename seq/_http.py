@@ -22,6 +22,7 @@ import httpx
 
 from seq.errors import transport_said
 from sequence_ai._core.transport import error_text, read_again_wait
+from sequence_ai.errors import from_response
 
 TRIES = 3
 PAUSES_S = (0.5, 1.5)
@@ -49,6 +50,20 @@ def _transport(**kwargs) -> httpx.BaseTransport:
 
 def _say(line: str) -> None:
     print(line, file=sys.stderr)
+
+
+def _why_again(response: httpx.Response) -> str:
+    """Why an answer has its read asked again. A 429 in its own words, which alone know whose requests ran out - the
+    key's, or all its account's keys' - but for their "; retry in 12 s": when, the notice says. One with none of the
+    platform's words, as a proxy's, is said as no more than its status is."""
+    if response.status_code != 429:
+        return "the platform's database was busy"
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    said = from_response(429, body).message
+    return "too many requests (HTTP 429)" if said == "HTTP 429" else said.split("; retry in ")[0]
 
 
 class RetryReads(httpx.BaseTransport):
@@ -88,10 +103,8 @@ class RetryReads(httpx.BaseTransport):
                 response.close()
                 if fresh is not None and fresh is not self._inner:
                     fresh.close()
-                why = ("this key made more requests than its minute allows" if response.status_code == 429
-                       else "the platform's database was busy")
 
-                _say(f"{why}; asking again in {math.ceil(wait)} s (try {n + 1} of {TRIES})")
+                _say(f"{_why_again(response)}; asking again in {math.ceil(wait)} s (try {n + 1} of {TRIES})")
                 time.sleep(wait)
                 continue
             except RETRIED as exc:

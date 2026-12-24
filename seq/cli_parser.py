@@ -224,8 +224,11 @@ wait_until_ready(), observe() and act().
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
   weights get <template>    download one version of a template's weights, with your key
+  train [folder]            train a @seq.policy on a dataset, by the loss and the optimizer its class has
   doctor                    what this machine has for sequence-ai, and what it lacks
   skill                     teach your coding assistant (Claude Code, Codex, Cursor ...) to deploy a policy
+  data show <dataset>       what a LeRobot dataset holds, and which of its episodes cannot be trained on
+  data label <dataset> ...  label its episodes, by their numbers, a success or a failure
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
   arm check [folder]        whether a folder is an arm to push (@seq.arm in arm.py, its URDF), or what keeps it from it
 
@@ -300,7 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the address it listens on (default: every address of this machine; 127.0.0.1: this one only)")
     p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
                    help="a folder holding the weights, read instead of downloading them; PART=DIR for a named part "
-                        "(repeat it for each)")
+                        "(repeat it for each). A folder sequence train wrote goes over the policy's own weights: "
+                        "name both where those are a folder of yours")
     p.add_argument("--token", default=None,
                    help="the token each robot must send, sequence_ai.connect(url, token=...): none given, "
                         "$SEQ_SERVE_TOKEN, or one made and printed as it starts ('': no token)")
@@ -344,6 +348,31 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the difference from eager mode's answers you accept for the switches above: a number (the "
                         "largest absolute difference), or max_abs=...,mean_abs=...,cosine=...")
 
+    p = sub.add_parser("train", description="Train a folder's @seq.policy on this machine, by the loss and the "
+                                            "optimizer its class has: @seq.loss(steps=, batch_size=) on the method "
+                                            "that returns a batch's loss, @seq.optimizer on the one that returns the "
+                                            "optimizer, and @seq.lora(rank=) for a LoRA. The class is built as "
+                                            "sequence serve builds it. A run that was stopped - Ctrl-C, a machine "
+                                            "taken away - goes on where it was when the command is run again. What "
+                                            "training changed is written to one folder, which sequence serve --weights "
+                                            "takes. Needs pip install 'sequence-ai[train]' torch.")
+    p.add_argument("folder", nargs="?", default=".",
+                   help="the folder `sequence init` made, one .py file holding the policy, or an official template's "
+                        "name (default: this folder)")
+    p.add_argument("--dataset", action="append", required=True, metavar="DATASET",
+                   help="a LeRobot dataset to train on: its folder, or hf://org/name (repeat it to train on several "
+                        "together)")
+    p.add_argument("--arm", default=None, metavar="ARM",
+                   help="for a dataset of the robot's own units - a teleoperated recording, a public one - the robot's "
+                        "arm, whose recorded(row) turns each frame into the policy's: its folder, written as a path "
+                        "(./arm), or an arm's name")
+    p.add_argument("--name", default=None, help="the policy to train, when the folder holds several")
+    p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
+                   help="a folder holding the weights to start from, read instead of downloading them; PART=DIR for a "
+                        "named part (repeat it for each). A folder an earlier sequence train wrote is where this one "
+                        "begins, normalizing by that one's data")
+    p.add_argument("-o", "--out", default=None, help="the folder to write (default: ./<the policy's name>-trained)")
+
     wsub = _group(ap, sub, "weights", "An official template's weights on this machine, each file checked by its sha256: "
                                       "what `sequence serve` reads.")
     p = wsub.add_parser("get", help="download a template's weights, with your key",
@@ -354,16 +383,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("template", help="a template `sequence init --list` names (pi05-droid)")
     p.add_argument("--dir", default=None, help="the folder to download into")
 
-    dsub = _group(ap, sub, "data", "A robot's recordings on this machine as a dataset.")
+    dsub = _group(ap, sub, "data", "The datasets that sequence train learns from, on this machine: looked through, "
+                                   "labelled, and made of a robot's recordings.")
+    p = dsub.add_parser("show", help="what a dataset holds, and which of its episodes cannot be trained on",
+                        description="Look through a LeRobot dataset, v3.0 or v2.1: how many episodes and frames it "
+                                    "holds, its cameras, its numbers, its tasks and how many episodes are labelled a "
+                                    "success. Then, by its number and with the file, each episode that cannot be "
+                                    "trained on - a video cut short, a frame missing, a NaN among its actions - which "
+                                    "sequence train leaves out, and each worth a look, which it does not. No picture "
+                                    "is decoded. sequence --json data show prints it as JSON.")
+    p.add_argument("folder", metavar="dataset", help="its folder, or hf://org/name, which is downloaded")
+    p = dsub.add_parser("label", help="label episodes a success or a failure",
+                        description="Label episodes of a LeRobot dataset, by their numbers and ranges of them: "
+                                    "sequence data label ./towels 3 7 12-20 --success. sequence train learns from the "
+                                    "successes, and from every episode of a dataset that labels none. The label is "
+                                    "`success` in the dataset's own list of its episodes (meta/episodes): nothing else "
+                                    "in it changes.")
+    p.add_argument("folder", metavar="dataset", help="its folder")
+    p.add_argument("episodes", nargs="+", metavar="episode", help="their numbers, and ranges of them: 3 7 12-20")
+    said = p.add_mutually_exclusive_group(required=True)
+    said.add_argument("--success", action="store_true", help="the robot did what it was asked to")
+    said.add_argument("--failed", action="store_true", help="it did not")
     p = dsub.add_parser("export", help="a robot's recordings as a LeRobot v3.0 dataset, or JSON lines",
-                        description="Write the recordings named - .msgpack files, or folders of them, that a recorder "
-                                    "of your own policy server saved (python -m sequence_ai.network.record) - as one "
-                                    "LeRobot v3.0 dataset: a frame for every step observed, each camera an image "
-                                    "column, every other number an array, the action each step was given, each "
-                                    "episode's instruction its task and its label "
-                                    "next.success. --format jsonl writes every item as a line of JSON instead, a file "
-                                    "a recording. The LeRobot format needs pyarrow: pip install 'sequence-ai[data]'.")
-    p.add_argument("recordings", nargs="+", help="the recordings: .msgpack files, or folders holding them")
+                        description="Write the recordings named - files that a recorder of your own policy server "
+                                    "saved (python -m sequence_ai.network.record), whatever they are called, or "
+                                    "folders of them - as one LeRobot v3.0 dataset: a frame for every step observed, "
+                                    "each camera an H.264 video, every other number an array, the action each step was "
+                                    "given, each episode's instruction its task and its label its success. --format "
+                                    "jsonl writes every item as a line of JSON instead, a file a recording. The "
+                                    "LeRobot format needs pyarrow: pip install 'sequence-ai[data]'.")
+    p.add_argument("recordings", nargs="+", help="the recordings: the files a recorder saved, or folders holding them")
     p.add_argument("-o", "--out", required=True, help="the folder to write the dataset to")
     p.add_argument("--format", choices=["lerobot", "jsonl"], default="lerobot", help="lerobot (default) or jsonl")
     p.add_argument("--fps", type=float, default=None,

@@ -43,6 +43,7 @@ from sequence_ai.arms.description import robot_description
 from seq.base import Policy
 
 from seq.container import container_policy
+from seq.data_local import data_label, data_show
 from seq.errors import (
     PolicyDefinitionError,
     SeqAuthoringError,
@@ -52,6 +53,8 @@ from seq.policy import concurrent, policy
 from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
+from seq.train_local import train
+from seq.training import lora, loss, optimizer, stats
 from sequence_ai.base.construct import config
 from sequence_ai.base.episode import Episode
 from seq.volume import Volume
@@ -85,6 +88,13 @@ __all__ = [
     "shutdown",
     "plan",
     "reset",
+    "loss",
+    "optimizer",
+    "lora",
+    "stats",
+    "train",
+    "data_show",
+    "data_label",
     "Policy",
     "arm",
     "robot_description",

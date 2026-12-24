@@ -3,6 +3,111 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.78.0 — 2026-12-23
+
+`sequence train` trains your own policy on your data, `sequence models` lists the policies the platform runs, and a robot goes on acting while the platform is slow or out or its worker stops.
+
+### Added
+
+- `sequence train` trains your own policy on your LeRobot data, by the `@seq.loss`, `@seq.optimizer` and `@seq.lora` on its class, and `sequence deploy --weights` deploys what it learned.
+- `sequence models --endpoint policy` lists the policies the platform runs itself, connected by name with nothing to deploy: `connect("system-pi05-droid")`.
+
+### Changed
+
+- A robot goes on acting while the platform is slow or out, for up to an hour, and when its worker stops, on another.
+
+### Upgrading
+
+When a robot's worker or its copy of the policy stops, `act()` says why, and goes on from the next observation on another
+one. After a moment's network drop a robot goes on at once.
+
+A robot that has not heard from the platform at all for an hour stops: `act()` raises `Unavailable`, `reason`
+`"platform_unheard"`, and the same policy goes on once the platform answers. An act that waited for the platform until its
+observation was too old says so, `details["held_by"]` `"platform"` where it was `"worker"` or `"network"`.
+
+Every account starts with the same four limits, Policies, Inference, GPU Routing and CPU machines, and `sequence account`
+shows each with what you use of it, beside your balance. At a limit, an error says which one, how much of it is
+used, how much this needs, and where to ask for more. `sequence --json account` keeps its keys: `balance`'s
+`month_limit_usd` and `month_left_usd` are `null` for every account, since no month has a limit of its own any more.
+`sequence_ai.gpus()` says no `plans` under `gpu_machines`: which counts of a card you can add goes by your GPU Routing
+limit alone. A key makes up to 2,400 requests a minute, unless it has a lower limit of its own, and all of an account's
+keys together make up to 24,000: a command refused for either says which of the two it was as it asks again.
+
+`connect(observe=)` takes the platform's robot-use agents, as it takes any policy: it raised `InvalidRequest`, `reason`
+`"robot_agent"`, for one.
+
+`act()` on a worker that stopped for good asks the platform again by itself, so the error it raises is the platform's,
+`reason` `"worker_failed"` with why in `details["cause"]`, not the worker's own.
+
+On another worker or copy of your policy, a new observation is no longer refused as too old, as each was until the robot
+had made as many there as before. An act that waited until its observation was too old after a copy stopped says why first,
+in `details["cause"]` too, its `reason` still `"waited"`. One that comes while the next copy starts says what ended the
+last, and in about how many seconds the next is ready.
+
+While a deployment is stopped, `act()` raises `Conflict` saying so each time, where after ten tries it said to check the
+robot's network. It asks the platform again at once, after 1 s, 2 s, 4 s, 8 s, then every 10 s, and a loop that catches
+`Conflict` and calls `act()` again goes on once there is a worker.
+
+An act whose new episode no copy of the policy has taken yet says that the server is still starting it, where it said that
+a copy was busy with an earlier call.
+
+`sequence serve` times each size of batch ten times as it warms up, where it timed it three, and seats its robots by the
+p90 of those times, where it took their p95: it may seat one robot more, or one fewer, than it did. In a server of your
+own, `Seating.seat_banded` counts as free only the seats there still are with batches 5% slower, so a model timed again is
+less likely to get another number, and `Served.seen` says how many answers a size's times are read from.
+
+`sequence serve` holds at most eight times its `limit=` of what comes on its robots' streams, or 1 GiB if that is more.
+What it has no room for is answered 429 `busy`, and the robot's client sends it again by itself.
+A request on a stream that no robot's client writes, with more than 16 KiB of path and headers, more than 100 headers,
+or a header that is not text, is answered 400. Your robots need no change.
+
+A run of `sequence train` that is stopped goes on by the same command, and what it has learned serves as it is.
+`@seq.stats` hands your policy the statistics of the data it trains on, and the same ones again where it is served.
+`sequence data show` says what a dataset holds and which episodes cannot be trained on, `sequence data label` labels
+episodes successes or failures, and with `--arm` a dataset in your robot's own units trains a policy in its own.
+
+`sequence serve --weights` refuses a folder the policy has no place for, and says why, where it was ignored.
+
+`sequence data export` writes each camera as an H.264 video, a `sequence_ai.Video` one as its robot sent it, where it
+wrote a PNG a frame. A frame's `timestamp` is its number over the dataset's `fps`, as LeRobot reads a video, and the
+second it was observed, which `timestamp` was, is `observed_at`. `next.success` is written only where an episode is
+labelled: a dataset with no label had it, `False` in every frame.
+
+Each frame `sequence data export` writes has the instruction its robot sent then, where every frame of an episode had
+its first. A boolean the policy was sent is a column too, where it was left out, and a single float is float64, where it
+was float32. Each episode is a parquet file of its own, `meta/capture.json` says under `sent_as` what each column was
+sent as, and what `python -m sequence_ai.network.record` recorded can be exported.
+
+Over several episodes, the quantiles in an export's `meta/stats.json`, `q01` to `q99`, are the lowest and the highest of
+each episode's own, as LeRobot combines them, where they were those of all the frames together, so they lie further
+apart. This matters to a policy that normalizes by them: serve one you have trained with the numbers it was trained
+with, and take the new ones for one you train on a new export.
+
+A depth map is refused where a picture is taken: `encode` and `resize_image` raise for an array with values over 255, and
+`frames.decode` and `frames.screen` refuse a 16-bit greyscale PNG. Before, the policy was handed a white picture. Send a
+depth map as the array it is.
+
+A picture that `frames.decode` or `frames.screen` refuses inside a policy reaches the robot as `InvalidRequest`, status
+400, also when the policy raises a `ValueError` of its own words from it. Before, the robot got the policy's own error,
+status 500. A robot whose code catches that error as `ValueError` needs to catch `InvalidRequest` too, once its policy is
+deployed again. `frames.decode` raises `frames.PictureRefused`, a `ValueError`, for every picture it cannot read, and
+`frames.screen` refuses one whose header no decoder reads, such as a palette PNG with no palette, which came out black.
+
+`sequence arm pull` says what changed in one of the platform's arms since the copy it replaces, and which `sequence-ai`
+the new one needs, in `--json` too.
+
+`sequence arm init --for` takes the name of a policy the platform runs, such as `system-pi05-droid`, as it takes a policy
+template's.
+
+`sequence gpu add --place` says which city it took the name for before it waits for the machine, and how to name a
+larger city of the same name.
+
+`sequence check` prints its whole table where your policy raises, its last line saying what was raised, where it printed
+that error alone.
+
+An error your policy raised, a built-in one too, ends with its server's hint and the request's id, also on `.hint` and
+`.request_id`: one of a robot-use agent's asks you to tell General Sequences that id, as its logs are not yours to read.
+
 ## 0.77.0 — 2026-12-23
 
 A robot whose network blocks port 8080 now connects on port 443 by itself, errors say what to write, and one of the platform's arms connected without `limits=` says that nothing checks its steps.
@@ -585,8 +690,7 @@ LeRobot dataset.
 `sequence-ai` is the open-source framework (a `@seq.policy` class served by `seq serve`, and `connect()` on the
 robot), and `seq deploy`, evals and the platform's other commands move to a separate package, `sequence-cloud`.
 
-Needs `pip install sequence-cloud --extra-index-url "https://$SEQUENCES_API_KEY@api.generalsequences.com/simple"` for
-`seq deploy`, evals and the platform's other commands.
+Needs `pip install sequence-cloud` for `seq deploy`, evals and the platform's other commands.
 
 ### Added
 

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-The inference layer's examples run: batching, graphing a module, three components together, a fleet on a clock, and a
-PyTorch policy built as `sequence serve` builds it. Each component's own example is run by
-tests/network/test_examples.py. An example that stops running is a line in the README that stopped being true.
+The inference layer's examples run: batching, graphing a module, three components together, a fleet on a clock, a
+PyTorch policy built as `sequence serve` builds it, and one trained and then served. Each component's own example is run
+by tests/network/test_examples.py. An example that stops running is a line in the README that stopped being true.
 """
 import importlib.util
 import os
@@ -47,3 +47,47 @@ def test_the_pytorch_policy_answers_as_seq_serve_builds_it():
         pytest.xfail("@seq.policy without gpu= is served by a release in which gpu= is optional")
     assert done.returncode == 0, done.stderr[-2000:]
     assert done.stdout.strip().splitlines()[-1] == "(8, 7)"
+
+
+TRAIN = """
+import numpy as np
+from seq import cli, serve_local
+from sequence_ai._core.dataset import write_steps
+
+rng, rows = np.random.default_rng(0), {"first": [], "second": []}
+for episode, items in rows.items():
+    for step in range(20):
+        seen = {"observation.image": rng.integers(0, 255, (96, 96, 3)).astype(np.uint8),
+                "observation.state": rng.uniform(0, 512, 2).astype(np.float32)}
+        items += [{"kind": "observe", "episode_id": episode, "step": step, "ts": step / 10, "observation": seen},
+                  {"kind": "act", "episode_id": episode, "step": step, "ts": step / 10, "outputs":
+                   {"actions": [[step, step]]}}]
+write_steps(rows, {}, "demonstrations", hz=10)
+assert cli.main(["train", ".", "--dataset", "demonstrations"]) == 0
+one, other = (serve_local.build(".", weights=["pusht-trained"]) for _ in range(2))
+answers = [np.asarray(built.call([one.example])[0]) for built in (one, other)]
+print(answers[0].shape, np.array_equal(*answers))
+"""
+
+
+@pytest.mark.parametrize("line, says", [
+    ("", "training 413K numbers in 12 weights on 40 frames, 3 steps of 4"),
+    ("@seq.lora(rank=4)\n    ", "(LoRA of rank 4 on 3 layers) on 40 frames, 3 steps of 4"),
+], ids=["every weight", "a lora"])
+def test_a_policy_is_trained_and_served_by_its_one_class(tmp_path, line, says):
+    """examples/train_policy: `sequence train` takes a few of its steps on a small dataset and writes ./pusht-trained,
+    and the class built with it, as `sequence serve --weights` builds it, answers 16 steps of an x and a y, the same
+    from each build. Its network begins as random numbers: a line of @seq.lora over them serves as well."""
+    for need in ("torch", "pydantic", "pyarrow", "safetensors"):
+        if importlib.util.find_spec(need) is None:
+            pytest.skip(f"needs {need}")
+    whole = (EXAMPLES / "train_policy" / "policy.py").read_text()
+    few = whole.replace("@seq.loss(steps=1_000, batch_size=64)", line + "@seq.loss(steps=3, batch_size=4)")
+    assert few != whole
+    (tmp_path / "policy.py").write_text(few)
+    paths = filter(None, [str(EXAMPLES.parent), os.environ.get("PYTHONPATH")])
+    done = subprocess.run([sys.executable, "-c", TRAIN], capture_output=True, text=True, timeout=300, cwd=tmp_path,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join(paths)})
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert says in done.stdout
+    assert done.stdout.strip().splitlines()[-1] == "(16, 2) True"

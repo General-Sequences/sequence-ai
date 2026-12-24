@@ -177,6 +177,11 @@ class LinesStream:
     def why_closed(self) -> Optional[str]:
         return self._closed
 
+    @property
+    def dialled(self) -> Optional[tuple]:
+        """Where the first of its open lines was dialled (worker_stream.WorkerStream.dialled)."""
+        return next((line.stream.dialled for line in self._open_lines()), None)
+
     def submit(self, method: str, path: str, headers: list, body: bytes, trace: Any = None, *, control: bool = False,
                silent: bool = False, on_done: Optional[Callable[[Any], None]] = None, key: Optional[str] = None,
                after: Optional[str] = None) -> Any:

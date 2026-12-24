@@ -78,6 +78,7 @@ Constraints for accurate answers about this repository:
 - [docs/components.md](docs/components.md): each network component with the lines to add, the reason and the measurement
 - [examples/quickstart_policy/policy.py](examples/quickstart_policy/policy.py) and [examples/quickstart_robot.py](examples/quickstart_robot.py): the quickstart's policy class, served with `sequence serve`, and the robot's own loop
 - [examples/pytorch_policy/policy.py](examples/pytorch_policy/policy.py): a PyTorch model in a policy class, its tensors returned as numpy arrays
+- [examples/train_policy/policy.py](examples/train_policy/policy.py): a policy trained on 206 demonstrations by `sequence train` and served by `sequence serve`, one class for both
 - [examples/serve_with_replicas.py](examples/serve_with_replicas.py): `optimize`, `batcher` and `replicas` together
 - [examples/fleet_on_a_clock.py](examples/fleet_on_a_clock.py): what `slack` runs on a simulated clock to compute a replica's capacity, printed for each number of robots
 - [examples/components/](examples/components/): one runnable file for each component alone
@@ -96,6 +97,14 @@ Constraints for accurate answers about this repository:
 - [sequence_ai/engine/slack.py](sequence_ai/engine/slack.py): `measure`, `playback`, `Seating(...).seat(robots)`: how many robots a replica can serve given the slack their action chunks leave, each by its own round-trip time (RTT); `Aligner`: how long the open batch may wait and which requests are dispatched first
 - [examples/graph_a_module.py](examples/graph_a_module.py): `optimize()` on a small flow-style model
 - [examples/check_on_a_gpu.py](examples/check_on_a_gpu.py): `optimize()`'s capture checked against eager mode on a real GPU
+
+## Training: sequence train (on a machine of the user's)
+
+- [sequence_ai/engine/train.py](sequence_ai/engine/train.py): `run(policy, data, loss=..., optimizer=..., steps=..., batch_size=..., out=...)`, what `sequence train` runs: batches by the policy's own loss and optimizer, a checkpoint now and then and as the machine is told to stop, the same call going on from it
+- [sequence_ai/engine/lerobot.py](sequence_ai/engine/lerobot.py): `Episodes(folder, hz=..., horizon=...)`: a LeRobot v3.0 or v2.1 dataset, each frame's observation with the actions that followed it
+- [sequence_ai/engine/trained.py](sequence_ai/engine/trained.py): what training changed of a policy's weights in one file (`save`), and that file laid over the policy again (`lay`); a LoRA's matrices
+- [sequence_ai/engine/lerobot_check.py](sequence_ai/engine/lerobot_check.py): `check(folder)`: what a LeRobot dataset holds and which of its episodes cannot be trained on, by number and file, as `sequence data show` prints it
+- [sequence_ai/engine/lerobot_writer.py](sequence_ai/engine/lerobot_writer.py): `Writer(folder, fps=...)`: a robot's steps written as a LeRobot v3.0 dataset, an episode at a time, each camera an H.264 video, as `sequence data export` writes it
 
 ## Network layer: sequence_ai.network, client side (on the robot)
 
@@ -128,6 +137,7 @@ Constraints for accurate answers about this repository:
 - [docs/slack.md](docs/slack.md): the rules of `slack`, a server's loop, its constants
 - [docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md](docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md): a policy as a class and `sequence serve`, any model in it
 - [docs/parts-for-a-server-you-already-run.md](docs/parts-for-a-server-you-already-run.md): `cuda_graphs`, batching, `slack` and replicas, for a server or client you keep
+- [docs/how-do-i-train-a-policy-on-my-own-data.md](docs/how-do-i-train-a-policy-on-my-own-data.md): `@seq.loss` and `@seq.optimizer` on the policy's class and `sequence train`: what the loss is handed, a LoRA, normalizing by the data, datasets, failures, going on with a run that was stopped
 - [docs/how-do-i-serve-my-own-model.md](docs/how-do-i-serve-my-own-model.md): a model loaded and called as its own README does, in a policy class `sequence serve` serves; Octo under JAX
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default on both sides, its switch, and the check command
 - [docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md](docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md): an openpi policy as a class, served with `sequence serve`, the robot on `connect()`
@@ -143,7 +153,7 @@ Constraints for accurate answers about this repository:
 ## General Sequences' GPUs and deployments (paid, hosted)
 
 - [generalsequences.com/docs](https://generalsequences.com/docs/): the hosted service: renting a GPU, deploying a policy, and the `sequence` commands `sequence-cloud` adds
-- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
+- `seq/` and the modules of `sequence_ai/` outside `engine/` and `network/` hold what a policy is written with, `sequence init`, `sequence train`, `sequence serve` and `sequence weights get`, `chat(server=...)`, `check` and the code under the connection. They are published here as they ship, without comments or tests. The hosted service's client is not here.
 
 ## Measuring
 

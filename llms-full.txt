@@ -296,6 +296,7 @@ Network layer:
 ```
 sequence_ai/
   engine/        inference layer: serve · optimize · load · cuda_graphs · batcher · replicas · slack
+                 training: train · trained · lerobot · lerobot_check · lerobot_writer · mp4
   network/       network layer
                    client: connect · window · frames · wifi_power
                    server: one_write · ping · tcp_link
@@ -306,7 +307,7 @@ sequence_ai/
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks
   base/          the contract a robot, a server and the platform share: the wire's models, codecs and constants
-seq/             sequence init, serve and weights get, and the decorators a policy is written with
+seq/             sequence init, train, serve and weights get, and the decorators a policy is written with
 bench/           measures a link: a TCP client and server, WebSocket, Zenoh
 examples/        first_action.py first (the toy policy, no key), the quick starts, and one runnable file per component
 docs/            one page per question, the measurements, the FAQ
@@ -330,6 +331,8 @@ tools/           writes llms-full.txt
   - [Should I run two replicas of a policy on one GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/should-i-run-two-replicas-of-a-policy-on-one-gpu.md)
   - [How do I use the inference components with openpi, LeRobot or GR00T?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md)
   - [`slack`: scheduling by the slack an action chunk leaves](https://github.com/General-Sequences/sequence-ai/blob/main/docs/slack.md)
+- Training
+  - [How do I train a policy on my own data?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-train-a-policy-on-my-own-data.md)
 - Network layer
   - [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
   - [How do I serve my own model?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-my-own-model.md)
@@ -469,7 +472,7 @@ INFO:     Started server process [32800]
 INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     optimize: nothing turned on - the policy holds no torch module
-INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 3
+INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 10
 INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
 INFO:     ready
 ```
@@ -913,7 +916,8 @@ opens no other format, since a picture comes over the network. It runs `frames.s
 own decoder can run too: it decodes nothing, hands back the bytes a decoder may be given - without Exif, text and
 other metadata - and raises `frames.PictureRefused` for a picture of more than 64 MiB or 89,478,485 pixels, a JPEG of
 more than 100 scans, an animated PNG, one cut short, a lossless, arithmetic-coded or hierarchical JPEG, or not a JPEG
-or PNG, its `reason` saying which.
+or PNG, its `reason` saying which. Raised in a policy, by itself or as the cause of a `ValueError` in your own words, it
+reaches the robot as `InvalidRequest`, since the picture is the robot's to put right.
 
 `python examples/components/frames.py` printed:
 
@@ -1244,26 +1248,39 @@ network's way out is through it. This machine's own addresses (`localhost`, `127
   to the proxy unencrypted; an error shows them as `***:***`. One that signs in by NTLM or Kerberos alone needs a local
   helper such as px or cntlm.
 - A proxy that inspects TLS shows a certificate of its own: point `SSL_CERT_FILE` at your company's CA bundle for the
-  platform's address. A worker's certificate is pinned, so the connection to its port 8080 must be left uninspected.
+  platform's address. A worker's certificate is pinned, so its connection must be left uninspected:
+  `*.w.gpu.generalsequences.com` on port 443, and port 8080 where your robots go by it.
 - A PAC file is not read: set `HTTPS_PROXY` to the proxy it names.
 - `sequence doctor` says which proxy reaches the platform, and `sequence check <deployment>` which way a robot's stream
   goes.
 
 ### `the platform answered, but this machine's network did not let it reach its worker, on port 8080 ...`
 
-A robot reaches the platform at port 443 and its worker at port 8080, on one WebSocket (wss); `sequence policy shell`
-and `sequence connect` reach the worker there too. Many company networks let port 443 alone out: a proxy that allows
-`CONNECT` to 443 alone, as Squid's stock rules do, or a firewall that drops or refuses the rest, where the words in
-brackets say the stream did not open in time or the worker could not be reached. Ask your network admin to let
-connections out to port 8080 - through a proxy, `CONNECT` to port 8080: the workers' addresses change with each
-machine, so it is the port that is allowed, not an address - or run the robot on a network that reaches it. Until
-then `connect()` and `wait_until_ready()` warn with the port and what to let through, and `act()` raises `Unavailable`
-(`details["reason"]` `"network"`, `details["worker_port"]` `8080`): acting again on that network meets the same.
-Nothing goes around a proxy by itself: where your network lets connections out directly, `NO_PROXY=*` in the robot's
-process makes them directly.
+A robot reaches its worker on one WebSocket (wss), at port 8080 or, where this machine's network stops that port, at
+port 443. It goes there by itself, and says so once on stderr:
 
 ```text
-sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080, for 6 s (worker unreachable after 5 reconnect attempts: the stream to the worker did not open: the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT to port 8080 (403 Forbidden): many company proxies let port 443 alone through - ask your network admin to allow CONNECT to port 8080, or, where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 (hint: a firewall or a proxy may stop this machine's connections to port 8080: ask your network admin to let WebSocket (wss) connections out to port 8080, or run the robot on a network that reaches it)
+[sequences] the proxy http://proxy.example:3128 (HTTPS_PROXY) did not let the robot through to its worker on port 8080, so it goes by port 443: nothing to change. To use port 8080, ask your network admin to let it through.
+```
+
+This error is for a network that stops both, and the words in brackets say what stopped each: a proxy or a firewall that
+lets out only what it lists, or one that inspects TLS on port 443 and shows a certificate that is not the worker's. Ask
+your network admin for one rule: let connections out to `*.w.gpu.generalsequences.com` on port 443 (through a proxy,
+`CONNECT` to it), with no TLS inspection. Workers have their names under it, so the rule stands for all of them; port
+8080 to any address does as well. `sequence check <deployment>`, run on the robot, tries both ports and says what stops
+each.
+
+Until one is let through, `connect()` and `wait_until_ready()` warn with what to ask for, and `act()` raises
+`Unavailable` (`details["reason"]` `"network"`, `details["worker_ports"]` `[8080, 443]`): acting again on that network
+meets the same. Where your network lets connections out directly, `NO_PROXY=*` in the robot's process makes them
+directly.
+
+`sequence policy shell` and `sequence connect` reach a worker at port 8080 alone, as does `sequence-ai` 0.76.0 and
+earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone comes from one
+of those: ask for that port, or run the robot on a network that lets it out.
+
+```text
+sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080 or port 443, for 6 s (worker unreachable after 4 reconnect attempts: the stream to the worker did not open: on port 8080 and port 443, the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT (403 Forbidden) - where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 or port 443 (hint: a firewall or a proxy may stop this machine's connections to port 8080 or port 443: ask your network admin to let WebSocket (wss) connections out to *.w.gpu.generalsequences.com on port 443, with no TLS inspection, or to port 8080, or run the robot on a network that reaches it)
 ```
 
 ## Sending and reading
@@ -1286,9 +1303,10 @@ message and its traceback, on `.remote_traceback` - the policy's own frames, dow
 `sequence serve` and from a deployed policy alike. `sequence serve` names them by their paths on your machine, and the
 terminal it runs in prints them as well; a deployed policy names the files you deployed by their paths in that folder
 (`policy.py`), the platform's frames and the libraries' left out, and `sequence policy logs <name>` has the whole of
-it, under the request id the message names. The server goes on answering the next acts. A built-in exception, such as
-`KeyError`, comes back as itself; any other as `PolicyError`, whose `exception_type` names it with its module:
-`policy.GripperStuck`.
+it, under the request id the message names. One of the platform's own, such as a robot-use agent, sends no traceback:
+its hint says to tell General Sequences the request's id. The server goes on answering the next acts. A built-in
+exception, such as `KeyError`, comes back as itself; any other as `PolicyError`, whose `exception_type` names it with
+its module: `policy.GripperStuck`.
 
 ```text
 KeyError: "the policy raised KeyError: 'camera' (its traceback: this error's remote_traceback, and the log of the server that answered)"
@@ -2937,7 +2955,9 @@ shows how to get the same numbers for your own link.
   they are, and `connect()` warns once where the address is a public one. Start the server with `sequence serve --tls`
   and connect to its `https://` address with the fingerprint it prints,
   `sequence_ai.connect(url, token="...", fingerprint="...")`: the robot accepts that certificate alone. It is kept in
-  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint.
+  `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint. Connect to a GPU you rent this way
+  too: once you remove it, its address can pass to somebody else's machine, and a robot still running sends your token
+  to your own server or to nobody.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
   the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
   unless `connect(timeout_s=...)` says longer.
@@ -3040,6 +3060,354 @@ The same class, with the model's PyTorch call in `@seq.infer`:
 [How do I serve a robot policy from my own GPU?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md#your-model-in-a-class)
 has a PyTorch module, LeRobot's policies among them, and [How do I make a PyTorch robot policy faster without
 changing its outputs?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md) has GR00T.
+
+---
+
+Source: https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-train-a-policy-on-my-own-data.md
+
+# How do I train a policy on my own data?
+
+Add a loss and an optimizer to the class you serve, `@seq.loss` and `@seq.optimizer`, and run `sequence train` on a
+LeRobot dataset. One class trains and serves, so the policy learns from observations as it will be handed them. Below,
+a small network learns to push a T across a table from LeRobot's 206 demonstrations of it.
+
+## Train it, then serve it
+
+`pip install 'sequence-ai[train]' torch`. Then, as `pusht/policy.py`:
+
+```python
+import numpy as np
+import torch
+from torch import nn
+
+import seq
+
+DEVICE_user = "cuda" if torch.cuda.is_available() else "cpu"
+STEPS_user = 16                                        # the steps of an answer, each an x and a y on a table 512 wide
+
+
+class Model_user(nn.Module):
+    """A stand-in for your model: a 96x96 picture and where the hand is in, where it moves next out."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.see_user = nn.Sequential(
+            nn.Conv2d(3, 32, 8, 4), nn.ReLU(), nn.Conv2d(32, 64, 4, 2), nn.ReLU(), nn.Conv2d(64, 64, 3, 2), nn.ReLU(),
+            nn.Flatten(), nn.Linear(1024, 256), nn.ReLU())
+        self.head_user = nn.Sequential(nn.Linear(256 + 2, 256), nn.ReLU(), nn.Linear(256, STEPS_user * 2))
+
+    def forward(self, picture_user: torch.Tensor, hand_user: torch.Tensor) -> torch.Tensor:
+        seen_user = self.see_user(picture_user.movedim(-1, 1).float() / 127.5 - 1)
+        moved_user = self.head_user(torch.cat([seen_user, hand_user / 256 - 1], dim=1)).view(-1, STEPS_user, 2)
+        return hand_user[:, None] + 100 * moved_user
+
+
+@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8)
+class PushT_user:
+    def __init__(self):
+        self.model_user = Model_user().to(DEVICE_user)
+
+    @seq.sample
+    def sample_user(self):
+        observation_user = {"observation.image": np.zeros((96, 96, 3), dtype=np.uint8),
+                            "observation.state": np.full(2, 256, dtype=np.float32)}
+        return [("observe", observation_user), ("act",)] * 3
+
+    @seq.concurrent(sizes=[1, 2, 4, 8])                    # a batch of observations in, as the loss is handed them
+    @seq.infer
+    @torch.inference_mode()
+    def infer_user(self, observations_user: dict[str, torch.Tensor]):
+        return self.model_user(observations_user["observation.image"], observations_user["observation.state"])
+
+    @seq.loss(steps=1_000, batch_size=64)
+    def loss_user(self, observations_user: dict[str, torch.Tensor], actions, mask):
+        planned_user = self.model_user(observations_user["observation.image"], observations_user["observation.state"])
+        off_user = ((planned_user - actions) / 100).square().mean(-1)
+        return (off_user * mask).sum() / mask.sum()        # past an episode's end there is nothing to learn
+
+    @seq.optimizer
+    def optimizer_user(self, params):
+        return torch.optim.AdamW(params, lr=1e-3)
+```
+
+```bash
+sequence train pusht --dataset hf://lerobot/pusht
+sequence serve pusht --weights ./pusht-trained
+```
+
+It is [`examples/train_policy/policy.py`](https://github.com/General-Sequences/sequence-ai/blob/main/examples/train_policy/policy.py). The training took 6 minutes on the CPU
+of an Apple M5 Pro that was busy with other work, and printed:
+
+```text
+downloading lerobot/pusht from Hugging Face
+training 413K numbers in 12 weights on 25,650 frames, 1,000 steps of 64
+step 1 of 1,000  loss 0.5179
+step 35 of 1,000  loss 0.3641  3.34 steps/s  5 min left
+...
+step 1,000 of 1,000  loss 0.1122  3.26 steps/s
+trained: `sequence serve pusht --weights pusht-trained` serves it
+```
+
+Trained on 191 of the demonstrations, its answers to 152 frames of the other 15 were off by 32.5 on average, on a
+table 512 wide; a hand that never moves is off by 50.
+
+## On the robot
+
+The robot sends what the dataset holds, by the same names:
+
+```python
+import sequence_ai
+
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
+policy_user.wait_until_ready()
+policy_user.observe({"observation.image": frame_user, "observation.state": hand_user})
+chunk_user = policy_user.act()                              # (16, 2): 16 steps, an x and a y each
+```
+
+## The loss
+
+`@seq.loss(steps=1_000, batch_size=64)` trains on 1,000 batches of 64 frames. The method takes:
+
+- **The observations**, its first argument, as `@seq.infer` is handed a batch of them: each array with one more axis in
+  front, text a list. Annotated `dict[str, torch.Tensor]`, the arrays are tensors, on the GPU where there is one.
+- **`actions`**, a torch tensor, `(batch_size, steps, numbers a step)`: what was done from each observation on, for
+  `action_chunk_valid_len` steps. For a model that answers more than are played, say how many:
+  `@seq.loss(steps=..., batch_size=..., action_chunk_len=50)`.
+- **`mask`**, where it has it: `(batch_size, steps)`, False past an episode's end, where the last action is repeated.
+- **`success`**, where it has it: `(batch_size,)`, whether each comes from [a success](#failures).
+
+It returns one number, or that and more to log: `return loss_user, {"pixels": pixels_user}`.
+
+## LoRA
+
+With `@seq.lora`, the policy's weights stay as they are and two small matrices on each linear layer are trained.
+Without that line, every weight that takes a gradient is.
+
+```python
+import seq
+
+
+class Towels_user:
+    def __init__(self, weights_dir):
+        self.model_user = load_model_user(weights_dir)
+
+    @seq.lora(rank=16, whole="action_head")                # the action head trained whole, the other layers by a LoRA
+    @seq.loss(steps=20_000, batch_size=64)
+    def loss_user(self, observations_user, actions):
+        return self.model_user.loss_user(observations_user, actions)
+```
+
+- `rank=`: the size of the two matrices. `alpha=`: they are scaled by `alpha / rank`, 1 unless you say.
+- `on="expert"`: a LoRA on the layers whose name holds it, in place of all.
+- `whole="action_head"`: the weights whose name holds it are trained themselves.
+
+`on` and `whole` are regular expressions, and a name is where the weight is on the policy:
+`model_user.action_head.0.weight` for `self.model_user.action_head[0]`. One that matches nothing stops the run, which
+says how the names begin.
+
+## The optimizer
+
+`@seq.optimizer` is handed the weights that are trained and returns any torch optimizer, or a tuple of several and
+their learning rate schedulers, each stepped once a step. One that takes `steps` is handed how many there are.
+
+```python
+import torch
+
+import seq
+
+
+class PushT_user:
+    @seq.optimizer(clip_norm=1.0)                          # the gradients scaled down where their norm is above 1
+    def optimizer_user(self, params, steps):
+        matrices_user = [weight_user for weight_user in params if weight_user.ndim == 2]
+        rest_user = [weight_user for weight_user in params if weight_user.ndim != 2]
+        muon_user, adamw_user = torch.optim.Muon(matrices_user, lr=1e-3), torch.optim.AdamW(rest_user, lr=1e-3)
+        return muon_user, adamw_user, torch.optim.lr_scheduler.CosineAnnealingLR(adamw_user, steps)
+```
+
+## Normalize by the data
+
+`@seq.stats` is handed the statistics of the data before the training, and the same again wherever the trained policy
+is built to serve: `mean`, `std`, `min`, `max`, `q01` and `q99`, numpy arrays, of `actions` and of each of the
+observation's numbers.
+
+```python
+import torch
+
+import seq
+
+
+class PushT_user:
+    mean_user, std_user = 0, 1                             # until it is trained
+
+    @seq.stats
+    def stats_user(self, stats):
+        self.mean_user = torch.as_tensor(stats["actions"]["mean"], device=DEVICE_user)
+        self.std_user = torch.as_tensor(stats["actions"]["std"], device=DEVICE_user)
+
+    @seq.infer
+    def infer_user(self, observations_user: dict[str, torch.Tensor]):
+        return self.model_user(observations_user) * self.std_user + self.mean_user
+
+    @seq.loss(steps=1_000, batch_size=64)
+    def loss_user(self, observations_user: dict[str, torch.Tensor], actions):
+        wanted_user = (actions - self.mean_user) / self.std_user
+        return (self.model_user(observations_user) - wanted_user).square().mean()
+```
+
+## What only the training needs
+
+A constructor that takes `training` is handed True by `sequence train`, and nothing by `sequence serve`:
+
+```python
+class Towels_user:
+    def __init__(self, weights_dir, *, training=False):
+        self.model_user = load_model_user(weights_dir)
+        if training:
+            self.model_user.gradient_checkpointing_enable()     # less memory, and slower
+```
+
+## Datasets
+
+`--dataset` takes a LeRobot dataset, v3.0 or v2.1: a folder, or `hf://org/name`, `hf://org/name@revision` for one of
+its revisions.
+
+- **Names.** An observation holds what the dataset does, by the same names: `observation.state`, an array;
+  `observation.images.top`, `(height, width, 3)` uint8 RGB; and `task`, the episode's instruction. Depth saved as
+  16-bit or float images comes as it was saved, `(height, width)`.
+- **Rate.** Its frames a second are a whole multiple of the policy's `hz`: 30 train a policy at 30, 15 or 10.
+- **Several.** Repeat `--dataset` to train on them together. Two whose names or shapes differ are refused, with what
+  differs.
+- **Your robot's own runs.** A dataset `sequence data export` wrote has the names your robot sent. The robot has to
+  observe at every step it plays: with one frame an act, the dataset's rate is below the policy's and it is refused.
+
+`sequence data show ./demos` says what a dataset holds, a folder or `hf://org/name`:
+
+```text
+./demos: LeRobot v3.0, 206 episodes, 25,650 frames, 42 min 45 s at 10 frames a second
+  cameras: observation.image 96x96
+  numbers: observation.state 2, action 2
+  labels: 206 not labelled
+  tasks: Push the T-shaped block onto the T-shaped target. (206)
+cannot be trained on:
+  episode 12: action is nan at frame 5 (data/chunk-000/file-000.parquet)
+```
+
+A training leaves such an episode out, by its number, and learns from the others. A column no policy is handed, a depth
+video or one of words, is named here and as a training begins, with why.
+
+## Your robot's own units
+
+A teleoperated recording, or a public dataset, is in your robot's own units. Your robot's arm turns it into the
+policy's, by a `recorded(self, row)` that returns `(raw, native)`:
+
+```python
+import numpy as np
+
+import seq
+
+MOTORS_user = ["shoulder_pan", "shoulder_lift", "elbow_flex",
+               "wrist_flex", "wrist_roll", "gripper"]
+
+
+@seq.arm(name="towels-arm-user")
+class TowelsArm_user:
+    # what the robot sends -> what the policy reads
+    def observation(self, raw_user):
+        return {"state": np.radians(raw_user["degrees"]), "top": raw_user["picture"]}
+
+    # what the policy answers -> what the robot is sent
+    def action(self, native_user, raw_user):
+        return np.degrees(native_user)
+
+    # a frame of the dataset -> what the robot sends, what the policy answers
+    def recorded(self, row_user):
+        seen_user, sent_user = row_user["observation.state"], row_user["action"]
+        raw_user = {"degrees": [seen_user[f"{name_user}.pos"] for name_user in MOTORS_user],
+                    "picture": row_user["observation.images.up"]}
+        degrees_user = [sent_user[f"{name_user}.pos"] for name_user in MOTORS_user]
+        return raw_user, np.radians([degrees_user])
+```
+
+`row` is one frame by the dataset's own column names, `raw` that frame as `observation(raw)` takes it, and `native` its
+action as the policy answers it. With the arm in `./arm`, a folder, or an arm's name in its place:
+
+```bash
+sequence train towels --dataset hf://lerobot/svla_so101_pickplace --arm ./arm
+```
+
+What `sequence data export` wrote is in the policy's units already and is read as it is, so both train together. An
+SO-101 dataset must hold degrees (`use_degrees=True`).
+
+## Failures
+
+An episode is a failure where the dataset says so: `success` is false in its `meta/episodes`, or a column of its frames,
+`next.success`, `is_episode_successful` or `is_success`, is true in other episodes and never in that one. Failures are
+left out, and the run says how many. A loss that takes `success` is handed them too, and is where you say what a
+failure teaches.
+
+A dataset that labels no episode is all demonstrations. One that labels only some is refused. `sequence data label`
+labels them, by their numbers:
+
+```bash
+sequence data label ./demos 0-205 --success
+sequence data label ./demos 3 7 12-20 --failed
+```
+
+## Stop, and go on
+
+Ctrl-C, or a machine told to stop, ends a run with what it has learned, to serve or to go on with:
+
+```text
+stopped at step 172 of 1,000, written in pusht-trained
+`sequence train pusht --dataset hf://lerobot/pusht` goes on from there
+`sequence serve pusht --weights pusht-trained` serves it as it is
+```
+
+A checkpoint is written as it trains too, a minute apart or more, for a machine that is gone without a word. A folder
+that holds a finished run, or one of another recipe, dataset or weights, is refused: `--out` names another.
+
+## What it writes
+
+The folder is `./<the policy's name>-trained`, or the one `--out` names:
+
+- `trained.safetensors`: the weights training changed, and what `@seq.stats` was handed. The policy above has every
+  weight in it, 1.7 MB; with a LoRA it holds the LoRA's matrices and what `whole=` names.
+- `log.jsonl`: `step`, `loss`, what else your loss returned, `lr`, `steps_s` and the time `at`, about 1,000 lines a run.
+- `checkpoint.pt`, until the run is finished: what the same command goes on from.
+
+The policy is built from the weights it began from, and these go over them. Those the class's `weights=` names are
+downloaded; a folder of your own is named beside:
+
+```bash
+sequence serve towels --weights ./base --weights ./towels-trained
+```
+
+To train on from there, name the folder, and another to write. The new run begins with its weights, by the same
+`@seq.lora`, and normalizes by its statistics:
+
+```bash
+sequence train pusht --dataset ./more --weights ./pusht-trained --out ./pusht-trained-2
+```
+
+## Deploy it
+
+Uploaded to [General Sequences](https://generalsequences.com/docs/deploy/), the folder goes over the policy's own
+weights there as it does here:
+
+```bash
+sequence volume put towels-v1 ./towels-trained
+sequence deploy towels --weights towels-v1 --gpu L4
+```
+
+A later deploy without `--weights` keeps it, and says so.
+
+## What it does not train
+
+- **A policy in JAX.** What is trained is a torch module the policy holds, `self.model_user = ...`; one with none is
+  refused.
+- **What `@seq.observe` keeps.** A policy with it trains on single frames: its loss is handed observations as the robot
+  sends them, without the ones before.
 
 ---
 
@@ -3840,8 +4208,8 @@ the margin before that.
   request (`outside_ms`, an integer number of ms from 0 to 5000), and a fixed RTT is assumed for a robot that reports
   nothing. A robot that sent its request late reports the playback time it has left (`left_ms`), and that value is used
   in place of its buffer.
-- **Batch times are measured, not estimated.** `measure` runs each listed size once untimed, then three times. `Table`
-  keeps the latest 64 forward passes of each size: their p95 is what a batch is taken to last, for waiting decisions
+- **Batch times are measured, not estimated.** `measure` runs each listed size once untimed, then ten times. `Table`
+  keeps the latest 64 forward passes of each size: their p90 is what a batch is taken to last, for waiting decisions
   and on the clock, and their p50 is what it counts for in the load.
   `Served` keeps what a batch took in the server once dispatched, including the handling around the forward pass; a
   size with 8 answered requests is timed by that.
@@ -3951,7 +4319,7 @@ loop in about fifty lines, on a simulated clock.
 | `playback` | a policy's `hz`, N and k as `play_s`, `buffer_s`, `step_s` (and `wait_s`) |
 | `per_replica` | the capacity of a replica whose robots all have the same RTT |
 | `in_time`, `on_a_clock`, `starts`, `kept_only` | whether robots with these RTTs are answered in time, over the starts; one run on the clock; the starts a number of robots is run from; on one thread, answer only the verdicts already kept and raise `NotKept` for the rest, so a server's loop never runs the clock |
-| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it |
+| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower |
 | `Aligner` | `arrived`, `hold_s`, `split`, `answered`, `left`, `due`, `outsides_ms`, `replay` |
 | `outside_ms`, `left_ms` | what a robot reported, parsed as an integer number of ms, or `None` |
 
@@ -4068,7 +4436,8 @@ Sequences serves with. It has not been compared with either.
 | `IN_TIME_MIN` | 0.95 | with `worst=False`, the share of a fleet's responses that must be back before their buffer runs out, over the starts; by default none may be late in any start |
 | `CLOCK_BITS`, `CLOCK_RTT_MS` | 6, 10 | the clock's resolution: a batch time rounded up to 6 significant bits (at most 1/32, about 3%), an RTT up to 10 ms |
 | `WINDOW` | 64 | the runs kept for each batch size |
-| `RUNS` | 3 | the timed runs of each size, after one untimed |
+| `RUNS` | 10 | the timed runs of each size, after one untimed |
+| `SEAT_BAND` | 1.05 | how many times their median the batches are taken to last where `seat_banded` counts the free seats |
 | `SERVED_MIN` | 8 | the answered requests after which a size is timed by what its batches took |
 | `OUTSIDE_MAX_MS`, `LEFT_MAX_MS` | 5000, 600000 | the largest values a robot may report for its RTT, and for the playback time it has left |
 | `WAIT_MAX_S` | 60 | the longest `max_wait_s` |
@@ -4099,15 +4468,14 @@ a test named after each line holds it.
 | With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28 and still behind, you are told once that smaller pictures, or fewer a second, would keep up |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
 | A policy with `@seq.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried; nothing is queued behind it, nothing left out |
-| An act reconnects to its worker after a failed try or a lost connection | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
+| An act reconnects after a failed try, a lost connection, or its worker stopping for good | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
+| When its worker is gone and the platform has no other - the deployment is stopped, or the platform does not answer - an act asks the platform again | At most 10 times in any 60 s: at once, then 1 s after it last asked, 2 s, 4 s, 8 s, and every 10 s. While a worker starts, or the robot is in line, as often as the platform says; while its own worker is silent and still tried (the next line), every 2 s | An act in between raises what the platform last answered. Once there is a worker, the next act that asks goes on there |
+| An act its worker leaves unanswered goes back to that worker the moment the network lets it through again, while the platform is asked where the robot's place is. With a standby, it goes there at once instead | About 6 s an act, or 30 s while the platform has not answered; and 3 times in a row with no act answered there | What the platform answered is raised, or that the worker was not reached. The next `act()` tries again |
+| A robot goes on acting on its worker while the platform is slow or cannot be reached, and asks the platform again behind its acts | 1 hour with no answer from the platform at all | `Unavailable` (details.reason `"platform_unheard"`), saying for how long. The same policy goes on once the platform answers |
 
 A first act, before the robot has moved, waits out a start as `wait_until_ready()` does: within `startup_timeout_s`,
 else as long as the platform gives the start. A program that has to stop `connect()`'s wait from another thread, where
 Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()` itself: `policy.interrupt()` ends it.
-
-The platform's robot-use agents take no `connect(observe=)` yet: one thinks a step for up to 30 s, longer than the 5 s a
-picture may be used, so `connect()` refuses it at once with `InvalidRequest`. Connect to one without `observe=`, as the
-[robot-use agents page](https://generalsequences.com/docs/robot-agents/) shows; a version to come takes it.
 
 ## What it never does
 
@@ -4228,7 +4596,6 @@ sequence-ai's own tests, each named after what it holds:
 - A step not handed back: `test_page_an_answer_not_handed_back_was_computed_all_the_same`
 - Your robot is yours to stop:
   `test_page_at_its_limit_act_hands_back_nothing_and_an_arm_on_velocities_keeps_its_last_command_till_your_except`
-- Robot-use agents: `test_page_the_platforms_robot_agents_take_no_observe_yet_by_its_catalogues_word`
 - Sending a step: `test_a_step_within_its_limits_is_written_once_as_it_was_handed_and_move_hands_back_what_the_write_returned`,
   `test_nan_or_inf_is_never_written_with_or_without_limits`,
   `test_after_a_refusal_every_move_is_refused_until_reset_and_the_next_step_is_measured_from_reset`,
@@ -4241,6 +4608,13 @@ sequence-ai's own tests, each named after what it holds:
   `test_page_an_act_names_the_shorter_startup_timeout_s`,
   `test_page_an_acts_tries_make_its_connection_again_at_most_10_times_in_any_60_s`,
   `test_page_the_eleventh_worker_drop_names_the_reconnect_limit`
+- Back to the same worker: `test_red_a_line_silent_for_a_second_stops_a_robot_no_longer_whatever_the_platform_does`,
+  `test_red_a_line_silent_for_longer_than_an_act_waits_is_gone_back_to_by_the_next`,
+  `test_red_a_worker_that_opens_and_answers_nothing_is_left_to_the_platform`,
+  `test_with_a_standby_the_act_goes_there_at_once_and_its_worker_is_not_dialed`
+- While the platform does not answer: `test_red_a_lease_that_comes_due_holds_no_act_while_the_platform_is_busy`,
+  `test_red_a_platform_that_holds_every_connect_12_s_holds_no_act`,
+  `test_red_a_robot_the_platform_never_answers_acts_on_only_so_long`
 - An act behind its observations: `test_red_an_act_waits_till_the_observation_it_follows_is_written_whole`,
   `test_red_on_a_slow_line_the_acts_first_piece_comes_after_the_last_of_its_observation`
 - Pictures: `test_never_lowers_picture_quality_without_auto`,
@@ -4295,7 +4669,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
-| Warm-up | With `@seq.sample`, the policy runs on its first observation twice at each batch size, four times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@seq.sample` |
+| Warm-up | With `@seq.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@seq.sample` |
 | Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks neither again ([what it keeps](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
@@ -4305,7 +4679,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Token | `sequence serve` asks for `$SEQ_SERVE_TOKEN`, else for one it makes each time it starts and prints; `connect()` sends the one it is given, else `$SEQ_SERVE_TOKEN` (`serve()` in Python does the same, but asks for none where it listens on this machine alone, `host="127.0.0.1"`) | `sequence serve --token …` for one of your own, `--token ""` for none: every request and every robot's stream must carry `Authorization: Bearer …` |
 | TLS | Off: plain HTTP | `sequence serve --tls` (`serve(tls=True)`): HTTPS on a certificate made once for you and kept in `~/.config/sequence-ai/tls`; it prints the certificate's SHA-256 fingerprint, which the robot passes to `connect()` |
 | Idle connections | Kept open 5 minutes | always on |
-| Size | A request's body, or a message of a robot's stream, up to 128 MiB, as on the platform; what a post's compressed pictures turn back into, as much | `limit=` |
+| Size | A request's body, or a message of a robot's stream, up to 128 MiB, as on the platform; what a post's compressed pictures turn back into, as much; what its robots' streams hold at once, eight times as much, or 1 GiB if that is more: an observation or act past it is answered `429` and the robot sends it again | `limit=` |
 
 ## On the robot: `connect()`
 
@@ -4426,8 +4800,11 @@ Everything a robot and its GPU run, and what a policy is written with:
   `connect(..., arm="./my_policy_user/arm")`, with no account (`sequence_ai/arms/`).
 - **A policy and an official template, on your own GPU:** the decorators a policy is written with, and `sequence init`,
   `sequence serve` and `sequence weights get`, which run an official template where you choose.
+- **Training:** `sequence train`, which [trains a policy on your own data](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-train-a-policy-on-my-own-data.md)
+  on a machine of yours, by the `@seq.loss`, `@seq.optimizer` and `@seq.lora` on its class.
 - **Datasets:** `python -m sequence_ai.network.record`, which saves the robots' steps from your own policy server, and
-  `sequence data export`, which makes a LeRobot dataset of what it saved.
+  `sequence data export`, which makes a LeRobot dataset of what it saved. `sequence data show` says what a dataset
+  holds, and `sequence data label` labels its episodes successes or failures.
 - **Language models:** `sequence_ai.chat(server=...)`, at a server of your choosing with your own key, or at one of
   your own.
 - **Checking and measuring:** `python -m sequence_ai.check`, which says which defaults are on between a robot and its

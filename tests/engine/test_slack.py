@@ -30,7 +30,7 @@ AT_20 = slack.playback(hz=20.0, valid_len=15, replan_at=8)
 
 
 def _timed(forward: dict, runs: int = 3) -> slack.Table:
-    """A table whose sizes each ran `runs` times at the given ms: that is its p50 and its p95."""
+    """A table whose sizes each ran `runs` times at the given ms: that is its p50 and its p90."""
     table = slack.Table()
     for size, ms in forward.items():
         for _ in range(runs):
@@ -46,7 +46,7 @@ def test_a_tables_p95_is_the_slowest_of_three_runs_and_an_untimed_size_reads_the
         table.add(1, ms)
     for ms in (300.0, 320.0, 330.0):
         table.add(4, ms)
-    assert table.p95(1) == 250.0 and table.p50(1) == 210.0
+    assert table.p90(1) == table.p95(1) == 250.0 and table.p50(1) == 210.0
     assert table.p95(2) == 330.0                          # a policy pads 2 up to 4
     assert table.p95(8) == pytest.approx(330.0 * 8 / 4)   # past the largest: its time per request, times the size
     assert table.p50(8) is None and slack.Table().p95(1) is None
@@ -56,7 +56,7 @@ def test_a_table_reports_each_sizes_p50_p95_and_runs_and_takes_anothers_runs_as_
     table = slack.Table()
     for ms in (200.0, 210.0, 250.0):
         table.add(1, ms)
-    assert table.as_dict() == {"1": {"p50": 210.0, "p95": 250.0, "n": 3}}
+    assert table.as_dict() == {"1": {"p50": 210.0, "p90": 250.0, "p95": 250.0, "n": 3}}
     held = slack.Table()
     held.take(table)                                      # a timing made later, seen by whoever holds `held`
     assert held.sizes() == [1] and held.p95(1) == 250.0
@@ -68,7 +68,7 @@ def test_each_listed_size_is_timed_after_an_untimed_run_that_compiles_it():
     calls = []
     ticks = iter(range(1000))
     table = slack.measure(calls.append, sizes=[1, 2, 4], clock=lambda: next(ticks) / 1000.0)
-    assert calls == [1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4]                   # one untimed, then RUNS timed, each size
+    assert calls == [n for n in (1, 2, 4) for _ in range(1 + slack.RUNS)]  # one untimed, then RUNS timed, each size
     assert table.sizes() == [1, 2, 4] and set(table.first_ms) == {1, 2, 4}
 
 
@@ -534,8 +534,8 @@ def test_asked_for_kept_verdicts_only_in_time_answers_those_and_runs_nothing_for
 def test_a_tables_gpu_memory_is_reported_and_taken_with_its_runs():
     table = _timed({1: 80.0, 2: 110.0})
     table.vram_mb[2] = 9216
-    assert table.as_dict() == {"1": {"p50": 80.0, "p95": 80.0, "n": 3},
-                               "2": {"p50": 110.0, "p95": 110.0, "n": 3, "vram_mb": 9216}}
+    assert table.as_dict() == {"1": {"p50": 80.0, "p90": 80.0, "p95": 80.0, "n": 3},
+                               "2": {"p50": 110.0, "p90": 110.0, "p95": 110.0, "n": 3, "vram_mb": 9216}}
     other = slack.Table()
     other.take(table)
     assert other.vram_mb == {2: 9216} and other.vram_mb is not table.vram_mb

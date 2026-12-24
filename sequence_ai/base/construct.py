@@ -16,13 +16,15 @@ worker's directory.
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import os
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 __all__ = ["CONFIG_KEY", "FORMS", "SET_KEY", "ConstructError", "build", "config", "expand", "is_config", "maker",
-           "read_config"]
+           "read_config", "taken"]
 
 CONFIG_KEY, SET_KEY = "$config", "$set"
 
@@ -99,12 +101,29 @@ def _weights_of(part: str | None, weights: Any) -> str:
     return str(weights)
 
 
-def build(cls: type, constructor: Any, *, base_dir: str, weights: Any = None) -> Any:
+def build(cls: type, constructor: Any, *, base_dir: str, weights: Any = None, given: dict | None = None) -> Any:
     """The instance `constructor` (a PolicyConstructor) makes of `cls`: `cls.<make>(*args, **kwargs)`, the function
-    make="package.module:function" names called so, or `cls(...)` - its arguments filled (expand)."""
+    make="package.module:function" names called so, or `cls(...)` - its arguments filled (expand), and `given` beside
+    them, what is called handed those of it that it takes (taken)."""
     args = expand(list(constructor.args), base_dir=base_dir, weights=weights)
     kwargs = expand(dict(constructor.kwargs), base_dir=base_dir, weights=weights)
-    return maker(cls, constructor.make)(*args, **kwargs)
+    call = maker(cls, constructor.make)
+    return call(*args, **taken(call, given or {}, args, kwargs), **kwargs)
+
+
+def taken(call: Any, given: dict, args: Sequence[Any] = (), kwargs: Mapping[str, Any] | None = None) -> dict:
+    """Those of `given` that `call` has a parameter of the name for and its arguments do not say already - none for a
+    name it would take in **kwargs alone, which may go on to a function that has no such parameter."""
+    if not given:
+        return {}
+    try:
+        signature = inspect.signature(call)
+        said = signature.bind_partial(*args, **(kwargs or {})).arguments
+    except (TypeError, ValueError):
+        return {}
+    named = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    return {n: v for n, v in given.items()
+            if n in signature.parameters and signature.parameters[n].kind in named and n not in said}
 
 
 def maker(cls: type, make: str | None) -> Any:

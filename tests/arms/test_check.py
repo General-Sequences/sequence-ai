@@ -302,3 +302,94 @@ def test_with_a_sample_observation_and_action_run_once_and_what_they_raise_is_sa
         check(folder)
     assert ("action(native, raw) on sample() raised KeyError: 'command_user' (arm.py:13)" in str(refused.value)), \
         str(refused.value)
+
+
+RECORDED_PY = '''import seq
+
+MOTORS = ("pan", "lift", "gripper")
+
+
+@seq.arm(name="recorded-user")
+class Recorded_user:
+    def observation(self, raw):
+        return {"state_user": [raw["motors"][m] for m in MOTORS], "prompt": raw["instruction"]}
+
+    def action(self, native, state):
+        return [{"motors": {"pan": row[0], "lift": 90 - row[1], "gripper": row[2]}} for row in native["actions"]]
+
+    def recorded(self, row):
+        seen, sent = row["observation.state"], row["action"]
+        raw = {"motors": {m: seen[f"{m}.pos"] for m in MOTORS}, "instruction": row["task"]}
+        return raw, {"actions": [[sent["pan.pos"], 90 - sent["lift.pos"], sent["gripper.pos"]]]}
+
+    def sample_recorded(self):
+        return ({"observation.state": {"pan.pos": 1.0, "lift.pos": 2.0, "gripper.pos": 3.0},
+                 "action": {"pan.pos": 4.0, "lift.pos": 5.0, "gripper.pos": 6.0}, "task": "fold the towel"},
+                {"motors": {"pan": 4.0, "lift": 5.0, "gripper": 6.0}})
+'''
+
+
+def _ran(tmp_path, capsys, arm_py):
+    """What `sequence arm check` says of running the arm `arm_py` is."""
+    import json
+    from types import SimpleNamespace
+
+    from seq.arm import check_report
+
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=arm_py)
+    assert check_report(SimpleNamespace(folder=str(folder))) == 0
+    return json.loads(capsys.readouterr().out)["ran"]
+
+
+def test_a_recorded_frame_comes_back_as_the_command_it_held_and_how_far_off_is_said(tmp_path, capsys):
+    ran = _ran(tmp_path, capsys, RECORDED_PY)
+    assert ran == (f"{NOT_RUN}; recorded(row) ran once on sample_recorded(), and action(native, raw) gave its command "
+                   "back exactly")
+    # the turn action() makes, forgotten on the way back: lift 5 becomes the 85 its policy never meant
+    ran = _ran(tmp_path, capsys, RECORDED_PY.replace('90 - sent["lift.pos"]', 'sent["lift.pos"]'))
+    assert ran.endswith("and action(native, raw) gave its command back 80 off at motors.lift")
+    # a turn there and back that a double rounds, as an angle in degrees made radians is, is the same command
+    ran = _ran(tmp_path, capsys, RECORDED_PY.replace('90 - sent["lift.pos"]', '90 - sent["lift.pos"] + 1e-13'))
+    assert ran.endswith("gave its command back exactly")
+    sampled = RECORDED_PY + '''
+    def sample(self):
+        return {"motors": dict.fromkeys(MOTORS, 0.0), "instruction": "fold"}, {"actions": [[0.0] * 3] * 4}
+'''
+    assert _ran(tmp_path, capsys, sampled).startswith("observation(raw) and action(native, raw) ran once on sample(); "
+                                                      "recorded(row) ran once on sample_recorded(), and")
+
+
+def test_an_arms_own_thing_named_recorded_is_checked_as_an_arm_without_one(tmp_path, capsys):
+    own = RECORDED_PY.partition("    def recorded")[0] + "    def recorded(self):\n        return 3\n"
+    assert _ran(tmp_path, capsys, own) == NOT_RUN
+
+
+def test_recorded_without_a_sample_of_its_own_is_said_not_to_have_run(tmp_path, capsys):
+    ran = _ran(tmp_path, capsys, RECORDED_PY.partition("    def sample_recorded")[0])
+    assert ran.endswith("; recorded(row) not run: its class has no sample_recorded() - give it one that returns (row, "
+                        "command), a frame as a dataset holds it and what the robot was sent then")
+
+
+@pytest.mark.parametrize("changed, says", [
+    (('sent["pan.pos"]', 'sent["main_pan"]'),
+     "recorded(row) on sample_recorded() raised KeyError: \"action has no 'main_pan': its numbers are named pan.pos, "
+     "lift.pos, gripper.pos\" (arm.py:17)"),
+    (('row["task"]', 'row["observation.images.top"]'),
+     "recorded(row) on sample_recorded() raised KeyError: \"the dataset has no 'observation.images.top': it has "
+     "observation.state, action, task\" (arm.py:16)"),
+    (("return raw, {", "return {"), "recorded(row) returns (raw, native), a pair, and it returned dict"),
+    (('sent["gripper.pos"]]]', 'sent["gripper.pos"]]] * 2'),
+     "recorded(row)'s native holds 2 steps: it is the policy's answer of the one step the frame holds"),
+    (('"instruction": row', '"said": row'),
+     "observation(raw) on what recorded(row) made raised KeyError: 'instruction' (arm.py:9)"),
+    (("for m in MOTORS}, ", "for m in JOINTS}, "), "arm.py:16: recorded uses 'JOINTS', which nothing defines"),
+    (('{"motors": {"pan": 4.0, "lift": 5.0, "gripper": 6.0}}', '{"motors": {"pan": 4.0, "lift": 5.0}}'),
+     "action(native, raw) gives motors.pan, motors.lift, motors.gripper, and sample_recorded()'s command holds "
+     "motors.pan, motors.lift"),
+], ids=["a name", "a column", "no pair", "two steps", "observation", "undefined", "another command"])
+def test_a_recorded_that_cannot_run_is_no_arm_to_push_yet(tmp_path, changed, says):
+    assert changed[0] in RECORDED_PY
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=RECORDED_PY.replace(*changed))
+    with pytest.raises(SeqAuthoringError) as refused:
+        check(folder)
+    assert says in str(refused.value), str(refused.value)

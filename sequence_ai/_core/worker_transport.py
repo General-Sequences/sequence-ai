@@ -209,6 +209,11 @@ _STUCK_TRIPS = 100
 _STUCK_AFTER = 20
 
 
+
+
+_REOPEN_S = 1.5
+
+
 _NET_RTT_S = 0.1
 
 
@@ -273,6 +278,10 @@ class _WorkerTransport(StreamLink):
 
         self.gone = False
 
+
+        self.dials = False
+        self.turned_away = False
+
         self.leaving_since: Optional[float] = None
 
 
@@ -297,6 +306,7 @@ class _WorkerTransport(StreamLink):
         self._used_at = 0.0
         self._warm_stop = threading.Event()
 
+        self._fingerprint = fingerprint
         verify = None if self._base.startswith("http://") else build_pinned_ssl_context(fingerprint)
 
 
@@ -376,6 +386,24 @@ class _WorkerTransport(StreamLink):
 
         wifi_power.check_once()
 
+    def again(self) -> "_WorkerTransport":
+        """This worker once more, on connections of its own that are dialed until one opens (redial): the same address,
+        secret and pinned certificate, with what its robot's acts have measured of it - so one gone silent again is
+        found as soon as on this one (stuck_after) - and the episode a robot switched to it with."""
+        secret = str(self._headers.get("Authorization", ""))[len("Bearer "):]
+        fresh = _WorkerTransport(self._base, secret, self._fingerprint, self._timeout_s, session=self._session,
+                                 lines=self._lines, urls=self._addresses)
+        fresh.dials = True
+        fresh._opened_at = dict(self._opened_at)
+        fresh._go_by(self._at)
+        fresh.outside, fresh.switched = self.outside, self.switched
+        fresh.chunk_s, fresh._playing_asked = self.chunk_s, self._playing_asked
+        with self._sends:
+            fresh._trips.extend(self._trips)
+            fresh._nets.extend(self._nets)
+            fresh._act_starts.extend(self._act_starts)
+        return fresh
+
     def prewarm(self) -> None:
         """Open the robot's stream now, in the background, so its first act and observation find it open rather than
         opening it - and what the worker takes known as they go, from its upgrade's answer: a TLS handshake through a
@@ -385,8 +413,8 @@ class _WorkerTransport(StreamLink):
         self._ensure_stream()
         self._warm = self._stream_opening
 
-    def _new_trace(self) -> "_ConnectionTrace":
-        return _ConnectionTrace()
+    def _new_trace(self, over: Optional[threading.Event] = None) -> "_ConnectionTrace":
+        return _ConnectionTrace(over)
 
     def answers_on(self, urls: Optional[Sequence[str]]) -> None:
         """The addresses the platform names for this worker (connect's worker_urls), for its next opening. None - a
@@ -633,6 +661,10 @@ class _WorkerTransport(StreamLink):
         period = gaps[len(gaps) // 2] if gaps else 0.0
         return max(_STUCK_PERIODS * period, _STUCK_P99 * p99, _STUCK_MIN_S)
 
+    def reopens(self) -> bool:
+        """Whether its stream was open and is not now: the next act waits for it to open again (_REOPEN_S)."""
+        return bool(self._opened_at) and not self.streaming
+
     def network_probe_budget(self) -> float:
         """How long a reachability probe allows for this worker's network, including a small scheduling margin."""
         return 3 * self._net_rtt() + 0.1
@@ -790,7 +822,10 @@ class _WorkerTransport(StreamLink):
         answered it (`answered`, a worker that runs an act once by its request id) - None when it does not say."""
         try:
             bound = budget_s if budget_s is not None else min(_ALIVE_PROBE_S, max(0.5, waited_s))
-            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound)
+
+            at = getattr(self._stream, "dialled", None)
+            pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound,
+                                                    extensions={_proxy.DIAL: at} if at is not None else None)
             said = pong.json() if pong.status_code == 200 else None
         except Exception:
             return False, None, None
@@ -845,9 +880,11 @@ class _WorkerTransport(StreamLink):
         self._warm_stop.set()
         with self._sends:
             self._closed = True
-            if self._on_way:
-                return
-        self._close_clients()
+            waits = bool(self._on_way)
+        if waits:
+            self.ask_taken()
+        else:
+            self._close_clients()
 
     def _note_congestion(self, response: Any) -> None:
         """Read the congestion control of the connection that carried `response`, once for each connection."""
@@ -864,14 +901,23 @@ class _ConnectionTrace:
     connection already open sends neither, and its phases are None, never 0. worker_stream tells the same two of a stream's
     opening, and its writing as "http11.send_request_headers"."""
 
-    def __init__(self) -> None:
+    def __init__(self, over: Optional[threading.Event] = None) -> None:
         self._at: dict = {}
         self.port: Optional[int] = None
 
+        self.went: "_ConnectionTrace" = self
+
+        self._over = over
+
     def __call__(self, event: str, info: Any) -> None:
+        if event == "connection.start_tls.started" and self._over is not None and self._over.is_set():
+            raise _stream.StreamClosed("another connection to its worker opened first")
         phase, _, edge = event.rpartition(".")
         if edge in ("started", "complete"):
-            self._at[(phase.rpartition(".")[2], edge)] = time.monotonic()
+            name = phase.rpartition(".")[2]
+            if edge == "started":
+                self._at.pop((name, "complete"), None)
+            self._at[(name, edge)] = time.monotonic()
             if event == "connection.connect_tcp.complete":
                 self.port = _port_of((info or {}).get("return_value"))
 

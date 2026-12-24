@@ -75,9 +75,9 @@ OBSERVATION_LOST = "observation_lost"
 
 class StreamError(Exception):
     """A post or an act the stream refuses: `missing` (409 frames_missing, from `first`), `busy` (every observation
-    before the act is here, and its copy has not taken them - still in an earlier call - or this server has no room for
-    its robot's newest yet), `left_out` (409 observation_left_out: its robot left out the newest before it, `first`, and
-    sent none since) or over a limit (413)."""
+    before the act is here and no copy has taken them yet - _busy says why - or this server has no room for its robot's
+    newest yet), `left_out` (409 observation_left_out: its robot left out the newest before it, `first`, and sent none
+    since) or over a limit (413)."""
 
     def __init__(self, message: str, *, missing: bool = False, first: int | None = None, busy: bool = False,
                  no_place: bool = False, left_out: bool = False) -> None:
@@ -100,11 +100,16 @@ class EpisodeFailed(Exception):
 
 def _busy(episode_id: str, ep: "_Episode") -> "StreamError":
     """An act whose observations are all here and not yet taken by its copy: busy, which its robot waits out - saying
-    why: no copy here takes the episode yet (its frames deferred: Deferred's words), else its copy is still in an
-    earlier call."""
+    why: no copy here takes the episode yet (its frames deferred: Deferred's words), its first ones are still on their
+    way to one, else its copy is still in an earlier call."""
     if ep.deferred:
         return StreamError(f"the observations before this act are here, but no copy of the policy here can take "
                            f"episode {episode_id} yet: {ep.deferred}", busy=True, no_place=ep.deferred_no_place)
+    if ep.forwarding and ep.handed is None:
+        # a server still finding it a copy and a copy reading its first observations look the same from here, and
+        # "starting" is true of both. act/waits.py finds this case by these words (_EPISODE_STARTING)
+        return StreamError("the observations before this act are here, and this server is still starting episode "
+                           f"{episode_id} on a copy of the policy; try again in a moment", busy=True)
     return StreamError(f"the copy of the policy serving episode {episode_id} is still busy with an earlier call; the "
                        "observations before this act are here", busy=True)
 
@@ -144,7 +149,7 @@ class _Episode:
         self.arrived = asyncio.Event()    # set at each post, for the act that waits
         self.forwarded: int | None = None  # the last number its copy has observed
         # ... or that is in its copy's queue, in order, ahead of any act of the episode that reaches the copy after
-        # (forward's `handed`: a copy whose frames go with its batches)
+        # (forward's `handed`: a copy whose frames go with its batches); None while no copy here has any of the episode
         self.handed: int | None = None
         self.forwarding = False
         # when its robot last posted an observation, kept or not, and why this server had no room for the latest it
@@ -155,7 +160,7 @@ class _Episode:
         # (took): an act after it waits until it reads one again
         self.gap: int | None = None
         # why its frames wait for a copy (Deferred's words: no copy here with room for it yet, its server starting) -
-        # None once one took them: what an act waiting for them is told in place of "an earlier call"
+        # None once one took them: what an act waiting for them is told first (_busy)
         self.deferred: str | None = None
         # whether that deferral said no copy here can take the episode at all (the server full for it), not a copy busy
         # for a moment: its act is answered no_place, so its robot goes to a server with room rather than wait out a
@@ -545,7 +550,9 @@ class StreamStore:
                 if len(answers) < len(frames):
                     self.fail(episode_id, "its policy's copy did not say it read it")
                 ep.forwarded = last if ep.forwarded is None else max(ep.forwarded, last)
-                handed()
+                if frames:
+                    handed()               # numbers left out alone go to no copy
+                ep.arrived.set()
         finally:
             ep.forwarding = False
             ep.arrived.set()
@@ -603,8 +610,8 @@ class StreamStore:
                 left = min(left, quiet)
             elif left <= 0:
                 if ep.through >= end - 1:
-                    # every one came, and the copy has not taken them: it is still in an earlier call - busy, which its
-                    # robot waits out, never "did not come", which would send them again for nothing
+                    # every one came, and no copy has taken them yet: busy, which its robot waits out, never "did not
+                    # come", which would send them again for nothing
                     raise _busy(episode_id, ep)
                 raise StreamError(f"the observations of episode {episode_id} from {first} to {end - 1} did not reach "
                                   f"its policy within {self._wait_s:.0f} s", missing=True, first=first)
@@ -736,6 +743,7 @@ class StreamStore:
         ep.through = max(ep.through, through)
         ep.began = through if ep.began is None else ep.began
         ep.forwarded = through if ep.forwarded is None else max(ep.forwarded, through)
+        ep.handed = through if ep.handed is None else max(ep.handed, through)
         # what this copy kept at or before it (frames sent before the state was read back): its policy has them
         for s in [s for s in ep.frames if s <= through]:
             kept = ep.frames.pop(s)

@@ -7,6 +7,7 @@ the one a deployment would hold; the deployment's own packing (sequence-cloud) r
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 from pathlib import Path
@@ -52,6 +53,10 @@ ASSISTANT_DIRS = frozenset({".claude", ".agents", ".codex", ".cursor"})
 ASSISTANT_WHY = "a coding assistant's own files"
 
 
+
+TRAINED_WHY = "what `sequence train` wrote: a deployment serves it with `sequence deploy --weights`"
+
+
 _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "version control"}
 
 
@@ -90,6 +95,19 @@ def is_arm_package(folder: Path) -> bool:
             if isinstance(call, ast.Name) and call.id in alone:
                 return True
     return False
+
+
+def is_trained(folder: Path) -> bool:
+    """Whether `sequence train` wrote `folder`, told by what is in its files (sequence_ai.engine.trained): weights of a
+    policy's own may have any name."""
+    if (folder / "checkpoint.pt").is_file() and (folder / "checkpoint.step").is_file():
+        return True
+    try:
+        with open(folder / "trained.safetensors", "rb") as f:
+            head = f.read(min(int.from_bytes(f.read(8), "little"), 100_000_000))
+        return "sequence_ai" in json.loads(head).get("__metadata__", {})
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
 
 
 def _why(name: str, is_dir: bool) -> str:
@@ -195,7 +213,7 @@ def _folder_files(root: Path, official: set[str]) -> tuple[list[tuple[Path, str]
             elif not here and d in ASSISTANT_DIRS:
                 why = _decided(rel, True, layers, ASSISTANT_WHY)
             else:
-                why = _decided(rel, True, layers)
+                why = _decided(rel, True, layers, TRAINED_WHY if is_trained(Path(dirpath) / d) else None)
             if why:
                 left.append((rel + "/", why))
             else:

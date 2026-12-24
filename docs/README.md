@@ -12,6 +12,8 @@ Each page here answers one question, starts with the answer and its code, and ca
   What runs on your machines and what General Sequences runs, and how versions change.
 - [Quickstart: a policy and a robot](quickstart.md). A policy as a class, `sequence serve`, four lines that get its
   first action, and the robot's own loop, every step's output.
+- [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md). A loss and an optimizer on
+  the class you serve, a LeRobot dataset, and `sequence train`.
 - [What is on by default, and how do I turn each part off?](what-is-on-by-default.md). Both sides, every part, and the
   command that says which are on.
 - [What does sequence-ai do on its own, and what does it never do?](what-does-sequence-ai-do-on-its-own.md). Each thing
@@ -31,6 +33,7 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 | openpi (π0, π0.5) | [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) | [`openpi_fast.py`](../examples/openpi_fast.py), beside your policy; [`serve_openpi_batched.py`](../examples/serve_openpi_batched.py) |
 | GR00T, or another PyTorch policy | [How do I make a PyTorch robot policy faster without changing its outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md) | [`graph_a_module.py`](../examples/graph_a_module.py) |
 | Octo, or another JAX policy | [How do I serve my own model?](how-do-i-serve-my-own-model.md) | its code, on that page |
+| Demonstrations of your own | [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md) | [`train_policy/policy.py`](../examples/train_policy/policy.py) |
 | No GPU near the robot | [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md) | the same files, with that GPU's address |
 
 ## Inference layer: `sequence_ai.engine`
@@ -45,6 +48,12 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 - [Should I run two replicas of a policy on one GPU?](should-i-run-two-replicas-of-a-policy-on-one-gpu.md)
 - [How do I use the inference components with openpi, LeRobot or GR00T?](how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md)
 - [`slack`: scheduling by the slack an action chunk leaves](slack.md)
+
+## Training: `sequence train`
+
+- [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md): `@seq.loss` and `@seq.optimizer` on
+  the policy's class, a LoRA by one more line, LeRobot datasets and recordings in your robot's own units, a run that was
+  stopped gone on with, and what it learned deployed
 
 ## Network layer: `sequence_ai.network`
 

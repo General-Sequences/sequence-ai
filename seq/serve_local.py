@@ -61,35 +61,112 @@ class Served:
     plays: dict | None = None
 
 
-def parse_weights(given: list[str] | None) -> dict[str | None, str]:
-    """`--weights DIR` (a policy's one part) and `--weights PART=DIR` (a named part), as {part or None: folder}."""
-    out: dict[str | None, str] = {}
-    for item in given or []:
-        part, eq, folder = item.partition("=")
-        if eq and part and not os.path.isdir(item):
-            out[part] = folder
-        else:
-            out[None] = item
-    return out
+def part_and_folder(given: str) -> tuple[str | None, str]:
+    """`--weights DIR` and `--weights PART=DIR`, as (PART or None, DIR)."""
+    part, eq, folder = given.partition("=")
+    return (part, folder) if eq and part and not os.path.exists(given) else (None, given)
+
+
+def weights_given(spec: Any, weights: Any, *,
+                  say: Callable[[str], Any] | None = None) -> tuple[dict[str | None, str], str | None]:
+    """Each folder `--weights` names, in its place: ({the name `spec`, a PolicySpec, has for the weights in it, None for
+    weights with no name: the folder}, the folder `sequence train` wrote or None). `weights`: one or several, each as
+    --weights takes it, text or a path.
+
+    What training wrote is told by what is in it, as a deployment's is, and goes over the policy's own; the others are
+    those, one each. PolicyDefinitionError, saying why, for one that would not be read.
+
+    With `say`, for a policy nothing trains, only a training that has written no weights yet is refused: of any other
+    that would not be read `say` is told, the last of two for one place is read - one that names the place before one
+    that does not - and what is no folder here is the class's to read, a Hugging Face repo's name or a bucket's."""
+    from sequence_ai.engine.train import STEP
+    from sequence_ai.engine.trained import apart
+
+    named = {}
+    for given in map(os.fspath, [weights] if isinstance(weights, (str, os.PathLike)) else weights or ()):
+        named[given] = part, folder = part_and_folder(given)
+        if say is None and not os.path.exists(folder):
+            raise PolicyDefinitionError(f"--weights {given}: no such folder" + (
+                " - it takes one of this machine: a Hugging Face repo is named in the class, "
+                f'@seq.policy(weights="{folder}")' if folder.startswith("hf://") else ""))
+    over, others = apart({given: folder for given, (_, folder) in named.items()})
+    declared, own, by = list(_declared(spec)), {}, {}
+    for given in sorted(others, key=lambda one: named[one][0] is not None) if say else others:
+        (part, folder), why = named[given], None
+        if part is None and len(declared) == 1:
+            part = declared[0]
+        if os.path.isfile(os.path.join(folder, STEP)):
+            raise PolicyDefinitionError(f"--weights {given}: a run of sequence train that has written no weights yet: "
+                                        "run its command again, and it goes on")
+        if not declared:
+            why = f"{spec.name} declares no weights, and {folder} holds none that sequence train wrote"
+        elif part in own and say is None:
+            why = (f"{own[part]} is {spec.name}'s {f'{part} ' if part else ''}weights already, and {folder} holds none "
+                   "that sequence train wrote")
+        elif say and named[given][0] is not None and not folder:
+            why = "it names no folder"
+        elif declared == [None] and part is not None:
+            why = f"{spec.name} names none of its weights: write --weights {folder}"
+        elif part is None and None not in declared:
+            why = (f"{spec.name} has {len(declared)} folders of weights, {' and '.join(declared)}: say which it is, "
+                   f"--weights {declared[0]}={folder}")
+        elif part not in declared:
+            why = f"{spec.name} has no weights named {part}: it has {' and '.join(declared)}"
+        if why and say is None:
+            raise PolicyDefinitionError(f"--weights {given}: {why}")
+        if why:
+            say(f"--weights {given} is not used: {why}")
+            continue
+        if part in own:
+            say(f"--weights {by[part]} is not used: {given} is {spec.name}'s {f'{part} ' if part else ''}weights too")
+        own[part], by[part] = folder, given
+    for part, folder in own.items():
+        if not os.path.exists(folder):
+            say(f"--weights {by[part]} is no folder here: handed to {spec.name} as written")
+    return own, over
+
+
+def built_from(spec: Any, own: dict[str | None, str], over: str | None) -> list[str]:
+    """What a policy is built from, as --weights names it: each of `spec`'s own weights, the folder given or where its
+    class has them, and then the folder training wrote (weights_given)."""
+    each = {**_declared(spec), **{part: os.path.normpath(folder) for part, folder in own.items()}}
+    return [*(f"{part}={where}" if part else where for part, where in each.items()),
+            *([os.path.normpath(over)] if over else [])]
+
+
+def secrets_said(spec: Any, command: str, does: str) -> str:
+    """What `command` says of the secrets a policy declares, whose values a worker puts in its environment: here nothing
+    does, and their variables are kept with them, so each is named for its owner to set."""
+    names = ", ".join(ref.name for ref in spec.secrets)
+    return (f"{spec.name} declares secrets {names}: {command} puts nothing in its environment - set the variables they "
+            f"hold yourself before it {does}")
+
+
+def goes_over(spec: Any, folder: str) -> str:
+    """What is said of the folder `sequence train` wrote as a policy is built with it: how far that training had got."""
+    from sequence_ai.engine.trained import about
+
+    said = about(folder)
+    steps, step = said.get("steps"), said.get("step")
+    far = "" if steps is None else f": trained for {steps:,} steps" if step in (None, steps) else \
+        f": trained for {step:,} of its {steps:,} steps"
+    return f"{folder} goes over {spec.name}'s own weights{far}"
+
+
+def _declared(spec: Any) -> dict[str | None, str]:
+    """Where the policy's class has each of its weights: {its name, None for weights with no name: the URI}."""
+    parts: dict[str | None, str] = {spec.weights_name: spec.weights} if spec.weights else {}
+    return {**parts, **{str(n): uri for n, uri in (spec.extra_weights or {}).items()}}
 
 
 def weights_dirs(spec: Any, given: dict[str | None, str], *, api_key: str | None, base_url: str | None,
                  say: Callable[[str], Any]) -> Any:
     """Each weights part of `spec` (a PolicySpec) as a folder here, in the form the class's init= is filled with: the
-    folder, for weights in one part; {part: folder} for named parts; None for none."""
-    parts: dict[str | None, str] = {}
-    if spec.weights:
-        parts[spec.weights_name] = spec.weights
-    parts.update({str(n): uri for n, uri in (spec.extra_weights or {}).items()})
-    if not parts:
-        return None
-    folders = {}
-    for part, uri in parts.items():
-        named = given.get(part) or (given.get(None) if len(parts) == 1 else None)
-        folders[part] = named if named is not None else _local(uri, part, api_key=api_key, base_url=base_url, say=say)
-    if list(folders) == [None]:
-        return folders[None]
-    return folders
+    folder, for weights in one part; {part: folder} for named parts; None for none. `given`: those that are here
+    (weights_given)."""
+    folders = {part: given[part] if part in given else _local(uri, part, api_key=api_key, base_url=base_url, say=say)
+               for part, uri in _declared(spec).items()}
+    return folders[None] if list(folders) == [None] else folders or None
 
 
 def _local(uri: str, part: str | None, *, api_key: str | None, base_url: str | None,
@@ -104,14 +181,9 @@ def _local(uri: str, part: str | None, *, api_key: str | None, base_url: str | N
         name, version = parse_template(uri)
         return str(weights_get.fetch(name, version, api_key=api_key, base_url=base_url, say=say))
     if uri.startswith("hf://"):
-        try:
-            from huggingface_hub import snapshot_download
-        except ImportError:
-            raise PolicyDefinitionError(f"{uri} is a Hugging Face repo: pip install huggingface_hub, or download it "
-                                        f"and name its folder with {flag}") from None
-        repo, _, revision = uri[len("hf://"):].strip("/").partition("@")
-        say(f"downloading {repo}{'@' + revision if revision else ''} from Hugging Face")
-        return snapshot_download(repo, revision=revision or None)
+        from seq import hub
+
+        return hub.folder(uri, instead=f"name its folder with {flag}", say=say)
     raise PolicyDefinitionError(f"{uri} is kept on the platform: download it and name its folder with {flag}")
 
 
@@ -126,6 +198,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
 
     from seq.loading import load_folder
     from seq.registry import models_declared, registration
+    from seq.training import trains
     from sequence_ai.engine.adapter import RegisteredAdapter
     from sequence_ai.engine.episodes import PolicyCopy
 
@@ -140,15 +213,16 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
         raise PolicyDefinitionError(f"{spec.name}'s plan declares models={_names(models)}, models sequence serve cannot "
                                     "call: have its plan call a model with your own key - sequence_ai.chat(model, "
                                     'messages, server="openrouter") - and drop models=')
-
-
     if spec.secrets:
-        say(f"{spec.name} declares secrets {', '.join(ref.name for ref in spec.secrets)}: sequence serve puts nothing in its "
-            "environment - set the variables they hold yourself before it serves")
-    dirs = weights_dirs(spec, parse_weights(weights), api_key=api_key, base_url=base_url, say=say)
+        say(secrets_said(spec, "sequence serve", "serves"))
+
+    own, over = weights_given(spec, weights, say=None if trains(cls) else say)
+    dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)
+    if over is not None:
+        say(goes_over(spec, over))
 
     adapter = RegisteredAdapter(cls, SimpleNamespace(registration=reg, cls=cls))
-    adapter.load(dirs)
+    adapter.load(dirs, trained=over)
 
 
 

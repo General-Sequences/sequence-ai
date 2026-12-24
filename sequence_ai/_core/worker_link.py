@@ -24,6 +24,7 @@ from ..errors import AuthError, CertPinError, InvalidRequest, StreamRefused
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import proxy as _proxy
+from . import redial as _redial
 from . import worker_addresses as _addresses
 from . import worker_stream as _stream
 from .transport import Transport
@@ -188,11 +189,18 @@ class StreamLink:
                 trace = self._warm_trace = self._new_trace()
                 try:
                     asked = time.monotonic()
-                    if getattr(self, "_lines", None):
-                        stream = self._open_lines(headers, max(0.001, bound), quiet_s, trace)
+                    if self.dials:
+                        bound = left
+                        stream, trace, asked = _redial.first_dial(
+                            lambda bound, over: self._opened(headers, bound, quiet_s, on_quiet, self._new_trace(over)),
+                            lambda made: made[0].close("another connection to its worker opened first"),
+                            max(0.001, left), lambda: self._closed or self._given_up)
                     else:
-                        stream = self._open_addresses(headers, max(0.001, bound), quiet_s, on_quiet, trace)
+                        stream, trace, asked = self._opened(headers, max(0.001, bound), quiet_s, on_quiet, trace)
+                    self._warm_trace = trace
                 except Exception as exc:
+                    trace = self._warm_trace = trace.went
+                    self.turned_away = self.dials and _redial.turned_away(exc)
                     took = time.monotonic() - began
                     ran_out = isinstance(exc, (TimeoutError, socket.timeout)) or getattr(exc, "ran_out", False)
                     if ran_out and bound < left and not self._closed:
@@ -218,7 +226,6 @@ class StreamLink:
             self._learn_formats(said)
             if len(self._addresses) > 1:
 
-                trace = self._warm_trace
                 asked = trace.began("connect_tcp") or asked
 
 
@@ -247,13 +254,24 @@ class StreamLink:
 
         threading.Thread(target=run, daemon=True, name="seq-stream-open").start()
 
+    def _opened(self, headers: dict, timeout_s: float, quiet_s: Optional[float],
+                on_quiet: Optional[Callable[[], None]], trace: Any) -> tuple:
+        """The robot's stream opened once, over its lines or at the first of its worker's addresses to open: it, the
+        trace that says how it went, and when it was begun."""
+        asked = time.monotonic()
+        if getattr(self, "_lines", None):
+            stream = self._open_lines(headers, timeout_s, quiet_s, trace)
+        else:
+            stream = self._open_addresses(headers, timeout_s, quiet_s, on_quiet, trace)
+        return stream, trace.went, asked
+
     def _open_addresses(self, headers: dict, timeout_s: float, quiet_s: Optional[float],
                         on_quiet: Optional[Callable[[], None]], trace: Any, bind: Optional[str] = None,
                         base: Optional[str] = None) -> Any:
         """The robot's stream at its worker's address (`base`: a line's own) - or, of several, at the first to open
         (worker_addresses.first_open), which its connections go by from here (_go_by). Of one it was never open at, the
-        platform is asked for another where this machine's network stops it (`ask`). `trace`: this try's (_warm_trace),
-        left as the one that says how it went - None for a line's beside the first (_open_lines)."""
+        platform is asked for another where this machine's network stops it (`ask`). `trace`: this try's, whose `went`
+        is left as the one that says how it went - None for a line's beside the first (_open_lines)."""
         def open_at(address: str, bound: float, told: Any) -> Any:
             return _stream.open_stream(address, self._verify, headers, timeout_s=bound, options=self._stream_options,
                                        quiet_s=quiet_s, on_quiet=on_quiet, trace=told, bind=bind)
@@ -310,7 +328,7 @@ class StreamLink:
         except _addresses.NoneOpened as exc:
             if trace is not None:
 
-                self._warm_trace = next((t for t in traces.values() if t.ms("start_tls") is not None), trace)
+                trace.went = next((t for t in traces.values() if t.ms("start_tls") is not None), trace)
             pins = [why for _, why in exc.met if isinstance(why, CertPinError)]
             if len(pins) == len(exc.met):
                 raise CertPinError(f"{pins[0].message}: {_addresses.domain_said(self._addresses[1])}") from None
@@ -319,7 +337,7 @@ class StreamLink:
         self._go_by(address)
         self._opened_at[bind] = address
         if trace is not None:
-            self._warm_trace = traces[address]
+            trace.went = traces[address]
         return stream
 
     def _open_lines(self, headers: dict, timeout_s: float, quiet_s: Optional[float], trace: Any) -> Any:

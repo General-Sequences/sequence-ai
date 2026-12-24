@@ -12,9 +12,9 @@ Every error response has one body — `detail`, `code`, `retryable`, `retry_afte
 the code picks the class (the status only when a body carries no code: a proxy in between), and every
 field rides along. Switch on `.code`, show `.hint`, quote `.request_id` when
 reporting a problem. The one exception is `policy_error`: your policy's own code failed, so a Python
-built-in exception comes back as itself, its traceback on `.remote_traceback` - from `sequence serve`, a server of your
-own, and from the platform's workers alike, theirs the frames of the files you deployed - and the whole of a deployed
-policy's in `sequence policy logs <name>`.
+built-in exception comes back as itself, those three on it too, its traceback on `.remote_traceback` - from `sequence
+serve`, a server of your own, and from the platform's workers alike, theirs the frames of the files you deployed - and
+the whole of a deployed policy's in `sequence policy logs <name>`.
 """
 
 from __future__ import annotations
@@ -241,8 +241,9 @@ class PolicyError(SequencesError):
     traceback is on `.remote_traceback`, the policy's own frames: from `sequence serve`, a server of your
     own, as the terminal it runs in prints them; from the platform's workers, the frames of the files you
     deployed, named by their paths in that folder - the whole of it in `sequence policy logs <deployment>`,
-    under `.request_id`. A Python built-in exception (ValueError, KeyError, …) is raised as itself instead
-    of as this class, `.remote_traceback` on it alike.
+    under `.request_id`. One of the platform's own, such as a robot-use agent, sends none: `.hint` says to tell
+    General Sequences the `.request_id`. A Python built-in exception (ValueError, KeyError, …) is raised as itself
+    instead of as this class, `.remote_traceback`, `.hint` and `.request_id` on it alike.
     """
 
     default_code = "policy_error"
@@ -338,7 +339,6 @@ def from_response(status: int, body: Any = None, *, text: Optional[str] = None,
 
 
 
-
     if details.get("reason") in SHORTFALL:
         message = explain(details, retry_after_s=retry) or message
     retryable = b.get("retryable") if isinstance(b.get("retryable"), bool) else None
@@ -402,34 +402,30 @@ def user_traceback(tb: Any) -> Any:
 
 def _policy_exception(message: str, common: Dict[str, Any]) -> BaseException:
     """A built-in exception raised by the policy comes back as itself; anything else as PolicyError. Either says what
-    the policy raised in one line and where its traceback is - "the policy raised ValueError: joint 3 is out of range
-    (its traceback: the log of the server that answered, under request r-9)": in the server's log, under the request's
-    id where it gave one, which a report of it names. sequence serve and the platform's workers both send the policy's
+    the policy raised, and what its server said to do about it: its hint and the request's id, in the words every
+    refusal ends with, as only the server knows whose logs keep it - a deployment's are its owner's to read, those of
+    one of the platform's own are not. A server that gives no hint, as sequence serve, is said to have the traceback in
+    its log, under the request's id where it gave one. sequence serve and the platform's workers both send the policy's
     own frames - serve's from its first frame on (engine.data_plane._policy_traceback), the workers' those of the
-    deployed files alone, named from their folder - which
-    are on the error too, `.remote_traceback`, the message saying "this error's remote_traceback, and" before the log.
-
-
-
-
-    
-"""
+    deployed files alone, named from their folder - which are on the error, `.remote_traceback`, the message saying so."""
     info = common["details"].get("exception") if isinstance(common["details"].get("exception"), dict) else {}
     etype, emsg, tb = info.get("type"), info.get("message"), user_traceback(info.get("traceback"))
+    hint, rid = common["hint"], common["request_id"]
     if isinstance(etype, str) and etype:
-        on = "this error's remote_traceback, and " if tb else ""
-        under = f", under request {common['request_id']}" if common.get("request_id") else ""
+        kept = ["this error's remote_traceback"] if tb else []
+        if not hint:
+            kept.append("the log of the server that answered" + (f", under request {rid}" if rid else ""))
         message = (f"the policy raised {etype}" + (f": {emsg}" if emsg else "")
-                   + f" (its traceback: {on}the log of the server that answered{under})")
+                   + (f" (its traceback: {', and '.join(kept)})" if kept else ""))
+    error = PolicyError(message, exception_type=etype, remote_traceback=tb, **common)
     builtin = getattr(builtins, etype, None) if isinstance(etype, str) else None
-    if isinstance(builtin, type) and issubclass(builtin, Exception):
-        try:
-            err = builtin(message)
-        except Exception:
-            err = None
-        if err is not None:
-            err.remote_traceback = tb
-            err.request_id = common["request_id"]
-            err.code = "policy_error"
-            return err
-    return PolicyError(message, exception_type=etype, remote_traceback=tb, **common)
+    if not (isinstance(builtin, type) and issubclass(builtin, Exception)):
+        return error
+    try:
+        raised = builtin(str(error) if hint else message)
+    except Exception:
+        return error
+    raised.remote_traceback, raised.code, raised.hint, raised.request_id = tb, "policy_error", hint, rid
+    if hint:
+        raised.message = message
+    return raised

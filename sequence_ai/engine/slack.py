@@ -119,8 +119,9 @@ MARGIN_MS = 50.0
 # Runs kept for each batch size: the timed runs at first, then the latest ones the server ran.
 WINDOW = 64
 # Timed runs of each batch size (measure), after one untimed run of that size, which compiles it if nothing has.
-# One policy's first run of batch 2, 4 and 8 took 31 to 38 s where its later runs took 0.3 to 0.8 s.
-RUNS = 3
+# One policy's first run of batch 2, 4 and 8 took 31 to 38 s where its later runs took 0.3 to 0.8 s. WHY ten: a size is
+# taken to last its runs' p90, which one slow run in ten does not move, and one in three does.
+RUNS = 10
 # The most robots one replica serves, however fast its forward pass: past some number the server's own handling of the
 # requests (parsing, checking, the hop to the replica), not the GPU, is what they wait for, and that is not timed here.
 MAX_ROBOTS_PER_REPLICA = 64
@@ -129,6 +130,10 @@ MAX_ROBOTS_PER_REPLICA = 64
 # themselves and barely wait while their batches fit in a cycle, and queue up past it (the module's docstring has the
 # measurement; on_a_clock has how the share is counted).
 LOAD_MAX = 0.9
+# How many times as long as they typically take a replica's batches are taken to last for the seats it opens with
+# (seat_banded). WHY of the median and not of the p90: the p90 of ten runs moves about 1% from one timing to the next,
+# the median 0.1%, and a capacity that steps within what it moves is another one each time the same model is timed.
+SEAT_BAND = 1.05
 # The RTT (uplink and downlink of a request and its response) assumed for a robot that has not reported its own.
 ROUND_TRIP_MS = 100.0
 # A robot's reported RTT (the time its requests spend outside the server) is read only as a whole number of ms up to
@@ -239,22 +244,29 @@ class Table:
         runs = self._runs(size)
         return quantile(runs, 0.5) if runs else None
 
+    def p90(self, size: int) -> float | None:
+        """The p90 forward-pass time of `size`, which a batch of it is taken to last, or of the smallest timed size
+        above it; past the largest one, its time per request times `size`, which is an over-estimate, since a batch
+        costs less than its requests run one by one. None when nothing is timed."""
+        return self._slow(size, 0.9)
+
     def p95(self, size: int) -> float | None:
-        """The p95 forward-pass time of `size`, or of the smallest timed size above it; past the largest one, its time
-        per request times `size`, which is an over-estimate, since a batch costs less than its requests run one by one.
-        None when nothing is timed."""
+        """The p95 forward-pass time of `size`, read as p90 reads it."""
+        return self._slow(size, 0.95)
+
+    def _slow(self, size: int, q: float) -> float | None:
         runs = self._runs(size)
         if runs:
-            return quantile(runs, 0.95)
+            return quantile(runs, q)
         if not self._ms:
             return None
         top = self.sizes()[-1]
-        return quantile(self._ms[top], 0.95) * size / top
+        return quantile(self._ms[top], q) * size / top
 
     def as_dict(self) -> dict[str, dict]:
-        """Each timed size's p50, p95 and number of runs, and its peak GPU memory where it was measured, keyed by its
-        size as text: what a server may report about itself."""
-        return {str(s): {"p50": round(quantile(r, 0.5), 1), "p95": round(quantile(r, 0.95), 1), "n": len(r),
+        """Each timed size's p50, p90, p95 and number of runs, and its peak GPU memory where it was measured, keyed by
+        its size as text: what a server may report about itself."""
+        return {str(s): {**{f"p{q}": round(quantile(r, q / 100.0), 1) for q in (50, 90, 95)}, "n": len(r),
                          **({"vram_mb": self.vram_mb[s]} if s in self.vram_mb else {})}
                 for s, r in sorted(self._ms.items())}
 
@@ -301,7 +313,7 @@ class Served:
         for s in sorted(self._ms):
             if s >= size and len(self._ms[s]) >= SERVED_MIN:
                 return quantile(self._ms[s], 0.9)
-        forward = table.p95(size)
+        forward = table.p90(size)
         if forward is None:
             return None
         return forward + (quantile(self._handling, 0.9) if self._handling else 0.0)
@@ -318,6 +330,14 @@ class Served:
         if forward is None:
             return None
         return forward + (quantile(self._handling, 0.5) if self._handling else 0.0)
+
+    def seen(self, size: int) -> int:
+        """How many of the latest answered requests post_ms and typical_ms read for `size`: those of the size they read
+        it from, or, where they add the server's own handling to a forward pass, those the handling is known from."""
+        for s in sorted(self._ms):
+            if s >= size and len(self._ms[s]) >= SERVED_MIN:
+                return len(self._ms[s])
+        return len(self._handling)
 
 
 class SizeFailed(Exception):
@@ -413,7 +433,7 @@ def per_replica(table: Table, buffer_ms: float, *, sizes: list[int], served: Ser
 
     First the capacity by latency: the largest of the policy's listed batch sizes whose batch answers in time with its
     robots' RTT and MARGIN_MS to spare: its time in the server once dispatched (`served`'s post_ms; the forward pass's
-    p95 alone without one) + the RTT (`outside_ms`: the largest RTT its robots report; ROUND_TRIP_MS when none reports
+    p90 alone without one) + the RTT (`outside_ms`: the largest RTT its robots report; ROUND_TRIP_MS when none reports
     one) + MARGIN_MS <= buffer_ms. Then, given `cycle_ms` (the time between one robot's requests, k / hz: play_s less
     buffer_s), the capacity on a clock: 2, 3 and more robots are run as a server serves them (in_time), and the first
     number with a response late in any of the starts they are run from (`worst` False: fewer than IN_TIME_MIN of their
@@ -440,7 +460,7 @@ def per_replica(table: Table, buffer_ms: float, *, sizes: list[int], served: Ser
     trip = ROUND_TRIP_MS if outside_ms is None else outside_ms
     limit_ms = buffer_ms if wait_ms is None else wait_ms
     for b in timed:
-        took = served.post_ms(b, table) if served is not None else table.p95(b)
+        took = served.post_ms(b, table) if served is not None else table.p90(b)
         if took is not None and took + trip + MARGIN_MS <= limit_ms:
             best = max(best, b)
     best = min(best, MAX_ROBOTS_PER_REPLICA)
@@ -527,24 +547,24 @@ class Seating:
 
     def fit(self, outside_ms: float | None) -> int:
         """The largest listed size in which a robot whose RTT is `outside_ms` (None: ROUND_TRIP_MS) is answered in time:
-        its batch's time in the server (`served`'s post_ms; the forward pass's p95 without it) + its RTT + MARGIN_MS <=
+        its batch's time in the server (`served`'s post_ms; the forward pass's p90 without it) + its RTT + MARGIN_MS <=
         buffer_ms (or the wait, where one is set), the rule Aligner batches it by; 0 when not even the smallest timed
         size is in time."""
         trip = ROUND_TRIP_MS if outside_ms is None else outside_ms
         best = 0
         for b in self._timed:
-            took = self._served.post_ms(b, self._table) if self._served is not None else self._table.p95(b)
+            took = self._served.post_ms(b, self._table) if self._served is not None else self._table.p90(b)
             if took is not None and took + trip + MARGIN_MS <= self._limit_ms:
                 best = max(best, b)
         return min(best, MAX_ROBOTS_PER_REPLICA)
 
     def _took(self, n: int) -> float | None:
         """The time a batch of n robots takes once dispatched, at the smallest listed size that holds it (`served`'s
-        post_ms; the forward pass's p95 without it): how long a request from a robot of another fit may wait behind
+        post_ms; the forward pass's p90 without it): how long a request from a robot of another fit may wait behind
         it."""
         for b in self._timed:
             if b >= n:
-                return self._served.post_ms(b, self._table) if self._served is not None else self._table.p95(b)
+                return self._served.post_ms(b, self._table) if self._served is not None else self._table.p90(b)
         return None
 
     def _holds(self, counts: dict[int, int], trips: dict[int, float], late: int | None = None,
@@ -639,6 +659,32 @@ class Seating:
             elif not by_formula:
                 break
         return held + more, [robot for robot, _ in order[held:]]
+
+    def slower(self, factor: float) -> "Seating":
+        """This replica's seating were each of its batches to last `factor` times what it typically takes, or its slower
+        time as it is where that is longer."""
+        table, served = self._table, self._served
+        times = [(b, factor * ((table.p50(b) if served is None else served.typical_ms(b, table)) or 0.0),
+                  self._took(b) or 0.0) for b in self._timed]
+        return Seating(_of_times((b, usual, max(usual, slow)) for b, usual, slow in times), self._buffer_ms,
+                       sizes=self._timed, cycle_ms=self._cycle_ms, most=self._most, wait_ms=self._wait_ms,
+                       step_ms=self._step_ms, worst=self._worst)
+
+    def seat_banded(self, robots: list[tuple[str, float | None]], room: "Seating | None" = None,
+                    ) -> tuple[int, list[str]]:
+        """`seat`, its free seats counted with a margin: `over` by the times as they are, and `seats` no more than the
+        replica has with its batches SEAT_BAND times as long (`slower`) - or by the times of `room`, which a server that
+        follows its own keeps - and no fewer than the robots it holds. Where a wait is set, no margin: its policy's
+        owner set how long a robot waits by what the batches take.
+
+        WHY: the capacity steps from one number to the next at one batch time, and a model timed next to such a step got
+        one robot more or fewer each time it was timed: at 183.4 ms for its batch of 2 an L4 had four seats, at 184.1 ms
+        three. WHY the free seats alone: a robot answered in time by the times as they are is not moved for a margin."""
+        seats, over = self.seat(robots)
+        if room is None:
+            room = self.slower(SEAT_BAND) if self._wait_ms is None else self
+        free, _ = room.seat(robots)
+        return min(seats, max(free, len(robots) - len(over))), over
 
 
 # ── how long an open batch may wait, and which requests go first ─────────────────────────────────────────────────────
@@ -975,7 +1021,7 @@ class Aligner:
         return (r.seen if r.entered is None else r.entered) + self._left(r) - outside
 
     def _batch_ms(self, size: int) -> float | None:
-        return self._served.post_ms(size, self._table) if self._served is not None else self._table.p95(size)
+        return self._served.post_ms(size, self._table) if self._served is not None else self._table.p90(size)
 
     def due(self, robot: str | None) -> float | None:
         """The latest time `robot`'s open request may leave the server answered; subtracting the time it actually leaves
@@ -1102,7 +1148,7 @@ def on_a_clock(table: Table, play: Playback, outsides_ms: Sequence[float | None]
     """One replica and its robots for `cycles` cycles on a simulated clock: (late responses, responses, the load),
     counted from the CLOCK_WARM-th cycle on. `outsides_ms`: each robot's RTT (None: ROUND_TRIP_MS); `begin`: when each
     sends its first request (starts). No model runs: a batch advances the clock by its time as timed (`served`'s
-    post_ms; the forward pass's p95 without it), and nothing is added to `table` or `served`. `excused`: the robots, by
+    post_ms; the forward pass's p90 without it), and nothing is added to `table` or `served`. `excused`: the robots, by
     their place in `outsides_ms`, whose own late responses are not counted (a robot too far to be answered in time even
     alone).
 
@@ -1152,7 +1198,7 @@ def on_a_clock(table: Table, play: Playback, outsides_ms: Sequence[float | None]
     table = _of_times(_resolved(table, served, timed))
 
     def took(n: int) -> float:
-        return (table.p95(n) or 0.0) / 1000.0
+        return (table.p90(n) or 0.0) / 1000.0
 
     def fills(n: int) -> float:
         return (table.p50(n) or 0.0) / 1000.0
@@ -1270,14 +1316,14 @@ def _resolved(table: Table, served: Served | None, timed: list[int]) -> list[tup
     """Each of the `timed` sizes as the clock runs it: (size, what it typically takes, what it takes once dispatched),
     each rounded up to the clock's resolution."""
     return [(b, _up(served.typical_ms(b, table) if served is not None else table.p50(b)),
-             _up(served.post_ms(b, table) if served is not None else table.p95(b))) for b in timed]
+             _up(served.post_ms(b, table) if served is not None else table.p90(b))) for b in timed]
 
 
 def _of_times(times: Iterable[tuple[int, float | None, float | None]]) -> Table:
-    """A table of these sizes, each given as (size, its p50 in ms, its p95 in ms)."""
+    """A table of these sizes, each given as (size, its p50 in ms, its p90 in ms)."""
     table = Table()
     for size, usual, slow in times:
-        for ms in (usual, usual, slow):            # of three runs the median is the second, the p95 the slowest
+        for ms in (usual, usual, slow):            # of three runs the median is the second, the p90 the slowest
             table.add(size, float(ms or 0.0))
     return table
 
