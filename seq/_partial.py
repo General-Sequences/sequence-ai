@@ -55,8 +55,8 @@ class _PartialFunction:
         here rather than silently doing the wrong thing.
         """
         raise PolicyDefinitionError(
-            f"{getattr(self.raw_fn, '__name__', self.raw_fn)!r} is a @seq.* lifecycle stub; it only works "
-            "as a method of a class decorated with @seq.policy"
+            f"{getattr(self.raw_fn, '__name__', self.raw_fn)!r} is a lifecycle stub; it only works "
+            "as a method of a class decorated with @policy"
         )
 
 
@@ -178,13 +178,13 @@ def _as_partial(target: Any, flags: SeqFlags, params: dict[str, Any]) -> _Partia
     if isinstance(target, (staticmethod, classmethod)):
         kind = type(target).__name__
         raise PolicyDefinitionError(
-            f"@seq lifecycle decorators cannot be applied to a {kind}; a lifecycle entrypoint must be a "
+            f"a lifecycle decorator cannot be applied to a {kind}; a lifecycle entrypoint must be a "
             "plain method, def name(self, ...)"
         )
 
     if not callable(target):
         raise PolicyDefinitionError(
-            f"@seq lifecycle decorators must wrap a method, got {type(target).__name__}"
+            f"a lifecycle decorator must wrap a method, got {type(target).__name__}"
         )
     return _PartialFunction(target, flags, params)
 
@@ -222,37 +222,38 @@ def _validate_every_s(every_s: Any) -> float:
     """
     if isinstance(every_s, bool) or not isinstance(every_s, (int, float)):
         raise PolicyDefinitionError(
-            f"@seq.plan(every_s=...) must be a number, got {type(every_s).__name__}"
+            f"@plan(every_s=...) must be a number, got {type(every_s).__name__}"
         )
     if every_s <= 0:
-        raise PolicyDefinitionError(f"@seq.plan(every_s=...) must be > 0, got {every_s}")
+        raise PolicyDefinitionError(f"@plan(every_s=...) must be > 0, got {every_s}")
     return float(every_s)
 
 
 def plan(fn: Any = None, *, every_s: Any = None, wake_on: Any = None) -> Callable[[Any], _PartialFunction]:
-    """`@seq.plan(every_s=SECONDS, wake_on=[KEY, ...])` — a policy's one planning method, `def plan(self, robot)`, plain or
-    async, in the same @seq.policy class as its act. The worker calls it in the copy that holds the robot's episode, in
-    the background - every_s from one plan's start to the next, one plan at a time per robot, only when the robot has
-    sent a new observation - handed `robot`: robot.id and robot.state, a read-only view of the robot's episode.state
-    (the newest observation is robot.state["seq.observations"][-1]). What it returns is appended to the robot's
-    episode.state["seq.plans"] as {"step", "value"}, which the act function reads on its next act; None changes
-    nothing. A plan that raises is noted in the worker's log and called again at the next tick; the act never waits for
-    a plan. `wake_on`: top-level keys of an observation or an act's inputs whose arrival plans at once, the clock going
-    on beside. The worker reads wake_on off the method, where it is stashed as `__seq_plan_wake_on__`. A class has at
-    most one.
+    """`@sequence_ai.plan(every_s=SECONDS, wake_on=[KEY, ...])` — a policy's one planning method,
+    `def plan(self, robot)`, plain or async, in the same @sequence_ai.policy class as its act. The worker calls it in
+    the copy that holds the robot's episode, in the background - every_s from one plan's start to the next, one plan at
+    a time per robot, only when the robot has sent a new observation - handed `robot`: robot.id and robot.state, a
+    read-only view of the robot's episode.state (the newest observation is robot.state["seq.observations"][-1]). What it
+    returns is appended to the robot's episode.state["seq.plans"] as {"step", "value"}, which the act function reads on
+    its next act; None changes nothing. A plan that raises is noted in the worker's log and called again at the next
+    tick; the act never waits for a plan. `wake_on`: top-level keys of an observation or an act's inputs whose arrival
+    plans at once, the clock going on beside. The worker reads wake_on off the method, where it is stashed as
+    `__seq_plan_wake_on__`. A class has at most one.
 
-    WHY a separate binding from `@seq.infer`, never used bare: a plan's model call runs at a slow cadence and MUST NOT sit
-    on a robot's per-step hot path — a plan call is hundreds of ms to seconds. So `plan` only sets what a policy reads;
-    its `infer` remains the sole per-step entrypoint. Requiring `every_s` makes the cadence explicit and un-omittable.
+    WHY a separate binding from `@sequence_ai.infer`, never used bare: a plan's model call runs at a slow cadence and
+    MUST NOT sit on a robot's per-step hot path — a plan call is hundreds of ms to seconds. So `plan` only sets what a
+    policy reads; its `infer` remains the sole per-step entrypoint. Requiring `every_s` makes the cadence explicit and
+    un-omittable.
     """
 
     if fn is not None:
         raise PolicyDefinitionError(
-            "@seq.plan requires a cadence: write @seq.plan(every_s=SECONDS), not a bare @seq.plan"
+            "@plan requires a cadence: write @plan(every_s=SECONDS), not a bare @plan"
         )
 
     if every_s is None:
-        raise PolicyDefinitionError("@seq.plan(every_s=...) is required (seconds from one plan's start to the next)")
+        raise PolicyDefinitionError("@plan(every_s=...) is required (seconds from one plan's start to the next)")
     cadence = _validate_every_s(every_s)
     said = wake_on_refused(wake_on)
     if said:

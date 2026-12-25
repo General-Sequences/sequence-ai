@@ -2,7 +2,8 @@
 
 Write the policy as a class in openpi's environment on the GPU, serve it there with `sequence serve`, and connect the
 robot with `sequence_ai.connect()`. π0 and π0.5 are the models; openpi is the repository that loads them. openpi's own
-policy server and client still work as openpi's guide describes; this package adds nothing to them.
+policy server and client still work as openpi's guide describes; this package adds nothing to them. A robot that runs
+openpi-client already: [Your robot already runs openpi-client](#your-robot-already-runs-openpi-client).
 
 On the GPU, in openpi's environment, with sequence-ai installed beside openpi (`pip install sequence-ai`), put
 [`openpi_fast.py`](../examples/openpi_fast.py) beside your policy's file and import from it in place of openpi's own
@@ -23,25 +24,25 @@ from openpi.policies import droid_policy
 from openpi.shared import download
 from openpi.training import config as openpi_config
 
-import seq
+import sequence_ai
 from openpi_fast import create_trained_policy, infer_batch  # beside this file, in place of openpi's own
 
 SIZES_USER = (1, 2, 4, 8)         # the batch sizes the model runs at: each compiled once, in the warm-up on the sample
 
 
-@seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class Pi05DroidBatched_user:
     def __init__(self):
         # openpi's checkpoint, fetched once into ~/.cache/openpi, from the address openpi's README gives
         checkpoint_dir_user = download.maybe_download("gs://openpi-assets/checkpoints/pi05_droid")
         self.policy_user = create_trained_policy(openpi_config.get_config("pi05_droid"), checkpoint_dir_user)
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):     # two 224x224 pictures, 7 joint positions, a gripper, a prompt: an act after each
         return [("observe", droid_policy.make_droid_example()), ("act",)] * 3
 
-    @seq.concurrent(sizes=list(SIZES_USER), collate=False)
-    @seq.infer
+    @sequence_ai.concurrent(sizes=list(SIZES_USER), collate=False)
+    @sequence_ai.infer
     def infer_user(self, observations_user):     # the acts that run together, as a list
         return infer_batch(self.policy_user, observations_user, sizes=SIZES_USER)
 ```
@@ -67,10 +68,15 @@ action_chunk_user = policy_user.act()["actions"]
 pip install sequence-ai
 ```
 
-`@seq.concurrent` hands the acts that wait to `@seq.infer` together, as a list, and `infer_batch` answers them in one
-forward pass:
+`action_chunk_replan_at=8` is for a robot that asks for its next answer while it plays this one, as the
+[Quickstart's loop](quickstart.md#5-run-the-robots-loop) does. One that plays its rows and then asks, as openpi-client's
+`ActionChunkBroker` does, leaves it out, and declares the rows it plays: `action_chunk_valid_len=8` for
+`action_horizon=8`.
+
+`@sequence_ai.concurrent` hands the acts that wait to `@sequence_ai.infer` together, as a list, and `infer_batch`
+answers them in one forward pass:
 [How do I use the inference components with openpi, LeRobot or GR00T?](how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md#openpi-and-lerobot-more-than-one-robot-on-a-gpu)
-says what it does. One observation at a time needs no `infer_batch`: `@seq.infer` returns
+says what it does. One observation at a time needs no `infer_batch`: `@sequence_ai.infer` returns
 `self.policy_user.infer(observation_user)`. The policy's JAX model compiles each listed batch size once, in the warm-up
 on its sample. A PyTorch checkpoint runs its observations one by one. Every default of [What is on by
 default](what-is-on-by-default.md) applies: the robot sends each 224×224 picture as it is, every pixel, and the policy
@@ -128,7 +134,20 @@ If you write your own server or client for an openpi model, `msgpack_io` reads o
 `frames.decode` turns a picture sent as JPEG back into its array. [The comparison page](comparison.md) sets the two
 side by side.
 
+## Your robot already runs openpi-client
+
+`sequence serve` does not speak openpi's WebSocket protocol, so a robot that calls `WebsocketClientPolicy` cannot
+connect to it as it is. Two ways to move the server:
+
+- **openpi's own server in a container, the robot's code unchanged.** On General Sequences, your server's image runs as
+  it is ([Containers](https://generalsequences.com/docs/container/)): `sequence connect` on the robot opens its port at
+  `localhost:8000`, and `WebsocketClientPolicy("localhost", 8000)` connects there. The image has to be public: one that
+  needs a login is refused.
+- **The policy above, one call changed on the robot.** Where your code calls `client_user.infer(observation_user)`, call
+  `policy_user.observe(observation_user)` and then `policy_user.act()`: the same keys go in, and what openpi's `infer()`
+  returns comes back. Where it calls `reset()`, or starts a new episode, call `policy_user.end_episode()`.
+
 ## Where the GPU comes from
 
 Any GPU the robot can reach on port 8000. [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md)
-covers the case where you have none nearby. The robot's code changes in one place: the address it connects to.
+covers the case where you have none nearby. The robot connects to that GPU's address.

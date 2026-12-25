@@ -11,9 +11,9 @@ optimize()'s checks turned on.
 
 `sequence serve` does both by default, and serve() the second. Everything is under ~/.cache/sequence-ai:
 
-    jax        the programs JAX compiled, in JAX's own format and under its own keys (the computation, the GPU, jaxlib):
-               at most 4 GiB, what was unused longest removed first as a server starts. Where JAX_COMPILATION_CACHE_DIR
-               is set, JAX keeps them there, and nothing here is touched.
+    jax        the programs JAX compiled for a GPU, in JAX's own format and under its own keys (the computation, the
+               GPU, jaxlib): at most 4 GiB, what was unused longest removed first as a server starts. Where
+               JAX_COMPILATION_CACHE_DIR is set, JAX keeps them there, and nothing here is touched.
     optimize   a small file for each policy checked, with the switches its checks turned on: at most 8 MiB.
 
 Delete either folder to clear it; the next start compiles, or checks, again.
@@ -47,11 +47,11 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, MutableMapping, Optional
+from typing import Any, Callable, Iterable, Mapping, MutableMapping, Optional
 
 from .compiled import CACHE
 
-__all__ = ["jax_cache", "checked_once", "trim"]
+__all__ = ["jax_cache", "jax_on_a_cpu", "checked_once", "trim"]
 
 JAX_MOST = 4 << 30                # the most bytes of JAX's compiled programs kept
 VERDICTS_MOST = 8 << 20           # the most bytes of checks' files kept: thousands of them
@@ -70,8 +70,11 @@ def jax_cache(environ: Optional[MutableMapping[str, str]] = None, *, folder: Opt
     imports jax. The folder is first held to `most` bytes (4 GiB).
 
     Returns the folder; None, and nothing changed, where JAX was told its own folder (JAX_COMPILATION_CACHE_DIR; empty,
-    none) or to keep nothing (JAX_ENABLE_COMPILATION_CACHE=false), or where the folder cannot be written, which is said:
-    the policy then compiles as it would have.
+    none) or to keep nothing (JAX_ENABLE_COMPILATION_CACHE=false), where it runs on a CPU (jax_on_a_cpu), or where the
+    folder cannot be written, which is said: the policy then compiles as it would have.
+
+    WHY nothing on a CPU: a program that jaxlib 0.5.3 or 0.6.0 reads back there can answer with other numbers - a loop
+    with where it began, not where it ended - and nothing says so (jax-ml/jax#31733).
 
     WHY the folder is written to first: JAX makes it as it compiles the first program, and one it cannot make fails
     that compile.
@@ -82,7 +85,7 @@ def jax_cache(environ: Optional[MutableMapping[str, str]] = None, *, folder: Opt
     WHY not JAX's own limit (JAX_COMPILATION_CACHE_MAX_SIZE): it needs a package of its own, and fails without it.
     """
     environ = os.environ if environ is None else environ
-    if "JAX_COMPILATION_CACHE_DIR" in environ or \
+    if "JAX_COMPILATION_CACHE_DIR" in environ or jax_on_a_cpu(environ) or \
             environ.get("JAX_ENABLE_COMPILATION_CACHE", "").strip().lower() in ("0", "false", "f", "no", "n", "off"):
         return None
     folder = CACHE / "jax" if folder is None else Path(folder)
@@ -98,6 +101,21 @@ def jax_cache(environ: Optional[MutableMapping[str, str]] = None, *, folder: Opt
     environ["JAX_COMPILATION_CACHE_DIR"] = str(folder)
     environ.setdefault("JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES", "none")
     return folder
+
+
+def jax_on_a_cpu(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether JAX runs on this machine's CPU, known before jax is imported: it is told to (JAX_PLATFORMS=cpu), there is
+    no NVIDIA GPU here or it is shown none (CUDA_VISIBLE_DEVICES empty), or the jax installed cannot use one:
+    `pip install jax` alone brings no jax-cuda12-plugin."""
+    from importlib import metadata
+
+    environ = os.environ if environ is None else environ
+    first = (environ.get(name, "").split(",")[0].strip().lower() for name in ("JAX_PLATFORMS", "JAX_PLATFORM_NAME"))
+    if "cpu" in first or environ.get("CUDA_VISIBLE_DEVICES", "0").strip() in ("", "-1") or not _driver():
+        return True
+    held = ((dist.metadata["Name"] or "", dist.version or "") for dist in metadata.distributions())
+    return not any(re.fullmatch(r"jax[-_.]cuda\d+[-_.]plugin", name, re.I) or (name.lower() == "jaxlib" and
+                   "cuda" in version) for name, version in held)
 
 
 def trim(folder: Path, most: int) -> None:
@@ -186,8 +204,13 @@ def _place(policy: Any, examples: Any, batch: Optional[list], folder: Optional[P
 
 def _fingerprint(policy: Any, names: dict, roots: dict, asked: dict) -> str:
     """What a check holds for: the machine (_machine), what was asked of it, each of the policy's modules by its place
-    and class, its weights (each tensor's place, shape and dtype, and its measures: _measured), and the code of the
-    modules' classes, of the policy's own class and of its function - each one's file, and its package's version."""
+    and class, its weights (each tensor's place, shape and dtype, and its measures: _measured), what it compiled itself,
+    and the code of the modules' classes, of the policy's own class and of its function - each one's file, and its
+    package's version.
+    WHY what it compiled: a setting that no file of its code holds may turn torch.compile on or off, and the graphs one
+    check kept, put in front of what is compiled now, end the server as it warms up."""
+    from .cuda_graphs import compiled_in
+
     h = hashlib.sha256()
 
     def feed(*parts: Any) -> None:
@@ -202,6 +225,8 @@ def _fingerprint(policy: Any, names: dict, roots: dict, asked: dict) -> str:
         for name, tensor in [*root.named_parameters(), *root.named_buffers()]:
             t = tensor.detach()
             feed("tensor", place, name, tuple(t.shape), t.dtype, _measured(t))
+    for place, part in sorted(compiled_in(names).items()):
+        feed("compiled", place, part.graphs)
     for package in sorted({name.partition(".")[0] for name in code - {None}}):
         feed("package", package, getattr(sys.modules.get(package), "__version__", None))
     for name in sorted(code - {None}):

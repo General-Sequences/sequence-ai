@@ -36,11 +36,11 @@ def load_deployable(ref: str) -> tuple[str, type]:
             raise SeqAuthoringError(f"{ref}: no attribute {cls_name!r} in {target}")
         kind = kind_of(cls)
         if kind is None:
-            raise SeqAuthoringError(f"{ref}: {cls_name} is not a @seq.policy class")
+            raise SeqAuthoringError(f"{ref}: {cls_name} is not a @policy class")
         return kind, cls
     found = {id(obj): obj for obj in vars(module).values() if kind_of(obj)}
     if not found:
-        raise SeqAuthoringError(f"{target} defines no @seq.policy class; decorate one, or name it with "
+        raise SeqAuthoringError(f"{target} defines no @policy class; decorate one, or name it with "
                                 f"'{target}:ClassName'")
     if len(found) > 1:
         names = ", ".join(sorted(c.__name__ for c in found.values()))
@@ -207,7 +207,7 @@ def _container_of(held: Any, chosen: Any) -> Any:
     from seq.container import ContainerPolicy
 
     if not isinstance(held, ContainerPolicy):
-        raise SeqAuthoringError(f"{chosen.ref}: {chosen.qualname} is no seq.container_policy(...) after importing "
+        raise SeqAuthoringError(f"{chosen.ref}: {chosen.qualname} is no container_policy(...) after importing "
                                 f"{chosen.module}")
     return replace(held, name=chosen.name)
 
@@ -221,7 +221,7 @@ def _within(module: Any, root: Path) -> bool:
 def load_kind(ref: str, kind: str) -> type:
     got, cls = load_deployable(ref)
     if got != kind:
-        raise SeqAuthoringError(f"{ref}: {cls.__name__} is a @seq.{got}, not a @seq.{kind}")
+        raise SeqAuthoringError(f"{ref}: {cls.__name__} is a @{got}, not a @{kind}")
     return cls
 
 

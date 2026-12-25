@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 from sequence_ai._core import msgpack_io, recorder, which
 from sequence_ai.engine.lerobot_check import _reading
 from sequence_ai.engine.lerobot_writer import VERSION as LEROBOT_VERSION
-from sequence_ai.engine.lerobot_writer import Writer, _column_names, _cut, _dotted, _items, _kind, instruction
+from sequence_ai.engine.lerobot_writer import Writer, _column_names, _cut, _dotted, _items, _kind, _parquet, instruction
 from sequence_ai.errors import InvalidRequest
 
 _ACTION_KEYS = ("actions", "action", "rows", "chunk")
@@ -402,8 +402,7 @@ def _replaceable(out: Path, episodes: dict) -> None:
             raise InvalidRequest(f"{out} holds part of a dataset, as an export that was stopped leaves one: delete it, "
                                  "or name another folder")
         return
-    import pyarrow.parquet as pq
-
+    _, pq = _parquet()
     files = sorted((out / "meta" / "episodes").glob("*/*.parquet"))
     if not files or any("episode_id" not in pq.read_schema(path).names for path in files):
         raise InvalidRequest(f"{out} holds a dataset that was not exported from recordings: name another folder")
@@ -549,6 +548,10 @@ def export(paths: Iterable[str], out: str, *, fmt: str = "lerobot", fps: float |
     echo = echo or print
     files, left_out = recordings(paths)
     if fmt == "jsonl":
+        lost: list = []
+        if not any(True for path in files for _ in _placed(path, lost)):
+            raise InvalidRequest(f"nothing in {len(files)} recording(s), so there is no line to write: record while a "
+                                 "robot runs, connected to the server", hint=_hint(left_out + lost))
         os.makedirs(out, exist_ok=True)
         lines = 0
         for path in files:

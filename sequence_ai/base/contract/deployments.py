@@ -1,5 +1,5 @@
 """
-Contract 2 — `POST /v1/deployments` (SDK `seq deploy` → gateway) and its responses.
+Contract 2 — `POST /v1/deployments` (SDK `sequence deploy` → gateway) and its responses.
 
 The request is the normalized wire form of a PolicySpec: one big body (new config adds a field, never a
 new endpoint) whose sub-shapes reuse contract 1's types

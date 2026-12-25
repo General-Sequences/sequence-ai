@@ -23,6 +23,7 @@ Needs Python 3.10 or later, where the contract sequence_ai.base comes with seque
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import inspect
@@ -40,12 +41,12 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from ..errors import InvalidRequest, MissingPackage
 from . import convert, lerobot, stack, trained
 from .cuda_graphs import modules_of
-from .lerobot_check import _and
+from .lerobot_check import _and, with_numpy
 
 __all__ = ["Batches", "Stopped", "interval", "needs", "not_finished", "run"]
 
@@ -124,6 +125,121 @@ class Batches:
                 *([np.stack([e["intervention"] for e in examples])] if self.driven else []))
 
 
+class _Made(NamedTuple):
+    """A batch as a loss is handed it: its observations, and what else it takes, by name."""
+
+    observations: Any
+    handed: dict
+
+
+class _Near(Batches):
+    """Batches made what a loss is handed by the threads that put them together, in memory that a GPU copies from by
+    itself."""
+
+    def __init__(self, near: Callable[[tuple], _Made], *args: Any, **how: Any) -> None:
+        super().__init__(*args, **how)
+        self.near = near
+
+    def _together(self, examples: list) -> Any:
+        import torch
+
+        return _each_tensor(self.near(super()._together(examples)), torch.Tensor.pin_memory)
+
+
+class _Card:
+    """The GPU a loss takes its tensors on, and batches copied there in their own stream beside what it computes."""
+
+    def __init__(self, device: Any) -> None:
+        import torch
+
+        self.device, self.beside, self.now = device, torch.cuda.Stream(device), torch.cuda.current_stream(device)
+
+    def copied(self, batch: _Made) -> tuple:
+        """The batch (_Near's) on the GPU, and what says when it is there; the batch as it is, and None, where the GPU
+        has no room for two: its step copies it, and says so where there is none for one."""
+        import torch
+
+        try:
+            with torch.cuda.stream(self.beside):
+                return _each_tensor(batch, lambda t: t.to(self.device, non_blocking=True)), self.beside.record_event()
+        except torch.cuda.OutOfMemoryError:
+            return batch, None
+
+    def given(self, batch: _Made, there: Any) -> _Made:
+        """A batch as copied() returned it, for what is computed from now on, which waits until it is there."""
+        if there is not None:
+            self.now.wait_event(there)
+            _each_tensor(batch, lambda t: t.record_stream(self.now))    # its memory is another's once all that is done
+        return batch
+
+    def mark(self) -> Any:
+        """What says when the GPU has computed all it was given until now."""
+        return self.now.record_event()
+
+
+def _ahead(batches: Iterable, card: _Card, lines: _Lines) -> Iterator:
+    """Each of `batches` on the GPU, copied there while the loss computes with the one before it: a copy that is asked
+    for as it is needed has the GPU wait for it. Two are there at the most. How long the GPU waited for one that was not
+    read yet is told to the run's log."""
+    each, none, pool = iter(batches), object(), ThreadPoolExecutor(1, "copy")
+
+    def one(read: threading.Event, computed: Any) -> Any:
+        try:
+            batch = next(each, none)
+        finally:
+            read.set()
+        if batch is none:
+            return none
+        if computed is not None:                        # the step before the last, whose batch makes room for this one
+            computed.synchronize()
+        return card.copied(batch)
+
+    try:
+        read, computed = threading.Event(), None
+        coming = pool.submit(one, read, None)
+        while True:
+            if not read.is_set():
+                if computed is not None:                # until then the GPU computes the last step, and does not wait
+                    computed.synchronize()
+                asked = time.monotonic()
+                read.wait()
+                lines.waited += time.monotonic() - asked
+            got = coming.result()
+            if got is none:
+                return
+            read = threading.Event()
+            coming = pool.submit(one, read, computed)
+            yield card.given(*got)
+            got, computed = None, card.mark()
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _each_tensor(value: Any, do: Callable[[Any], Any]) -> Any:
+    """`value` with what `do` returns of each tensor in it, at any depth of its dicts and lists, in its place."""
+    import torch
+
+    if isinstance(value, torch.Tensor):
+        return do(value)
+    if isinstance(value, dict):
+        return {k: _each_tensor(v, do) for k, v in value.items()}
+    if isinstance(value, _Made):
+        return _Made(*(_each_tensor(v, do) for v in value))
+    return type(value)(_each_tensor(v, do) for v in value) if isinstance(value, (list, tuple)) else value
+
+
+def _waited(batches: Iterable, lines: _Lines) -> Iterator:
+    """Each batch, how long it was waited for told to the run's log."""
+    each, none = iter(batches), object()
+    while True:
+        asked = time.monotonic()
+        batch = next(each, none)
+        if batch is none:
+            return
+        lines.waited += time.monotonic() - asked
+        yield batch
+
+
 # ── what is learned ───────────────────────────────────────────────────────────────────────────────────────────────────
 _WEIGHS = {"success", "intervention"}       # what a loss asks for to say itself what it learns: it is handed every step
 
@@ -170,11 +286,13 @@ def interval(takes_s: float) -> float:
 
 def needs(*packages: str) -> None:
     """MissingPackage, with the one command that installs them, where any of `packages` is not on this machine: torch,
-    or one that `sequence-ai[train]` brings."""
+    or one that `sequence-ai[train]` brings; or where its pyarrow does not load beside its numpy."""
     lacks = [name for name in packages if find_spec(name) is None]
     if lacks:
         raise MissingPackage(f"training needs {_and(lacks)}",
                              hint="pip install 'sequence-ai[train]'" + " torch" * ("torch" in lacks))
+    if "pyarrow" in packages:
+        with_numpy("training reads a dataset, parquet files, and")
 
 
 def not_finished(out: str | os.PathLike) -> None:
@@ -263,7 +381,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     _cut(out / LOG, start)
     if start:
         say(f"going on from step {start:,} of {steps:,}")
-    call, listed = _loss_of(policy, loss)
+    call, listed, near, card = _loss_of(policy, loss)
     count, pairs = sum(t.numel() for t in weights.values()), sum(n.endswith(".lora_A") for n in weights)
     say(f"training {_many(count)} numbers in {len(weights)} weights"
         + (f" (LoRA of rank {lora['rank']} on {pairs} layers)" if lora else "")
@@ -280,10 +398,15 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     for root in roots:
         root.train()
     computing = _computing(policy, weights)
-    with _told() as (told, asked), open(out / LOG, "a") as log:
+    again = (steps - start) * batch_size > (len(data) if among is None else len(among))
+    checkpoint = 3 * sum(t.numel() * t.element_size() for t in weights.values())       # Adam's holds two more of each
+    with _told() as (told, asked), open(out / LOG, "a") as log, \
+            lerobot._keeping(lerobot._room(checkpoint) if again else 0):
         lines = _Lines(log, steps, start, say)
-        batches = Batches(data, batch_size, steps=steps, seed=seed, start=start, listed=listed, among=among,
-                          driven="intervention" in asks, threads=_processors() if threads is None else threads)
+        how = {"steps": steps, "seed": seed, "start": start, "listed": listed, "among": among,
+               "driven": "intervention" in asks, "threads": _processors() if threads is None else threads}
+        batches = _waited(Batches(data, batch_size, **how), lines) if card is None else \
+            _ahead(_Near(near, data, batch_size, **how), _Card(card), lines)
         trains = list(weights.values())
         for step, batch in enumerate(batches, start + 1):
             try:
@@ -302,7 +425,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
                     one.step()
             except torch.cuda.OutOfMemoryError:
                 raise InvalidRequest(f"a batch of {batch_size} does not fit the GPU's {_memory(trains[0])}: lower "
-                                     "batch_size in @seq.loss, or train on a GPU with more memory") from None
+                                     "batch_size in @loss, or train on a GPU with more memory") from None
             lines.add(step, value.detach(), more, optimizers[0])        # before the next step's learning rate is set
             value = more = None                             # and what they were computed from, before the next step's
             for one in schedules:
@@ -361,7 +484,7 @@ def _not_trained(policy: Any, weight: Any, what: str) -> InvalidRequest:
     name = next((n for n, t in trained.tensors_of(policy).items() if t is weight), None)
     if name is not None:
         return InvalidRequest(f"{what} {name}, which took no gradient as the run began: leave its requires_grad on "
-                              "where the policy is built, or, with a LoRA, name it in @seq.lora(whole=...)")
+                              "where the policy is built, or, with a LoRA, name it in @lora(whole=...)")
     held = next((f"self.{n}" for n, v in vars(policy).items() if v is weight), None)
     return InvalidRequest(f"{what} {held or f'a weight of shape {tuple(weight.shape)}'}, which is in none of the "
                           "policy's torch modules, and what it learned would be lost: hold it in one, as "
@@ -426,10 +549,11 @@ def _listed(policy: Any) -> bool:
                for klass in type(policy).__mro__ for f in vars(klass).values())
 
 
-def _loss_of(policy: Any, name: str) -> tuple[Callable[[tuple], tuple], bool]:
-    """(a batch -> (its loss, what else to log), whether it takes the batch's observations as a list), by the policy's
-    method `name`: the observations whole to its first argument, or by name to a method that takes two or more, and the
-    actions, the mask, the success and the intervention as it takes them."""
+def _loss_of(policy: Any, name: str) -> tuple:
+    """(a batch -> (its loss, what else to log), whether it takes the batch's observations as a list, a batch -> what
+    the loss is handed of it but on the CPU, the GPU that is to be copied to: None where it takes no tensors on one), by
+    the policy's method `name`: the observations whole to its first argument, or by name to a method that takes two or
+    more, and the actions, the mask, the success and the intervention as it takes them."""
     import torch
 
     from sequence_ai.base.by_name import takes_by_name
@@ -444,13 +568,25 @@ def _loss_of(policy: Any, name: str) -> tuple[Callable[[tuple], tuple], bool]:
     own = _listed(policy)
     tensors = convert.Conversions(tensors=True, batch=False) if convert.wants_tensors(method) else None
     device = next((p.device for root in modules_of(policy).values() for p in root.parameters()), torch.device("cpu"))
+    # observations go to the GPU torch is set to; where the weights are on another, each part goes to its own as before
+    ahead = tensors is not None and device.type == "cuda" and device.index == torch.cuda.current_device()
+    card, on_cpu = device if ahead else None, tensors and tensors._near()
 
-    def call(batch: tuple) -> tuple:
+    def made(batch: tuple, tensors: Any = tensors) -> _Made:
         observations, *rest = batch
         if tensors is not None:                             # each alone and then together, as where the policy serves
             observations = [tensors.observation(one, alone=False) for one in observations]
             observations = observations if own else stack.stack(observations)
-        handed = {k: torch.from_numpy(v).to(device, non_blocking=True) for k, v in zip(given, rest) if k in takes}
+        return _Made(observations, {k: torch.from_numpy(v) for k, v in zip(given, rest) if k in takes})
+
+    def near(batch: tuple) -> _Made:
+        return made(batch, on_cpu)
+
+    def call(batch: tuple) -> tuple:
+        observations, handed = batch if isinstance(batch, _Made) else made(batch)
+        if card is not None:                                # what had no room there ahead
+            observations = _each_tensor(observations, lambda t: t.to(card))
+        handed = {k: v.to(device, non_blocking=True) for k, v in handed.items()}
         if by_name is not None:
             args, kwargs = by_name.call(observations, what)
             answered = method(*args, **kwargs, **handed)
@@ -468,7 +604,7 @@ def _loss_of(policy: Any, name: str) -> tuple[Callable[[tuple], tuple], bool]:
             raise InvalidRequest(f"{what} returned {wrong[0]} beside its loss: more to log is {{name: number}}")
         return value.reshape(()), more
 
-    return call, own or tensors is not None
+    return call, own or tensors is not None, near, card
 
 
 def _said(value: Any) -> str:
@@ -540,7 +676,12 @@ class _Checkpoint:
             raise InvalidRequest(f"{self.path.parent} was begun from other weights than these ({others}): {_ANOTHER}, "
                                  "or remove that one")
         trained.put(self.policy, held["tensors"], as_it_was=True)
-        for one, state in zip([*self.optimizers, *self.schedules], [*held["optimizers"], *held["schedulers"]]):
+        for one, state in zip(self.optimizers, held["optimizers"]):
+            made = [dict(group) for group in one.param_groups]
+            one.load_state_dict(state)
+            for group, new in zip(one.param_groups, made):    # what only this release of its library says (_made_alike)
+                group.update({name: value for name, value in new.items() if name not in group})
+        for one, state in zip(self.schedules, held["schedulers"]):
             one.load_state_dict(state)
         states = held["random"]
         random.setstate((states["python"][0], tuple(states["python"][1]), states["python"][2]))
@@ -625,7 +766,22 @@ class _Checkpoint:
 
 def _unlike(there: Mapping, here: Mapping) -> set:
     """The keys by which two recipes are not the same."""
-    return {k for k in {*there, *here} if there.get(k) != here.get(k)}
+    return {k for k in {*there, *here} if there.get(k) != here.get(k)
+            and not (k == "optimizer" and _made_alike(there.get(k), here.get(k)))}
+
+
+def _made_alike(there: Any, here: Any) -> bool:
+    """Whether two recipes' optimizers are by the same code of the same numbers, but for those that only one of them
+    says: another release of torch, of which nobody changed anything (an AdamW has decoupled_weight_decay since 2.7)."""
+    try:
+        (code, made), (mine, making) = there, here
+        ones = [(ast.literal_eval(a), ast.literal_eval(b)) for a, b in zip(made, making)]
+    except (TypeError, ValueError, SyntaxError):            # none there, or a number that is a tensor
+        return False
+    return code == mine and len(made) == len(making) and all(
+        kind == other and len(groups) == len(others)
+        and all(a[k] == b[k] for a, b in zip(groups, others) for k in a.keys() & b.keys())
+        for (kind, *groups), (other, *others) in ones)
 
 
 def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping, data: Any, loss: str,
@@ -674,9 +830,9 @@ def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping
         a, b = ({**one, "alpha": None if one.get("alpha") == one["rank"] else one.get("alpha")}
                 for one in (there["lora"], here["lora"]))   # where nobody says one it is the rank
         for name in (k for k in b if a.get(k) != b[k]):
-            both(f"@seq.lora's {name}=", there["lora"].get(name), here["lora"].get(name))
+            both(f"@lora's {name}=", there["lora"].get(name), here["lora"].get(name))
     elif "lora" in other:
-        both("@seq.lora", there["lora"], here["lora"])
+        both("@lora", there["lora"], here["lora"])
     if "loss" in other and (was["loss"] != now["loss"] or earlier and not {"steps", "batch_size", "lora"} & other):
         said.append(f"{loss}()")
     if "optimizer" in other:
@@ -808,6 +964,7 @@ class _Lines:
         self.every = max(1, steps // _LOG_POINTS)
         self.began = self.said = time.monotonic()
         self.sums: dict = {}                                 # {name: (its sum since the last line, how many it is of)}
+        self.waited = 0.0                                    # the seconds the steps since then waited for their batches
 
     def add(self, step: int, value: Any, more: Optional[Mapping], optimizer: Any) -> None:
         """A step taken, and its loss."""
@@ -821,11 +978,14 @@ class _Lines:
             return
         self.finite(step)
         means = {name: float(total) / count for name, (total, count) in self.sums.items()}
+        waited, self.waited = self.waited / self.sums["loss"][1], 0.0
         self.sums = {}
         taken = step - self.start - 1
         rate = taken / max(now - self.began, 1e-9) if taken else None
         own = {"step": step, "of": self.steps, "loss": means["loss"], "lr": float(optimizer.param_groups[0]["lr"]),
-               "steps_s": rate and round(rate, 3), "at": round(time.time(), 1)}
+               "steps_s": rate and round(rate, 3), "at": round(time.time(), 1),
+               # a step's wait for its batch, by LeRobot's name; in a dict, as what draws a line's numbers draws each
+               "timing": {"data_s": round(waited, 4)}}
         # JSON has no nan; and a run's own names are its own, whatever a loss calls what it logs
         line = {**own, **{name: mean if math.isfinite(mean) else None for name, mean in means.items()}, **own}
         self.log.write(json.dumps(line) + "\n")

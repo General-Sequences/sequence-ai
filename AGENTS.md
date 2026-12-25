@@ -61,7 +61,7 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
   the link's RTT, and how many samples. A number you did not measure is not written. Document what a component does,
   when it applies and what it requires, next to the component; results go in the component's own documentation.
 - No silent fallback: a component that cannot do its job reports it.
-- No cloud provider's name, internal address or customer's name anywhere.
+- No cloud's name, internal address or customer's name anywhere.
 - A new component includes its test, its example in `examples/components/`, a row in the README's table and a line
   in `llms.txt`.
 - Lines are at most 120 columns. Every commit is signed off: `git commit -s`.
@@ -79,6 +79,9 @@ it. Write a policy's model as the CUDA graph checklist says
   reads a value back to the CPU at every call, and a CUDA graph cannot capture it.
 - Make checks and mask decisions at the start of each act, outside the denoising loop.
 - Keep each step's shapes the same.
+- Hand what changes between two acts to the call as an argument: a graph sees no change to the model itself, such as
+  another LoRA adapter, a number set on it or a picture kept on it, and goes on answering as before the change. Or serve
+  with `--no-cuda-graphs --no-whole-graph`.
 - Draw noise from a generator with a seed.
 - Run `sequence serve . --time` on your own machine first, and read its optimize lines.
 

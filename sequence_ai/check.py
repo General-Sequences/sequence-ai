@@ -30,7 +30,7 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
                         on macOS the line says it was not checked, and whether the machine is on Wi-Fi)
     pings when idle     the robot's stream pings after each 100 ms it has sent nothing, from its first observation
                         until 60 s after its last observation or act, which keeps the connection, and the Wi-Fi radio,
-                        from going idle; on where the server answers its ping with 200
+                        from going idle; on where the server takes the robot's stream
     pings in inference  whether the server answers its ping while its model runs: the robot asks it whether an act
                         much slower than its usual ones still runs, and takes a server that does not answer for
                         gone, sending the act again on another connection
@@ -71,6 +71,9 @@ __all__ = ["DESCRIPTION", "Row", "add_arguments", "main", "report", "run"]
 
 
 PING = "/ping"
+
+
+_NO_STREAM = "needs a server that takes the robot's stream"
 
 
 class Row(NamedTuple):
@@ -457,13 +460,12 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         rows.append(Row("ok", "route", f"the robot's stream goes {_unsaid(proxy.route(url), url)}"))
         rows += _window_rows()
         rows.append(_wifi_row())
-        rows.append(Row("ok", "pings when idle", f"connect() pings after each {_ms(0.1)} of idle time, and the server "
-                                                 f"answers {PING} with 200: the pings go on the robot's stream, from "
-                                                 "its first observation until 60 s after its last observation or act, "
-                                                 "and keep the connection, and the Wi-Fi radio, from going idle")
-                    if status == 200 else
-                    Row("no", "pings when idle", f"the server answers {PING} with {status}, not 200: serve() answers "
-                                                 "200 while its policy is ready"))
+        rows.append(Row("ok", "pings when idle", f"connect() pings on the robot's stream after each {_ms(0.1)} of idle "
+                                                 "time, from its first observation until 60 s after its last "
+                                                 "observation or act, which keeps the connection, and the Wi-Fi radio, "
+                                                 "from going idle")
+                    if streams else
+                    Row("--", "pings when idle", _NO_STREAM))
 
 
         source = "--observation"
@@ -479,8 +481,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
         if observation is None or not streams:
             needs = ("--observation FILE (a deployment's worker hands out none)" if name is not None else
                      "--observation FILE, or a server that hands one out at GET /example")
-            why = (f"needs an observation: {needs}" if observation is None else
-                   "needs a server that takes the robot's stream")
+            why = f"needs an observation: {needs}" if observation is None else _NO_STREAM
             rows += [Row("--", "pings in inference", why), Row("--", "server time", why), Row("--", "first act", why)]
         else:
             def act() -> float | None:

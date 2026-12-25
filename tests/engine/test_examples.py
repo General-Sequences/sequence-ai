@@ -72,17 +72,18 @@ print(answers[0].shape, np.array_equal(*answers))
 
 @pytest.mark.parametrize("line, says", [
     ("", "training 413K numbers in 12 weights on 40 frames, 3 steps of 4"),
-    ("@seq.lora(rank=4)\n    ", "(LoRA of rank 4 on 3 layers) on 40 frames, 3 steps of 4"),
+    ("@sequence_ai.lora(rank=4)\n    ", "(LoRA of rank 4 on 3 layers) on 40 frames, 3 steps of 4"),
 ], ids=["every weight", "a lora"])
 def test_a_policy_is_trained_and_served_by_its_one_class(tmp_path, line, says):
     """examples/train_policy: `sequence train` takes a few of its steps on a small dataset and writes ./pusht-trained,
     and the class built with it, as `sequence serve --weights` builds it, answers 16 steps of an x and a y, the same
-    from each build. Its network begins as random numbers: a line of @seq.lora over them serves as well."""
+    from each build. Its network begins as random numbers: a line of @sequence_ai.lora over them serves as well."""
     for need in ("torch", "pydantic", "pyarrow", "safetensors"):
         if importlib.util.find_spec(need) is None:
             pytest.skip(f"needs {need}")
     whole = (EXAMPLES / "train_policy" / "policy.py").read_text()
-    few = whole.replace("@seq.loss(steps=1_000, batch_size=64)", line + "@seq.loss(steps=3, batch_size=4)")
+    few = whole.replace("@sequence_ai.loss(steps=1_000, batch_size=64)",
+                        line + "@sequence_ai.loss(steps=3, batch_size=4)")
     assert few != whole
     (tmp_path / "policy.py").write_text(few)
     paths = filter(None, [str(EXAMPLES.parent), os.environ.get("PYTHONPATH")])

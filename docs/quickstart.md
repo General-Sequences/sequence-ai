@@ -20,30 +20,31 @@ Save this as `policy.py`, in a folder of its own. It is
 
 ```python
 import numpy as np
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
 class QuickstartPolicy_user:
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         observation_user = {"image": np.zeros((224, 224, 3), dtype=np.uint8), "state": np.zeros(7, dtype=np.float32)}
         return [("observe", observation_user), ("act",)] * 3          # an observation, then an act, three times
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, observation_user):
         joints_user = observation_user["state"]                     # your model here: the next 10 steps, 7 joints each
         steps_user = np.arange(1, 11, dtype=np.float32)[:, None]    # 1 to 10 steps from now, one a row
         return joints_user + 0.01 * steps_user                       # each joint 0.01 further a step: the arm turns
 ```
 
-- **`@seq.policy`** says how its answers play: 15 steps a second (`hz`), the first 8 steps of each answer
+- **`@sequence_ai.policy`** says how its answers play: 15 steps a second (`hz`), the first 8 steps of each answer
   (`action_chunk_valid_len`), and the next answer asked for at step 5 (`action_chunk_replan_at`), so that it arrives
   before the 8 are played.
-- **`@seq.sample`** is an episode as your robot plays it: observations and acts, in order. The server warms the model up
-  on its first observation before it says it is ready; without a sample, the first robot's act is the model's first.
-- **`@seq.infer`** answers the latest observation with its actions, one a step: an array whose first dimension is
-  time, row `i` the step to play `i` steps after the observation it answers. Without the decorator, a method named
+- **`@sequence_ai.sample`** is an episode as your robot plays it: observations and acts, in order. The server warms the
+  model up on its first observation before it says it is ready; without a sample, the first robot's act is the model's
+  first.
+- **`@sequence_ai.infer`** answers the latest observation with its actions, one a step: an array whose first dimension
+  is time, row `i` the step to play `i` steps after the observation it answers. Without the decorator, a method named
   `infer` is used.
 
 ## 3. Serve it
@@ -145,18 +146,18 @@ def hold_user():
     print("hold")
 
 
-# Acts in a row that may reach their wait limit before the loop stops.
-tries_user = 10
+# Seconds the arm may hold with no answer before the loop stops.
+wait_user = 300
 
 with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits=limits_user) as policy_user:
     # The step of each answer at which this loop asks for the next one, as your policy declares it.
     replan_user = policy_user.action_chunk_replan_at
     if replan_user is None:
-        raise SystemExit("This policy declares no action_chunk_replan_at: declare it on @seq.policy, or set "
+        raise SystemExit("This policy declares no action_chunk_replan_at: declare it on @sequence_ai.policy, or set "
                          "replan_user here to the step of each answer at which your loop asks for the next one.")
     policy_user.reset(joints_user)                      # where the arm is: the first row is measured from here
     try:
-        played_user, again_user, failed_user = 0, False, 0
+        played_user, again_user, answered_user = 0, False, time.monotonic()
         while played_user < 45:
             asked_user = time.monotonic()
             try:
@@ -164,13 +165,12 @@ with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits
             except Unavailable as error_user:
                 # Put your robot into its hold state before deciding whether to try another act.
                 hold_user()
-                failed_user += 1
-                if failed_user >= tries_user:
+                if time.monotonic() - answered_user >= wait_user:
                     raise
                 print(error_user, file=sys.stderr)
-                time.sleep(1 / policy_user.hz)
+                time.sleep(1)                           # an act can raise at once: ask once a second
                 continue
-            failed_user = 0
+            answered_user = time.monotonic()
             # An answer that took as long as its rows play is for moments gone by: hold, and play
             # the answer to a fresh observation instead, however long that one takes.
             if not again_user and time.monotonic() - asked_user >= len(rows_user) / policy_user.hz:
@@ -215,14 +215,16 @@ the loop holds and asks again. It plays the answer to that fresh observation eve
 moves when every answer is that slow.
 
 `policy_user.move(command_user)` checks each row before `move_user()` writes it: seven numbers, each finite, within
-`low` and `high`, and within `max_step` of the row written before it, the first measured from `reset()`. A row that
-fails is not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, and
-the loop ends, holding the arm. Look at the arm, then run it again.
+`low` and `high`, and within `max_step` of the row written before it, the first measured from `reset()`. For your arm,
+take `max_step` from your own dataset: the biggest step in it at your policy's `hz`, and some room. A row that fails is
+not written: `move()` raises `sequence_ai.errors.StepRefused`, saying which joint is off and by how much, and the loop
+ends, holding the arm. Look at the arm, then run it again.
 
 `connect(observe=read_obs_user)` lets each `act()` read the robot on the calling thread. After a wait it can read once
 more. If the wait reaches its limit or the picture ages out, `act()` raises `sequence_ai.errors.Unavailable` and hands
-back no rows. Your loop decides when to hold and when to ask again. After `tries_user` such acts in a row, this loop
-stops with the error. With a manual `observe()`, hand over a new observation before retrying. See
+back no rows. Your loop decides when to hold and when to ask again. This one holds the arm, asks again a second later,
+and stops with the error once `wait_user` seconds have passed with no answer. With a manual `observe()`, hand over a new
+observation before retrying, and count seconds, not tries: with no connection, `act()` can then raise at once. See
 [what sequence-ai does on its own](what-does-sequence-ai-do-on-its-own.md).
 
 ## 6. Check what is on
@@ -244,7 +246,7 @@ sequence-ai check: http://127.0.0.1:8000
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
   --  Wi-Fi power saving  not checked: macOS gives nothing to read it from; this machine's requests go over Wi-Fi (en1), and a wired connection takes the question away
-  ok  pings when idle     connect() pings after each 100.0 ms of idle time, and the server answers /ping with 200: the pings go on the robot's stream, from its first observation until 60 s after its last observation or act, and keep the connection, and the Wi-Fi radio, from going idle
+  ok  pings when idle     connect() pings on the robot's stream after each 100.0 ms of idle time, from its first observation until 60 s after its last observation or act, which keeps the connection, and the Wi-Fi radio, from going idle
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
   ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
@@ -263,7 +265,7 @@ On the robot, `connect()` did what your code would otherwise have to do:
 | Kept one stream open: each observation sent as it was made, each act after them | A new connection for each call costs a handshake each time | [`connect`](../sequence_ai/__init__.py) |
 | Requested BBR and enabled TCP keepalive, where the machine allows | Linux restarts a connection's congestion window after a pause; BBR keeps it | [`window`](../sequence_ai/network/window.py) |
 | Pinged the stream whenever it was idle for 100 ms | So the connection is never idle between requests | [`window`](../sequence_ai/network/window.py) |
-| Sent the frame as it is, every pixel, compressed losslessly (zstd level 1) | The policy is handed the very bytes your code made, and they take less: the quickstart's frame, 224×224 of one color, took 102 bytes instead of 150,528; a real camera's 224×224 picture about 111-132 KB | [`marked_observe`](../sequence_ai/_core/marked_observe.py) |
+| Sent the frame as it is, every pixel, compressed losslessly (zstd level 1) | The policy is handed the very bytes your code made, and they take less: the quickstart's frame, 224×224 of one color, took 102 bytes instead of 150,528; a real camera's 224×224 picture about 111-132 KB, about 0.6 of that as the differences between its pixels | [`marked_observe`](../sequence_ai/_core/marked_observe.py) |
 | Sent the rest as msgpack, its bytes as they are | JSON carries bytes as base64, a third larger on the wire | [`msgpack_io`](../sequence_ai/network/msgpack_io.py) |
 | Timed every act | `policy.stats()` gives p50, p95 and p99 once there are enough samples | [`latency_stats`](../sequence_ai/network/latency_stats.py) |
 
@@ -313,6 +315,9 @@ when a graph can capture it. Write your model so that one can:
   cannot capture it.
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
+- **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
+  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
 

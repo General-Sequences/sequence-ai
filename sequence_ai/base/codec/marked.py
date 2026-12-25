@@ -294,6 +294,13 @@ def _context(av, h: int, w: int, rate: dict) -> Any:
     return ctx
 
 
+def on_one_thread(av: Any) -> dict:
+    """What VideoFrame.reformat and to_ndarray are given to turn a picture's colours on the thread that asks: left to
+    itself, PyAV starts a thread a processor for each picture from 17 on, which takes longer than the turning. Before,
+    it turned each on one and took no such word."""
+    return {"threads": 1} if int(av.__version__.partition(".")[0]) >= 17 else {}
+
+
 def _one_frame(av, ctx: Any, a: Any, n: int, key: bool) -> "tuple[bytes, bool]":
     """`a` (HxWx3 uint8) encoded by `ctx` as frame `n`, an IDR where `key`: its access unit, and whether it is a
     keyframe."""
@@ -302,7 +309,8 @@ def _one_frame(av, ctx: Any, a: Any, n: int, key: bool) -> "tuple[bytes, bool]":
     h, w = a.shape[:2]
     if h % 2 or w % 2:
         a = np.pad(a, ((0, h % 2), (0, w % 2), (0, 0)), mode="edge")
-    vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24").reformat(format="yuv420p")
+    vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(a), format="rgb24")
+    vf = vf.reformat(format="yuv420p", **on_one_thread(av))
     vf.pts = n
     if key:
         vf.pict_type = av.video.frame.PictureType.I
@@ -564,7 +572,7 @@ class _VideoDecoder(Decoder):
 
 
         h, w = int(m["h"]), int(m["w"])
-        return np.ascontiguousarray(frames[-1].to_ndarray(format="rgb24")[:h, :w])
+        return np.ascontiguousarray(frames[-1].to_ndarray(format="rgb24", **on_one_thread(av))[:h, :w])
 
 
 def decode_one(m: dict) -> Any:
@@ -598,7 +606,10 @@ def decode(value: Any, streams: Streams, path: tuple = ()) -> Any:
     as it was, the same objects. A map that is not marked is walked; one that is decodes with its path's decoder."""
     if isinstance(value, dict):
         if is_marked(value):
-            return streams.decoder(path, value).decode(value)
+            try:
+                return streams.decoder(path, value).decode(value)
+            except (KeyError, TypeError) as exc:
+                raise MarkedError(f"a {value[MARK]} item that does not read: {type(exc).__name__}: {exc}") from exc
         if not any(_holds_mark(v) for v in value.values()):
             return value
         return {k: decode(v, streams, path + (k,)) for k, v in value.items()}

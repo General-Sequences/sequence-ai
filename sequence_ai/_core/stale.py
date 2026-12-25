@@ -267,7 +267,8 @@ class StaleWatch:
 
     def _say(self, began: Stale, facts: Optional[tuple] = None, unpaired: bool = False) -> None:
         """A stretch begins: on_stale called first - the robot's hold before anything is written - then logged, however
-        on_stale returns; with no on_stale set, the first kept to be said once a process, once its robot's asks are
+        on_stale returns, and no more than that of a robot whose arm stands still for its answers (pace.py stands); with
+        no on_stale set, the first kept to be said once a process, once its robot's asks are
         known (_flush); with one set, the first whose robot's own loop asked later than the declared numbers have it
         (`facts`) told once a process, as on_stale was called - in the warning of that loop, where none was said yet
         (_tell)."""
@@ -280,6 +281,8 @@ class StaleWatch:
         finally:
             _log.info("the answer this robot played ran out with %s: the arm has nothing valid to play",
                       _WHY[began.reason])
+        if self._pace is not None and self._pace.stands():
+            return
         if self._on_stale is None:
             if not _SAID.is_set():
                 with self._said_lock:

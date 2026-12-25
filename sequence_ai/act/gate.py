@@ -248,6 +248,14 @@ def _max_step(key: str, value: Any, name: Optional[str]) -> float:
     return _float(value)
 
 
+def _by_no_one(intervention: Any) -> bool:
+    """Whether move()'s `intervention` says that no person drove the step: False or 0, Python's or numpy's. What says
+    neither yes nor no does not, and raises nothing: the motors get the step, and the recording says what is wrong."""
+    import numpy as np
+
+    return isinstance(intervention, (bool, np.bool_, int, np.integer)) and not intervention
+
+
 def _raised(exc: BaseException) -> str:
     """What a write raised, in a line: its class, and its words where it has any."""
     try:
@@ -268,6 +276,8 @@ class Gate:
         self._lock = threading.Lock()
 
         self._writing: Optional[int] = None
+
+        self.thread: Optional[threading.Thread] = None
 
 
         self._before: Optional[List[float]] = None
@@ -446,9 +456,11 @@ class _Moving:
         is a frame of the recording; `intervention=True` says a person drove it. An episode begins with its first act()
         or observe(), or with the first step a person drove: one moved before that, to bring the arm home, is written,
         and not recorded. A robot that cannot be read - its camera is unplugged, or stuck in an act on another thread -
-        is moved all the same, and its episode is not kept. Without record=, `intervention` does nothing.
+        is moved all the same, and its episode is not kept. Without record=, `intervention` changes nothing of a step.
         """
         gate, recording = self._gated(), self._recording
+        if _by_no_one(intervention):
+            gate.thread = threading.current_thread()
         if recording is None:
             return gate.move(step)
         if not recording.begun:

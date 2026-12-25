@@ -14,6 +14,8 @@ and reach a connection only through what it hands them.
 """
 from __future__ import annotations
 
+import atexit
+import math
 import os
 import signal
 import sys
@@ -23,9 +25,17 @@ import weakref
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
+from ..errors import SequencesError
+from . import worker_addresses as _addresses
+
 if TYPE_CHECKING:
     from .direct import DirectConnection
     from .transport import Transport
+
+
+class Closed(SequencesError):
+    """What an act under way ends on where its robot's close() stopped it: act() raises Interrupted in its place, on the
+    thread that waits in it (act/waits._watched)."""
 
 
 class _SeatHold:
@@ -33,7 +43,7 @@ class _SeatHold:
     back when the connection is collected, or when the process exits, must hold no reference to the connection itself
     (one would keep it alive for ever)."""
 
-    __slots__ = ("gateway", "model", "session", "pid", "sent")
+    __slots__ = ("gateway", "model", "session", "pid", "sent", "until")
 
     def __init__(self, gateway: Transport, model: str, session: str) -> None:
         self.gateway, self.model, self.session = gateway, model, session
@@ -41,6 +51,7 @@ class _SeatHold:
         self.pid = os.getpid()
 
         self.sent = False
+        self.until = math.inf
 
 
 
@@ -86,6 +97,26 @@ def _give_back(hold: _SeatHold, within_s: float = RELEASE_S) -> None:
             return
 
 
+def _finally(hold: _SeatHold) -> None:
+    """A connection's finalizer: its seat given back within what close(), or the process's exit, has for it
+    (hold.until) - a round trip however late it runs. A seat that a connect brings after it has the whole of RELEASE_S
+    (DirectConnection._no_seat_left)."""
+    _give_back(hold, within_s=min(RELEASE_S, max(_END_OPEN_S, hold.until - time.monotonic())))
+
+
+def aside(call: Callable[[], Any], within_s: float) -> None:
+    """`call()` on a daemon thread of its own, waited for `within_s` at most: giving a seat back may look the platform's
+    name up, which no timeout of a request's bounds, and which on a network that is gone takes as long as the machine's
+    resolver tries. Here where the process makes no more threads, as it ends (Python 3.12 on)."""
+    thread = threading.Thread(target=call, daemon=True, name="seq-give-back")
+    try:
+        thread.start()
+    except RuntimeError:
+        call()
+        return
+    thread.join(within_s)
+
+
 
 
 _LIVE: weakref.WeakSet[DirectConnection] = weakref.WeakSet()
@@ -99,7 +130,11 @@ _END_OPEN_S = 0.3
 
 
 
+
 _GIVE_BACK_WAIT_S = 5.0
+
+
+SPARE_S = 2 * _END_OPEN_S
 
 
 
@@ -112,7 +147,7 @@ def on_ending(hook: Callable[[str], None]) -> None:
         _ENDING.append(hook)
 
 
-_guarded = False
+_guarded = _guarded_exit = False
 _guard_lock = threading.Lock()
 
 
@@ -132,6 +167,38 @@ def end_open() -> None:
             continue
     for answered in asked:
         answered.wait(max(0.0, until - time.monotonic()))
+
+
+
+exits_by: Optional[float] = None
+
+
+def _exits() -> None:
+    """The process's exit begins: what its open connections and Policies ask the network from here on - each seat given
+    back by its finalizer, each reporter's last batch (act/policy._end_reports) - has _GIVE_BACK_WAIT_S for all of it,
+    as a signal's end has."""
+    global exits_by
+    exits_by = time.monotonic() + _GIVE_BACK_WAIT_S
+    for conn in list(_LIVE):
+        conn._hold.until = min(conn._hold.until, exits_by - SPARE_S)
+
+
+def longer(took_s: float) -> None:
+    """The exit waited `took_s` for this machine's disk (act/record._end_all): none of the network's time."""
+    global exits_by
+    if exits_by is not None:
+        exits_by += took_s
+        for conn in list(_LIVE):
+            conn._hold.until += took_s
+
+
+def _guard_exit() -> None:
+    """Have _exits run first of what this process's exit does: called once a finalizer is made, as exit hooks run last
+    made first, and weakref makes its own with a process's first."""
+    global _guarded_exit
+    if not _guarded_exit:
+        _guarded_exit = True
+        atexit.register(_exits)
 
 
 def _guard_signals() -> None:
@@ -229,6 +296,7 @@ def _keep_alive(ref: "weakref.ref[DirectConnection]", stop: threading.Event) -> 
             soon = 0.0 if conn._move_ask_now() else _MOVE_ASK_S
             due_wall = min(due_wall, time.time() + soon)
             due_mono = min(due_mono, time.monotonic() + soon)
+        conn._look_again()
         del conn
         if stop.wait(max(0.0, min(_SEAT_TICK_S, due_mono - time.monotonic(), due_wall - time.time()))):
             return
@@ -302,7 +370,8 @@ class _KeptSeat:
         given_back = self._given_back
         if not self._seat_kept or self._reseating:
             return "off"
-        sent_on = self._worker
+
+        sent_on, left = self._worker, self._left
         self._beat_mono = time.monotonic()
         try:
             body = self._gateway.post("/v1/act/keepalive", {"model": self._model, "session": self._session},
@@ -353,7 +422,7 @@ class _KeptSeat:
 
             from .notice_words import _ready
             with self._lock:
-                if self._worker is not sent_on or self._left is not None:
+                if self._worker is not sent_on or left is not None or self._left is not None:
                     return "kept"
                 told, was, self._rotate = self._told_ahead(), self._rotate, rotate
                 if not _ready(rotate) and self._standby_moves:
@@ -368,6 +437,17 @@ class _KeptSeat:
             if not was:
                 self._say_moving(rotate)
         return "kept"
+
+    def _look_again(self) -> None:
+        """Each port this machine's network stopped tried again, once that is due (worker_addresses.look_again): on this
+        thread's ticks, as the robot's renewals and polls say where it goes all the while - as it acts, waits for its
+        operator, or for a worker. Not while its worker's stream is down: it may be the network that is out, not the
+        port. A robot on a server of its own keeps no seat, and has no such thread."""
+        worker = self._worker
+        if worker is None or worker.streaming:
+            at, verify = (worker._base, worker._verify) if worker is not None else (None, None)
+            for uplink in self._uplinks():
+                _addresses.look_again(uplink, at, verify)
 
     def _another_version(self, serving: Any) -> bool:
         """Whether `serving`, the version the platform says serves, is another than the one this robot was on - which a
@@ -387,9 +467,8 @@ class _KeptSeat:
         a lost keepalive.
         A lost keepalive is named only when one was: the platform's last word within seat_ttl_s (_may_hold) means
         nothing ran out. In wait_until_ready() only a stop is said, as its next connect places the robot again.
-        `serving`: the version the platform serves now. Another than the one this robot was on took its seat: a version
-        that begins to serve disconnects the robots on the others and ends their workers, this connection is over
-        (_ended), and that is said."""
+        `serving`: the version the platform serves now. Another than the one this robot was on: its worker is gone, no
+        other of its version takes it, this connection is over (_ended), and that is said."""
         if self._waiting_ready and why != "stopped":
             return
         in_line = self._in_line
@@ -400,8 +479,8 @@ class _KeptSeat:
             cause = (f"{self._model} was stopped; its acts are refused until `sequence policy start {self._model}` lets "
                      "robots connect again")
         elif not in_line and self._another_version(serving):
-            cause = (f"version {serving} went live, which ended version {self._epoch}'s workers; this connection is "
-                     f"over: connect() again for version {serving}")
+            cause = (f"version {serving} is live, and this robot's connection to version {self._epoch} is over: "
+                     "connect() again to use it")
         elif self._may_hold():
             heard = f"the platform heard from it {max(0.0, time.time() - self._kept_at):.0f} s ago"
             cause = (f"{heard} and let its place go; {then}" if in_line

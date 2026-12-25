@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import hmac
-import logging
 import math
 import queue
 import socket
@@ -36,10 +35,6 @@ from .pinned_tls import build_pinned_ssl_context
 from .error_report import error_of
 from .rid import HEADER as _RID_HEADER
 from .transport import Transport
-
-
-
-_log = logging.getLogger("sequence_ai._core.direct")
 
 
 
@@ -73,6 +68,8 @@ _STILL_OPENING = "still opening"
 _TCP_CONGESTION = getattr(socket, "TCP_CONGESTION", None)
 
 _EPISODE_END_S = 5.0
+
+_SEEN_OFF_S = 10.0
 
 
 
@@ -221,6 +218,9 @@ _REOPEN_S = 1.5
 _NET_RTT_S = 0.1
 
 
+_NETS_LATELY = 8
+
+
 
 
 _RESENDS = 3
@@ -233,6 +233,14 @@ FORMATS_HEADER = "X-Seq-Act-Formats"
 
 
 LEAVING_HEADER = "X-Seq-Leaving"
+
+
+def _episode_ended() -> Unavailable:
+    """What an act not sent yet raises once another thread's end_episode() has ended its episode. Unavailable, as what a
+    robot's loop asks again on: it goes on with its next episode."""
+    return Unavailable("this act was not answered: its episode ended, by end_episode() on another thread, before it was "
+                       "sent", retryable=True, details={"reason": "episode_ended"},
+                       hint="observe() again and act(): that begins the next episode")
 
 
 def _formats_of(value: Optional[str]) -> set:
@@ -288,6 +296,10 @@ class _WorkerTransport(StreamLink):
 
         self.dials = False
         self.turned_away = False
+
+
+
+        self.unanswered = self.replaced = self.read_each = False
 
         self.leaving_since: Optional[float] = None
 
@@ -347,6 +359,7 @@ class _WorkerTransport(StreamLink):
 
 
         self._says_room = False
+
 
 
         self.frames_first: Optional[Callable[[Optional[str], float], bool]] = None
@@ -412,6 +425,7 @@ class _WorkerTransport(StreamLink):
         fresh = _WorkerTransport(self._base, secret, self._fingerprint, self._timeout_s, session=self._session,
                                  lines=self._lines, urls=self._addresses)
         fresh.dials, fresh.own = True, self.own
+        fresh.unanswered, fresh.read_each = self.unanswered, self.reads_each
         fresh._opened_at = dict(self._opened_at)
         fresh._answers_pings = self._answers_pings
         fresh._go_by(self._at)
@@ -558,10 +572,14 @@ class _WorkerTransport(StreamLink):
         (frames_first: observe_stream.picked), so the act goes behind them. frames_first is read once - a stream switch
         on another thread sets it to None (direct_observe._stream_for) between a read that checks it and one that calls
         it - and held in this frame alone, which ends before the act is sent: held in the act's own, it went with
-        every exception the act raised, and kept the old stream and its pictures alive."""
+        every exception the act raised, and kept the old stream and its pictures alive.
+        Raises where the episode ended meanwhile (_episode_ended): it took back what was not on the stream yet, which
+        the worker would wait for."""
         frames_first = self.frames_first
-        if frames_first is not None:
-            frames_first(episode, timeout_s)
+        goes = frames_first is None or frames_first(episode, timeout_s)
+        del frames_first
+        if not goes:
+            raise _episode_ended()
 
     def _post_act(self, payload: dict, timeout_s: Optional[float], *,
                   rid: Optional[str] = None, metrics: Any = None, answer_s: Optional[float] = None,
@@ -745,6 +763,12 @@ class _WorkerTransport(StreamLink):
             nets = sorted(self._nets)
         return nets[len(nets) // 2] if nets else _NET_RTT_S
 
+    def net_lately(self) -> float:
+        """The least time one of its last acts spent on the network, in seconds: a round trip, and what was still on its
+        way of the observations it went behind. 0 before one was answered."""
+        with self._sends:
+            return min(list(self._nets)[-_NETS_LATELY:], default=0.0)
+
     @contextlib.contextmanager
     def _on_its_way(self):
         """A request on its way over this connection: close() waits it out before it closes the client (_on_way)."""
@@ -912,14 +936,25 @@ class _WorkerTransport(StreamLink):
         return (True, float(ran) if isinstance(ran, (int, float)) and not isinstance(ran, bool) else float(waited_s),
                 None)
 
-    def post_episode_end(self, episode_id: str) -> None:
+    def post_episode_end(self, episode_id: str, within_s: float = _EPISODE_END_S) -> None:
         """Tell the worker an episode is over. Best effort: errors are swallowed — a worker that is gone took
         the episode with it, and the worker ends an episode with no act on its own after its TTL."""
         try:
             self._learn(self._sent_again(lambda: self._client.post(
-                "/act/episode_end", json={"episode_id": episode_id}, timeout=_EPISODE_END_S)))
+                "/act/episode_end", json={"episode_id": episode_id}, timeout=within_s)))
         except (httpx.HTTPError, SequencesError, RuntimeError):
             pass
+
+    def end_episodes_by(self, episode_ids: list, until: float) -> None:
+        """Each episode's end told as its robot closes, the answers waited for until `until` (monotonic): together, on
+        the stream open now - else one after another, on one opened for it."""
+        asked = self.end_episodes(episode_ids)
+        for told in asked:
+            told.wait(max(0.0, until - time.monotonic()))
+        for episode in () if asked else episode_ids:
+            left = until - time.monotonic()
+            if left > 0:
+                self.post_episode_end(episode, within_s=left)
 
     def end_episode_behind(self, episode_id: str) -> threading.Thread:
         """post_episode_end on a thread of its own, for a robot moving off this worker: its connect to the next one does
@@ -946,17 +981,36 @@ class _WorkerTransport(StreamLink):
         return (not self.gone and self._base == str(worker_url).rstrip("/")
                 and hmac.compare_digest(held, f"Bearer {direct_secret}".encode()))
 
-    def close(self) -> None:
+    def close(self, now: bool = False) -> None:
+
+
 
 
         self._warm_stop.set()
         with self._sends:
             self._closed = True
-            waits = bool(self._on_way)
-        if waits:
-            self.ask_taken()
-        else:
+            waits, stream = bool(self._on_way), self._stream
+        if not waits:
             self._close_clients()
+        elif now and stream is not None:
+            stream.close()
+        else:
+            self.ask_taken()
+            threading.Thread(target=self._see_off, daemon=True, name="seq-stream-left").start()
+
+    def _see_off(self) -> None:
+        """A transport its robot left with requests on their way: its stream closed once its worker answered nothing for
+        _SEEN_OFF_S, a ping each second either. One that is there answers them, however long it runs the act on it.
+        WHY: a connection gone dead is ended by nothing else till TCP gives up on it, a quarter of an hour, and holds a
+        thread and every picture on its way till then - some 80 MB of a camera's as they are, each time an act
+        connected again."""
+        stream, left = self._stream, time.monotonic()
+        while stream is not None and stream.alive:
+            if min(stream.unheard_s(), time.monotonic() - left) >= _SEEN_OFF_S:
+                stream.close("its robot left it, and nothing came on it since")
+                return
+            stream.ping()
+            time.sleep(min(1.0, _SEEN_OFF_S / 4))
 
     def _note_congestion(self, response: Any) -> None:
         """Read the congestion control of the connection that carried `response`, once for each connection."""

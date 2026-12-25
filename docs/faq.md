@@ -64,6 +64,10 @@ The first line is what `frames.resize_image` raises, the second what `frames.enc
 
 Python 3.9 or later on the robot; 3.10 or later for `sequence serve` and for video.
 
+On Linux with 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer: Ubuntu 20.04 and Debian 10 have that, Ubuntu
+18.04 and JetPack 4 do not. There pip installs `sequence-ai` 0.64.1, an old release, without a word: use Python 3.9,
+which gets the newest one and connects to a server of your own.
+
 ## Connecting
 
 ### `[sequences] nothing answers at http://...:8000 yet: waiting for sequence serve there (Ctrl-C to stop)`
@@ -222,8 +226,9 @@ sequence_ai.errors.InvalidRequest: this policy drives an arx_x5, and the observa
 sequence_ai.errors.InvalidRequest: episode cdd5eef451264f4a975ed7712a1e7fa3 has no observation yet: observe(x) before act()
 ```
 
-`frame 3 was refused: ...` names an observation that did not read, or that the policy's `@seq.observe` function refused.
-The server takes no observation of that episode after it, so every act says so until the robot calls `end_episode()`.
+`frame 3 was refused: ...` names an observation that did not read, or that the policy's `@sequence_ai.observe` function
+refused. The server takes no observation of that episode after it, so every act says so until the robot calls
+`end_episode()`.
 
 To a client that is not the SDK, each of these is a 400 whose `details.reason` is `observation`, `reserved_key` or
 `no_observation`. Before 0.67.1, an observation the policy does not read was a 500, and an act before any observation a
@@ -238,14 +243,21 @@ JAX arrays are turned into numpy arrays for you.
 sequence_ai.errors.PolicyError: the policy's answer cannot go back as msgpack: object cannot be sent as msgpack (JSON values, bytes and numpy arrays can)
 ```
 
+To a client that is not the SDK, `sequence serve` answers an act in JSON, its arrays as lists, unless the request has
+the header `Accept: application/x-seq-msgpack`. An answer that JSON cannot carry - with bytes in it, a NaN or an infinity,
+or more than 100,000 numbers in its arrays - is then a 400 that names that header. In msgpack, each array is as
+`msgpack-numpy` writes it.
+
 ### `InvalidRequest: observe(): this observation cannot be sent - ...`
 
-The observation contains something msgpack cannot carry, and nothing was sent. Send JSON-like values, bytes and numpy
-arrays: convert a set to a list, and an object to a dict of its fields. An array of Python objects (dtype object) is
-refused on purpose: reading one back would run code the sender chose.
+The observation contains something msgpack cannot carry, and nothing was sent. Send JSON-like values, bytes, numpy
+arrays and PIL images, which the policy reads as arrays: convert a set to a list, and an object to a dict of its fields.
+An array of Python objects (dtype object) is refused on purpose: reading one back would run code the sender chose. A PIL
+image you open in a `with` block needs its `load()` called before the block ends.
 
 ```text
 sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - set cannot be sent as msgpack (JSON values, bytes and numpy arrays can)
+sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - a PIL image in it cannot be read: its file was closed before it was read
 sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - a numpy array of dtype object is not carried: only plain numeric, bool and string dtypes are
 ```
 
@@ -351,7 +363,8 @@ the id the episode went under, the one `episode.id` begins with.
 declares. The message says which number is off and by how much. Every `move()` after it raises `StepRefused` too and
 writes nothing, until `policy.reset(at)` with where the arm reads now, called once you have looked at the arm. A motor
 holding position stays at the last target written to it; one driven by velocity keeps going, so stop it in your own
-`except`.
+`except`. Where your own dataset has steps as big, `max_step` is too small: make it the biggest step in it at your
+policy's `hz`, and some room.
 
 ```text
 sequence_ai.errors.StepRefused: not moved: joints[3] would move 0.42 rad from the step written before it (0.31 to 0.73), 0.32 over its max_step 0.1. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
@@ -392,8 +405,8 @@ ERROR:    [Errno 48] error while attempting to bind on address ('127.0.0.1', 800
 ### `ERROR: the policy failed on the example (KeyError: 'camera'): stopping`
 
 `sequence serve` ran the policy on its sample's first observation before saying it is ready, and the policy raised: the
-server stops, and the traceback it raises is the policy's own. Give `@seq.sample` the keys and shapes your robot sends,
-or fix the policy. With a policy that reads a key its sample does not have:
+server stops, and the traceback it raises is the policy's own. Give `@sequence_ai.sample` the keys and shapes your robot
+sends, or fix the policy. With a policy that reads a key its sample does not have:
 
 ```text
 ERROR:    the policy failed on the example (KeyError: 'camera'): stopping
@@ -422,18 +435,26 @@ UserWarning: this machine restarts a connection's send window after each pause (
 
 [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md) explains it.
 
-### `UserWarning: this robot's asks come ... ms apart, where ... steps at ... Hz take ... ms`
+### `UserWarning: this robot asked for each answer ... after the one before`
 
-The robot's loop plays its answers slower than its policy's `hz`. The warning goes on to name why, as far as the robot
-can tell:
+The robot asks later than its policy's `hz` and `action_chunk_replan_at` have it, so its next answer may come after the
+one it plays has run out. Where it already did, the warning begins with `on_stale does not watch an answer asked for once
+the one before ran out` and says how long the arm waited. It goes on to name why, as far as the robot can tell:
 
 - **`macOS runs this process in the background`**: a launchd job, or another program running in the background,
   started it - or a tmux server one of those started - and macOS holds back its timers, so the loop sleeps longer than
   it asks. On a Mac mini a 20 ms sleep took about 165 ms. Start the robot's program from a terminal window or an ssh session; as a launchd job of your own, give it
   `ProcessType` `Interactive`. Nothing in its code needs changing. Started so, the warning names whatever else holds
   the loop up, if anything does.
-- **`Either its loop waits for each answer before it plays on ... or its loop is slow`**: ask for the next answer while
-  the arm plays this one, or move operations that take longer than one step out of the loop.
+- **`Either the loop takes longer than ... a step, or it asks later than step ...`**: move what takes longer than one step
+  out of the loop, or ask at the step it names, counted from when each act was sent, while the arm plays this answer.
+
+### `UserWarning: this robot asked again ... after each answer came`
+
+The same of a loop that holds the arm still while each answer comes, as the templates' do: it is timed from when the
+answer came, and not from the act before, and the warning names the same reasons. Count the step it names from there.
+Such a loop is known by its thread - the one that connected, called `wait_until_ready()` before the first act, or moves
+the arm with `move()` - and by asking again no sooner than its rows take to play.
 
 ### `Wi-Fi power saving is on for wlan0`
 
@@ -448,37 +469,81 @@ Wi-Fi power saving is on for wlan0, so its adapter can delay this robot's packet
 
 Your cameras make more than your connection sends, and nothing is compressed harder for it: by default your pictures go
 as they are, every pixel, as your policy is handed them. It is said once a connection, after the connection has not kept
-up for a few seconds - never for a stall, nor while a worker starts - with what each picture comes to, how many a second,
-what the connection carried, and which of `pictures="auto"`'s levels would keep up, as an estimate. The time to
-upload one observation is estimated from the measured rate. When there are recent answers, the SDK also reports the
-median and 90th percentile age of the observations those answers used, measured from `observe()` to answer arrival -
-of fewer than ten answers, the median and the oldest. That measurement includes any time spent queued before the upload
-and the worker's time to answer.
+up for a few seconds - never for a stall, for answers that come back late, nor while a worker starts - with what each
+picture comes to, how many a second, what the connection carried, and which of `pictures="auto"`'s levels would keep up,
+as an estimate. The time to upload one observation is estimated from the measured rate. When there are recent answers,
+the SDK also reports the median and 90th percentile age of the observations those answers used, measured from
+`observe()` to answer arrival - of fewer than ten answers, the median and the oldest. That measurement includes any time
+spent queued before the upload and the worker's time to answer. A robot that observes once for each act may read `this
+robot's camera pictures take long to go up on its connection: ...` instead: one alone takes too long. Where it says `or
+its busy server reads`, the next entry tells the two apart.
 
 What to do is your choice: `connect(..., pictures="auto")` sends them as video keyframes where the connection asks for
 it - QP 17, 23 or 28, never coarser, as coarse as sequence-ai 0.72 sent them - or send smaller pictures, fewer cameras or
-fewer a second. A policy with no `@seq.observe` is meanwhile sent the newest observation, those before it left out, so an
-act never waits behind pictures it will not read. With `pictures="auto"` at QP 28 it says that is as hard as auto goes.
-Auto adjusts only pictures you send without a `Video` wrapper. Cameras wrapped in `Video` keep the quality you chose
-even on a slow connection.
+fewer a second. A policy with no `@sequence_ai.observe` is meanwhile sent the newest observation, those before it left
+out, so an act never waits behind pictures it will not read. With `pictures="auto"` at QP 28 it says that is as hard as
+auto goes. Auto adjusts only pictures you send without a `Video` wrapper. Cameras wrapped in `Video` keep the quality
+you chose even on a slow connection.
+
+### `Unavailable: this robot's connection carries about ... a second, and an observation, ... takes about ... s to go up`
+
+One observation takes longer to go up than the 5 s a picture may be old. With `connect(observe=)` no act is answered.
+Where your loop calls `observe()` itself, the first two acts on a worker raise this, and each after them is answered,
+from a picture as old as an observation takes to go up. The error says what your connection carries a second, how long
+one observation takes and what would keep up, from the first act on, and a warning says it once.
+`connect(..., pictures="auto")` sends the next picture at the quality your connection carries, and your acts are answered
+from then on. Smaller pictures or fewer cameras keep up too; fewer observations a second do not, as each one alone takes
+too long.
+
+Where it says `connection carries, or its busy server reads,` how your pictures arrived does not tell which of the two
+is slow, and sending fewer bytes helps with both. Look at the connection first: run an upload speed test on the robot's
+machine. Where it shows much more than the error says, the server's process is too busy to read what it is sent, as when
+a library call holds Python's interpreter for long. With a server of your own, `curl http://<server>/ping` while your
+robot rests shows that too: it answers at once, unless the process is that busy.
+
+On a connection that gets slow later in a run, the first act that meets it says only that no answer came; the next one
+says this.
 
 ### `UserWarning: this robot's observations take about ... a second sent as they are and its connection carries ...`
 
 With `connect(pictures="auto")`: your cameras make more than the connection carries, so they go compressed harder, every
-unmarked camera alike, at QP 17, 23 or 28, and back as they
-are once the connection carries it, as an episode begins. It is said once a connection, after the quality has been
-lower for eight seconds; `policy.stats()["gauges"]["picture_qp"]` says the QP the pictures you did not mark go at (none
-while they go as they are) and `["video_crf"]` a `Video`'s. A robot that observes once for each act may read `this
-robot's largest observation is about ...` instead: one alone takes too long.
+unmarked camera alike, at QP 17, 23 or 28, and back as they are once the connection carries it, as an episode begins. It
+is said once a connection, after the quality has been lower for eight seconds; `policy.stats()["gauges"]["picture_qp"]`
+says the QP the pictures you did not mark go at (none while they go as they are) and `["video_crf"]` a `Video`'s.
+`["upload_bytes_per_s"]` says what the connection carries - or its busy server reads, where the warning says so -, with
+`auto` or without it, for as long as it does not carry your cameras at full quality. There is none while it does, nor
+where that could not be measured. A robot that observes once for each act may read `this robot's largest observation is
+about ...` instead: one alone takes too long. Where what the connection carries could not be measured - a tunnel or a
+server that answers late looks the same to it -, it reads `this robot's observations are answered for about ... s after
+they go`, after sixteen seconds.
 
 ### `Unavailable: observe(): this observation is not sent - its policy reads every observation, and those not up yet would take about ... s to go`
 
-Your policy has an `@seq.observe` method, so it is sent every observation and none is left out behind its back - and
-your connection carries fewer than your cameras make, so what waits to go grew past 5 s of it. No act could be answered
-from an observation that old, so `observe()` refuses the next rather than queue it, and says what your cameras make and
-what the connection carried. Once what waits has gone up, `observe()` takes observations again. `connect(...,
+Your policy has a `@sequence_ai.observe` method, so it is sent every observation and none is left out behind its
+back - and your connection carries fewer than your cameras make, so what waits to go grew past 5 s of it. No act could
+be answered from an observation that old, so `observe()` refuses the next rather than queue it, and says what your
+cameras make and what the connection carried - or, where that could not be measured, that the first of those on their
+way was not answered for in 5 s. Once what waits has gone up, `observe()` takes observations again. `connect(...,
 pictures="auto")` sends pictures as video keyframes where the connection asks for it; smaller pictures, or fewer a
 second, keep up too.
+
+Where it says instead that none has reached your policy for some seconds and how many wait already, the network is out.
+What you observe meanwhile waits on the robot and goes up once the network is back, and past 5 s of it, once 960
+observations or 60 MB wait, `observe()` refuses the next. Where it says how long the first of them has waited, your
+server takes them slower than your robot makes them. Where a thread of your own reads the camera, catch `Unavailable`
+there and go on with the next picture, so it still runs once the network is back:
+
+```python
+import sequence_ai
+
+
+def camera_user():
+    for picture_user in read_camera_user():
+        try:
+            policy_user.observe(picture_user)
+        except sequence_ai.Unavailable as failed_user:
+            print(failed_user)  # not sent, and it took no number: the next one is tried again
+```
 
 ### `window.keep(sock)` returns `False`, `tcp_link.read(sock)` and `wifi_power.check()` return `None`
 
@@ -517,20 +582,49 @@ The switches that keep the outputs exactly the same need a CUDA GPU that torch, 
 line on a laptop. On a machine that has a GPU, check `torch.cuda.is_available()`: a CPU-only build of torch prints the
 same line.
 
-### `optimize: nothing turned on - no observation to check the outputs on: give examples=, or the policy a @seq.sample method`
+### `optimize: nothing turned on - no observation to check the outputs on: give examples=, or the policy a @sample method`
 
-The checks run the policy on the observations of its `@seq.sample` episode. Give it one, preferably of 32 or more of
-your robot's own observations.
+The checks run the policy on the observations of its `@sequence_ai.sample` episode. Give it one, preferably of 32 or
+more of your robot's own observations.
 
 ### `optimize: not tried - the policy raised on an observation with nothing turned on: ...`
 
-The policy raised its own error, after the colon, on an observation of its `@seq.sample` episode, before any switch was
-tried. Nothing was changed. Give `@seq.sample` the observations your robot sends, with the same keys and shapes.
+The policy raised its own error, after the colon, on an observation of its `@sequence_ai.sample` episode, before any
+switch was tried. Nothing was changed. Give `@sequence_ai.sample` the observations your robot sends, with the same keys
+and shapes.
+
+### `optimize: not tried - the check's own timing of the policy's modules raised, and the policy answered the same acts without it: ...`
+
+Nothing of yours to change: the check that times the policy's modules failed, with the error after the colon, and the
+policy answers as it did, with no switch on. Its `@sequence_ai.sample` is not the cause.
+
+### `optimize: not tried - the policy raised only while the check timed its modules, and answered the same acts without that: ...`
+
+To time each module, the check puts PyTorch hooks on it, and the policy's own code raised with them there, at the line
+after the error. It serves as it did, with no switch on. Make that line work on a module that has hooks, to have the
+switches tried.
+
+### `optimize: not tried - the policy raised the first time it played these acts, as the check timed its modules, and answered them each time after, timed or not - its checks begun again once already: ...`
+
+Make the policy's first act answer as the later ones do: what it sets up the first time it is called, set up as it
+loads. The check began again once, and the first act raised again.
 
 ### `optimize: cuda_graphs off - no module is called more than once a run with the same shapes`
 
 A module called once per run has no launches to save across calls, so no module was graphed. `whole_graph` can still
 cover the run's whole call; its line says whether it did.
+
+### `optimize: cuda_graphs off - the policy compiles <module> itself, which stays as it is; beside that, ...`
+
+Your policy compiles that part of its model itself, with `torch.compile` or `torch.jit.script`, and it runs as you
+compiled it. What your policy calls beside it was looked at as any model is, and the end of the line says what came of
+that. To have the launches of the compiled part in CUDA graphs too, compile it so:
+`torch.compile(..., mode="reduce-overhead")`.
+
+### `optimize: cuda_graphs off - <module> replays CUDA graphs of its own, and one cannot be captured around another`
+
+Your policy has CUDA graphs already, `torch.compile`'s (`mode="reduce-overhead"` or `"max-autotune"`) or its own, so its
+kernels are launched together as they are. Nothing was changed.
 
 ### `optimize: cuda_graphs off - the policy's modules compute nothing on the GPU: they run on the CPU, ...`
 
@@ -578,8 +672,8 @@ In order of likelihood:
    to remove: π0.5 under JAX was 98% GPU-busy.
 2. **Every call has a new shape.** Each new shape is captured once, up to 8 a call; a run of new shapes is a run of
    captures.
-3. **The sample episode was not the robot's.** Make the `@seq.sample` episode's observations as your robot sends them,
-   so the shapes checked are the shapes served.
+3. **The sample episode was not the robot's.** Make the `@sequence_ai.sample` episode's observations as your robot sends
+   them, so the shapes checked are the shapes served.
 
 [How do I make a policy faster without changing its outputs, and what does each switch
 change?](how-do-i-make-a-policy-faster-without-changing-its-outputs.md)
@@ -645,8 +739,8 @@ a new pool.
 
 ### One replica per GPU
 
-One replica uses the whole card. To serve more robots from it, batch their requests (`@seq.concurrent`) rather than
-start a second replica.
+One replica uses the whole card. To serve more robots from it, batch their requests (`@sequence_ai.concurrent`) rather
+than start a second replica.
 
 ## `slack`
 
@@ -679,6 +773,9 @@ Batch size can change the numbers your model returns. With the same observation 
 For GR00T N1.7 DROID, the largest differences at size 4 were 0.0076 rad on a joint and 0.0117 on the gripper's
 0–1 scale. At size 8 they were 0.0120 rad and 0.0195. For both models, repeating the same inputs at the same batch
 size produced identical bytes, and moving the request to another slot in the batch did too.
+
+To give a robot the same bytes however many act with it, list one size alone, `@sequence_ai.concurrent(sizes=[4])`:
+[Batching](how-do-i-serve-a-robot-policy-from-my-own-gpu.md) has what it costs and what it asks of your code.
 
 `cuda_graphs` keeps a graph only when its output equals eager mode's byte for byte. `batcher` returns each call its
 own row from the model. `replicas` leaves the model unchanged and `slack` can choose the batch size.

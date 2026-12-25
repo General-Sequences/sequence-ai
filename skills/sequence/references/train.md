@@ -4,8 +4,8 @@
 to `seq_policy.py`, on a LeRobot dataset. On the user's own machine it costs nothing; on a GPU they added, its hours are
 billed until it is removed. It takes the GPU for hours: ask before the long run.
 
-Four official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid and
-gr00t-droid (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For one of those:
+Five official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
+gr00t-droid and pi05-droid (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For one of those:
 `sequence init <template> <folder>`, then `sequence train <folder> --dataset <dataset> --arm ./<folder>/arm`. For any
 other policy:
 
@@ -18,21 +18,21 @@ and its config, and show the user each with file and line:
 | the weights it trains | frozen parts; a LoRA's rank and target modules |
 | the optimizer | its kind, `lr`, `weight_decay`, the warmup or schedule, `max_grad_norm` |
 | the size of a run | the steps and the batch size |
-| what it normalizes by | a statistics file made of the dataset: `@seq.stats` below |
+| what it normalizes by | a statistics file made of the dataset: `@sequence_ai.stats` below |
 
 ```python
-    @seq.lora(rank=16, whole="action_head")        # leave the line out to train every weight
-    @seq.loss(steps=20_000, batch_size=64)
+    @sequence_ai.lora(rank=16, whole="action_head")  # leave the line out to train every weight
+    @sequence_ai.loss(steps=20_000, batch_size=64)
     def loss_user(self, obs: "dict[str, torch.Tensor]", actions, mask):
         off_user = self.model_user.loss_user(obs["observation.images.top"], obs["observation.state"], actions)
         return (off_user * mask).sum() / mask.sum()                # a number for each step: the padding is left out
 
-    @seq.optimizer(clip_norm=1.0)
+    @sequence_ai.optimizer(clip_norm=1.0)
     def optimizer_user(self, params):              # may also take steps, and return several and their schedulers
         import torch
         return torch.optim.AdamW(params, lr=1e-4)
 
-    @seq.stats                                     # only for a policy that normalizes by the data
+    @sequence_ai.stats                             # only for a policy that normalizes by the data
     def stats_user(self, stats):                   # {"actions": {"mean", "std", "min", "max", "q01", "q99"}, ...}
         self.norm_user = stats
 ```
@@ -41,7 +41,7 @@ and its config, and show the user each with file and line:
   tensors on the GPU, pictures `[batch, height, width, 3]` uint8. Its names are the dataset's, `observation.state`,
   `observation.images.top`, `task`: `infer` reads the same, and the robot sends the same.
 - **`actions`** is a tensor too, `[batch, action_chunk_valid_len, numbers]`, and `mask` is False past an episode's end.
-  A model that answers more rows than are played: `action_chunk_len=` in `@seq.loss`.
+  A model that answers more rows than are played: `action_chunk_len=` in `@sequence_ai.loss`.
 - **The dataset's `fps` is a whole multiple of `hz`**, and its version v3.0 or v2.1. `--dataset` repeats.
 - **A dataset in the robot's own units**, a teleoperated recording or a public one, needs `--arm ./arm`: the arm's
   `recorded(self, row)` returns `(raw, native)`, the frame as `observation` takes it and its action as the policy
@@ -56,6 +56,11 @@ and its config, and show the user each with file and line:
 - **To let the user see it**, `sequence volume put <volume> hf://<org>/<repo>`, or a folder in its place, keeps it on
   the platform, its episodes played at https://app.generalsequences.com/datasets/. Storage past 100 GB is billed.
 - **Keep it in the constructor** if only training needs it: `def __init__(self, weights_dir, *, training=False)`.
+- **A policy that answers in JAX**, or in anything but torch, holds a torch module of the same model where `training` is
+  True, and takes what that one learned by `@sequence_ai.trained`, `def trained_user(self, changed)`: for each
+  `name_user, change_user` of `changed.items()`, its own array of that name becomes `change_user(array_user)`, the axes
+  in the torch module's order. Hand its `jax.jit` functions the weights as an argument: one that reads them itself keeps
+  those of its first call.
 
 ```bash
 pip install 'sequence-ai[train]' torch

@@ -142,8 +142,8 @@ SETTINGS: tuple[Setting, ...] = (
        max_length=2000),
 
 
-    _s("plan.every_s", "float", "workers", "planner", "Seconds between calls of its @seq.plan method.",
-       above=0, unit="s", code="@seq.plan(every_s=)"),
+    _s("plan.every_s", "float", "workers", "planner", "Seconds between calls of its @plan method.",
+       above=0, unit="s", code="@plan(every_s=)"),
 
     _s("gpu", "str", "new_version", "machine", "The card a worker runs on: 'L4', 'H100:2' for two of one type, or "
        "'cpu'.", max_length=32, code="gpu"),

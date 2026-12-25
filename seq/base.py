@@ -9,4 +9,4 @@ from __future__ import annotations
 
 
 class Policy:
-    """Base class for a robot policy. Subclass it and decorate with `@seq.policy(...)`."""
+    """Base class for a robot policy. Subclass it and decorate with `@sequence_ai.policy(...)`."""

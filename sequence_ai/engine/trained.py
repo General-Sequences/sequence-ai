@@ -16,7 +16,8 @@ faster, so each weight has one name wherever the policy is built (policy.model.l
 trained is those that take a gradient, or, with LoRA, two small matrices on each linear layer and the parts named to be
 trained whole -> save writes them by name, and with them what else the policy answers by and its own weights do not
 give: the buffers of its state, and a weight that moved with those trained, as an average of them does -> lay copies
-each into a policy built from its own weights, a LoRA pair added to its layer's weight.
+each into a policy built from its own weights, a LoRA pair added to its layer's weight, or hands them to the
+@seq.trained method of one that answers with no torch module: in JAX, say, or an engine of its own.
 
 WHY what changed and not a checkpoint of the policy's own form: how a policy writes its weights is its own code, which
 serves and never needed to; by name nothing more has to be written, the policy's class stays as it is, and a LoRA run
@@ -50,12 +51,13 @@ _PRINTED = 32                   # how many of a weight's numbers tell it (prints
 
 class Trained(dict):
     """The weights training changes, {name: tensor}, with `lora` as trainable() was given it (None: the weights
-    themselves), `dtypes`, the dtype each had before it was trained in float32, `over`, the policy's other weights as
-    prints() tells them, which these are nothing without, and `still`, the bits of those, added up: one that is
-    another later moved with these."""
+    themselves), `dtypes`, the dtype each had before it was trained in float32, `began`, every weight of the policy as
+    prints() told it before the training, its axes too, `over`, those that are not trained so told, which these are
+    nothing without, and `still`, the bits of those, added up: one that is another later moved with these."""
 
     lora: Optional[dict] = None
     dtypes: dict = {}
+    began: dict = {}
     over: dict = {}
     still: dict = {}
 
@@ -89,19 +91,31 @@ def _name(*parts: str) -> str:
     return ".".join(part for part in ".".join(parts).split(".") if part and part != "_orig_mod")
 
 
-def prints(tensors: Mapping) -> dict:
+def prints(tensors: Mapping, axes: bool = False) -> dict:
     """{name: characters} that tell each of `tensors` from the same weight of another checkpoint (others): a few of its
-    numbers, in bfloat16."""
+    numbers, in bfloat16. `axes`: and from itself with its axes, or the heads along one, in another order (_across)."""
     import torch
 
     if not tensors:
         return {}
     with torch.no_grad():
-        some = [t.detach().reshape(-1)[:: max(1, t.numel() // _PRINTED)][:_PRINTED].to(torch.bfloat16)
-                for t in tensors.values()]
+        some = [(_across(t.detach()) if axes else t.detach().reshape(-1)[:: max(1, t.numel() // _PRINTED)][:_PRINTED])
+                .to(torch.bfloat16) for t in tensors.values()]
         bits = torch.cat([s.to("cpu") for s in some]).view(torch.int16).numpy().astype("<i2")
     ends = np.cumsum([len(s) for s in some])
     return {name: bits[end - len(s): end].tobytes().hex() for name, s, end in zip(tensors, some, ends)}
+
+
+def _across(tensor: Any) -> Any:
+    """_PRINTED of `tensor`'s numbers, from places all over it. Those at even steps are, in a matrix with a multiple of
+    _PRINTED rows, all of its first column, which is the same where the others are in another order."""
+    import torch
+
+    count, shape = tensor.numel(), tuple(tensor.shape) or (1,)
+    if not count:
+        return tensor.reshape(-1)
+    places = np.arange(min(count, _PRINTED)) * (int(count * 0.618034) | 1 if count > _PRINTED else 1) % count
+    return tensor.reshape(shape)[tuple(torch.from_numpy(i).to(tensor.device) for i in np.unravel_index(places, shape))]
 
 
 def others(were: Mapping, these: Mapping) -> str:
@@ -134,7 +148,9 @@ def trainable(policy: Any, lora: Optional[Mapping] = None) -> Trained:
 
     if not modules_of(policy):
         raise InvalidRequest(f"{type(policy).__name__} holds no torch module in its attributes: what is trained is the "
-                             "weights of one, self.model = ..., and a policy in JAX has none")
+                             "weights of one, self.model = .... A policy that answers in JAX, say, makes one of the "
+                             "same model where its __init__ is handed training=True, and takes what that one learned "
+                             "by @sequence_ai.trained")
     _out_of_inference_mode(policy)
     out, held = Trained(), tensors_of(policy)
     out.lora, out.dtypes = None if lora is None else dict(lora), {}
@@ -149,7 +165,7 @@ def trainable(policy: Any, lora: Optional[Mapping] = None) -> Trained:
             out[name] = weight
     if lora is None and not out:
         raise InvalidRequest("no weight of the policy takes a gradient: leave requires_grad on for those to train, "
-                             "or train a LoRA, @seq.lora(rank=16)")
+                             "or train a LoRA, @lora(rank=16)")
     if whole is not None and not out:
         raise InvalidRequest(f"no weight of the policy has {whole!r} in its name: they begin {_begin(held)}")
     for name, (module, key) in buffers_of(policy).items():
@@ -158,7 +174,7 @@ def trainable(policy: Any, lora: Optional[Mapping] = None) -> Trained:
             for tensor in (module._buffers[key], *module._parameters.values()):     # it computes with all in one
                 _in_full(tensor)
     rest = {n: t for n, t in held.items() if n not in out}
-    out.over, out.still = prints(rest), _bits(rest)
+    out.began, out.over, out.still = prints(held, axes=True), prints(rest), _bits(rest)
     if lora is None:
         return out
     shared = _shared(policy)
@@ -173,7 +189,7 @@ def trainable(policy: Any, lora: Optional[Mapping] = None) -> Trained:
     if not pairs:
         raise InvalidRequest(f"no linear layer of the policy has {on!r} in its name: its weights begin {_begin(held)}"
                              if on else "the policy has no linear layer for a LoRA: train its weights, without "
-                             "@seq.lora")
+                             "@lora")
     out.update(pairs)
     return out
 
@@ -251,7 +267,7 @@ def begin(folder: str | os.PathLike, policy: Any, weights: Trained) -> None:
     from there. InvalidRequest where that one trained others, or began from other weights than the policy has."""
     said, was_left = about(folder), read(folder)
     if said.get("lora") != weights.lora or not set(weights) <= set(was_left) or _no_place(policy, was_left):
-        raise InvalidRequest(f"{folder} trained other weights than this policy trains now: its @seq.lora or its "
+        raise InvalidRequest(f"{folder} trained other weights than this policy trains now: its @lora or its "
                              "model has changed. Leave it out to train from the policy's own weights")
     _over_these(said["over"], weights.over)
     put(policy, was_left)
@@ -286,12 +302,16 @@ def put(policy: Any, held: Mapping, as_it_was: bool = False) -> None:
 
 def hand_stats(policy: Any, stats: Mapping) -> bool:
     """`stats`, of the data a policy is trained on, handed to its @seq.stats method; False for a policy with none."""
-    for klass in type(policy).__mro__:
-        for name, method in vars(klass).items():
-            if hasattr(method, "__seq_stats__"):
-                getattr(policy, name)(stats)
-                return True
-    return False
+    takes = _marked(policy, "__seq_stats__")
+    if takes is not None:
+        takes(stats)
+    return takes is not None
+
+
+def _marked(policy: Any, mark: str) -> Any:
+    """`policy`'s method that a decorator of seq/training.py marked `mark`, bound to it; None where it has none."""
+    return next((getattr(policy, name) for klass in type(policy).__mro__ for name, method in vars(klass).items()
+                 if hasattr(method, mark)), None)
 
 
 def changed(policy: Any, weights: Trained) -> dict:
@@ -317,8 +337,8 @@ def save(policy: Any, weights: Trained, folder: str | os.PathLike, about: Option
     paired = [name for name, t in held.items() if t.is_complex()]         # not every safetensors has a complex dtype
     held = {name: (torch.view_as_real(t.resolve_conj()) if name in paired else t).contiguous().clone()
             for name, t in held.items()}
-    said = {"format": 1, "lora": weights.lora, "over": weights.over, "complex": paired, "stats": _listed(stats),
-            **(about or {})}
+    said = {"format": 1, "lora": weights.lora, "began": weights.began, "over": weights.over, "complex": paired,
+            "stats": _listed(stats), **(about or {})}
     path, new = folder / FILE, folder / f".{FILE}"
     new.touch()
     ordinary = new.stat().st_mode                          # save_file's own file is its owner's alone to read
@@ -434,18 +454,31 @@ def _arrays(listed: list) -> dict:
 
 def lay(folder: str | os.PathLike, policy: Any) -> int:
     """What training changed (`folder`, save's) laid over `policy`, built from the weights it was trained from, once the
-    statistics of what it was trained on are handed to its @seq.stats method: how many weights changed. InvalidRequest,
-    and none changed, where it holds one the policy has no place for, or the policy was built from other weights."""
+    statistics of what it was trained on are handed to its @seq.stats method: how many weights changed. One that holds
+    none of the module that was trained is handed them by its @seq.trained method (_handed). InvalidRequest, and none
+    changed, where it holds one the policy has no place for, or the policy was built from other weights."""
     import torch
 
     said, held = about(folder), read(folder)
     if said.get("stats") is not None:
         hand_stats(policy, stats_of(folder))                    # first: a policy may make a module of them
     ours, lora, over = tensors_of(policy), said.get("lora"), said.get("over") or {}
+    began = said.get("began") or {}
     # {a layer's weight: the LoRA to add to it}; a policy with a weight of such a name of its own has it as any other
     pairs = {f"{n[: -len(_A)]}.weight": (held[n], held.get(n[: -len(_A)] + _B)) for n in held
-             if n.endswith(_A) and n not in ours}
-    rest = {n: t for n, t in held.items() if n in ours or not n.endswith((_A, _B))}
+             if n.endswith(_A) and n not in ours and n not in began}
+    rest = {n: t for n, t in held.items() if n in ours or n in began or not n.endswith((_A, _B))}
+    if not any(n in ours for n in (*pairs, *rest)):
+        takes = _marked(policy, "__seq_trained__")
+        if takes is not None:
+            return _handed(takes, pairs, rest, began or over, bool(began), lora)
+        if not ours:
+            raise InvalidRequest(f"{type(policy).__name__} holds no torch module for the trained weights to go over: "
+                                 "write how it takes them,\n"
+                                 "    @sequence_ai.trained\n"
+                                 "    def trained(self, changed):\n"
+                                 "        for name, change in changed.items():\n"
+                                 "            self.params[name] = change(self.params[name])")
     lost = [*(n for n, (_, b) in pairs.items() if n not in ours or b is None), *_no_place(policy, rest)]
     if lost:
         raise InvalidRequest(f"the trained weights are of another version of this policy: {len(lost)} of its "
@@ -455,8 +488,77 @@ def lay(folder: str | os.PathLike, policy: Any) -> int:
     with torch.inference_mode():
         for name, (a, b) in pairs.items():
             weight = ours[name]
-            weight.copy_(weight.float() + b.to(weight.device) @ a.to(weight.device) * (lora["alpha"] / lora["rank"]))
+            weight.copy_(_with(weight, a, b, lora))
     return len(pairs) + len(rest)
+
+
+def _with(weight: Any, a: Any, b: Any, lora: Mapping) -> Any:
+    """A layer's `weight` with the LoRA trained on it, in float32."""
+    a, b = a.to(weight.device), b.to(weight.device)
+    # the LoRA is laid in memory as the weight is, columns or rows first: across, the sum takes ten times as long
+    added = (a.T @ b.T).T if weight.stride(0) < weight.stride(1) else b @ a
+    return weight.float() + added * (lora["alpha"] / lora["rank"])
+
+
+def _handed(takes: Any, pairs: Mapping, rest: Mapping, were: Mapping, axes: bool, lora: Optional[Mapping]) -> int:
+    """
+    What training changed handed to `takes`, the policy's method for it, as {name: change}: how many. `change(was)` is
+    given the weight of that name as the policy has it, an array with its axes in the order the module that was trained
+    has them, and gives back what it is now, in its precision and its kind.
+
+    InvalidRequest where `was` is of another shape, or is not what the training began from, as `were` tells it
+    (prints, with its `axes` or without): the policy was built from another checkpoint, or its axes are in another
+    order. And where a weight was never asked for: a policy that answers with a part of what it learned answers as
+    nobody trained it to.
+    """
+    left, method = dict.fromkeys((*pairs, *rest)), takes.__qualname__.rpartition("<locals>.")[2]
+
+    def change_of(name: str) -> Any:
+        a, b = pairs.get(name) or (None, None)
+        shape = tuple(rest[name].shape) if a is None else (len(b), a.shape[1])
+
+        def change(was: Any) -> Any:
+            if tuple(was.shape) != shape:
+                raise InvalidRequest(f"{name} is {shape} in the module that was trained, and {method}() hands it as "
+                                     f"{tuple(was.shape)}: turn its axes the way that module has them")
+            weight, back = _tensor_of(was)
+            if name in were and not _alike(were[name], prints({name: weight}, axes)[name]):
+                raise InvalidRequest(f"{name}, as {method}() hands it, is not what it was before the training: build "
+                                     "the policy from the weights it was trained from, and hand each with its axes in "
+                                     "the order the module that was trained has them")
+            now = rest[name].to(weight.device) if a is None else _with(weight, a, b, lora)
+            left.pop(name, None)
+            return back(now.to(weight.dtype, copy=now is rest.get(name)))
+
+        return change
+
+    takes({name: change_of(name) for name in left})
+    weights = [n for n in left if n in were or n in pairs or not were]
+    if weights:
+        raise InvalidRequest(f"{method}() left {len(weights)} of the {len(pairs) + len(rest)} weights that were "
+                             f"trained as they were, {weights[0]} among them: ask each change for its weight")
+    if left:
+        from .adapter import _say
+
+        _say(f"trained: {method}() did not take {len(left)} of the buffers of the module that was trained: "
+             + ", ".join(list(left)[:3]) + (", ..." if len(left) > 3 else ""))
+    return len(pairs) + len(rest)
+
+
+def _tensor_of(array: Any) -> tuple:
+    """(`array` as a tensor, how to give one back as it came): a torch tensor, or what numpy makes an array of, a JAX
+    array say. bfloat16, which numpy has from ml_dtypes and torch takes from no array, by its bits."""
+    import torch
+
+    if isinstance(array, torch.Tensor):
+        return array.detach(), lambda tensor: tensor
+    held = np.asarray(array)
+    dtype = held.dtype
+    held = held if held.flags.writeable else held.copy(order="K")       # torch warns of one it could not write
+    if dtype.name != "bfloat16":
+        return torch.from_numpy(held), lambda tensor: tensor.numpy()
+    return (torch.from_numpy(held.view(np.int16)).view(torch.bfloat16),
+            lambda tensor: tensor.view(torch.int16).numpy().view(dtype))
 
 
 def _over_these(were: Mapping, these: Mapping) -> None:

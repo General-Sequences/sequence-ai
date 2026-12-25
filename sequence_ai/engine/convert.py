@@ -26,6 +26,7 @@ dimension for a @seq.concurrent policy: its list is the batch - each act with a 
 """
 from __future__ import annotations
 
+import copy
 import inspect
 import re
 import sys
@@ -113,7 +114,7 @@ class Conversions:
     policy whose methods take tensors fails there - where its deploy's build checks it - not at its first act."""
 
     def __init__(self, *, tensors: bool = False, batch: bool = True) -> None:
-        self.batch = bool(tensors) and batch
+        self.batch, self._copies = bool(tensors) and batch, True
         self._torch = self._device = None
         if tensors:
             try:
@@ -133,6 +134,12 @@ class Conversions:
         if isinstance(obs, dict):
             return {k: self._tensors(v, str(k), alone) for k, v in obs.items()}
         return self._tensors(obs, "the observation", alone)
+
+    def _near(self) -> Conversions:
+        """The same on the CPU, of arrays that are copied next: a batch is made of them before it goes to the device."""
+        near = copy.copy(self)
+        near._device, near._copies = self._torch.device("cpu"), False
+        return near
 
     def answer(self, value: Any, *, alone: bool = True) -> Any:
         """What the policy's code returned, for the wire: each torch tensor in it an array, the unit batch dimension it
@@ -158,7 +165,7 @@ class Conversions:
         torch = self._torch
         # a tensor on the CPU of a dtype it keeps would share the array's memory, which is the server's; every other is
         # a copy already (the device's, float32), and one read off the wire is read-only, which torch warns of
-        shares = self._device.type == "cpu" and array.dtype != "float64"
+        shares = self._copies and self._device.type == "cpu" and array.dtype != "float64"
         try:
             t = torch.from_numpy(array.copy() if shares or not array.flags.writeable else array)
         except TypeError as exc:

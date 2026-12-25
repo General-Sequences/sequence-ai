@@ -108,17 +108,17 @@ the margin before that.
 sizes, and give the policy a sample to time the batches on:
 
 ```python
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8)
+@sequence_ai.policy(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class BatchedPolicy_user:
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         return [("observe", observation_user), ("act",)]
 
-    @seq.concurrent(sizes=[1, 2, 4])
-    @seq.infer
+    @sequence_ai.concurrent(sizes=[1, 2, 4])
+    @sequence_ai.infer
     def infer_user(self, observations_user):
         return model_on_a_batch_user(observations_user)
 ```

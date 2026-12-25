@@ -35,11 +35,11 @@ STOPPED: tuple = get_args(Stopped)
 class Episode:
     """One episode, as its policy's functions see it: `id` - the episode's id; `steps` - how many acts of it were
     answered before this one (0 on its first; an act, however many control steps its answer is played as); `phase` -
-    "start" while @seq.on_episode runs as it begins, "end" while it runs as it ends, None in an act; `state` - a dict
-    for the policy's own that is saved (for a standby, and with capture), empty on the first act and the same object
-    on every act after; `local` - a dict for the policy's own that is never saved or sent; `stopped` - why it stopped,
-    as the policy says it (one of STOPPED), None until it says. `id`, `steps` and `phase` are the platform's: they are
-    read, never set."""
+    "start" while @sequence_ai.on_episode runs as it begins, "end" while it runs as it ends, None in an act; `state` - a
+    dict for the policy's own that is saved (for a standby, and with capture), empty on the first act and the same
+    object on every act after; `local` - a dict for the policy's own that is never saved or sent; `stopped` - why it
+    stopped, as the policy says it (one of STOPPED), None until it says. `id`, `steps` and `phase` are the platform's:
+    they are read, never set."""
 
     __slots__ = ("_id", "_steps", "_phase", "_stopped", "state", "local")
 

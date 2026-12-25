@@ -222,7 +222,7 @@ def _one_kind_a_file(found: list[Found]) -> None:
     for held in (f for f in found if f.kind == "container"):
         other = next((f for f in found if f.path == held.path and f.kind == "policy"), None)
         if other is not None:
-            raise SeqAuthoringError(f"{held.path} declares a container policy ({held.name}) and a @seq.{other.kind} "
+            raise SeqAuthoringError(f"{held.path} declares a container policy ({held.name}) and a @{other.kind} "
                                     f"({other.name}): a deploy deploys one or the other - put each in a file of its "
                                     f"own")
 
@@ -278,7 +278,7 @@ def _none_found(folder: str, read: int, verb: str, root: Path | None, files: lis
       to init into it.
     `root` the folder's whole path (None: a file was named, not a folder), `files` what was read, as discover.find
     took them."""
-    head = f"{folder} holds no class decorated @seq.policy"
+    head = f"{folder} holds no class decorated @policy"
 
     takes = "uploads" if verb == "deploy" else "read"
     broken = [said for path, rel in files or [] if rel.endswith(".py") and (said := _not_parsed(path, rel))]
@@ -291,9 +291,9 @@ def _none_found(folder: str, read: int, verb: str, root: Path | None, files: lis
         py = [rel for _, rel in (files or []) if rel.endswith(".py")]
         named = f" ({_listed(py)})" if py else ""
         return (f"{head}: none of the {read} .py file{'' if read == 1 else 's'} it {takes}{named} has a class with "
-                f"@seq.policy on it. Put @seq.policy(hz=..., action_chunk_valid_len=..., action_chunk_replan_at=...) "
-                f"on the class your robot calls, `import seq` at the top of its file - the template `sequence init "
-                f"toy-policy my_policy` writes is one to start from")
+                f"@policy on it. Put @sequence_ai.policy(hz=..., action_chunk_valid_len=..., "
+                f"action_chunk_replan_at=...) on the class your robot calls, `import sequence_ai` at the top of its "
+                f"file - the template `sequence init toy-policy my_policy` writes is one to start from")
     if root is None:
 
         return f"{head}: {folder} is no .py file - name the .py that holds your policy, or the folder it is in"
@@ -324,7 +324,7 @@ def _none_found(folder: str, read: int, verb: str, root: Path | None, files: lis
                 f"<the folder of its .py files>, or start a policy in a folder of its own: sequence init toy-policy "
                 f"my_policy")
 
-    return (f"{head}: {root} is empty. Put your policy's .py files there - a class with @seq.policy on it -, run "
+    return (f"{head}: {root} is empty. Put your policy's .py files there - a class with @policy on it -, run "
             f"sequence {verb} <the folder that holds them>, or have a template written into this one: sequence init "
             f"toy-policy {folder}")
 
@@ -340,7 +340,7 @@ def choose(found: list[Found], name: str | None, folder: str, read: int, *, verb
     if arms and not found:
 
 
-        raise SeqAuthoringError(f"{folder} holds an @seq.arm ({arms[0].name}): sequence {verb} takes a @seq.policy, "
+        raise SeqAuthoringError(f"{folder} holds an @arm ({arms[0].name}): sequence {verb} takes a @policy, "
                                 f"and an arm goes up with `sequence arm push {folder}`")
     if verb == "deploy":
         _one_kind_a_file(found)

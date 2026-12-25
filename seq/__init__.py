@@ -1,9 +1,10 @@
 """
 `seq` — write a robot policy, then deploy it.
 
-In one sentence: you decorate a class (`@seq.policy`) with what it needs — image, weights; its card is the deploy's,
-`sequence deploy --gpu L4` — → `sequence deploy [folder]` (or `seq.deploy(Cls)`) sends that declaration and the folder its code is
-in to the platform, which builds and serves it. Nothing is built or run on this machine.
+In one sentence: you decorate a class (`@sequence_ai.policy`) with what it needs — image, weights; its card is the
+deploy's, `sequence deploy --gpu L4` — → `sequence deploy [folder]` (or `sequence_ai.deploy(Cls)`) sends that
+declaration and the folder its code is in to the platform, which builds and serves it. Nothing is built or run on this
+machine.
 
 WHY this is a separate package from the `sequence_ai` client: the client is deliberately httpx-only and installs on a
 Python 3.9 robot, while authoring needs pydantic (through `sequence_ai.base`) and Python 3.10+. Both ship in the one
@@ -11,16 +12,16 @@ Python 3.9 robot, while authoring needs pydantic (through `sequence_ai.base`) an
 
 Usage::
 
-    import seq
+    import sequence_ai
 
-    @seq.policy(name="my_policy_user", hz=15, weights="hf://org/checkpoint",
-                init={"weights_dir": "{weights}"})
-    class MyPolicy_user(seq.Policy):
+    @sequence_ai.policy(name="my_policy_user", hz=15, weights="hf://org/checkpoint",
+                        init={"weights_dir": "{weights}"})
+    class MyPolicy_user:
         def __init__(self, weights_dir): ...              # loads the model: init= hands it the weights directory
-        @seq.infer
+        @sequence_ai.infer
         def infer_user(self, inputs, *, seed=None): ...   # takes and returns whatever the robot's own code sends
 
-    reg_user = seq.registration(MyPolicy_user)            # -> sequence_ai.base.PolicyRegistration
+    reg_user = sequence_ai.registration(MyPolicy_user)    # -> sequence_ai.base.PolicyRegistration
 
 The registration is a `sequence_ai.base.PolicyRegistration` — a harness importing ONLY `sequence_ai.base` reads it
 back without importing `seq`.
@@ -54,7 +55,7 @@ from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
 from seq.train_local import train
-from seq.training import lora, loss, optimizer, stats
+from seq.training import lora, loss, optimizer, stats, trained
 from sequence_ai.base.construct import config
 from sequence_ai.base.episode import Episode
 from seq.volume import Volume
@@ -92,6 +93,7 @@ __all__ = [
     "optimizer",
     "lora",
     "stats",
+    "trained",
     "train",
     "data_show",
     "data_label",

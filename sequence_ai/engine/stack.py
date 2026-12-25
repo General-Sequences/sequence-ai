@@ -39,7 +39,7 @@ from .owned import own
 PICTURE_SIDE = 64
 
 # The words every refusal ends with: what an author does about acts that do not stack.
-_ESCAPE = ("or declare @seq.concurrent(sizes=[...], collate=False) and the policy's infer is handed the acts as a "
+_ESCAPE = ("or declare @concurrent(sizes=[...], collate=False) and the policy's infer is handed the acts as a "
            "list, to batch in its own code")
 
 

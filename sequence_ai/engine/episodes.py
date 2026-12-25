@@ -103,8 +103,8 @@ class PolicyCopy:
         self.on_frame: Optional[Callable[[str, int, Any], None]] = None   # each frame as sent, in order: a recorder
         self._once = itertools.count()
         sizes = (adapter.batch or {}).get("sizes")
-        # the sizes serve() calls it with, 1 among them; None: one act a call
-        self.batch: Optional[list] = sorted({int(n) for n in sizes} | {1}) if sizes else None
+        # the sizes serve() times it at and seats its robots by; None: one act a call
+        self.batch: Optional[list] = sorted({int(n) for n in sizes}) if sizes else None
         # its plans' clock, begun as it is made - after the adapter's load, as in a worker's copy
         self._clock: Optional[PlanClock] = None
         # how often each episode is planned for, in seconds start to start; None for a policy with no @seq.plan
@@ -154,7 +154,7 @@ class PolicyCopy:
         every rank's copy holds what rank 0's does. ValueError for a policy that plans: its plans run on a clock of
         their own, which the ranks do not share."""
         if self._clock is not None:
-            raise ValueError("a policy with @seq.plan plans on a clock of its own on each copy, and a group's ranks do "
+            raise ValueError("a policy with @plan plans on a clock of its own on each copy, and a group's ranks do "
                              "not share one: serve it as one process, or plan in its act function")
         return {"observe": self._observed, "end": self._adapter.episode_reset}
 

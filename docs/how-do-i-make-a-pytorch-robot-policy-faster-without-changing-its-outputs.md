@@ -2,10 +2,10 @@
 
 Replay the module your policy calls many times per run, its denoiser, from CUDA graphs captured from its own eager
 kernels. `sequence serve` does that by default while it warms the policy up: it finds the modules, captures them, and
-keeps the graphs only when the outputs on its `@seq.sample` episode equal eager mode's byte for byte and acts are at
-least 10% faster. On GR00T N1.7 on an L4, `sequence serve` graphed its diffusion transformer and the action encoder and
-decoder beside it, and acts went from 149.9 ms to 117.5 ms (1.28 times faster) with exactly the same actions. It gains nothing on a model that already fuses and graphs its
-kernels.
+keeps the graphs only when the outputs on its `@sequence_ai.sample` episode equal eager mode's byte for byte and acts
+are at least 10% faster. On GR00T N1.7 on an L4, `sequence serve` graphed its diffusion transformer and the action
+encoder and decoder beside it, and acts went from 149.9 ms to 117.5 ms (1.28 times faster) with exactly the same
+actions. It gains nothing on a model that already fuses and graphs its kernels.
 
 ```bash
 # its warm-up prints a line for each switch it tries: on or off, the modules, why
@@ -39,8 +39,8 @@ model and GPU:
 GR00T N1.7 on one L4, 2026-11-01: its DiT alone captured by hand, each approach timed against eager mode in the same
 process.
 
-`sequence serve` verifies the equality instead of assuming it. It runs the `@seq.sample` episode's observations with
-fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
+`sequence serve` verifies the equality instead of assuming it. It runs the `@sequence_ai.sample` episode's observations
+with fixed random states, in eager mode and then with the graphs, and keeps them only if every output is equal byte for
 byte. Each act of the sample is checked as the sample's episode reaches it: a policy that keeps its episodes has the
 sample's acts played in their order, one episode after another - its observations handed over before each act - so
 every act starts from the state a robot's episode gives it, and each pass plays each act once. Its timing goes in
@@ -72,6 +72,9 @@ A module is graphed only when a graph can capture it. Write your model so that o
   cannot capture it.
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
+- **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
+  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
 

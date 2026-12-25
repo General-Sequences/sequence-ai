@@ -43,9 +43,6 @@ from seq.errors import PolicyDefinitionError
 __all__ = ["PER_STEP", "check", "constructor", "inputs_by_name", "per_step"]
 
 
-_DECORATOR = {"infer": "seq.infer", "observe": "seq.observe", "end": "seq.on_episode",
-              "sample": "seq.sample"}
-
 _BY_NAME = {"infer": INFER_PLATFORM, "observe": OBSERVE_PLATFORM}
 
 
@@ -81,7 +78,7 @@ def constructor(cls: type, kw: dict[str, Any], *,
         args, kwargs = list(init), {}
     else:
         raise error(f"{cls.__name__}: init= is its constructor's arguments - a dict by name (init={{\"cfg\": ...}}) or "
-                    f"a list by position (init=[seq.config(\"deploy.yml\")]); got {type(init).__name__}")
+                    f"a list by position (init=[config(\"deploy.yml\")]); got {type(init).__name__}")
     try:
         inspect.signature(cls).bind(*args, **kwargs)
     except TypeError as exc:
@@ -92,7 +89,7 @@ def constructor(cls: type, kw: dict[str, Any], *,
     for ref in _configs([args, kwargs]):
         path = os.path.join(folder, ref[CONFIG_KEY])
         if not os.path.isfile(path):
-            raise error(f"{cls.__name__}: seq.config({ref[CONFIG_KEY]!r}) - no such file beside its file ({path}); "
+            raise error(f"{cls.__name__}: config({ref[CONFIG_KEY]!r}) - no such file beside its file ({path}); "
                         "the worker reads it from where the upload puts it")
     _check_weights(cls, [args, kwargs], kw.get("weights"))
     try:
@@ -128,7 +125,7 @@ def per_step(cls: type) -> str | None:
     if chunk is None:
         return None
     instead = chunk if callable(getattr(cls, chunk, None)) else "the method that returns a whole chunk"
-    return (f"@seq.infer marks {name}, which answers one action a control step from a queue it keeps, so every step "
+    return (f"@infer marks {name}, which answers one action a control step from a queue it keeps, so every step "
             f"would wait out a round trip to the worker; mark {instead} instead and let the robot play its rows in its "
             "own loop.")
 
@@ -184,9 +181,9 @@ def _takes(cls: type, arg: str, name: str | None, positional: int) -> None:
                           "default",
                "infer": "the act's inputs - or each of them by name, to a method that takes two or more arguments "
                         "without a default" if positional else
-               "nothing but its platform arguments (episode=) - its observations went to @seq.observe",
+               "nothing but its platform arguments (episode=) - its observations went to @observe",
                "sample": "nothing - it returns the episode's calls"}[arg]
-        raise PolicyDefinitionError(f"{cls.__name__}.{name}{sig} (@{_DECORATOR[arg]}): the worker hands it {hands} "
+        raise PolicyDefinitionError(f"{cls.__name__}.{name}{sig} (@{arg}): the worker hands it {hands} "
                                     f"({why})") from None
 
 

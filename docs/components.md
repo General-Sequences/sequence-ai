@@ -130,7 +130,7 @@ in, from the newest. What it does by default:
 | | What it does | To change it |
 |---|---|---|
 | the stream | one WebSocket, kept open, with `window`'s socket options; a ping after each 100 ms of idle time, for 60 s after the last request | - |
-| video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost; where the connection cannot carry it, compressed harder until it can | - |
+| video | a `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 whatever the connection | - |
 | pictures | a picture you did not mark (H×W×3 uint8, each side 32 pixels or more) goes as it is: the server is handed the very pixels, compressed losslessly on the way | `pictures="keyframes"`: each as a lossy video keyframe of its own, at a quality its size sets; `pictures="auto"`: as it is where the connection carries it, else a keyframe |
 | large arrays | compressed where that saves upload time | - |
 | lost and refused | an observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | - |

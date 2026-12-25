@@ -111,10 +111,6 @@ def _feed(planner: PlanClock, episodes: list[str], seconds: float, until=None) -
         planner.stop(grace=5.0)
 
 
-def _starts(calls, episode: str) -> list[float]:
-    return sorted(began for began, _, e, _ in calls if e == episode)
-
-
 def _until(cond, timeout: float = 3.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:

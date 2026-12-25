@@ -56,11 +56,12 @@ class ContainerPolicy:
 
 def container_policy(image: Image, *, start: Union[str, Sequence[str], None] = None, port: int = DEFAULT_PORT,
                      ready: Optional[str] = None) -> ContainerPolicy:
-    """A container policy, assigned to a name at the top of a module: `pi05_user = seq.container_policy(seq.Image.
-    from_registry("ghcr.io/acme/pi05-server:2026-12"), ready="/healthz")`, deployed with `sequence deploy policy.py --gpu
-    L4` and reached with `sequence connect pi05-user` - the deployment named by the name, in lower case with hyphens.
+    """A container policy, assigned to a name at the top of a module: `pi05_user =
+    sequence_ai.container_policy(sequence_ai.Image.from_registry("ghcr.io/acme/pi05-server:2026-12"),
+    ready="/healthz")`, deployed with `sequence deploy policy.py --gpu L4` and reached with
+    `sequence connect pi05-user` - the deployment named by the name, in lower case with hyphens.
 
-    `image`: `seq.Image.from_registry(ref)` with nothing added - a public image, pulled and run as it is.
+    `image`: `sequence_ai.Image.from_registry(ref)` with nothing added - a public image, pulled and run as it is.
     `start`: the command it runs, a list of its arguments, or a string run by /bin/sh -c; None runs the image's own
     ENTRYPOINT and CMD.
     `port`: the port it serves on inside the container, 1-65535 (default 8000).
@@ -75,7 +76,7 @@ def _as_is(image: Any) -> Image:
     """`image` when it is a registry reference with nothing added: the platform pulls it and runs it as it is, so a step,
     a Dockerfile or a Python of the SDK's would be built by nothing."""
     if not isinstance(image, Image):
-        raise PolicyDefinitionError(f"container_policy takes the image as seq.Image.from_registry(ref) makes it, not "
+        raise PolicyDefinitionError(f"container_policy takes the image as Image.from_registry(ref) makes it, not "
                                     f"{type(image).__name__}")
     added = [what for what, has in (("a Dockerfile", image._dockerfile is not None), ("steps", bool(image._steps)),
                                     ("python=", image._python is not None),
@@ -83,7 +84,7 @@ def _as_is(image: Any) -> Image:
                                     ("a build context", image._context is not None),
                                     ("local files", bool(image._locals or image._pysources))) if has]
     if added or image._base is None:
-        raise PolicyDefinitionError("a container policy runs its image as it is: give seq.Image.from_registry(ref) with "
+        raise PolicyDefinitionError("a container policy runs its image as it is: give Image.from_registry(ref) with "
                                     "nothing added - this image has " + (", ".join(added) or "no registry reference"))
     return image
 

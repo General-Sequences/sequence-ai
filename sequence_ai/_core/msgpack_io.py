@@ -35,7 +35,8 @@ class MsgpackError(ValueError):
 
 def pack(obj: Any) -> bytes:
     """`obj` as msgpack: None, bools, ints (-2**63 to 2**64 - 1), floats, str, bytes, lists and tuples, dicts (keys
-    str, bytes or int), numpy arrays and scalars - as msgpack-numpy writes them - inside any of those."""
+    str, bytes or int), numpy arrays and scalars - as msgpack-numpy writes them - inside any of those; a PIL image as
+    the array its pixels are."""
     out: list[bytes] = []
     _pack(obj, out, 0)
     return b"".join(out)
@@ -81,11 +82,35 @@ def _pack(obj: Any, out: list, depth: int) -> None:
             _pack(key, out, depth + 1)
             _pack(value, out, depth + 1)
     else:
-        arr = _numpy_map(obj)
+        arr = _numpy_map(pil_as_array(obj))
         if arr is None:
             raise MsgpackError(f"{type(obj).__name__} cannot be sent as msgpack (JSON values, bytes and numpy arrays "
                                "can)")
         _pack(arr, out, depth)
+
+
+def pil_as_array(obj: Any) -> Any:
+    """A PIL image as the numpy array its pixels are (np.asarray: HxWx3 uint8 for an RGB one), as resize_image() hands a
+    robot its frames; anything else as it is. A PIL.Image still being imported - by another thread, while this one
+    packs - has no Image class yet, and nothing made from one: every value packed then is packed as it would be without
+    Pillow."""
+    cls = getattr(sys.modules.get("PIL.Image"), "Image", None)
+    if not isinstance(cls, type) or not isinstance(obj, cls):
+        return obj
+    try:
+        import numpy as np
+    except ImportError as missing:
+        raise MsgpackError("a PIL image is sent as its numpy array, and numpy is not installed: pip install numpy") \
+            from missing
+
+
+    try:
+        obj.load()
+    except Exception as unread:
+
+        said = str(unread) or "its file was closed before it was read"
+        raise MsgpackError(f"a PIL image in it cannot be read: {said}") from unread
+    return np.asarray(obj)
 
 
 def _pack_int(n: int, out: list) -> None:

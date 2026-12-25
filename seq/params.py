@@ -23,15 +23,15 @@ _UNIONS = (typing.Union, getattr(types, "UnionType", typing.Union))
 
 
 class Range:
-    """`Annotated[int, seq.Range(1, 10)]`: a parameter's bounds, inclusive (None: open on that side). The platform refuses
-    a value outside them before it is used, saying the bounds."""
+    """`Annotated[int, sequence_ai.Range(1, 10)]`: a parameter's bounds, inclusive (None: open on that side). The
+    platform refuses a value outside them before it is used, saying the bounds."""
 
     def __init__(self, min: float | None = None, max: float | None = None) -> None:
         self.min, self.max = min, max
 
 
 class OneOf:
-    """`Annotated[str, seq.OneOf("fast", "careful")]`: the only values a parameter may take."""
+    """`Annotated[str, sequence_ai.OneOf("fast", "careful")]`: the only values a parameter may take."""
 
     def __init__(self, *values: Any) -> None:
         self.values = list(values)

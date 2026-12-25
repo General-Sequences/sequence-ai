@@ -3,7 +3,7 @@ Whether a base URL asks for the mock tier, and whether it may have it - the SDK'
 
 The mock tier (sequence-cloud's _core/mock_direct.py and its _mock_assets/, and its seq/_mock.py) is the SDK's internal
 test fixture: sequence-cloud's wheel and sdist leave it out (its pyproject.toml), and it answers only with
-SEQ_INTERNAL_MOCK=1, as tests/conftest.py sets. This is what every shipped caller asks first, so none imports the
+SEQ_INTERNAL_MOCK=1, as its tests/conftest.py sets. This is what every shipped caller asks first, so none imports the
 fixture before it is allowed; asked for anywhere else - no SEQ_INTERNAL_MOCK, or an installed package that has no
 fixture to start - InvalidRequest says it is not for users.
 """

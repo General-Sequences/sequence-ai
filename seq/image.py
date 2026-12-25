@@ -142,7 +142,7 @@ def _check_python(python: str | None, base: str | None = None) -> str | None:
 class Image:
     """An immutable image declaration: a base (registry ref OR Dockerfile source) plus an ordered list of
     steps. Construct via a class method, chain builder methods (each returns a new `Image`), and let
-    `@seq.policy` lower it. A bare `Image()` has no origin — chaining on it is rejected."""
+    `@sequence_ai.policy` lower it. A bare `Image()` has no origin — chaining on it is rejected."""
 
     __slots__ = ("_base", "_dockerfile", "_steps", "_python", "_context", "_locals", "_pysources",
                  "_clear_entrypoint")
@@ -325,7 +325,7 @@ class Image:
         """Add a `uv pip install` step. Each of `packages` is a line of a requirements file, installed by the rules a
         project's own files are (from_project), in the order given; each call is its own step, never coalesced:
 
-            seq.Image.debian_slim().uv_pip_install("torch==2.7.1+cu128", "einops>=0.8")
+            sequence_ai.Image.debian_slim().uv_pip_install("torch==2.7.1+cu128", "einops>=0.8")
 
         torch, torchvision and torchaudio: a build you name, +cu128 or +cpu, is installed as written on every machine.
         Name none - "torch", "torch==2.7.1" - and the machine picks it: with a GPU the newest CUDA build of that version
@@ -365,7 +365,7 @@ class Image:
         """Add a `run_commands` step — arbitrary build commands, run in order, preserved verbatim, and
         positioned exactly where called relative to the other steps; never silently dropped.
 
-        `secrets=[seq.Secret.from_name("gh")]` gives these commands alone the secret's variables while they run
+        `secrets=[sequence_ai.Secret.from_name("gh")]` gives these commands alone the secret's variables while they run
         (a private git repo or package index); no other step, no image layer and no worker ever holds them. Not
         available yet for a policy: a policy's build that declares one fails."""
         from seq.secret import Secret
@@ -378,7 +378,7 @@ class Image:
                 refs.append(sec)
             else:
                 raise PolicyDefinitionError(
-                    f"run_commands(secrets=) entries must be seq.Secret.from_name(...), got {type(sec).__name__}")
+                    f"run_commands(secrets=) entries must be Secret.from_name(...), got {type(sec).__name__}")
         return self._extend(ImageStepRun(run_commands=list(commands), secrets=refs or None))
 
     def template_files(self, template: str, version: int) -> "Image":
@@ -388,7 +388,7 @@ class Image:
         the sites they came from still serve them. Nothing of them stays in the image unless a step copies or installs
         it. One template version an image; `sequence init` writes this step into the templates that have frozen files.
 
-            seq.Image.from_registry("debian:12-slim@sha256:...")
+            sequence_ai.Image.from_registry("debian:12-slim@sha256:...")
                 .template_files("toy-policy", version=16)
                 .run_commands("pip install --no-index --find-links /seq/frozen/wheels -r /seq/frozen/requirements.lock")
         """
@@ -450,9 +450,9 @@ class Image:
         order by both steps being preserved.
 
         Keys are sorted within the step for a canonical, byte-stable serialization regardless of the
-        caller's dict order. `env` carries ORDINARY build-time variables only — a `seq.Secret`
+        caller's dict order. `env` carries ORDINARY build-time variables only — a `sequence_ai.Secret`
         (or any non-string value) is rejected so the image spec cannot become a credential side-channel:
-        secret values travel only through `secrets=[seq.Secret.from_name(...)]`.
+        secret values travel only through `secrets=[sequence_ai.Secret.from_name(...)]`.
 
         Each variable is in the image's build steps after it and in the policy's process on the platform's
         workers, as its build wrote it - but for a name the worker sets itself (the policy's home, its GPUs,
@@ -489,8 +489,8 @@ class Image:
                     "that needs it sets it in its own command")
             if isinstance(value, Secret):
                 raise PolicyDefinitionError(
-                    f"env[{key!r}] is a seq.Secret; a secret value must not travel through the image "
-                    "env (it would be baked into the build). Declare it in secrets=[seq.Secret.from_name"
+                    f"env[{key!r}] is a Secret; a secret value must not travel through the image "
+                    "env (it would be baked into the build). Declare it in secrets=[Secret.from_name"
                     "(...)] instead — the value is injected into the policy subprocess at bootstrap."
                 )
             if not isinstance(value, str):

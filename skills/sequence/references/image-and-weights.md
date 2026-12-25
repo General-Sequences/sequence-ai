@@ -6,13 +6,13 @@ Each call is one step, built in the order you write them.
 
 | You need | Write |
 |---|---|
-| a Python | `seq.Image.debian_slim(python="3.12")`: 3.10, 3.11 (if you name none), 3.12 or 3.13 |
+| a Python | `sequence_ai.Image.debian_slim(python="3.12")`: 3.10, 3.11 (if you name none), 3.12 or 3.13 |
 | system packages | `.apt_install("git", "ffmpeg", "libgl1", "libglib2.0-0")` |
 | Python packages | `.uv_pip_install("torch==<version>", "einops>=0.8")`. There is no `pip_install` |
 | what a README installs with `pip install -e ".[extra]"` | clone it into `/opt/<repo>`, then `.uv_pip_install("-e /opt/<repo>[extra]")` |
 | any other command | `.run_commands("...")`, which has the internet |
 | an environment variable | `.env({"NAME": "value"})`, never a secret |
-| the project's own lock, or its Dockerfile | `seq.Image.from_project()`, or `seq.Image.from_dockerfile("Dockerfile")` |
+| the project's own lock, or its Dockerfile | `sequence_ai.Image.from_project()`, or `sequence_ai.Image.from_dockerfile("Dockerfile")` |
 
 - **One `uv_pip_install` for all the Python packages.** A later one that needs another version of a package an earlier
   one installed fails the build.
@@ -36,7 +36,7 @@ they need; for a `src/` layout, put that folder on `sys.path` first. Name what t
 |---|---|
 | on Hugging Face | `weights="hf://<org>/<model>@<commit>"`, or `...@<commit>/<folder>` for a part of it |
 | in two or more repositories | `weights={"policy": "hf://...", "vlm": "hf://..."}`, `init={"policy_dir": "{weights.policy}", "vlm_dir": "{weights.vlm}"}` |
-| on this machine | `sequence volume put <volume> <folder>` once, then `weights=seq.Volume.from_name("<volume>")` |
+| on this machine | `sequence volume put <volume> <folder>` once, then `weights=sequence_ai.Volume.from_name("<volume>")` |
 | private or gated | `weights="hf://..."` with no secret at first: the dry run says what it needs (below) |
 | nowhere: the policy has none | leave out `weights=` and `init=` |
 
@@ -46,7 +46,8 @@ the weights' folder.
 A private or gated repo: declare no secret, and run the dry run. Some gated models the platform copies for the user,
 with no token of theirs: the dry run names each with its license, which the user follows in using it - tell them. For
 any other it says what to do: the user accepts the repo's terms on Hugging Face, runs
-`sequence secret set hf --env HF_TOKEN` and types the token there; then add `secrets=[seq.Secret.from_name("hf")]`.
+`sequence secret set hf --env HF_TOKEN` and types the token there; then add
+`secrets=[sequence_ai.Secret.from_name("hf")]`.
 
 ## Code that downloads as it loads
 

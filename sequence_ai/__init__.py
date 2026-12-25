@@ -1,10 +1,10 @@
 """
 sequence_ai: SequenceLink, open source. Serve a robot policy from a GPU, and connect a robot to it.
 
-A policy is a class with @seq.policy, @seq.sample and @seq.infer, which `sequence serve` serves from a GPU. On the robot,
-connect() opens one connection to it and hands back a Policy: your robot hands it what it observes (observe), asks for
-the next action chunk when your own code says so (act), and plays the chunk its own way, at its own rate - each step
-checked before it is written to the motors (move).
+A policy is a class with @sequence_ai.policy, @sequence_ai.sample and @sequence_ai.infer, which `sequence serve` serves
+from a GPU. On the robot, connect() opens one connection to it and hands back a Policy: your robot hands it what it
+observes (observe), asks for the next action chunk when your own code says so (act), and plays the chunk its own way, at
+its own rate - each step checked before it is written to the motors (move).
 
     import sequence_ai
 
@@ -168,6 +168,7 @@ if TYPE_CHECKING:
         from seq import shutdown as shutdown
         from seq import stats as stats
         from seq import train as train
+        from seq import trained as trained
 
 
 
@@ -240,8 +241,8 @@ _CLOUD_NAMES = frozenset((
 _SEQ_NAMES = frozenset((
     "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
     "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "lora",
-    "stats", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights", "Secret",
-    "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
+    "stats", "trained", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights",
+    "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
     "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
 ))
 
@@ -338,17 +339,20 @@ def connect(
     pictures    what observe() does with a camera picture you did not mark (an HxWx3 uint8 array, each side 32 pixels
                 or more): "exact", the default - as it is, every pixel: the policy is handed the very bytes observe()
                 was, compressed losslessly on the way (zstd level 1, zlib where this machine has none) - about 111-132
-                KB a 224x224 picture of a real camera and 492-662 KB a 640x480 one, where sequence-ai 0.72 sent about
-                4 and 15 KB. Never compressed harder by the SDK: where the connection does not carry them, the robot
-                is told once - what its cameras need, what the connection carried, what that costs each act, and what
-                would keep up - and a policy that reads each act's newest observation alone is sent the newest, those
-                before it left out. Or "auto": as they are where the connection carries that, else each one a video
+                KB a 224x224 picture of a real camera and 492-662 KB a 640x480 one, and 0.5-0.6 of that where the
+                server reads the differences between a picture's pixels and sending those saves time, as it does on any
+                line but a fast wired one; sequence-ai 0.72 sent about 4 and 15 KB. Never compressed harder by the
+                SDK: where the connection does not carry them, the robot is told once - what its cameras need, what
+                the connection carried, what that costs each act, and what would keep up - and a policy that reads
+                each act's newest observation alone is sent the newest, those before it left out. Or "auto": as they
+                are where the connection carries that, else each one a video
                 keyframe of its own at QP 17, 23 or 28 as the connection asks for, never coarser than 28 - as coarse as
                 0.72 sent a picture - its tries back to as they are made only as an episode begins
                 (stats()["gauges"]["picture_qp"] says the QP, absent as they are). Or "keyframes", lossy by your own
                 choice: each a video keyframe of its own at the QP its size sets - 17 up to 100,000 pixels, a policy's
                 224x224 among them (40-42 dB PSNR on LIBERO's, DROID's and a SO-101's cameras); 28 from 640x480 on
-                (36-42 dB); between them in step - whatever the connection. How they go is written in the log of
+                (36-42 dB); between them in step - whatever the connection. A policy can answer a lossy picture
+                differently, on some frames by a lot. How they go is written in the log of
                 "sequence_ai" as connect() is called. A marked item goes as its marker says (sequence_ai.Video, Depth,
                 Tactile); a marked Video stays at CRF 23 in all picture modes. Sending a picture as
                 video needs Python 3.10 or later (3.11 on Windows ARM64), and without it it goes as it is, said once
@@ -442,8 +446,8 @@ def connect(
     connect() asks the address what it serves and waits until it is ready (wait=); the first observe() or act() opens
     the stream. A robot names nothing of the policy's: its control
     rate, how many steps of an answer are valid and when the next is asked for are the policy's to declare
-    (@seq.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and what differs between robots goes in their
-    observations.
+    (@sequence_ai.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and what differs between robots goes
+    in their observations.
     """
     for name in (model, *more):
         _not_an_address(name)

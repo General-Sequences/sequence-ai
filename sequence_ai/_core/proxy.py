@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import functools
 import inspect
 import ipaddress
 import os
@@ -465,6 +466,26 @@ def _made(make: Callable[..., Any], options: dict, proxy: Optional[Proxy]) -> An
     return make(**options, **({"proxy": httpx.Proxy(proxy.url)} if proxy is not None else {}))
 
 
+@functools.lru_cache(maxsize=None)
+def _forgets() -> Callable[[], Any]:
+    import ssl
+
+
+    own = next(made for made in ssl.SSLContext.__mro__ if made.__module__ == "ssl")
+    tls = own(ssl.PROTOCOL_TLS_CLIENT)
+    tls.check_hostname = False
+    return lambda: tls.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO())
+
+
+def _no_error_left() -> None:
+    """What broke a TLS connection on this thread, forgotten: TLS begun on no socket, and dropped, clears it (3 us).
+    WHY: Python up to 3.14.10 leaves it with the thread, whose next read that has to wait raises it, of whichever
+    connection (python/cpython#158313). A robot's call to the platform would so close a good connection and say that its
+    network did not reach it - time after time, while other threads keep one open for it to find. Whose connection broke
+    makes no difference: the robot's own program has some on the same threads."""
+    _forgets()()
+
+
 def _target(url: httpx.URL) -> str:
     """What a request asked for, as said: its host and port."""
     return f"{url.host}:{url.port or (443 if url.scheme == 'https' else 80)}"
@@ -543,6 +564,7 @@ class _Routed(httpx.BaseTransport):
             sent = httpx.Request(request.method, request.url.copy_with(host=at[0], port=at[1]), headers=request.headers,
                                  stream=request.stream,
                                  extensions={**request.extensions, "sni_hostname": request.url.host})
+        _no_error_left()
         try:
             return self._for(proxy).handle_request(sent)
         except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout) as exc:
@@ -550,6 +572,8 @@ class _Routed(httpx.BaseTransport):
             if said is None:
                 raise
             raise _marked(type(exc)(said, request=request), proxy) from exc
+        finally:
+            _no_error_left()
 
     def close(self) -> None:
         with self._lock:

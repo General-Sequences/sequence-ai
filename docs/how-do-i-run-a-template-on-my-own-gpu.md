@@ -26,13 +26,14 @@ answer_user = policy_user.act()
 
 ## What `sequence serve` does
 
-- It builds the folder's `@seq.policy` class as a deployment does: its `init=` filled, `{weights}` with the folder its
-  weights are in.
-- It downloads a template's weights with your key into `~/.cache/sequence-ai/weights/<template>/<version>`, each file
-  checked by its sha256. A second run downloads nothing; `sequence weights get <template>` downloads them alone.
-- It serves the class's `@seq.infer`: a `@seq.concurrent` policy's acts in its listed batch
+- It builds the folder's `@sequence_ai.policy` class as a deployment does: its `init=` filled, `{weights}` with the
+  folder its weights are in.
+- It downloads a template's weights with your key (an inference key is enough) into
+  `~/.cache/sequence-ai/weights/<template>/<version>`, each file checked by its sha256. A second run downloads nothing;
+  `sequence weights get <template>` downloads them alone.
+- It serves the class's `@sequence_ai.infer`: a `@sequence_ai.concurrent` policy's acts in its listed batch
   sizes, stacked into one batch as on the platform.
-- It runs the class's `@seq.shutdown` when you stop it.
+- It runs the class's `@sequence_ai.shutdown` when you stop it.
 
 ## What it keeps for the next start
 
@@ -44,8 +45,9 @@ answer_user = policy_user.act()
 | `~/.cache/sequence-ai/optimize` | Which speed-ups a PyTorch policy's checks turned on: `cuda_graphs` and `whole_graph`. | 8 MiB |
 
 - **It is worked out again when something changes.** JAX compiles again when the computation, the GPU or its own version
-  changes. The checks run again when your policy's modules, their code, its weights, its `@seq.sample` observations,
-  its batch sizes or its switches change, or the GPU, its driver, or the version of torch, CUDA or sequence-ai does.
+  changes. The checks run again when your policy's modules, their code, its weights, what it compiles itself with
+  `torch.compile`, its `@sequence_ai.sample` observations, its batch sizes or its switches change, or the GPU, its
+  driver, or the version of torch, CUDA or sequence-ai does.
 - **It never stops a start.** A file that is damaged or does not fit is compiled, or checked, again, and a folder that
   cannot be written only means nothing is kept. A check that turned nothing on is kept for a week, and one that failed
   is not kept.
@@ -67,8 +69,8 @@ them. Install the same on your machine before `sequence serve`. For pi05-droid, 
 uv venv --python 3.11 && . .venv/bin/activate
 uv pip install sequence-ai "uv>=0.12.22"
 sequence init pi05-droid my_pi05_user && cd my_pi05_user
-# as its image does: opencv-python is its cv2
-echo opencv-python-headless > left_out_user.txt
+# as its image does: opencv-python is its cv2, and hf-xet stays at the version that sends your files at a deploy
+printf 'opencv-python-headless\nhf-xet\n' > left_out_user.txt
 uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
 uv pip install --no-deps -e third_party/openpi/packages/openpi-client -e third_party/openpi
 uv pip install --no-deps "lerobot @ git+https://github.com/huggingface/lerobot@0cf864870cf29f4738d3ade893e6fd13fbd7cdb5"
@@ -105,5 +107,5 @@ print(policy_user.act())                                       # {'actions': [[0
 `--weights <folder>` reads a folder instead of downloading, such as your own fine-tune of the template's checkpoint. A
 policy whose weights come in named parts takes `--weights <part>=<folder>` for each.
 
-`sequence serve` serves a policy whose `@seq.infer` takes the observation, and one that keeps each episode's state
-(`@seq.observe`) as a deployment does, handing it each robot's episode.
+`sequence serve` serves a policy whose `@sequence_ai.infer` takes the observation, and one that keeps each episode's
+state (`@sequence_ai.observe`) as a deployment does, handing it each robot's episode.

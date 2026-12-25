@@ -41,7 +41,7 @@ from .._core import seat as _seat
 from .._core import which as _which
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from ..markers import _Marked
-from .gate import _leaves, _name, _number, _numbers_in, _raised
+from .gate import _by_no_one, _leaves, _name, _number, _numbers_in, _raised
 
 _log = logging.getLogger("sequence_ai.record")
 
@@ -66,7 +66,10 @@ def recording_of(record: Any, observe: Any, move: Any) -> "Recording":
     if observe is None or move is None:
         raise InvalidRequest("record= keeps what the robot saw at each step and the step its motors took: give both "
                              "observe=, the function that reads the robot, and move=, the one that writes its motors")
+    from ..engine.lerobot_check import with_numpy
+
     needs = "record= writes a dataset, parquet files and a video of each camera, and"
+    with_numpy(needs)
     try:
         import pyarrow
     except ImportError:
@@ -150,6 +153,7 @@ class Recording:
         self._moved = False
         self._given = False
         self._closing = False
+        self._over = threading.Event()
         self._ending = False
         self._kept = {"episodes": 0, "frames": 0, "lost": 0}
 
@@ -167,7 +171,7 @@ class Recording:
                 return
             if hz is None:
                 raise InvalidRequest("record= writes a dataset, which has one frame rate, and this policy's server "
-                                     "declares none: serve it as a @seq.policy, whose hz= says it, or by serve(hz=...)")
+                                     "declares none: serve it as a @policy, whose hz= says it, or by serve(hz=...)")
             if any(other.folder == self.folder for other in list(_OPEN)):
                 raise InvalidRequest(f"this program records into {self.folder} already: close() the policy that does, "
                                      "or name another folder")
@@ -195,8 +199,7 @@ class Recording:
     def _within(self, intervention: Any) -> bool:
         """Under _wake: whether a step is in an episode - the one under way, or one that begins with it, as an act was
         asked for or a person drives. One that is in none moves the robot home, or to where the next one begins."""
-        nobody = isinstance(intervention, (bool, np.bool_, int, np.integer)) and not intervention
-        return self._episode is not None or self._acted or not nobody
+        return self._episode is not None or self._acted or not _by_no_one(intervention)
 
     def read(self, intervention: Any) -> Optional[_Step]:
         """What the robot sees, before a step: read on the thread that moves it - but where another thread was reading
@@ -225,7 +228,7 @@ class Recording:
         """Under _reading, as the robot is never read by two threads at once; with arrays of its own, as a function that
         fills one picture again and again would fill it while the last one is still written."""
         began = time.monotonic()
-        seen = _copied(self._observe())
+        seen = _copied(_marked.as_arrays(self._observe()))
         self._last = began, time.monotonic(), seen
 
     def moved(self, step: Optional[_Step], action: Any) -> None:
@@ -308,13 +311,14 @@ class Recording:
             _log.warning("nothing is recorded in %s: an episode begins with act(), or with a step a person drives, "
                          "move(step, intervention=True), and none of the steps this program moved was in one",
                          self.folder)
-        self._thread.join(_SOON_S)
-        if self._thread.is_alive():
+
+
+        if not self._over.wait(_SOON_S):
             _log.warning("the last episode is still being written to %s: this waits for it, %g s at most, and a "
                          "program stopped before then loses it", self.folder, _END_S)
-            self._thread.join(_END_S - _SOON_S)
+            self._over.wait(_END_S - _SOON_S)
         _OPEN.discard(self)
-        if self._thread.is_alive():
+        if not self._over.is_set():
             _log.warning("the last episode was still being written to %s after %g s, and may not be kept", self.folder,
                          _END_S)
 
@@ -363,6 +367,7 @@ class Recording:
                 if not said:
                     self._say(str(exc) if isinstance(exc, SequencesError) else _raised(exc))
         self._let_go()
+        self._over.set()
 
     def _write(self, episode: _Episode, what: Any) -> None:
         if self._writer is None:
@@ -471,8 +476,10 @@ _OPEN: Set[Recording] = set()
 
 
 def _end_all(reason: str) -> None:
+    began = time.monotonic()
     for recording in list(_OPEN):
         recording.close()
+    _seat.longer(time.monotonic() - began)
 
 
 _seat.on_ending(_end_all)

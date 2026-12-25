@@ -10,6 +10,8 @@ body took a GET about two TCP connects at the median; the same response in one w
 from __future__ import annotations
 
 import asyncio
+import socket
+import ssl
 
 import pytest
 import uvicorn
@@ -155,6 +157,91 @@ def test_everything_else_is_the_wrapped_transports():
             t.no_such_method  # noqa: B018
     finally:
         loop.close()                # closed here, never left to the garbage collector to close and warn of
+
+
+# ── on a real connection, its peer slow or silent ────────────────────────────────────────────────────────────────────
+class _Served(asyncio.Protocol):
+    """The server's end of one connection, on a OneWriteTransport; `left`: what it had not sent as it was lost."""
+
+    def __init__(self) -> None:
+        self.transport, self.left, self.lost = None, None, asyncio.Event()
+
+    def connection_made(self, transport) -> None:
+        self.transport = OneWriteTransport(transport, asyncio.get_running_loop())
+
+    def connection_lost(self, exc) -> None:
+        self.left = self.transport.unsent()
+        self.lost.set()
+
+
+@pytest.fixture(params=["https", "http"])
+def connected(request, tmp_path, monkeypatch):
+    """`await connected()`: (the server's end, its client's socket, which nothing reads unless a test does)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    context = None
+    if request.param == "https":
+        from sequence_ai.engine import tls
+
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(*tls.files(True))
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname, client.verify_mode = False, ssl.CERT_NONE
+    opened: list = []
+
+    async def connect():
+        served, loop = _Served(), asyncio.get_running_loop()
+        server = await loop.create_server(lambda: served, "127.0.0.1", 0, ssl=context)
+
+        def dial() -> socket.socket:
+            raw = socket.create_connection(server.sockets[0].getsockname(), timeout=30)
+            opened.append(client.wrap_socket(raw) if context is not None else raw)
+            return opened[-1]
+
+        peer = await loop.run_in_executor(None, dial)
+        while served.transport is None:
+            await asyncio.sleep(0.01)
+        server.close()
+        return served, peer
+
+    connect.secure = context is not None
+    yield connect
+    for one in opened:
+        one.close()
+
+
+def test_a_connection_closed_twice_is_still_ended_by_an_abort(connected):
+    """As a robot's stream is, by its server and again as its client answers that: over TLS both wait for a goodbye."""
+    async def run():
+        served, _ = await connected()
+        served.transport.close()
+        served.transport.close()
+        await asyncio.sleep(0.2)
+        assert served.lost.is_set() is not connected.secure
+        served.transport.abort()
+        await asyncio.wait_for(served.lost.wait(), 5)
+        assert served.left == 0
+
+    asyncio.run(run())
+
+
+def test_what_its_peer_has_not_taken_is_counted_until_it_has(connected):
+    async def run():
+        served, peer = await connected()
+        size, read, loop = 8_000_000, 0, asyncio.get_running_loop()
+        served.transport.write(b"x" * size)
+        await asyncio.sleep(0.5)
+        held = [served.transport.unsent()]
+        # more than asyncio's own buffer: the kernel's share too, but for what the peer's took in ahead of its reader
+        assert size * 0.7 < held[0] and held[0] > served.transport.get_write_buffer_size()
+        while read < size:
+            read += len(await loop.run_in_executor(None, peer.recv, 1 << 20))
+            held.append(served.transport.unsent())
+        while held[-1]:
+            await asyncio.sleep(0.01)
+            held.append(served.transport.unsent())
+        assert held == sorted(held, reverse=True) and len(set(held)) > 5
+
+    asyncio.run(asyncio.wait_for(run(), 60))
 
 
 # ── an app with middleware layers: they pass a response's start and body on one iteration apart (WholeResponse) ───────

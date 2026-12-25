@@ -24,7 +24,7 @@ from sequence_ai.errors import MissingPackage
 
 
 class SeqAuthoringError(Exception):
-    """Base for anything wrong with how a user wrote their `@seq.*` policy."""
+    """Base for anything wrong with how a policy, or an arm, is written."""
 
 
 class PolicyDefinitionError(SeqAuthoringError):

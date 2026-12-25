@@ -17,7 +17,8 @@ A LeRobot dataset read to train on: each frame's observation, with the actions t
 In one sentence: meta/info.json says what each frame holds and where -> the numbers of every frame are read once and
 kept -> example i is frame i's observation, its pictures decoded from their video or their file as it is asked for and
 its maps (a depth camera's numbers, a cloud of points) read from theirs, and the next `horizon` actions, each a step of
-the policy's own rate after the last.
+the policy's own rate after the last -> while a run goes on, what it has decoded stays in memory for its next pass over
+the dataset, as much as a quarter of the machine's holds.
 
 A dataset `sequence data export` wrote gives each observation under the names the robot sent it by, so a policy is
 trained on what it will be handed. An episode is a failure where the dataset says so of it (lerobot_check): `success` in
@@ -30,22 +31,29 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import math
+import mmap
 import os
 import threading
 from collections import OrderedDict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 import numpy as np
 
+from sequence_ai.base.codec.marked import on_one_thread
+
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, no_action, read_info
+from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, no_action, read_info, with_numpy
 
 __all__ = ["Episodes", "Learned", "Together", "stats"]
 
+_NEAR = 64                      # how many frames after a keyframe the next one is looked for, before any is decoded
+_BLOCK = 64 << 20               # the bytes of memory that pictures are kept in side by side
+_LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")      # a container's, of memory
 # how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
 # and megabytes of decoded pictures
 _OPEN_VIDEOS = 64
@@ -178,6 +186,7 @@ class Episodes:
 
     # --- the numbers of every frame ---------------------------------------------------------------------------------
     def _read(self, features: dict) -> None:
+        with_numpy()
         try:
             import pyarrow as pa
             import pyarrow.parquet as pq
@@ -186,7 +195,7 @@ class Episodes:
                                  hint="pip install 'sequence-ai[train]'") from None
 
         found = check(self.folder)
-        self.left_out, self.unread = found.left_out(), found.unread
+        self.left_out, self.unread, self._between = found.left_out(), found.unread, found.between
         self.cameras = [k for k, f in features.items() if k.startswith("observation.") and f["dtype"] in _VISUAL
                         and k not in self.unread]
         self.files = [f for f in data_files(self.folder) if f not in found.unread_files]
@@ -298,8 +307,18 @@ class Episodes:
     # --- its pictures ------------------------------------------------------------------------------------------------
     def _picture(self, camera: str, episode: int, i: int) -> np.ndarray:
         """Frame i of `camera`, (height, width, 3) uint8; of a depth camera's pictures, (height, width) distances."""
-        if self.info["features"][camera]["dtype"] == "image":
-            return self._still(camera, i)
+        kept, name = _files().kept, (self.folder, camera, i)
+        picture = None if kept is None else kept.get(name)
+        if picture is not None:
+            return picture
+        still = self.info["features"][camera]["dtype"] == "image"
+        held = self._still(camera, i) if still else self._frame(camera, episode, i, kept)
+        if kept is not None:
+            kept.keep(name, held)
+        return held if still else _rgb(held)
+
+    def _frame(self, camera: str, episode: int, i: int, kept: Optional[_Kept]) -> Any:
+        """Frame i of a camera's video, as it is decoded; `kept` is given those before it that it is decoded from."""
         own = int(self._own_index[episode])
         meta = self._episodes.get(own, {})
         place = {"video_key": camera, "episode_index": own,
@@ -308,8 +327,13 @@ class Episodes:
                  "file_index": meta.get(f"videos/{camera}/file_index", 0)}
         at = float(meta.get(f"videos/{camera}/from_timestamp") or 0.0) + (i - int(self.start[episode])) / self.fps
         path = _inside(self.folder, self.info["video_path"], place)
+
+        def passed(frame: Any, before: int) -> None:
+            if i - before >= self.start[episode]:
+                kept.keep((self.folder, camera, i - before), frame)
+
         with _reading(path), _files().video(path) as video:
-            return video.at(at, 0.5 / self.fps)
+            return video.at(at, 0.5 / self.fps, None if kept is None or own in self._between else passed)
 
     def _still(self, camera: str, i: int) -> np.ndarray:
         from PIL import Image
@@ -445,28 +469,162 @@ class _Video:
         self.path = path
         self.container = av.open(os.path.abspath(path))     # a relative http:/there/a.mp4 would be asked of the network
         self.stream = self.container.streams.video[0]
-        self.stream.codec_context.thread_count = 1      # a frame at random is a keyframe and one or two after it
+        self.stream.codec_context.thread_count = 1      # a frame at random is a keyframe, or the one after it
         self.frames: Optional[Iterator] = None
         self.time = -1.0
 
-    def at(self, t: float, within: float) -> np.ndarray:
-        """The frame shown at `t` seconds, `within` seconds of it."""
+    def at(self, t: float, within: float, passed: Optional[Callable] = None) -> Any:
+        """The frame shown at `t` seconds, `within` seconds of it. `passed` is called with each that is decoded on the
+        way there, and with how many frames before it that one is."""
         # read on from the last frame where it is just before this one, else from the keyframe before it
         if self.frames is None or not self.time < t - within <= self.time + 4 * within:
-            self.container.seek(max(0, int((t - within) / self.stream.time_base)), stream=self.stream)
-            self.frames = self.container.decode(self.stream)
+            self.frames = self._decoded(t - within, t + within)
         for frame in self.frames:
-            self.time = float(frame.pts * self.stream.time_base)
+            self.time = self._shown(frame)
             if self.time > t - within:
                 if self.time >= t + within:
                     break
-                return frame.to_ndarray(format="rgb24")
+                return frame
+            if passed is not None:
+                passed(frame, round((t - self.time) / (2 * within)))
         self.frames = None
         raise InvalidRequest(f"{self.path} has no frame at {t:.3f} s")
 
+    def _decoded(self, after: float, before: float) -> Iterator:
+        """The frames from the last keyframe on that the one shown between `after` and `before` needs: what is before it
+        is read and not decoded."""
+        packets, held = self._sought(after, before), []
+        for packet in itertools.islice(packets, _NEAR):
+            at = self._shown(packet)
+            if packet.is_keyframe and at < before:
+                held.clear()
+            held.append(packet)
+            if at > after:
+                break
+        while held:                                     # let go as it is decoded: a video is kept open
+            yield from held.pop(0).decode()
+        for packet in packets:
+            yield from packet.decode()
+
+    def _sought(self, after: float, before: float) -> Iterator:
+        """The packets from a keyframe on that the frame shown between `after` and `before` is decoded from. A file is
+        sought by when its frames are decoded, and one that is decoded after a keyframe may be shown before it, and need
+        what is before it too: where that keyframe is found, another is looked for further back."""
+        back = 0.0
+        while True:
+            self.container.seek(max(0, int((after - back) / self.stream.time_base)), stream=self.stream)
+            packets = self.container.demux(self.stream)
+            first = next(packets)
+            if self._shown(first) < before or first.pts is None or back >= after:
+                return itertools.chain([first], packets)
+            back = 2 * back or 16 * (before - after)
+
+    def _shown(self, held: Any) -> float:
+        """When a frame or a packet of one is shown, in seconds; at no time, the packet a file ends with."""
+        return math.inf if held.pts is None else float(held.pts * self.stream.time_base)
+
     def close(self) -> None:
-        """The file let go."""
+        """The file let go, and the decoder."""
+        self.frames = None                              # which hold this video, as it holds them
         self.container.close()
+
+
+def _rgb(frame: Any) -> np.ndarray:
+    """A decoded frame's picture, (height, width, 3) uint8."""
+    import av
+
+    return frame.to_ndarray(format="rgb24", **on_one_thread(av))
+
+
+class _Kept:
+    """The pictures a run has decoded, for the next time it asks for each: it reads a dataset many times over, and to
+    decode a picture takes ten times what else there is to do for it. The first it asks for, as many as there is room
+    for: in an order that is drawn, none is asked for sooner than another.
+
+    A video's are kept as they were decoded, which is half the bytes of their shades. They are copied, side by side: a
+    frame of a decoder's own has a margin, and stands between what is let go a moment later."""
+
+    def __init__(self, room: int) -> None:
+        """`room`: how many bytes of them there are at the most."""
+        self.room, self.held, self.lock = room, {}, threading.Lock()
+        self.blocks: dict = {}                          # {the bytes of a picture: the block more go in, how many are}
+
+    def get(self, name: tuple) -> Optional[np.ndarray]:
+        """The picture kept as `name`, the caller's own; None where there is none."""
+        import av
+
+        held, form, *colors = self.held.get(name) or (None, None)
+        if form is None:
+            return None if held is None else held.copy()
+        frame = av.VideoFrame.from_numpy_buffer(held, format=form)
+        frame.colorspace, frame.color_range = colors
+        return _rgb(frame)
+
+    def keep(self, name: tuple, held: Any) -> None:
+        """A picture kept as `name`, an array or a frame as it was decoded, where there is room."""
+        how: tuple = (None,)
+        if name in self.held:
+            return
+        if not isinstance(held, np.ndarray):
+            if held.width * held.height * 3 // 2 > self.room:
+                return
+            form = held.format.name                     # one that PyAV takes back: 17 does of heights in fours alone
+            if form in ("yuv420p", "yuvj420p") and not (held.width % 2 or held.height % 4):
+                held, how = held.to_ndarray(), (form, held.colorspace, held.color_range)
+            else:
+                held = _rgb(held)
+        with self.lock:
+            place = None if name in self.held else self._place(held.nbytes)
+            if place is None:
+                return
+            self.held[name] = None                      # it is there once it has been copied, by this thread alone
+        place = place.view(held.dtype).reshape(held.shape)
+        place[...] = held
+        self.held[name] = place, *how
+
+    def _place(self, size: int) -> Optional[np.ndarray]:
+        if size > self.room:
+            return None
+        block, used = self.blocks.get(size) or (None, 0)
+        if block is None or used == len(block):
+            # not malloc's, as a Mac's keeps what it is given back; and a page more, as FFmpeg reads past a row's end
+            rows, private = max(1, _BLOCK // size), mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS
+            try:
+                taken = mmap.mmap(-1, rows * size + mmap.PAGESIZE, private)
+            except OSError:                             # a system that promises no more memory than it has
+                self.room = 0
+                return None
+            block, used = np.frombuffer(taken, np.uint8, rows * size).reshape(rows, size), 0
+        self.blocks[size] = block, used + 1
+        self.room -= size
+        return block[used]
+
+
+def _room(checkpoint: int = 0) -> int:
+    """How many bytes of pictures a run keeps: a quarter of the memory of the machine, or of the container it is in,
+    and no more than half of what is free beside a `checkpoint` of so many bytes: while one is written, what is trained
+    and what its optimizer holds are in memory once more, up to three quarters of what a GPU holds."""
+    from .load import _available
+
+    if "SC_PHYS_PAGES" not in getattr(os, "sysconf_names", ()):
+        return 0
+    whole = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    for limit in _LIMITS:                           # "max" is the machine's, which on the platform a training has alone
+        with contextlib.suppress(OSError, ValueError):
+            whole = min(whole, int(Path(limit).read_text()))
+    return min(whole // 4, max(0, (_available() or whole) - checkpoint) // 2)
+
+
+@contextlib.contextmanager
+def _keeping(room: Optional[int] = None) -> Iterator[None]:
+    """The pictures that are decoded are kept, for a run that reads its datasets more than once, until it is over: in
+    `room` bytes (default: _room())."""
+    files = _files()
+    files.kept = _Kept(_room() if room is None else room)
+    try:
+        yield
+    finally:
+        files.kept = None
 
 
 class _Files:
@@ -478,6 +636,7 @@ class _Files:
         self.idle: OrderedDict = OrderedDict()      # {a file: its videos that no thread reads now}, the last read last
         self.videos = 0                             # how many are open, those a thread reads now among them
         self.columns: dict = {}                     # {(a parquet file, a column of it): its values}
+        self.kept: Optional[_Kept] = None           # the pictures of a run, while one goes on
 
     @contextlib.contextmanager
     def video(self, path: Path) -> Iterator[_Video]:

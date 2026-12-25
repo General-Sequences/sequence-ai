@@ -36,6 +36,7 @@ import time
 from concurrent.futures import wait as _wait_futures
 from typing import Any, Callable
 
+from .._core import marked_observe as _marked
 from .._core import own_server as _own
 from .._core.warn import warn
 from ..errors import InvalidRequest, Unavailable
@@ -111,7 +112,7 @@ def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavaila
         hint="hold the arm still and act() again: it reads the robot anew")
 
 
-def previous_not_done(waited_s: float, server: str | None = None) -> Unavailable:
+def previous_not_done(waited_s: float, server: str | None = None, up: tuple | None = None) -> Unavailable:
     """What act() raises where, under connect(observe=), the call before it - one given up on, its seat and the act's
     one thread still held - has had no answer FRESH_S after the act began: the robot is not read and nothing is asked,
     so no picture ages waiting behind it and nothing another thread hands over meanwhile is what an act is answered
@@ -133,18 +134,19 @@ def previous_not_done(waited_s: float, server: str | None = None) -> Unavailable
              "a robot reaches its worker on one WebSocket (wss): check that this machine's network lets it through")
     other = ("it may have stopped answering" if here else
              "this machine's network may not have let it or its answer through")
-    return Unavailable(
-        f"this act waited {waited_s:.1f} s for the call before it, given up on with no answer back - its server may "
-        f"still be computing it, or {other} - past the "
+    why = "," if up is not None else f" - its server may still be computing it, or {other} -"
+    return _waits.told_of_line(Unavailable(
+        f"this act waited {waited_s:.1f} s for the call before it, given up on with no answer back{why} past the "
         f"{_waits.FRESH_S:.0f} s an act waits in all: the robot was not read and nothing was asked",
         retryable=True,
         details={"reason": "waited", "held_by": "previous_call", "waited_s": round(waited_s, 1),
                  "words": "the call before it had no answer back as the act's time ran out"},
         hint="hold the arm still and act() again: it waits for that call again, then reads the robot; where this "
-             f"repeats, {check}")
+             f"repeats, {check}"), up)
 
 
-def no_answer_in_time(age_s: float, recaptured: bool, waited_s: float = 0.0, act_s: float | None = None) -> Unavailable:
+def no_answer_in_time(age_s: float, recaptured: bool, waited_s: float = 0.0, act_s: float | None = None,
+                      up: tuple | None = None) -> Unavailable:
     """What act() raises where its answer has not come back as the picture it was asked with turns FRESH_S old: it waits
     no longer, so the robot's loop has its control back now - not once an answer too old to move by comes, up to the
     act's own bound - and that answer, should it come, is handed to no act: it comes on its own request, which no act
@@ -158,7 +160,7 @@ def no_answer_in_time(age_s: float, recaptured: bool, waited_s: float = 0.0, act
     """
     again = " (read again once already, after a wait)" if recaptured else ""
     if waited_s > 0 and act_s is not None:
-        return Unavailable(
+        return _waits.told_of_line(Unavailable(
             f"this act waited {waited_s:.1f} s for the call before it to end, read the robot {age_s:.1f} s ago, and its "
             f"answer has not come back {act_s:.1f} s after the act began, past the {_waits.FRESH_S:.0f} s an act waits in "
             "all: it is waited for no longer, so your loop has its control back, and should it come it is not handed back",
@@ -167,15 +169,15 @@ def no_answer_in_time(age_s: float, recaptured: bool, waited_s: float = 0.0, act
                      "waited_for_previous_s": round(waited_s, 1),
                      "words": "its answer had not come back as the act's time - the call before it waited for first - "
                               "ran out"},
-            hint="hold the arm still and act() again: it reads the robot anew")
-    return Unavailable(
+            hint="hold the arm still and act() again: it reads the robot anew"), up)
+    return _waits.told_of_line(Unavailable(
         f"the picture this act was asked with was read {age_s:.1f} s ago{again} and its answer has not come back, past "
         f"the {_waits.FRESH_S:.0f} s a picture may be: it is waited for no longer, and should it come it is not handed "
         "back, so the robot is not moved by a scene that is gone",
         retryable=True,
         details={"reason": "waited", "held_by": "answer", "observation_age_s": round(age_s, 1),
                  "words": "its answer had not come back as the picture it was asked with grew too old to move by"},
-        hint="hold the arm still and act() again: it reads the robot anew")
+        hint="hold the arm still and act() again: it reads the robot anew"), up)
 
 
 class _Overdue(Exception):
@@ -266,7 +268,7 @@ class _Chained:
         hands one: its number in the episode, which the act is pinned to. Stamped before the call, so the time the read
         takes counts in its picture's age. What the function raises is raised as it is."""
         began = time.monotonic()
-        observation = self._capture()
+        observation = _marked.as_arrays(self._capture())
         self._same_pictures(observation)
         self._chain_local.reading = True
         try:
@@ -308,11 +310,13 @@ class _Chained:
             return
         while not before.done():
             if self._interrupt.is_set():
-                raise _waits.Interrupted()
+                raise self._stopped()
+            self._look_at_line(self._act_began)
             waited = time.monotonic() - self._act_began
             if waited > _waits.FRESH_S:
                 gateway = getattr(self._t, "_gateway", None)
-                raise previous_not_done(waited, gateway.base_url if getattr(gateway, "own", False) else None)
+                raise previous_not_done(waited, gateway.base_url if getattr(gateway, "own", False) else None,
+                                        _marked.up(self._t, self._act_began))
             _wait_futures([before], timeout=0.02)
         self._waited_before = time.monotonic() - self._act_began
 
@@ -348,7 +352,8 @@ class _Chained:
             return _Overdue(_waits.waited(full[0], now - self._captured_at, self._captured_number, held_by="worker",
                                           said=full[1]))
         waited = 0.0 if recaptured else self._waited_before
-        return _Overdue(no_answer_in_time(now - self._captured_at, recaptured, waited, now - began))
+        return _Overdue(no_answer_in_time(now - self._captured_at, recaptured, waited, now - began,
+                                          _marked.up(self._t, began)))
 
     def _no_room(self) -> tuple[float, str] | None:
         """For how long its server has had no room for what act() last read of the robot, and what it said; None where

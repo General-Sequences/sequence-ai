@@ -110,17 +110,17 @@ def _to_image(frame: Any) -> Any:
 
 def resize_image(frame: Any, width: int, height: int, *, mode: str, filter: str) -> Any:
     """
-    One camera frame fitted to `width` x `height`, the way a policy was trained to see it: an RGB PIL image, for
-    `encode` next. Runs on the robot; nothing is sent.
+    One camera frame fitted to `width` x `height`, the way a policy was trained to see it: an RGB PIL image, which
+    observe() sends as the HxWx3 uint8 array its pixels are. Runs on the robot; nothing is sent.
 
-        frame = sequence_ai.resize_image(camera.read(), 224, 224, mode="pad", filter="bilinear")
-        data = sequence_ai.encode(frame)
+        frame = sequence_ai.resize_image(camera.read(), 320, 240, mode="pad", filter="bilinear")
+        policy.observe({"image": frame, "state": joints})             # its policy reads image as [240, 320, 3] uint8
 
     `mode` "pad" scales the frame into the box keeping its aspect ratio and pads the rest black, centred - openpi's
     resize_with_pad exactly, what the templates' client.py ran; "stretch" scales it to the box. `filter` is the
     resampling filter, one of FILTERS (Pillow's names). Neither has a default: they are how the policy was trained,
-    which its author knows. A frame already that size comes back as it is. `frame` is a PIL image, encoded JPEG /
-    PNG bytes, base64 text, or an HxWx3 uint8 array.
+    which its author knows. A frame already that size is not resampled. `frame` is a PIL image, encoded JPEG / PNG
+    bytes, base64 text, or an HxWx3 uint8 array.
     """
     if mode not in MODES:
         raise ValueError(f"mode must be one of {MODES}, got {mode!r}")

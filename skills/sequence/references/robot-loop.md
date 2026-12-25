@@ -4,10 +4,11 @@ Use the repository's robot loop to send each answer's rows at the cadence the ro
 see the pretend arm in the quickstart at https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md.
 
 Connect with `observe=read_obs_user` when `act()` should read the robot's current cameras and joints. The function
-returns the keys, sizes and units the policy reads. A policy with `@seq.observe` can receive additional observations
-through `policy_user.observe()` at the steps between acts. Read the action rows from the model output as it returns
-them. When `act()` raises `sequence_ai.errors.Unavailable`, the robot's exception handler can hold it and retry when
-appropriate. End each episode with `policy_user.end_episode()`.
+returns the keys, sizes and units the policy reads. A policy with `@sequence_ai.observe` can receive additional
+observations through `policy_user.observe()` at the steps between acts. Read the action rows from the model output as it
+returns them. When `act()` raises `sequence_ai.errors.Unavailable`, the robot's exception handler can hold it and ask
+again a second later. Stop by the seconds with no answer, not by a count of tries: with no connection, `act()` can raise
+at once. End each episode with `policy_user.end_episode()`.
 
 To record what the robot does, for a training, connect with `move=move_user, record="./runs_user"` too. Then write each
 row with `policy_user.move(row_user)`, one that a person drove with `policy_user.move(row_user, intervention=True)`, and

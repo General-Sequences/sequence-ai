@@ -66,7 +66,7 @@ def _hardware(hardware: Any) -> Optional[str]:
     parts = hardware.split("/") if isinstance(hardware, str) else []
     if (not parts or not hardware.lower().endswith(".urdf") or hardware.startswith("/") or "\\" in hardware
             or any(part in ("", ".", "..") for part in parts)):
-        raise SeqAuthoringError(f"@seq.arm(hardware={hardware!r}): an arm's hardware is its URDF's path in its folder, "
+        raise SeqAuthoringError(f"@arm(hardware={hardware!r}): an arm's hardware is its URDF's path in its folder, "
                                 "from the folder of its arm.py - robot.urdf, urdf/robot.urdf - or none")
     return hardware
 
@@ -113,20 +113,20 @@ def _shaped(cls: type, name: str) -> None:
     for method, args in _METHODS.items():
         fn = inspect.getattr_static(cls, method, None)
         if fn is None or not callable(getattr(cls, method, None)):
-            raise SeqAuthoringError(f"@seq.arm(name={name!r}): {cls.__name__} has no {method}(self, {', '.join(args)}) "
+            raise SeqAuthoringError(f"@arm(name={name!r}): {cls.__name__} has no {method}(self, {', '.join(args)}) "
                                     "- an arm has observation(self, raw) and action(self, native, state)")
         if not _takes(fn, len(args)):
-            raise SeqAuthoringError(f"@seq.arm(name={name!r}): {cls.__name__}.{method} is called as "
+            raise SeqAuthoringError(f"@arm(name={name!r}): {cls.__name__}.{method} is called as "
                                     f"{method}(self, {', '.join(args)})")
     init = inspect.getattr_static(cls, "__init__", None)
 
     if inspect.isfunction(init) and not _takes(init, 0):
-        raise SeqAuthoringError(f"@seq.arm(name={name!r}): {cls.__name__} is made with no arguments - its calibration "
+        raise SeqAuthoringError(f"@arm(name={name!r}): {cls.__name__} is made with no arguments - its calibration "
                                 "is written in the arm, and another calibration is another arm, or this one pushed again")
 
 
 def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
-    """@seq.arm(name, hardware=None) on a class: one arm - one robot - in its folder's arm.py.
+    """@arm(name, hardware=None) on a class: one arm - one robot - in its folder's arm.py.
 
     `name`: the arm's name, as connect(arm=...) names it and as `sequence arm push` pushes it - lowercase letters,
     digits and dashes, 2 to 40 of them, never a dash first (my-panda-user). `hardware`: its URDF's path from the
@@ -138,7 +138,7 @@ def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
     action(self, native, state) - what its policy answered, `native`, and the robot's last raw observation, `state`, as
     the robot's commands - and is made with no arguments. Both run in the robot's own process; what either raises is
     raised to the robot's code. A policy that needs to know the robot reads it from the data: put
-    seq.robot_description(...) into what observation returns.
+    robot_description(...) into what observation returns.
     It may have recorded(self, row), the way back, for a dataset of the robot's own units: one frame of it, `row` ->
     (raw, native), what the robot observed as observation takes it, and what the policy would have answered for the
     command the frame holds, one step of it (sequence_ai.arms.recorded). What the robot recorded with this arm needs no
@@ -147,13 +147,13 @@ def arm(name: str, *, hardware: Optional[str] = None) -> Callable[[type], type]:
     answer behind one step, {"actions": [[...]]} (sequence_ai.arms.taken).
     SeqAuthoringError, as the class is decorated, for a name, a hardware path or a class that is none of these."""
     if not isinstance(name, str) or not _ID.fullmatch(name):
-        raise SeqAuthoringError(f"@seq.arm(name={name!r}): an arm's name is lowercase letters, digits and dashes, 2 to "
+        raise SeqAuthoringError(f"@arm(name={name!r}): an arm's name is lowercase letters, digits and dashes, 2 to "
                                 "40 of them, never a dash first (my-panda-user)")
     urdf = _hardware(hardware)
 
     def mark(cls: type) -> type:
         if not isinstance(cls, type):
-            raise SeqAuthoringError(f"@seq.arm(name={name!r}) decorates a class, not {type(cls).__name__}")
+            raise SeqAuthoringError(f"@arm(name={name!r}) decorates a class, not {type(cls).__name__}")
         _shaped(cls, name)
         try:
             where = inspect.getsourcefile(cls)

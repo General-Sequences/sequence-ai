@@ -35,18 +35,18 @@ def hold_user():
     print("hold")
 
 
-# Acts in a row that may reach their wait limit before the loop stops.
-tries_user = 10
+# Seconds the arm may hold with no answer before the loop stops.
+wait_user = 300
 
 with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits=limits_user) as policy_user:
     # The step of each answer at which this loop asks for the next one, as your policy declares it.
     replan_user = policy_user.action_chunk_replan_at
     if replan_user is None:
-        raise SystemExit("This policy declares no action_chunk_replan_at: declare it on @seq.policy, or set "
+        raise SystemExit("This policy declares no action_chunk_replan_at: declare it on @sequence_ai.policy, or set "
                          "replan_user here to the step of each answer at which your loop asks for the next one.")
     policy_user.reset(joints_user)                      # where the arm is: the first row is measured from here
     try:
-        played_user, again_user, failed_user = 0, False, 0
+        played_user, again_user, answered_user = 0, False, time.monotonic()
         while played_user < 45:
             asked_user = time.monotonic()
             try:
@@ -54,13 +54,12 @@ with sequence_ai.connect(url_user, observe=read_obs_user, move=move_user, limits
             except Unavailable as error_user:
                 # Put your robot into its hold state before deciding whether to try another act.
                 hold_user()
-                failed_user += 1
-                if failed_user >= tries_user:
+                if time.monotonic() - answered_user >= wait_user:
                     raise
                 print(error_user, file=sys.stderr)
-                time.sleep(1 / policy_user.hz)
+                time.sleep(1)                           # an act can raise at once: ask once a second
                 continue
-            failed_user = 0
+            answered_user = time.monotonic()
             # An answer that took as long as its rows play is for moments gone by: hold, and play
             # the answer to a fresh observation instead, however long that one takes.
             if not again_user and time.monotonic() - asked_user >= len(rows_user) / policy_user.hz:

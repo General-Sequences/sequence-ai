@@ -83,7 +83,7 @@ class InvalidRequest(SequencesError):
 class MissingPackage(SequencesError):
     """This machine lacks a package a call needs - an optional extra of sequence-ai, whose install command the hint
     says: installing it is the fix, and the same call fails the same way until then. Nothing about the request or the
-    platform is wrong: `seq` says error[missing_package] and exits 1. Here, not in seq, because a robot - which has no
+    platform is wrong: `sequence` says error[missing_package] and exits 1. Here, not in seq, because a robot - which has no
     seq - raises it too: observe() with a Video, Depth or Tactile item where the encoders cannot be had (Python 3.9,
     Windows on ARM below 3.11). Before, the LeRobot export said error[invalid_request], the platform's word for a request that is wrong, and observe() a bare
     `ModuleNotFoundError: No module named 'av'` from deep in sequence-base's encoder (0.55.1).
@@ -153,10 +153,9 @@ class Conflict(SequencesError):
 
 
 class NewVersion(Conflict):
-    """409. A new version of one of the platform's own models went live (a policy of yours never gets one): that ended
-    this connection, whatever it was doing, and it does not go on on the version that serves by itself. Every call on it
-    raises this. connect() again reaches that version. `.version` names it.
-"""
+    """409. The version this connection was on is over, and the connection with it: your own policy's, once a newer one is
+    live and the worker the robot was on has stopped, or one of the platform's own models', withdrawn. Every call on it
+    raises this. connect() again reaches the version that serves, `.version`. A new version alone ends no connection."""
 
     @property
     def version(self) -> Optional[int]:
@@ -312,7 +311,7 @@ def _number(v: Any) -> Optional[float]:
 def from_response(status: int, body: Any = None, *, text: Optional[str] = None,
                   headers: Optional[Mapping[str, str]] = None) -> BaseException:
     """
-    The exception for one non-2xx response — from the gateway, a worker, or any `seq` call. The only
+    The exception for one non-2xx response — from the gateway, a worker, or any `sequence` call. The only
     place the SDK maps a server error to a class (code first, status only without one).
 
     `body` is the parsed JSON (anything else is treated as no body), `text` the raw response, `headers`

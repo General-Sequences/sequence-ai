@@ -246,7 +246,6 @@ def _split(forward: Callable, grp: Any, rank: int, size: int) -> Callable:
         args, kwargs = _map((args, kwargs), lambda t: _half(t, grp, rank, part) if _leads(t, n) else t)
         return _map(forward(*args, **kwargs), lambda t: _gathered(t, grp, size) if _leads(t, part) else t)
 
-    run.__seq_cfg_parallel__ = True
     return run
 
 

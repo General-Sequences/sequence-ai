@@ -9,9 +9,8 @@ the robot knows the number before it sends.
 
 
 
-An observation's says too what a robot can do now to send camera frames smaller, sequence_ai.Video, and nothing of what
-the platform may do with observations later.
-
+It says too what a robot can do now to send camera frames smaller - first at no cost to the policy, then as video, which
+changes what the policy sees - as the number alone leaves it nowhere to go.
 WHY one threshold: a policy's inputs are its own (the robot-arm preset and the cameras it declared are gone),
 so nothing declares what a policy reads of them to hold one to.
 
@@ -47,5 +46,6 @@ class Observations:
         if self.said or sent <= OWN_INPUTS_BYTES:
             return
         self.said = True
-        warn(f"{self.model}: an observation sent {size_words(sent)}, past {size_words(OWN_INPUTS_BYTES)} - to send "
-             "camera frames smaller, wrap each in sequence_ai.Video, which sends them as compressed video")
+        warn(f"{self.model}: an observation sent {size_words(sent)}, past {size_words(OWN_INPUTS_BYTES)} - send each "
+             "camera frame at the size your policy reads: sequence_ai.resize_image fits it. Wrapped in "
+             "sequence_ai.Video, frames go smaller still as compressed video, which changes their pixels")

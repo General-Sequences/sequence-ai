@@ -221,7 +221,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     root = Path(folder).resolve()
     entry = root / ENTRY
     if not entry.is_file():
-        raise SeqAuthoringError(f"{root} has no {ENTRY}: an arm's folder names its @seq.arm class in {ENTRY}")
+        raise SeqAuthoringError(f"{root} has no {ENTRY}: an arm's folder names its @arm class in {ENTRY}")
     name = f"_seq_arm_{hashlib.sha256(str(root).encode()).hexdigest()[:16]}"
     spec = importlib.util.spec_from_file_location(name, entry)
     if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a loader
@@ -246,7 +246,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
                   if isinstance(v, type) and ARM_ATTR in v.__dict__}.values())
     if len(found) != 1:
         names = ", ".join(sorted(c.__name__ for c in found)) or "none"
-        raise SeqAuthoringError(f"{entry} names {len(found)} @seq.arm classes ({names}): an arm's {ENTRY} names one")
+        raise SeqAuthoringError(f"{entry} names {len(found)} @arm classes ({names}): an arm's {ENTRY} names one")
     return found[0], beside.own
 
 
@@ -505,7 +505,7 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
     decl = cls.__dict__[ARM_ATTR]
     problems: List[str] = []
     if name is not None and decl.name != name:
-        problems.append(f"its @seq.arm class {cls.__name__} is named {decl.name}, not {name}")
+        problems.append(f"its @arm class {cls.__name__} is named {decl.name}, not {name}")
     for method in ("observation", "action"):
         if not callable(getattr(cls, method, None)):
             problems.append(f"{cls.__name__} has no {method} method")

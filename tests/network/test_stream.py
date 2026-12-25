@@ -242,28 +242,6 @@ def test_two_robots_at_once_are_each_answered_from_their_own():
     assert not wrong
 
 
-def test_an_observation_the_server_lost_is_sent_again_and_the_act_reads_the_newest():
-    app = serving.App(lambda o: int(o["k"]))
-    app._plane.store = stream_module.StreamStore(refuse_gap_early=True)
-    put, lost = app._plane.store.put, []
-
-    def losing(episode_id, frames, skipped, size, **kw):
-        if not lost and any(s == 3 for s, _ in frames):
-            lost.append([s for s, _ in frames])
-            return 2                                       # answered as taken, kept nowhere
-        return put(episode_id, frames, skipped, size, **kw)
-
-    app._plane.store.put = losing
-    with _serving(app) as url:
-        policy = sequence_ai.connect(url)
-        answers = []
-        for k in range(6):
-            policy.observe({"k": np.int64(k)})
-            answers.append(policy.act())
-        policy.close()
-    assert lost and answers == list(range(6))
-
-
 def test_a_video_frame_the_server_had_no_room_for_goes_again_and_its_video_is_whole():
     """Nothing is left out, and no keyframe is forced: every act reads the newest, whose video decodes all the same."""
     pytest.importorskip("av")

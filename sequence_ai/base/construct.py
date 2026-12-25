@@ -37,7 +37,8 @@ class ConstructError(ValueError):
 
 
 def config(path: str, **overrides: Any) -> dict:
-    """A config file's contents with `overrides` laid over its top level, as the worker reads it (`seq.config`)."""
+    """A config file's contents with `overrides` laid over its top level, as the worker reads it
+    (`sequence_ai.config`)."""
     if not isinstance(path, str) or not path:
         raise ConstructError("a config file is a path, from the folder of the class's file")
     if os.path.isabs(path):

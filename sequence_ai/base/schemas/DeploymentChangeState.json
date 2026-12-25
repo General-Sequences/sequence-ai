@@ -15,7 +15,7 @@
     },
     "RebuildState": {
       "additionalProperties": false,
-      "description": "A REBUILD's new image: building; built, its workers moving to it once no robot is on them; or failed, the old\nimage serving on.",
+      "description": "A REBUILD's new image: building; built, the one before serving until it is live, a robot connected then staying on\nthe one before until it leaves; or failed, the one before serving on.",
       "properties": {
         "error": {
           "anyOf": [
@@ -212,5 +212,5 @@
   ],
   "title": "DeploymentChangeState",
   "type": "object",
-  "x-contract-version": "0.5.78"
+  "x-contract-version": "0.5.79"
 }

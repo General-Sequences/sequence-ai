@@ -231,6 +231,10 @@ class _Ready:
         rather than wait, not this wait the robot asked for - it lasts 1800 s from its start, as the platform names no
         deadline for a start; a line lasts until the platform's queue_timeout_s ends it.
         """
+        if getattr(self, "_acted_on", None) is None:
+
+
+            self._arm_on = threading.current_thread()
         took = self._wait_ready(timeout_s, poll_s)
         self._robots_waits.end()
         return took

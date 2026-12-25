@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from ..errors import InternalError, NewVersion, SequencesError, Unavailable
+from ..errors import InternalError, NewVersion, Unavailable
 from . import seat as _seat
 from .capacity import SHORTFALL
 from .connect_trace import ConnectTrace
@@ -174,7 +174,7 @@ class _SameWorker:
 
     def _closing(self) -> bool:
         """Whether the robot gave its seat back for good: closed, or a Policy.close() still waiting for its act and its
-        reports. Under _lock."""
+        reports."""
         return self._closed or not self._give_back.alive
 
     def _heard(self, ask: _Ask) -> None:
@@ -182,6 +182,7 @@ class _SameWorker:
         connection opened, for the next act to go to (_take_moved) - or the one still open to the worker it moved off
         by itself, where its seat did not follow it; a refusal left for the next act to meet - a
         renewal's asked again before it goes, a reconnect's with no worker till the platform names one. Under _lock."""
+        moved = self._moved
         if ask.n < self._heard_n:
             return
         ask.taken = True
@@ -198,11 +199,17 @@ class _SameWorker:
                 self._renew_first = True
             elif self._worker is not None:
                 self._worker.gone, self._dialable, self._lost_last = True, None, exc
+                self._worker.replaced = True
             return
         try:
             if self._names_worker(ask.body):
                 self._heard_to(ask.n)
                 self._connect_answer(ask.body, renew=True, move=False, connect_ms=ask.ms)
+            elif moved is not None and moved.made.same(ask.body["worker_url"], ask.body["direct_secret"]):
+
+                moved.n, moved.body, moved.lost = ask.n, ask.body, moved.lost or ask.lost
+                moved.made.answers_on(ask.body.get("worker_urls"))
+                self._heard_to(ask.n)
             else:
                 left = self._left[0] if self._left is not None else None
                 back = left is not None and left.same(ask.body["worker_url"], ask.body["direct_secret"])
@@ -214,7 +221,7 @@ class _SameWorker:
 
     def _take_moved(self) -> bool:
         """The worker the platform has the robot on by now, gone to (_heard): the robot's connection is that one's from
-        here, its episode read back there or begun anew, as after any connect that names another (_carried_on). Whether
+        here, its episode read back there or begun anew, as after any connect that names another (_carries_on). Whether
         there was one. Under _lock."""
         from . import marked_observe as _marked
 
@@ -277,7 +284,7 @@ class _SameWorker:
                 finally:
                     self._lock.acquire()
                 if self._closing():
-                    raise SequencesError("connection was closed during reconnect")
+                    raise _seat.Closed("connection was closed during reconnect")
                 if self._take_moved() or self._worker is not stale:
                     return True
                 if ask is not None and ask.done:

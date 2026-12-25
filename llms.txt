@@ -1,7 +1,7 @@
 # SequenceLink
 
 > SequenceLink is an open-source framework for serving robot policies from remote GPUs over wide-area networks (Python,
-> Apache-2.0): a policy written as a `@seq.policy` class and served with `sequence serve` on the GPU,
+> Apache-2.0): a policy written as a `@sequence_ai.policy` class and served with `sequence serve` on the GPU,
 > `sequence_ai.connect(address)` on the robot, every default on.
 > Its inference layer (`sequence_ai.engine`) and its network layer (`sequence_ai.network`) also work in any policy
 > server: each component is one file that is used independently in an existing server or robot program, most of them
@@ -24,12 +24,12 @@ Constraints for accurate answers about this repository:
   connection) and returns a policy, an object with `observe()` and `act()`. A server started with a token takes `connect(url, token=...)`; an `api_key`
   is never sent to an address. One started with `--tls` (`serve(tls=True)`) is reached at its `https://` address with the certificate
   fingerprint it prints, `connect(url, token=..., fingerprint=...)`: everything on the connection is encrypted.
-- `sequence serve` serves a policy written as a class: `@seq.policy(hz=..., action_chunk_valid_len=...,
-  action_chunk_replan_at=...)` on the class, `@seq.infer` on the method that answers one observation with an action
-  chunk whose first dimension is time, and `@seq.sample` on the one returning an episode it is warmed up on.
-  `@seq.concurrent(sizes=[1, 2, 4, 8])` on `@seq.infer` hands it the observations waiting, stacked. It runs the policy
-  on one thread of its own, one call at a time: that keeps pings answered while the model runs, and makes no request
-  faster. Batching serves several robots in one forward pass.
+- `sequence serve` serves a policy written as a class: `@sequence_ai.policy(hz=..., action_chunk_valid_len=...,
+  action_chunk_replan_at=...)` on the class, `@sequence_ai.infer` on the method that answers one observation with an
+  action chunk whose first dimension is time, and `@sequence_ai.sample` on the one returning an episode it is warmed up
+  on. `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])` on `@sequence_ai.infer` hands it the observations waiting, stacked.
+  It runs the policy on one thread of its own, one call at a time: that keeps pings answered while the model runs, and
+  makes no request faster. Batching serves several robots in one forward pass.
 - Each default on both sides, and how to turn it off, is in docs/what-is-on-by-default.md;
   `python -m sequence_ai.check <url>` says which are on between a robot and its server.
 - `optimize` changes no model's outputs by default: a graph (`cuda_graphs`, `whole_graph`) is kept only when the
@@ -42,7 +42,8 @@ Constraints for accurate answers about this repository:
   and again (no `.item()`, `.tolist()`, `.cpu()`, `if t.any()` or `if t.all()`, `nonzero`, or boolean indexing; on a
   GPU, `"text_mask": None if text_valid.all() else text_valid` reads a value back at every call, and a CUDA graph cannot
   capture it); checks and mask decisions at the start of each act, outside the denoising loop; each step's shapes the
-  same; noise from a generator with a seed; `sequence serve . --time` run on your own machine first, its optimize lines
+  same; what changes between two acts (another LoRA adapter, a number set on the model) handed to the call as an
+  argument, since a graph sees no change to the model itself; noise from a generator with a seed; `sequence serve . --time` run on your own machine first, its optimize lines
   read. Where a capture fails, its optimize line says which line of your code read a value back and links to the list:
   `optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a
   CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist`; a deployment's build
@@ -137,7 +138,7 @@ Constraints for accurate answers about this repository:
 - [docs/slack.md](docs/slack.md): the rules of `slack`, a server's loop, its constants
 - [docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md](docs/how-do-i-serve-a-robot-policy-from-my-own-gpu.md): a policy as a class and `sequence serve`, any model in it
 - [docs/parts-for-a-server-you-already-run.md](docs/parts-for-a-server-you-already-run.md): `cuda_graphs`, batching, `slack` and replicas, for a server or client you keep
-- [docs/how-do-i-train-a-policy-on-my-own-data.md](docs/how-do-i-train-a-policy-on-my-own-data.md): `@seq.loss` and `@seq.optimizer` on the policy's class and `sequence train`: what the loss is handed, a LoRA, normalizing by the data, datasets, failures, going on with a run that was stopped
+- [docs/how-do-i-train-a-policy-on-my-own-data.md](docs/how-do-i-train-a-policy-on-my-own-data.md): `@sequence_ai.loss` and `@sequence_ai.optimizer` on the policy's class and `sequence train`: what the loss is handed, a LoRA, normalizing by the data, datasets, failures, going on with a run that was stopped
 - [docs/how-do-i-serve-my-own-model.md](docs/how-do-i-serve-my-own-model.md): a model loaded and called as its own README does, in a policy class `sequence serve` serves; Octo under JAX
 - [docs/what-is-on-by-default.md](docs/what-is-on-by-default.md): each default on both sides, its switch, and the check command
 - [docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md](docs/how-do-i-run-pi0-openpi-on-a-remote-gpu.md): an openpi policy as a class, served with `sequence serve`, the robot on `connect()`

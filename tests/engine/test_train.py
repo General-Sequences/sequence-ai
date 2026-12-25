@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import weakref
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -883,6 +884,188 @@ def test_the_log_holds_numbers_of_what_it_measured(tmp_path, monkeypatch):
     assert first.startswith("step 4 of 24  loss ") and first.endswith("  2 steps/s  10 s left")
 
 
+def keeps(collate):
+    """A policy that keeps what its loss is handed: its observations as tensors, one batch or a list."""
+    class Keeps(Plain):
+        def __init__(self):
+            super().__init__()
+            self.handed = []
+
+        def infer(self, obs: dict[str, torch.Tensor]):
+            return [0.0] * 8
+
+        def loss(self, obs: dict[str, torch.Tensor], actions, mask, success):
+            self.handed.append((obs, actions, mask, success))
+            state = obs["state"] if collate else torch.stack([o["state"] for o in obs])
+            return (self.answer(state) - actions).square().mean()
+
+    Keeps.infer.__seq_concurrent__ = {"sizes": [8], "collate": collate}
+    return Keeps()
+
+
+class Kinds(Data):
+    """Observations with something of each kind that a robot sends."""
+
+    def __getitem__(self, i):
+        rng, one = np.random.default_rng(i), super().__getitem__(i)
+        still = rng.integers(0, 255, (72, 96, 3)).astype(np.uint8)
+        still.flags.writeable = False                       # as a picture that was unpacked is
+        return {**one, "observation": {
+            **one["observation"], "still": still, "depth": rng.integers(0, 4000, (72, 96)).astype(np.uint16),
+            "arm": {"joints": rng.normal(size=7), "gripper": np.float32(i), "closed": i % 2 == 0},
+            "wrists": [rng.integers(0, 255, (72, 96, 3)).astype(np.uint8) for _ in range(2)],
+            "window": rng.normal(size=(1 + i % 3, 4)).astype(np.float32), "speed": 0.1 * i, "words": ["a", str(i)]}}
+
+
+@pytest.mark.parametrize("collate", [True, False], ids=["stacked", "a list"])
+def test_a_batch_made_ready_ahead_is_the_one_a_loss_is_handed(collate):
+    """To the bit, though another thread makes it, on the CPU, before it goes to the GPU."""
+    policy, data = keeps(collate), Kinds()
+    call, listed, near, _ = train._loss_of(policy, "loss")
+    batch = train.Batches(data, 8, steps=1, listed=listed)._together([data[i] for i in range(8)])
+    call(batch)
+    call(near(batch))
+    now, ahead = policy.handed
+    assert alike(now, ahead) and isinstance(ahead[0], dict) == collate
+    if collate:
+        assert ahead[0]["still"].shape == (8, 72, 96, 3) and ahead[0]["window_mask"].dtype == torch.bool
+
+
+@pytest.mark.parametrize("collate", [True, False], ids=["stacked", "a list"])
+def test_batches_made_ready_by_the_threads_that_read_them_come_in_order_and_whole(monkeypatch, collate):
+    """As a run on a GPU reads them, but for memory that a GPU copies from by itself, which takes one."""
+    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda t: t)
+    policy, data = keeps(collate), Kinds()
+    call, listed, near, _ = train._loss_of(policy, "loss")
+    how = {"steps": 5, "threads": 3, "listed": listed}
+    for ready, batch in zip(train._Near(near, data, 8, **how), train.Batches(data, 8, **how), strict=True):
+        call(ready)
+        call(batch)
+    assert len(policy.handed) == 10 and alike(policy.handed[::2], policy.handed[1::2])
+
+
+class Bench:
+    """A stand-in for a GPU: what is copied to it, computed on it and waited for, in the order that it was. A step it
+    was given is computed once somebody waits for it."""
+
+    def __init__(self):
+        self.did, self.on, self.most = [], set(), 0
+
+    def copied(self, batch):
+        self.did.append(f"copied {batch}")
+        self.on.add(batch)
+        self.most = max(self.most, len(self.on))
+        return batch, None
+
+    def given(self, batch, there):
+        self.now = batch
+        return batch
+
+    def mark(self):
+        bench, step = self, self.now
+
+        class Mark:
+            def synchronize(self):
+                if step in bench.on:
+                    bench.did.append(f"computed {step}")
+                    bench.on.discard(step)
+
+        return Mark()
+
+
+class Heard:
+    waited = 0.0
+
+
+def comes(there, seconds=20):
+    """Waits until `there()`, as another thread has it."""
+    until = time.perf_counter() + seconds
+    while not there() and time.perf_counter() < until:
+        time.sleep(0.001)
+    assert there()
+
+
+def test_the_next_batch_is_on_its_way_while_a_step_is_computed():
+    bench, seen = Bench(), []
+    for k in train._ahead(range(6), bench, Heard()):
+        if k == 0:
+            comes(lambda: "copied 1" in bench.did)          # nobody has asked for it
+        seen.append(k)
+    assert seen == list(range(6)) and [d for d in bench.did if "copied" in d] == [f"copied {k}" for k in seen]
+    assert bench.most == 2                                  # a third goes there once the GPU is done with the first
+    assert all(bench.did.index(f"computed {k}") < bench.did.index(f"copied {k + 2}") for k in range(4))
+
+
+def test_a_run_waits_for_a_batch_that_is_late_from_when_the_gpu_has_no_more_to_compute(monkeypatch):
+    clock, asked, bench, lines, waits = [0.0], [], Bench(), Heard(), []
+    monkeypatch.setattr(train.time, "monotonic", lambda: asked.append(list(bench.did)) or clock[0])
+
+    def read():
+        yield from (0, 1)
+        comes(lambda: any("computed 1" in did for did in asked))
+        clock[0] += 5.0
+        yield 2
+
+    for _ in train._ahead(read(), bench, lines):
+        waits.append(lines.waited)
+    assert waits == [0.0, 0.0, 5.0]
+
+
+def test_a_batch_that_cannot_be_read_ends_the_run_and_no_thread_is_left():
+    before = threading.active_count()
+
+    def read():
+        yield 0
+        raise InvalidRequest("a video cut short")
+
+    with pytest.raises(InvalidRequest, match="a video cut short"):
+        for _ in train._ahead(read(), Bench(), Heard()):
+            pass
+    for _ in train._ahead(range(9), Bench(), Heard()):
+        break                                               # as a run that is told to stop
+    comes(lambda: threading.active_count() == before)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="copies to a GPU")
+@pytest.mark.parametrize("collate", [True, False], ids=["stacked", "a list"])
+def test_what_goes_to_the_gpu_ahead_is_what_went_there_as_it_was_needed(tmp_path, monkeypatch, collate):
+    held, of = [], train._loss_of
+    for name in ("ahead", "as needed"):
+        policy = keeps(collate)
+        policy.model.cuda()
+        if name == "as needed":
+            monkeypatch.setattr(train, "_loss_of", lambda *a: (*of(*a)[:3], None))
+        path, _ = run(policy, tmp_path / name, Kinds(), threads=2)
+        held.append((policy.handed, path))
+    (ahead, one), (needed, other) = held
+    assert len(ahead) == STEPS and alike(ahead, needed) and ends_as(one, other)
+    assert ahead[0][1].device.type == "cuda"
+
+
+def test_the_log_says_how_long_a_step_waited_for_its_batch(tmp_path, monkeypatch):
+    """And says it nowhere else: beside the numbers of a line and not one of them, each of which is drawn."""
+    clock = [0.0]
+    monkeypatch.setattr(train.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(train, "SOONEST_S", 1e9)
+
+    class Slow(Data):
+        def __getitem__(self, i):
+            clock[0] += 0.05
+            return super().__getitem__(i)
+
+    class Timed(Policy):
+        def loss(self, obs, actions, *, mask, success):
+            clock[0] += 3.0                                                 # of its own, which is no wait
+            return super().loss(obs, actions, mask=mask, success=success)[0], {"timing": 7.0}
+
+    _, said = run(Timed(), tmp_path, Slow())
+    lines = [json.loads(line) for line in (tmp_path / train.LOG).read_text().splitlines()]
+    assert len(lines) == STEPS and all(line["timing"] == {"data_s": pytest.approx(0.4)} for line in lines)
+    assert {name for line in lines for name, value in line.items() if isinstance(value, (int, float))} == {
+        "step", "of", "loss", "lr", "steps_s", "at"}
+    assert not any("data_s" in line or "timing" in line for line in said)
+
+
 def test_weights_with_no_place_in_the_policy_change_nothing(tmp_path):
     run(Policy(), tmp_path, steps=2)
     other = Policy()
@@ -1110,6 +1293,73 @@ def test_a_run_is_gone_on_with_by_the_code_it_was_begun_with(tmp_path):
     Faster.rate = 1e-1                                              # the same code, and another number
     assert refused(Faster(), tmp_path / "b") == "optimizer()"
 
+    class Rises(Faster):
+        rate = 1e-2
+
+        def optimizer(self, params):                                # the same numbers, and other code
+            made = torch.optim.AdamW(params, lr=self.rate)
+            return made, torch.optim.lr_scheduler.LambdaLR(made, lambda step: 1.0)
+
+    class Falls(Rises):
+        def optimizer(self, params):
+            made = torch.optim.AdamW(params, lr=self.rate)
+            return made, torch.optim.lr_scheduler.LambdaLR(made, lambda step: 1 / (1 + step))
+
+    with pytest.raises(train.Stopped):
+        run(Rises(), tmp_path / "c", Data(stop_at=9))
+    assert refused(Falls(), tmp_path / "c") == "optimizer()"
+
+
+class Held(Policy):
+    """The policy of the run in data/run-0.79.0, whose recipe holds the text of these two methods: leave it as it
+    is."""
+
+    def loss(self, obs, actions):
+        return (self.answer(obs["state"]) - actions).square().mean()
+
+    def optimizer(self, params, *, steps):
+        made = torch.optim.AdamW(params, lr=1e-2)
+        return made, torch.optim.lr_scheduler.CosineAnnealingLR(made, steps)
+
+
+def test_a_run_goes_on_after_a_release_and_after_torch_is_upgraded(tmp_path):
+    """One that sequence-ai 0.79.0 wrote with torch 2.6.0, stopped at step 10: an AdamW of torch 2.7 says one thing more
+    of itself, decoupled_weight_decay, which nobody changed."""
+    shutil.copytree(Path(__file__).parent / "data" / "run-0.79.0", tmp_path / "held")
+    held = torch.load(tmp_path / "held" / train.CHECKPOINT, weights_only=True)
+    assert "decoupled_weight_decay" not in str(held["recipe"]["optimizer"]) + str(held["optimizers"][0]["param_groups"])
+    path, said = run(Held(), tmp_path / "held")
+    assert "going on from step 10 of 24" in said
+    begun = held["tensors"]["model.0.weight"]
+    assert 0 < (tensors(path)["model.0.weight"] - begun).abs().max() < 14 * 0.011        # AdamW's steps of 0.01 at most
+
+
+def test_another_release_of_an_optimizers_package_may_say_more_of_it_and_change_no_number(tmp_path):
+    class Own(torch.optim.Optimizer):
+        more = {}
+
+        def __init__(self, params, lr):
+            super().__init__(params, {"lr": lr, **self.more})
+
+        def step(self):
+            for group in self.param_groups:
+                assert group.keys() > self.more.keys()
+                for p in group["params"]:
+                    p.data.sub_(p.grad, alpha=group["lr"])
+
+    class Uses(Policy):
+        rate, both = 1e-2, False
+
+        def optimizer(self, params):
+            first, *others = params
+            return (Own([first], self.rate), *([Own(others, self.rate)] if self.both else []))
+
+    stopped(Uses(), tmp_path)
+    Own.more = {"centred": False}
+    for changed in ({"rate": 1e-1}, {"both": True}):
+        assert refused(type("Uses", (Uses,), changed)(), tmp_path) == "optimizer()"
+    assert "going on from step 10 of 24" in run(Uses(), tmp_path)[1]
+
 
 def said_by(**numbers):
     """A decorator of numbers on a loss, as @seq.loss is."""
@@ -1118,6 +1368,31 @@ def said_by(**numbers):
         return fn
 
     return mark
+
+
+@pytest.mark.parametrize("steps, again", [(24, True), (7, True), (6, False)])
+def test_a_run_that_reads_its_data_more_than_once_keeps_its_pictures(tmp_path, steps, again):
+    """And no other, whose memory they would take for nothing: 50 frames, by eights."""
+    keeps = []
+
+    class Looks(Policy):
+        def loss(self, obs, actions, *, mask, success):
+            keeps.append(lerobot._files().kept.room > 0)
+            return super().loss(obs, actions, mask=mask, success=success)
+
+    run(Looks(), tmp_path / "whole", steps=steps)
+    assert keeps == [again] * steps and lerobot._files().kept is None
+    if steps == 24:
+        stopped(Looks(), tmp_path / "taken")
+        assert lerobot._files().kept is None
+
+
+def test_the_pictures_a_run_keeps_leave_room_for_its_checkpoint(tmp_path, monkeypatch):
+    """What is trained and AdamW's two moments of it, which are in memory once more while one is written."""
+    asked, policy = [], Policy()
+    monkeypatch.setattr(lerobot, "_room", lambda checkpoint: asked.append(checkpoint) or 1 << 20)
+    run(policy, tmp_path)
+    assert asked == [3 * sum(p.nbytes for p in policy.model.parameters())]
 
 
 class Short(Policy):
@@ -1175,7 +1450,7 @@ LORA = {"rank": 2, "alpha": 2.0, "on": None, "whole": None}
     (Short, {}, {"weights": ["base", "more"]}, "--weights (base there, base, more here)"),
     (Short, {}, {"weights": []}, "--weights (base there, none here)"),
     (Short, {"holds": "turned"}, {"arm": {"name": "bench", "sha256": "b"}}, "--arm (none there, bench here)"),
-    (Short, {}, {"lora": LORA}, "@seq.lora (none there, rank=2, alpha=2 here)"),
+    (Short, {}, {"lora": LORA}, "@lora (none there, rank=2, alpha=2 here)"),
     (Wider, {}, {}, "the shape of its model"),
     (Short, {}, {"policy": "folds", "steps": 48, "batch_size": 4}, "policy (towels there, folds here)"),
 ], ids=lambda held: held if isinstance(held, str) else "")
@@ -1194,9 +1469,9 @@ def test_only_what_was_changed_is_said_by_the_name_it_is_written_by(tmp_path, po
 def test_what_was_changed_of_a_lora_is_said(tmp_path):
     with pytest.raises(train.Stopped):
         run(Short(), tmp_path, Read(stop_at=9), lora=LORA)
-    for more, says in (({"rank": 4, "alpha": 4.0}, "@seq.lora's rank= (2 there, 4 here)"),
-                       ({"alpha": 1.0}, "@seq.lora's alpha= (2 there, 1 here)"),
-                       ({"whole": "3"}, "@seq.lora's whole= (none there, 3 here)")):
+    for more, says in (({"rank": 4, "alpha": 4.0}, "@lora's rank= (2 there, 4 here)"),
+                       ({"alpha": 1.0}, "@lora's alpha= (2 there, 1 here)"),
+                       ({"whole": "3"}, "@lora's whole= (none there, 3 here)")):
         assert refused(Short(), tmp_path, Read(), lora={**LORA, **more}) == says
 
 
@@ -1267,7 +1542,7 @@ def test_a_policy_with_nothing_of_torchs_says_so(tmp_path):
 
         loss, optimizer = Policy.loss, Policy.optimizer
 
-    with pytest.raises(InvalidRequest, match="Jax holds no torch module in its attributes"):
+    with pytest.raises(InvalidRequest, match="Jax holds no torch module in its attributes: .*@sequence_ai.trained$"):
         run(Jax(), tmp_path / "a")
     with pytest.raises(InvalidRequest, match="no weight of the policy has 'hed' in its name: they begin model.0, mode"):
         run(Policy(), tmp_path / "b", lora={"rank": 2, "alpha": 2.0, "on": None, "whole": "hed"})

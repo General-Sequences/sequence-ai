@@ -27,7 +27,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
-from .error_report import _ERROR_CODE_MAX, _ERROR_TEXT_MAX, _cut, error_of
+from .error_report import error_of
 
 
 
@@ -257,8 +257,8 @@ class Reporter:
             if self._thread is not None or self._closed:
                 return
             t = threading.Thread(target=self._loop, name="sequence-ai-reporter", daemon=True)
+            t.start()
             self._thread = t
-        t.start()
 
     def _drain(self, n: int) -> List[Dict[str, Any]]:
         with self._lock:
@@ -295,25 +295,25 @@ class Reporter:
 
                 while self._flush_once():
                     pass
+                self._shut()
                 return
 
-    def close(self) -> None:
-        """Stop the thread and flush the last partial batch. Idempotent; never raises."""
-        if self._closed:
-            return
-        self._closed = True
+    def close(self, within_s: float = 5.0) -> None:
+        """What is left sent, waited for `within_s` at most: on a network that is gone each batch takes its whole
+        timeout, and what did not go by then is lost. Idempotent; never raises."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            thread = self._thread
         self._wake.set()
-        t = self._thread
-        if t is not None:
-            t.join(timeout=2.0)
+        if thread is None:
+            self._shut()
+        else:
+            thread.join(within_s)
 
-
-        while True:
-            with self._lock:
-                remaining = len(self._buf)
-            if remaining == 0:
-                break
-            self._flush_once()
+    def _shut(self) -> None:
+        """What it sent on closed, by the thread that sends once it has: never under a batch on its way."""
         if self._on_close is not None:
             try:
                 self._on_close()

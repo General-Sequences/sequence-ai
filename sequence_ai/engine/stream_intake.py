@@ -375,11 +375,13 @@ class StreamIntake:
             self.opened(scope)
         carried = [(k, v) for k, v in scope.get("headers") or [] if k in self.carried]
         closed, stopped, acting, outbox = asyncio.Event(), asyncio.Event(), set(), _Outbox()
+        ends_alone = asyncio.Event()   # its stream ended with an episode's end to serve still: nothing else is
         queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUED)
         ended = self.on_stream(scope, outbox.push) if self.on_stream is not None else None
 
         begun: dict = {}               # its requests with more to come, by number
         waiting: set = set()           # its requests whole and not being served yet
+        ending: set = set()            # its episodes' ends, from when each came to when it is served
 
         async def serve(request: _Request) -> dict:
             try:
@@ -403,11 +405,14 @@ class StreamIntake:
                 request.let_go()
 
         async def in_turn() -> None:
-            """The stream's queue: every request but an act, served one after another in the order it came."""
+            """The stream's queue: every request but an act, served one after another in the order it came - its
+            episodes' ends alone (`ending`) where its stream ended with one to serve."""
             while not (closed.is_set() and queue.empty()):     # over once its stream is, whatever its app made of that
                 request = await queue.get()
                 waiting.discard(request)
                 try:
+                    if ends_alone.is_set() and request not in ending:
+                        continue
                     if request.route[1] == _END and acting:
                         await asyncio.wait(set(acting))        # its act first, as over HTTP
                     reply = await serve(request)
@@ -417,6 +422,9 @@ class StreamIntake:
                         outbox.answer(request.number, reply, control=False)
                 finally:
                     request.let_go()
+                    ending.discard(request)
+            for request in ending:                 # one that waited for a place in the queue, which nothing reads now
+                request.let_go()
 
         def read(message: dict) -> Any:
             """The request `message` is the last piece of, whole; None where it has more to come, or none is meant;
@@ -461,6 +469,8 @@ class StreamIntake:
                 if request is None:
                     continue
                 waiting.add(request)
+                if request.route[1] == _END:
+                    ending.add(request)
                 if request.route in _ON_A_TASK:
                     if len(acting) >= QUEUED:
                         # as many acts running as the queue holds requests: the next is read once one is answered, and
@@ -478,17 +488,24 @@ class StreamIntake:
             closed.set()
             outbox.ready.set()
             stopped.set()
-            server.cancel()
+            if ending:
+                # an episode's end that came is served though its robot has gone, its act first: dropped, the episode
+                # would be kept, and a copy of its policy with it, until it had been idle for as long as one may be.
+                # Held by the act it waits for, as that act is by what it waits for: one that can never end holds
+                # neither.
+                ends_alone.set()
+            else:
+                server.cancel()
             if self.admission is not None:
-                # what is not being served is let go of with the stream, and never served from here, though the app
+                # what else is not being served is let go of with the stream, and never served from here, though the app
                 # outlives being cancelled; an act running, once it is answered
-                while not queue.empty():
+                while not ending and not queue.empty():
                     queue.get_nowait()
-                for request in [*begun.values(), *waiting]:
+                for request in {*begun.values(), *waiting} - ending:
                     request.let_go()
             if ended is not None:
                 ended()
-            await asyncio.gather(writer, server, return_exceptions=True)
+            await asyncio.gather(writer, *(() if ending else (server,)), return_exceptions=True)
 
     def _refusal(self, request: _Request) -> dict:
         """What a request refused is answered, never served: the platform's ErrorBody, with the headers every answer

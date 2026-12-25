@@ -1,8 +1,9 @@
 # How do I make a policy faster without changing its outputs, and what does each switch change?
 
 You do nothing: `sequence serve` tries each speed-up that keeps a PyTorch policy's outputs exactly the same while it
-warms the policy up on its `@seq.sample` episode, checks it on those observations, and keeps it only where acts are at
-least 10% faster. The speed-ups that change the outputs are yours to turn on, each with the difference you accept.
+warms the policy up on its `@sequence_ai.sample` episode, checks it on those observations, and keeps it only where acts
+are at least 10% faster. The speed-ups that change the outputs are yours to turn on, each with the difference you
+accept.
 
 ## The switches
 
@@ -31,13 +32,13 @@ A switch that changes the outputs, turned on without a tolerance, is refused bef
 
 ## How each switch is checked
 
-- **The same inputs and the same noise.** The policy runs on each observation of its `@seq.sample` episode with a
-  fixed random state, its noise included, and again to see that it gives the same outputs. A value that changes from
+- **The same inputs and the same noise.** The policy runs on each observation of its `@sequence_ai.sample` episode with
+  a fixed random state, its noise included, and again to see that it gives the same outputs. A value that changes from
   one run to the next, such as a timing the policy reports, is left out of every comparison.
-- **A policy that keeps its robots' episodes plays one for each run.** With `@seq.observe`, `@seq.on_episode`, or an
-  `@seq.infer` that takes its `episode`, each run begins a new episode, hands the policy the sample's observations up
-  to an act, in order, runs that act, and ends the episode. Every run starts from the same state. The sample's first 8
-  acts are used, and only the act is timed.
+- **A policy that keeps its robots' episodes plays one for each run.** With `@sequence_ai.observe`,
+  `@sequence_ai.on_episode`, or a `@sequence_ai.infer` that takes its `episode`, each run begins a new episode, hands
+  the policy the sample's observations up to an act, in order, runs that act, and ends the episode. Every run starts
+  from the same state. The sample's first 8 acts are used, and only the act is timed.
 - **One switch at a time.** Each is turned on, the policy runs on every observation again, and its outputs are compared
   with the model's own: exactly, byte for byte, for `cuda_graphs` and `whole_graph`, and within your `--tolerance` for
   the others.

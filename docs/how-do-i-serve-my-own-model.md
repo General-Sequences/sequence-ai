@@ -1,8 +1,8 @@
 # How do I serve my own model?
 
-Write a class around it: load the model in `__init__` the way its own README does, call it in `@seq.infer`, and serve
-the class with `sequence serve`. Nothing in the model changes. Below is Octo (`octo-base-1.5`, under JAX), written from Octo's
-README alone.
+Write a class around it: load the model in `__init__` the way its own README does, call it in `@sequence_ai.infer`, and
+serve the class with `sequence serve`. Nothing in the model changes. Below is Octo (`octo-base-1.5`, under JAX), written
+from Octo's README alone.
 
 ## On the GPU
 
@@ -15,22 +15,23 @@ import numpy as np
 from PIL import Image
 from octo.model.octo_model import OctoModel
 
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=5, action_chunk_valid_len=4, action_chunk_replan_at=2)    # your robot's numbers: Octo returns 4 steps
+# your robot's numbers: Octo returns 4 steps
+@sequence_ai.policy(hz=5, action_chunk_valid_len=4, action_chunk_replan_at=2)
 class Octo_user:
     def __init__(self):
         self.model_user = OctoModel.load_pretrained("hf://rail-berkeley/octo-base-1.5")   # as Octo's README loads it
         self.calls_user = 0
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         observation_user = {"image": np.zeros((224, 224, 3), np.uint8),
                             "prompt": "pick up the black block and put it in the box"}
         return [("observe", observation_user), ("act",)] * 3
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, observation_user):
         self.calls_user += 1
         image_user = np.asarray(Image.fromarray(observation_user["image"]).resize((256, 256)))   # this model's size
@@ -46,8 +47,8 @@ class Octo_user:
 sequence serve
 ```
 
-`@seq.sample` is played before the server answers its first robot, so JAX compiles the model then, not on a robot's
-first request. The observation is the one Octo's README names: `image_primary` with a history of one, and
+`@sequence_ai.sample` is played before the server answers its first robot, so JAX compiles the model then, not on a
+robot's first request. The observation is the one Octo's README names: `image_primary` with a history of one, and
 `timestep_pad_mask`. The actions are what `sample_actions` returns, their first dimension time.
 
 ## On the robot
@@ -73,7 +74,7 @@ returns one step at a time leaves the arm waiting for each step:
 
 ## A PyTorch model
 
-The same class, with the model's PyTorch call in `@seq.infer`:
+The same class, with the model's PyTorch call in `@sequence_ai.infer`:
 [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md#your-model-in-a-class)
 has a PyTorch module, LeRobot's policies among them, and [How do I make a PyTorch robot policy faster without
 changing its outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md) has GR00T.

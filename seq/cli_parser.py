@@ -40,13 +40,6 @@ _ELSEWHERE: dict = {}
 
 
 
-
-
-
-
-
-
-
 _SAME = (("rm", "remove", "delete"), ("ls", "list"))
 
 
@@ -58,9 +51,6 @@ def _same(value: str, choices: Any) -> str | None:
 
             return next((word for word in words if word in choices), None)
     return None
-
-
-
 
 
 _CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage training".split())
@@ -228,21 +218,22 @@ Serve a robot policy from this machine and connect a robot to it - no account, n
 serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...") with the token it prints,
 wait_until_ready(), observe() and act().
 
-  serve [folder]            serve a @seq.policy from this machine, on a CPU or a GPU: toy-policy needs no key, a
-                            template's weights are downloaded with your key; a robot connects with
-                            connect("http://127.0.0.1:8000", token="...") and the token it prints - from another
-                            machine, with this machine's address on your network in place of 127.0.0.1
+  serve [folder]            serve a @sequence_ai.policy from this machine, on a CPU or a GPU: toy-policy needs no
+                            key; hf:// weights are downloaded from Hugging Face, a template's with your key; a
+                            robot connects with connect("http://127.0.0.1:8000", token="...") and the token it
+                            prints - from another machine, with this machine's address on your network in place
+                            of 127.0.0.1
   check <url|name>          what is on, and what is not, between this machine and a policy server, or a deployment
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
   weights get <template>    download one version of a template's weights, with your key
-  train [folder]            train a @seq.policy on a dataset, by the loss and the optimizer its class has
+  train [folder]            train a @sequence_ai.policy on a dataset, by the loss and the optimizer its class has
   doctor                    what this machine has for sequence-ai, and what it lacks
   skill                     teach your coding assistant (Claude Code, Codex, Cursor ...) to deploy a policy
   data show <dataset>       what a LeRobot dataset holds, and which of its episodes cannot be trained on
   data label <dataset> ...  label its episodes, by their numbers, a success or a failure
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
-  arm check [folder]        whether a folder is an arm to push (@seq.arm in arm.py, its URDF), or what keeps it from it
+  arm check [folder]        whether a folder is an arm to push (@arm in arm.py, its URDF), or what keeps it from it
 
 Behind a proxy, every command and a robot's connection read HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY:
 `sequence doctor` says which way GS's platform is reached. `sequence <command> --help` tells more.
@@ -287,12 +278,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 
-    p = sub.add_parser("serve", description="Serve a folder's @seq.policy, or an official template's by its name, from "
-                                            "this machine until Ctrl-C: the class "
-                                            "built as the platform builds it - its init= filled, a template's weights "
-                                            "downloaded with your key into ~/.cache/sequence-ai/weights and checked by "
-                                            "their sha256 - a @seq.concurrent policy's acts batched in its sizes as the "
-                                            "platform batches them. A robot on this machine connects with "
+    p = sub.add_parser("serve", description="Serve a folder's @sequence_ai.policy, or an official template's by its "
+                                            "name, from this machine until Ctrl-C: the class "
+                                            "built as the platform builds it - its init= filled, hf:// weights "
+                                            "downloaded from Hugging Face, a template's with your key into "
+                                            "~/.cache/sequence-ai/weights and checked by "
+                                            "their sha256 - a @sequence_ai.concurrent policy's acts batched in its "
+                                            "sizes as the platform batches them. A robot on this machine connects with "
                                             "sequence_ai.connect(\"http://127.0.0.1:8000\", token=\"...\") and the "
                                             "token it prints, one on another machine with this machine's address on "
                                             "your network in place of 127.0.0.1: the line it prints as it starts says "
@@ -309,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--time", action="store_true",
                    help="time the policy on this machine and serve nothing: built and warmed up as served, the "
                         "speed-ups kept, then each batch size's first call and the p50, p95 and p99 of "
-                        "100 more on its @seq.sample, and the GPU memory it held")
+                        "100 more on its @sequence_ai.sample, and the GPU memory it held")
     p.add_argument("--port", type=_port, default=8000, help="the port it listens on (default 8000)")
     p.add_argument("--host", default=None,
                    help="the address it listens on (default: every address of this machine; 127.0.0.1: this one only)")
@@ -360,10 +352,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the difference from eager mode's answers you accept for the switches above: a number (the "
                         "largest absolute difference), or max_abs=...,mean_abs=...,cosine=...")
 
-    p = sub.add_parser("train", description="Train a folder's @seq.policy on this machine, by the loss and the "
-                                            "optimizer its class has: @seq.loss(steps=, batch_size=) on the method "
-                                            "that returns a batch's loss, @seq.optimizer on the one that returns the "
-                                            "optimizer, and @seq.lora(rank=) for a LoRA. The class is built as "
+    p = sub.add_parser("train", description="Train a folder's @sequence_ai.policy on this machine, by the loss and the "
+                                            "optimizer its class has: @sequence_ai.loss(steps=, batch_size=) on the "
+                                            "method that returns a batch's loss, @sequence_ai.optimizer on the one "
+                                            "that returns the optimizer, and @sequence_ai.lora(rank=) for a LoRA. The "
+                                            "class is built as "
                                             "sequence serve builds it. A run that was stopped - Ctrl-C, a machine "
                                             "taken away - goes on where it was when the command is run again. What "
                                             "training changed is written to one folder, which sequence serve --weights "
@@ -456,13 +449,11 @@ def build_parser() -> argparse.ArgumentParser:
         plugin.register(ap, sub)
 
 
-
-
     if "arm" not in sub.choices:
-        arms = _group(ap, sub, "arm", "An arm - one robot - in a folder: its arm.py's @seq.arm class and its URDF")
+        arms = _group(ap, sub, "arm", "An arm - one robot - in a folder: its arm.py's @arm class and its URDF")
         p = arms.add_parser("check", help="say whether a folder is an arm to push, or what keeps it from being one",
                             description="Check a folder as `sequence arm push` would: its arm.py imports and names one "
-                                        "@seq.arm class with observation(raw) and action(native, state), its URDF "
+                                        "@arm class with observation(raw) and action(native, state), its URDF "
                                         "(hardware=) reads, is one tree, has finite limits on its revolute and "
                                         "prismatic joints and its meshes are in the folder. Prints the arm and its "
                                         "package's sha256 as JSON, or says, a line each, what keeps it from being "

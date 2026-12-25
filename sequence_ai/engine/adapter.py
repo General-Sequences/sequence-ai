@@ -457,7 +457,7 @@ class RegisteredAdapter:
             try:
                 # its marked items (sequence_ai.Video, Depth, Tactile) back to the arrays the robot marked - the frame
                 # the robot built, item for item - kept as the episode's latest observation
-                frame = self._obs.take(episode_id, seq, frame)
+                frame = self._read(episode_id, seq, frame)
                 if frame is obs_format.DROPPED and self._observe is None:
                     return {"ok": True, "dropped": True, "gap": True}
                 if frame is obs_format.DROPPED:
@@ -472,6 +472,16 @@ class RegisteredAdapter:
             except Exception as exc:  # noqa: BLE001 - the robot's frame or the policy's own error, said by the next act
                 self._fail(episode_id, seq, picture_refused(exc) or exc)
         return refusal(self.failure(episode_id))
+
+    def _read(self, episode_id: str | None, seq, frame):
+        """`frame` read (obs_format), its errors told apart from its observe function's, which it never came to: a
+        marked item that does not decode is the caller's (400), and any other failure this copy's."""
+        try:
+            return self._obs.take(episode_id, seq, frame)
+        except ValueError as exc:
+            raise ConversionError(str(exc)) from exc
+        except Exception as exc:
+            raise _Unseen(_unread(seq, exc)) from exc
 
     def _act(self, latest, kwargs: dict, episode_id: str | None):
         """An act, which carries no data - every input came by observe: beside an observe function the act function is
@@ -490,7 +500,7 @@ class RegisteredAdapter:
         try:
             sig.bind(**kwargs)
         except TypeError as exc:
-            raise ConversionError(f"{what}{sig} is called with no data beside its @seq.observe function, its "
+            raise ConversionError(f"{what}{sig} is called with no data beside its @observe function, its "
                                   f"observations went there: {exc}") from None
         return self._infer(**kwargs)
 
@@ -563,10 +573,8 @@ class RegisteredAdapter:
         """What an act says of its episode's frame that failed: one its observe function raised on, or one that did not
         read - or of its @seq.on_episode that raised as it began (_BEGAN)."""
         if seq is _BEGAN:
-            return f"@seq.on_episode raised as the episode began: {type(exc).__name__}: {exc}"
-        if isinstance(exc, _Unseen):
-            return str(exc)
-        return _frame_failed(seq, exc) if self._observe is not None else _unread(seq, exc)
+            return f"@on_episode raised as the episode began: {type(exc).__name__}: {exc}"
+        return str(exc) if isinstance(exc, _Unseen) else _frame_failed(seq, exc)
 
     def failure(self, episode_id: str | None) -> BaseException | None:
         """What every act of an episode one of whose frames failed is raised - a new one each time, as one raised again
@@ -578,8 +586,7 @@ class RegisteredAdapter:
         if failed is LET_GO:
             return ConversionError(SAID)
         seq, exc = failed
-        caller = seq is not _BEGAN and (isinstance(exc, ConversionError) if self._observe is not None
-                                        else isinstance(exc, ValueError))
+        caller = seq is not _BEGAN and isinstance(exc, ConversionError)
         # the caller's, said with why the frame was refused: a key of the platform's (reserved_key), one that did not
         # read as the policy reads it (observation)
         error = ConversionError(self._said(seq, exc), getattr(exc, "reason", None)) if caller \
@@ -707,7 +714,7 @@ class RegisteredAdapter:
         plans as they are), or, for an async one, its coroutine, which the caller awaits on the clock's loop. Never on
         the act path: the model's round trip it wraps must stay off every act."""
         if self._plan is None:
-            raise RuntimeError("policy has no @seq.plan binding")
+            raise RuntimeError("policy has no @plan binding")
         try:
             latest = self._obs.latest(episode.id)
         except obs_format.NoObservation:
@@ -927,8 +934,8 @@ class RegisteredAdapter:
         return inputs
 
     def _sizes(self) -> list:
-        """The batch sizes its infer is called with: those it lists (@seq.concurrent), and 1."""
-        return sorted({int(s) for s in (self.batch or {}).get("sizes") or ()} | {1})
+        """The batch sizes its infer is called with: those it lists (@seq.concurrent), or 1."""
+        return sorted({int(s) for s in (self.batch or {}).get("sizes") or (1,)})
 
     def _listed(self, acts: list, handed: list, lists: dict) -> list:
         """With collate=False: the calls that answer `acts` (their places in the batch), each (its acts, the call) -
@@ -949,7 +956,7 @@ class RegisteredAdapter:
                 self._infer([handed[i] for i in part], **kwargs)
             if not isinstance(out, (list, tuple)) or len(out) != len(part):
                 got = f"{type(out).__name__} of {len(out)}" if isinstance(out, (list, tuple)) else type(out).__name__
-                raise TypeError(f"a @seq.concurrent infer returns one ActionChunk per observation: {len(part)} in, "
+                raise TypeError(f"a @concurrent infer returns one ActionChunk per observation: {len(part)} in, "
                                 f"{got} out")
             return list(out)
 
@@ -963,7 +970,8 @@ class RegisteredAdapter:
         rows past its own, and those rows left out of the answer - each parameter one value, `seed` a list of the
         batch's rows, and `episode` the group's acts' own episodes alone, never a stateful one handed twice. Its answer
         is split back (stack.unstack). The batcher sends a listed size, so a batch whose acts all set the same
-        parameters is never padded. Acts that do not stack, or not as infer takes them by name, go apart (_apart), and
+        parameters is padded only for a policy of one size alone. Acts that do not stack, or not as infer takes them by
+        name, go apart (_apart), and
         one that does not alone is Failed in `out`. A policy with an observe function is handed no inputs: its `episode`
         list says whose acts."""
         groups: dict[str, list[int]] = {}
@@ -985,7 +993,7 @@ class RegisteredAdapter:
         calls, waiting = [], list(groups.values())
         while waiting:
             part = waiting.pop(0)
-            # its rows: the group's acts, then the last of them again up to a listed size (never past the batch's own)
+            # its rows: the group's acts, then the last of them again up to a listed size
             size = min((s for s in self._sizes() if s >= len(part)), default=len(part))
             rows = part + [part[-1]] * (size - len(part))
             args, named = [], {}
@@ -1072,7 +1080,7 @@ class RegisteredAdapter:
         try:
             self._on_episode(episode=episode)
         except Exception as exc:  # noqa: BLE001 - the episode ended whatever its hook did
-            say(f"@seq.on_episode for episode {episode_id} raised {type(exc).__name__}: {exc}")
+            say(f"@on_episode for episode {episode_id} raised {type(exc).__name__}: {exc}")
         finally:
             at(episode, None)
 
@@ -1108,7 +1116,8 @@ def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any, train
 
 
 class _Unseen(RuntimeError):
-    """A frame its observe function can never be handed: the policy's state would go on without it."""
+    """A frame the policy can never be handed, said as it is: its video follows a gap, which an observe function's state
+    would go on without, or reading it broke."""
 
 
 def _frame_failed(seq, exc: BaseException) -> str:
@@ -1122,16 +1131,16 @@ def _frame_failed(seq, exc: BaseException) -> str:
 
 
 def _unread(seq, exc: BaseException) -> str:
-    """What an episode's calls say of its frame that did not read, on a policy with no observe function of its own: a
-    marked item the robot sent that does not decode (marked.MarkedError, a ValueError), or a failure of the copy's."""
+    """What an episode's calls say of its frame that did not read: a marked item the robot sent that does not decode
+    (marked.MarkedError, a ValueError), or a failure of the copy's."""
     if isinstance(exc, ValueError):
         return f"frame {seq} was refused: {exc}"
     return f"frame {seq} could not be read: {type(exc).__name__}: {exc}"
 
 
 # The decorator that marks each method, as its errors say it.
-_ARG = {SeqFlags.INFER: "@seq.infer", SeqFlags.OBSERVE: "@seq.observe", SeqFlags.ON_EPISODE: "@seq.on_episode",
-        SeqFlags.SHUTDOWN: "@seq.shutdown", SeqFlags.PLAN: "@seq.plan", SeqFlags.SAMPLE: "@seq.sample"}
+_ARG = {SeqFlags.INFER: "@infer", SeqFlags.OBSERVE: "@observe", SeqFlags.ON_EPISODE: "@on_episode",
+        SeqFlags.SHUTDOWN: "@shutdown", SeqFlags.PLAN: "@plan", SeqFlags.SAMPLE: "@sample"}
 # Where an episode's failure is kept in place of a frame's number: its @seq.on_episode raised as it began (_begin).
 _BEGAN = "start"
 

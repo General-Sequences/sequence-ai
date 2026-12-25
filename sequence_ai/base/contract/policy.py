@@ -39,9 +39,9 @@ ArmRefs = Annotated[list[ArmRef], Field(min_length=1, max_length=ARMS_MAX)]
 
 
 
-ARM_FIELDS_GONE = {"robot": 'robot is gone - an arm is what a policy is made for: @seq.policy(arm="franka-panda"), '
+ARM_FIELDS_GONE = {"robot": 'robot is gone - an arm is what a policy is made for: @policy(arm="franka-panda"), '
                             'arm an arm\'s name',
-                   "control": "control is gone - a policy answers in its arm's own actions: @seq.policy(arm=...) alone"}
+                   "control": "control is gone - a policy answers in its arm's own actions: @policy(arm=...) alone"}
 
 __all__ = [
     "Episodes",
@@ -318,7 +318,8 @@ class Concurrency(BaseModel):
     its version's build check, whose timing its workers on that card seat by (one on another card times them beside its
     first robots, a robot a copy until then)
 , and a
-    batch of some other number of acts split into them - 1 always among them, a lone robot's act being a batch of one.
+    batch of some other number of acts split into them - 1 among them, a lone robot's act being a batch of one - or one
+    size alone, which every batch is filled up to.
     A copy seats as many robots
     as the largest size whose batch answers their control loops in time, and its worker holds an early act a little so
     robots fall into one batch.
@@ -346,8 +347,9 @@ class Concurrency(BaseModel):
             raise ValueError("each batch size is a whole number from 1 to 256")
         if v != sorted(set(v)):
             raise ValueError("the batch sizes go in ascending order, each once")
-        if v and v[0] != 1:
-            raise ValueError("the batch sizes begin with 1: a lone robot's act is a batch of one")
+        if len(v) > 1 and v[0] != 1:
+            raise ValueError("the batch sizes begin with 1, a lone robot's act being a batch of one, or are one size "
+                             "alone, which every batch is filled up to")
         return v
 
 
@@ -628,19 +630,19 @@ class PolicyRegistration(BaseModel):
         if self.spec.planner is not None:
             other = sorted(f.name for f in self.bindings if f not in _PLANNER_BINDS)
             if other:
-                raise ValueError(f"a planner answers no act: it binds @seq.plan, @seq.shutdown and @seq.sample alone, "
+                raise ValueError(f"a planner answers no act: it binds @plan, @shutdown and @sample alone, "
                                  f"not {', '.join(other)}")
             if SeqFlags.PLAN not in self.bindings or self.plan_every_s is None:
-                raise ValueError("a planner plans: it binds one @seq.plan(every_s=...)")
+                raise ValueError("a planner plans: it binds one @plan(every_s=...)")
         elif (SeqFlags.PLAN in self.bindings) != (self.plan_every_s is not None):
-            raise ValueError("a policy's @seq.plan says how often it plans: it binds one @seq.plan(every_s=...)")
+            raise ValueError("a policy's @plan says how often it plans: it binds one @plan(every_s=...)")
         return self
 
     @model_validator(mode="after")
     def _built_by_its_constructor(self) -> "PolicyRegistration":
         if self.constructor is not None:
             if SeqFlags.LOAD in self.bindings:
-                raise ValueError("a policy built by its constructor (constructor) has no @seq.load: its constructor is "
+                raise ValueError("a policy built by its constructor (constructor) has no @load: its constructor is "
                                  "its load")
             if SeqFlags.INFER not in self.bindings and self.spec.planner is None:
 

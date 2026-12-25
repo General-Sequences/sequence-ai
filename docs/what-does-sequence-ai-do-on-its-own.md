@@ -17,15 +17,19 @@ a test named after each line holds it.
 | With `connect(observe=)`, `act()` waits for its answer | Until 5 s after the act began, its wait for the call before it counted in; or after its last read, where it read the robot again after a wait | `Unavailable` (details.reason `"waited"`), saying the answer has not come back; one that comes after goes to no act |
 | Once the robot runs, an act waits for its worker: one starting in place of the last, a place in line, its connection made again, room on it | 30 s an act, or `startup_timeout_s` if you set it lower; for a connection that is still opening, until the picture you gave `observe()` is 5 s old; the policy's own time on an answer is not cut | `Unavailable`, naming the time limit when it ends the wait |
 | A server that holds as much from its robots as it has room for turns more observations away, and they are sent again until it takes them | Until the picture the act goes on is 5 s old | `Unavailable` (details.reason `"waited"`), saying there was no room; the next `act()` tries again |
-| With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28, where an observation still takes over 0.15 s to go up, you are told once that smaller pictures, or fewer a second, would keep up |
+| With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28, where an observation still takes over 0.15 s to go up, you are told once that smaller pictures, or fewer a second, would keep up, and the least a connection has to carry |
+| Your connection takes over 5 s to carry one observation | Seen while an act waits, from the first observation on | With `connect(observe=)` each act raises `Unavailable` (details.reason `"waited"`, details.upload_s how long one observation takes), saying first what the connection carries and what would keep up: `pictures="auto"` where it does. Where your loop calls `observe()` itself, the first two acts on a worker raise it, and each after them is answered from a picture that old |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
-| A policy with `@seq.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried; and with your own `sequence serve`, while the network is out, what it keeps of an episode, 960 observations or 60 MB | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried, or how many wait; nothing is queued behind it, nothing left out. On the platform, after some 5 s without a network, the policy begins a new episode from the newest observation, and a warning says so |
+| A policy with `@sequence_ai.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried, or the first of it not answered for in 5 s; and on any connection, one that is out too, what its server keeps of an episode, 960 observations or 60 MB, once the first of it has waited 5 s | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried, or how many wait and for how long none has reached it; nothing is queued behind it, nothing left out, and the episode goes on once the network is back and what waited has gone up. Where the platform has put the robot on another worker by then, one that cannot go on with the episode begins a new one from the last 5 s of what waited, and a warning says how many are left out |
 | An act reconnects after a failed try, a lost connection, or its worker stopping for good | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
 | When its worker is gone and the platform has no other - the deployment is stopped, or the platform does not answer - an act asks the platform again | At most 10 times in any 60 s: at once, then 1 s after it last asked, 2 s, 4 s, 8 s, and every 10 s. While a worker starts, or the robot is in line, as often as the platform says; while its own worker is silent and still tried (the next line), every 2 s | An act in between raises what the platform last answered. Once there is a worker, the next act that asks goes on there |
 | An act its worker leaves unanswered goes back to that worker the moment the network lets it through again, while the platform is asked where the robot's place is. With a standby, it goes there at once instead | About 6 s an act, or 30 s while the platform has not answered; and 3 times in a row with no act answered there | What the platform answered is raised, or that the worker was not reached. The next `act()` tries again |
+| While an act waits for the platform to say which worker its robot goes to, a connection to the platform that went with the network is left for a new one | A new one tried once a second. The platform is asked again only where it did not get the question, or the network went before its answer came | After 30 s, `Unavailable`; the next `act()` asks again |
 | A connection that went silent - the network dropped without a word - is left for a new one to the same worker, whether your robot acts or only observes. One whose worker is only busy, or whose network is only slow, is kept | Looked for once nothing has come of the worker for 4 s, on a slow network 3 s after what is on its way had time to arrive: a new connection tried once a second, and every 5 s after a minute, while your robot observes or acts | Your robot goes on on the new one, in the same episode, and an act that was on its way is run once. While none opens, `act()` raises as the lines above say |
 | A robot that only observes keeps the observations it sent, to send again should its worker need them | 960 of them, 60 MB of them, or the last 5 s, whichever is more | The oldest are let go. Only a server of your own that is started again before the episode's first act would have needed them: the policy begins a new episode there |
+| `close()`, and the end of a `with`, gives the robot's seat back, waits for an act still on its way, sends the last reports and ends the episode | 5 s for all of it, on a network that is gone too; what `connect(record=)` still has to write to your disk is waited for besides, 30 s at most | The act is let go of: `act()` raises `Interrupted`, saying the policy was closed, on the thread that waits in it, and a line on stderr says no answer came. A second Ctrl+C ends the program without the wait for the network |
 | A robot goes on acting on its worker while the platform is slow or cannot be reached, and asks the platform again behind its acts | 1 hour with no answer from the platform at all | `Unavailable` (details.reason `"platform_unheard"`), saying for how long. The same policy goes on once the platform answers |
+| On a network that lets out port 443 alone, a robot goes by that port, and tries the port it could not reach again, beside what it does | 10 s later, then twice as long after each time, once an hour at most, while the robot is connected | It goes on once an hour: one connection, which no act waits for. Once that port answers, the robot goes to any port again |
 
 A first act, before the robot has moved, waits out a start as `wait_until_ready()` does: within `startup_timeout_s`,
 else as long as the platform gives the start. A program that has to stop `connect()`'s wait from another thread, where
@@ -60,6 +64,13 @@ Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()`
   connection keeps up. The act is pinned to what it read, and where the call before it still runs, it reads the robot
   only once that call has ended, so what another thread hands over while it waits is older than its read. Without
   `connect(observe=)` there is no read to pin an act to.
+- **It never sends anything of an episode that has ended.** Where `end_episode()` comes while another thread is in
+  `act()`, an act not sent by then raises `Unavailable` (details.reason `"episode_ended"`), and a loop that asks again
+  on one goes on with its next episode; one its worker has is answered first. An observation being made as its episode
+  ends goes nowhere.
+- **It never makes `observe()` wait for the platform once your robot is connected.** Called on a camera's own thread
+  while an act waits for the platform, it returns at once. Your policy is sent the picture, or, while the robot moves to
+  another worker, gets it with the next `act()`.
 - **It never sends an act ahead of the observations it is answered from.** On the robot's stream an act goes once the
   last observation of its episode before it is written whole: its worker waits for them 3 s at most, and on a slow line
   an act that went ahead of them was refused and its observations sent again.
@@ -79,10 +90,11 @@ Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()`
 ## When it tells you something
 
 - `connect()`'s wait: a line every 30 s, as above.
-- A connection that does not keep up with your cameras: once, after a few seconds of it - not for a stall, not while a
-  worker comes up - with what each picture comes to, how many a second, what the connection carried, and which of
-  auto's levels would keep up. When recent acts have answered, the warning gives the median and 90th percentile
-  age of their observations when the answers arrived - of fewer than ten, the median and the oldest.
+- A connection that does not keep up with your cameras: once, after a few seconds of it - not for a stall, not for
+  answers that come back late, not while a worker comes up - with what each picture comes to, how many a second, what
+  the connection carried, and which of auto's levels would keep up. When recent acts have answered, the warning gives
+  the median and 90th percentile age of their observations when the answers arrived - of fewer than ten, the median
+  and the oldest.
 - The function you gave `connect(observe=)` hands back the same picture twice in a row, byte for byte: a camera that is
   stuck, or one that hands back a frame it kept. Said once.
 - A loop that observes once before each act as well as `connect(observe=)`: each step goes twice. Said once; a loop that
@@ -177,6 +189,9 @@ sequence-ai's own tests, each named after what it holds:
   `test_red_a_line_silent_for_longer_than_an_act_waits_is_gone_back_to_by_the_next`,
   `test_red_a_worker_that_opens_and_answers_nothing_is_left_to_the_platform`,
   `test_with_a_standby_the_act_goes_there_at_once_and_its_worker_is_not_dialed`
+- Asking the platform through an outage: `test_red_asked_while_the_network_is_out_it_is_answered_soon_after`,
+  `test_red_an_answer_lost_with_the_network_is_asked_for_again`,
+  `test_with_the_network_there_it_is_asked_once_at_once_on_the_connection_kept_open`
 - A connection that went silent:
   `test_red_a_robot_that_only_observes_is_on_a_good_connection_of_its_own_server_before_it_acts`,
   `test_red_an_act_on_a_dead_connection_waits_no_longer_than_it_takes_to_open_another`,
@@ -191,6 +206,15 @@ sequence-ai's own tests, each named after what it holds:
 - While the platform does not answer: `test_red_a_lease_that_comes_due_holds_no_act_while_the_platform_is_busy`,
   `test_red_a_platform_that_holds_every_connect_12_s_holds_no_act`,
   `test_red_a_robot_the_platform_never_answers_acts_on_only_so_long`
+- An episode that has ended: `test_ended_as_act_reads_the_robot_the_act_is_never_sent_and_says_why`,
+  `test_ended_as_its_act_goes_nothing_of_it_begins_the_episode_again`,
+  `test_an_act_its_worker_has_is_answered_and_the_episode_ends_after_it`,
+  `test_an_observation_in_the_making_as_its_episode_ends_goes_nowhere`
+- `observe()` while an act waits for the platform: `test_red_a_camera_goes_on_while_an_act_waits_for_its_lease`,
+  `test_red_a_camera_goes_on_while_the_robot_is_moved`,
+  `test_red_a_camera_goes_on_while_the_next_worker_has_yet_to_say_it_reads_the_episode_back`
+- A port its network stopped: `test_red_a_port_stopped_is_tried_again_ever_less_often_and_one_try_at_a_time`,
+  `test_red_a_network_of_443_alone_stays_one_and_no_act_waits_for_a_try`
 - An act behind its observations: `test_red_an_act_waits_till_the_observation_it_follows_is_written_whole`,
   `test_red_on_a_slow_line_the_acts_first_piece_comes_after_the_last_of_its_observation`
 - Pictures: `test_never_lowers_picture_quality_without_auto`,

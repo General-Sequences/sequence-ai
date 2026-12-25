@@ -5,6 +5,7 @@ of that episode and of no other, and training reads the others as if it were not
 import json
 import re
 import shutil
+import sys
 
 import numpy as np
 import pytest
@@ -13,9 +14,11 @@ pa = pytest.importorskip("pyarrow")
 pq = pytest.importorskip("pyarrow.parquet")
 av = pytest.importorskip("av")
 
+from sequence_ai._core.dataset import _replaceable  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes  # noqa: E402
 from sequence_ai.engine.lerobot_check import check  # noqa: E402
-from sequence_ai.errors import InvalidRequest  # noqa: E402
+from sequence_ai.engine.lerobot_writer import Writer  # noqa: E402
+from sequence_ai.errors import InvalidRequest, MissingPackage  # noqa: E402
 
 FPS, LENGTHS = 20, (40, 30, 50)
 STARTS = [0, 40, 70, 120]
@@ -488,3 +491,23 @@ def test_a_column_nobody_filled_in_is_said_and_holds_no_episode_back(tmp_path):
     put("observation.effort", {i: [0.0, 1.0] for i in range(70)})(folder / V3["data"])             # and now some did
     assert [(each["episode"], each["why"]) for each in check(folder).wrong] == \
         [(2, "observation.effort is nan at frame 0, and at 49 more")]
+
+
+@pytest.mark.parametrize("does", [check, lambda folder: Episodes(folder, hz=FPS, horizon=4),
+                                  lambda folder: Writer(folder.parent / "another", fps=FPS),
+                                  lambda folder: _replaceable(folder, {})],
+                         ids=["checked", "trained on", "written", "exported over"])
+def test_a_pyarrow_that_does_not_load_beside_this_machines_numpy_is_not_said_to_be_missing(does, tmp_path, monkeypatch):
+    folder = dataset(tmp_path / "towels")
+    (tmp_path / "newest" / "pyarrow").mkdir(parents=True)
+    (tmp_path / "newest" / "pyarrow" / "__init__.py").write_text(
+        "raise ImportError('pyarrow requires NumPy 2.0 or newer, found 1.26.4')\n")
+    for name in [m for m in sys.modules if m.split(".")[0] == "pyarrow"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path / "newest"))
+    monkeypatch.setattr(np, "__version__", "1.26.4")
+    with pytest.raises(MissingPackage) as said:
+        does(folder)
+    assert (said.value.message, said.value.hint) == (
+        "a LeRobot dataset is parquet files, and pyarrow does not load beside numpy 1.26.4: pyarrow requires NumPy 2.0 "
+        "or newer, found 1.26.4", "pip install 'pyarrow<26'")

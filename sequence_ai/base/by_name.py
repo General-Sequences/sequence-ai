@@ -43,7 +43,7 @@ INFER_PLATFORM = frozenset({"seed", "episode"})
 OBSERVE_PLATFORM = frozenset({"step", "episode"})
 
 
-WAKE_ON = ('@seq.plan(wake_on=...) is a list of the observation\'s keys whose arrival plans at once, each a string - '
+WAKE_ON = ('@plan(wake_on=...) is a list of the observation\'s keys whose arrival plans at once, each a string - '
            'wake_on=["say"]: an observation that holds "say" plans its episode then, its clock going on beside')
 
 _VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -119,14 +119,14 @@ def ends(parameters: Iterable[inspect.Parameter], what: str) -> str | None:
         return None
     name = what.rsplit(".", 1)[-1]
     took = f"takes {' and '.join(taken)}" if taken else "takes no episode"
-    return (f"{what} {took}: @seq.on_episode runs as an episode begins and as it ends, handed the episode alone - "
+    return (f"{what} {took}: @on_episode runs as an episode begins and as it ends, handed the episode alone - "
             f"write def {name}(self, episode) and read episode.phase ('start' or 'end') and episode.id")
 
 
 
 
 
-RESET_GONE = ("@seq.reset is gone: use @seq.on_episode, which runs as an episode begins (episode.phase == 'start') and "
+RESET_GONE = ("@reset is gone: use @on_episode, which runs as an episode begins (episode.phase == 'start') and "
               "as it ends")
 
 
@@ -141,7 +141,7 @@ def plan_refused(plan: Any, *, infer_takes_episode: bool) -> str | None:
     """
     name = getattr(plan, "__name__", "plan")
     if inspect.isgeneratorfunction(plan) or inspect.isasyncgenfunction(plan):
-        return (f"@seq.plan {name} returns its plan rather than yielding it: return the value, which is kept in "
+        return (f"@plan {name} returns its plan rather than yielding it: return the value, which is kept in "
                 'episode.state["seq.plans"] (None keeps the plans as they are)')
     try:
         params = inspect.signature(plan).parameters
@@ -150,11 +150,11 @@ def plan_refused(plan: Any, *, infer_takes_episode: bool) -> str | None:
     others = [n for n, p in params.items()
               if n not in ("self", "robot") and p.default is inspect.Parameter.empty and p.kind not in _VARIADIC]
     if "robot" not in params or others:
-        return (f"@seq.plan is handed the robot alone: write def {name}(self, robot) - read what it needs from "
+        return (f"@plan is handed the robot alone: write def {name}(self, robot) - read what it needs from "
                 'robot.state, and return the plan, which is kept in episode.state["seq.plans"] (None keeps the plans '
                 "as they are)")
     if not infer_takes_episode:
-        return ("a policy with @seq.plan reads its plans where its act function runs: take episode in it and read "
+        return ("a policy with @plan reads its plans where its act function runs: take episode in it and read "
                 'episode.state.get("seq.plans"), which has no plan until the first one returns')
     return None
 

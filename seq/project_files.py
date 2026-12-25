@@ -40,7 +40,7 @@ IGNORE_FILE = ".seqignore"
 
 
 ARM_DIR = "arm"
-ARM_WHY = ("the robot's arm (arm/arm.py's @seq.arm class): it runs on the robot, so a deploy never uploads it - a "
+ARM_WHY = ("the robot's arm (arm/arm.py's @arm class): it runs on the robot, so a deploy never uploads it - a "
            "robot runs it as it is with connect(..., arm=\"<this folder>/arm\")")
 
 

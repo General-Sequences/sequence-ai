@@ -62,8 +62,11 @@ pip install sequence-ai
 
 The same package goes on the GPU and on the robot: Python 3.10 or later, on Linux or macOS (a robot can `connect()` from
 3.9). A policy deployed to the platform runs on the Python its image names: 3.10, 3.11 (the default), 3.12 or 3.13 -
-`seq.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
+`sequence_ai.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
 model's own torch (2.4 or later) or JAX (0.4.30 or later).
+
+On Linux with Python 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer. On an older one, Ubuntu 18.04 say,
+connect from Python 3.9: on 3.10 or later pip installs an old release there, 0.64.1, without a word.
 
 In one environment with `lerobot[dataset]`, `sequence-ai` has to be 0.79 or later: where `pip show sequence-ai` says an
 older one, run `pip install -U sequence-ai "lerobot[dataset]"`.
@@ -74,7 +77,8 @@ Humble and Jazzy ship (1.21.5 or later) as it is
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
 General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
-3.10 or later on macOS, Linux x86_64 and aarch64, Windows AMD64): only the platform needs it
+3.10 or later on macOS, Linux x86_64 and aarch64 with glibc 2.28 or musl 1.2 or newer, Windows AMD64): only the platform
+needs it
 ([what is open source, and what is hosted](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)).
 
 ## Quick start
@@ -110,17 +114,17 @@ with sequence_ai.connect("http://127.0.0.1:8000",
 
 ```python
 import numpy as np
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
 class QuickstartPolicy_user:
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         observation_user = {"image": np.zeros((224, 224, 3), dtype=np.uint8), "state": np.zeros(7, dtype=np.float32)}
         return [("observe", observation_user), ("act",)] * 3          # an observation, then an act, three times
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, observation_user):
         joints_user = observation_user["state"]                     # your model here: the next 10 steps, 7 joints each
         steps_user = np.arange(1, 11, dtype=np.float32)[:, None]    # 1 to 10 steps from now, one a row
@@ -159,10 +163,11 @@ outside your arm's limits is not written, and `move()` raises `sequence_ai.error
 off and by how much.
 
 The robot plays 15 steps a second (`hz`), uses the first 8 steps of each chunk (`action_chunk_valid_len`), and asks for
-the next chunk at step 5 (`action_chunk_replan_at`). A policy that serves robots in batches (`@seq.concurrent`) and is too
-slow to batch within those steps can set `max_wait_for_batch`: how long, in seconds, a robot waits for an answer so that
-its request shares a batch. [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names ending in
-`_user` are yours to change.
+the next chunk at step 5 (`action_chunk_replan_at`). A policy that serves robots in batches (`@sequence_ai.concurrent`)
+and is too slow to batch within those steps can set `max_wait_for_batch`: how long, in seconds, a robot waits for an
+answer so that its request shares a batch.
+[Quickstart](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md) has the whole loop. Names
+ending in `_user` are yours to change.
 
 - **An official template**: `sequence init pi05-droid my_pi05_user`, then `sequence serve` in that folder
   ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md)).
@@ -202,8 +207,8 @@ slack an action chunk leaves. Getting a GPU near the robot is the routing layer,
 
 | Component | What it does | To add it | Requires |
 |---|---|---|---|
-| [`sequence serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@seq.policy` class to robots elsewhere: on a thread of its own, pings answered at once, a warm-up on its `@seq.sample`, pictures and compressed arrays restored, a `@seq.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
-| [`optimize`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/optimize.py) | Makes a policy faster on its GPU: each speed-up is kept only when its outputs on your observations stay exactly the same and acts are at least 10% faster. `sequence serve` runs it on the `@seq.sample` episode. The speed-ups that change the outputs run with the difference you accept. | nothing with `sequence serve`, else one call | torch 2.4 or later and a CUDA GPU, or JAX |
+| [`sequence serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@sequence_ai.policy` class to robots elsewhere: on a thread of its own, pings answered at once, a warm-up on its `@sequence_ai.sample`, pictures and compressed arrays restored, a `@sequence_ai.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
+| [`optimize`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/optimize.py) | Makes a policy faster on its GPU: each speed-up is kept only when its outputs on your observations stay exactly the same and acts are at least 10% faster. `sequence serve` runs it on the `@sequence_ai.sample` episode. The speed-ups that change the outputs run with the difference you accept. | nothing with `sequence serve`, else one call | torch 2.4 or later and a CUDA GPU, or JAX |
 | [`load`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/load.py) | Reads a model's weights onto the GPU from one contiguous file in parallel reads, through the page cache where memory holds it: in about 60% of the time of a checkpoint read tensor by tensor from a cold disk, every tensor the bytes it was packed with. | one call to pack, one to load | torch for a GPU, or JAX |
 | [`batcher`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/batcher.py) | Batches the calls waiting for a model into one call, in the batch sizes the model lists. | one object, one `await` | nothing |
 | [`replicas`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/replicas.py) | Runs replicas of a model, each in its own process on the GPU assigned to it, and replaces one that dies. | one object, one `await` | nothing |

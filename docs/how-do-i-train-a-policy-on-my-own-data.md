@@ -1,8 +1,8 @@
 # How do I train a policy on my own data?
 
-Add a loss and an optimizer to the class you serve, `@seq.loss` and `@seq.optimizer`, and run `sequence train` on a
-LeRobot dataset. One class trains and serves, so the policy learns from observations as it will be handed them. Below,
-a small network learns to push a T across a table from LeRobot's 206 demonstrations of it.
+Add a loss and an optimizer to the class you serve, `@sequence_ai.loss` and `@sequence_ai.optimizer`, and run
+`sequence train` on a LeRobot dataset. One class trains and serves, so the policy learns from observations as it will be
+handed them. Below, a small network learns to push a T across a table from LeRobot's 206 demonstrations of it.
 
 ## Train it, then serve it
 
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 from torch import nn
 
-import seq
+import sequence_ai
 
 DEVICE_user = "cuda" if torch.cuda.is_available() else "cpu"
 STEPS_user = 16                                        # the steps of an answer, each an x and a y on a table 512 wide
@@ -35,31 +35,31 @@ class Model_user(nn.Module):
         return hand_user[:, None] + 100 * moved_user
 
 
-@seq.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8,
-            image=seq.Image.debian_slim().uv_pip_install("torch"))         # what GS's platform installs for it
+@sequence_ai.policy(name="pusht", hz=10, action_chunk_valid_len=STEPS_user, action_chunk_replan_at=8,
+                    image=sequence_ai.Image.debian_slim().uv_pip_install("torch"))  # what GS's platform installs for it
 class PushT_user:
     def __init__(self):
         self.model_user = Model_user().to(DEVICE_user)
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         observation_user = {"observation.image": np.zeros((96, 96, 3), dtype=np.uint8),
                             "observation.state": np.full(2, 256, dtype=np.float32)}
         return [("observe", observation_user), ("act",)] * 3
 
-    @seq.concurrent(sizes=[1, 2, 4, 8])                    # a batch of observations in, as the loss is handed them
-    @seq.infer
+    @sequence_ai.concurrent(sizes=[1, 2, 4, 8])            # a batch of observations in, as the loss is handed them
+    @sequence_ai.infer
     @torch.inference_mode()
     def infer_user(self, observations_user: dict[str, torch.Tensor]):
         return self.model_user(observations_user["observation.image"], observations_user["observation.state"])
 
-    @seq.loss(steps=1_000, batch_size=64)
+    @sequence_ai.loss(steps=1_000, batch_size=64)
     def loss_user(self, observations_user: dict[str, torch.Tensor], actions, mask):
         planned_user = self.model_user(observations_user["observation.image"], observations_user["observation.state"])
         off_user = ((planned_user - actions) / 100).square().mean(-1)
         return (off_user * mask).sum() / mask.sum()        # past an episode's end there is nothing to learn
 
-    @seq.optimizer
+    @sequence_ai.optimizer
     def optimizer_user(self, params):
         return torch.optim.AdamW(params, lr=1e-3)
 ```
@@ -103,7 +103,7 @@ chunk_user = policy_user.act()                              # (16, 2): 16 steps,
 
 ## An official template
 
-Four have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
+Five have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
 
 - [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
@@ -111,6 +111,8 @@ Four have their loss and their optimizer on their class, and an arm that reads t
 - [molmoact2-yam](https://generalsequences.com/templates/molmoact2-yam/): Ai2's MolmoAct2, for two YAM arms
 - [gr00t-droid](https://generalsequences.com/templates/gr00t-droid/): NVIDIA's GR00T N1.7, for a Franka Panda with
   DROID's cameras
+- [pi05-droid](https://generalsequences.com/templates/pi05-droid/): Physical Intelligence's π0.5, for a Franka Panda
+  with DROID's cameras
 
 ```bash
 sequence init molmoact2-so101 my_molmoact2_user
@@ -123,13 +125,14 @@ README says which cameras and numbers it reads.
 
 ## The loss
 
-`@seq.loss(steps=1_000, batch_size=64)` trains on 1,000 batches of 64 frames. The method takes:
+`@sequence_ai.loss(steps=1_000, batch_size=64)` trains on 1,000 batches of 64 frames. The method takes:
 
-- **The observations**, its first argument, as `@seq.infer` is handed a batch of them: each array with one more axis in
-  front, text a list. Annotated `dict[str, torch.Tensor]`, the arrays are tensors, on the GPU where there is one.
+- **The observations**, its first argument, as `@sequence_ai.infer` is handed a batch of them: each array with one more
+  axis in front, text a list. Annotated `dict[str, torch.Tensor]`, the arrays are tensors, on the GPU where there is
+  one, and each batch is there before your loss asks for it.
 - **`actions`**, a torch tensor, `(batch_size, steps, numbers a step)`: what was done from each observation on, for
   `action_chunk_valid_len` steps. For a model that answers more than are played, say how many:
-  `@seq.loss(steps=..., batch_size=..., action_chunk_len=50)`.
+  `@sequence_ai.loss(steps=..., batch_size=..., action_chunk_len=50)`.
 - **`mask`**, where it has it: `(batch_size, steps)`, False past an episode's end, where the last action is repeated.
 - **`success`**, where it has it: `(batch_size,)`, whether each comes from [a success](#failures).
 - **`intervention`**, where it has it: `(batch_size, steps)`, whether a person drove each step.
@@ -138,19 +141,19 @@ It returns one number, or that and more to log: `return loss_user, {"pixels": pi
 
 ## LoRA
 
-With `@seq.lora`, the policy's weights stay as they are and two small matrices on each linear layer are trained.
+With `@sequence_ai.lora`, the policy's weights stay as they are and two small matrices on each linear layer are trained.
 Without that line, every weight that takes a gradient is.
 
 ```python
-import seq
+import sequence_ai
 
 
 class Towels_user:
     def __init__(self, weights_dir):
         self.model_user = load_model_user(weights_dir)
 
-    @seq.lora(rank=16, whole="action_head")                # the action head trained whole, the other layers by a LoRA
-    @seq.loss(steps=20_000, batch_size=64)
+    @sequence_ai.lora(rank=16, whole="action_head")        # the action head trained whole, the other layers by a LoRA
+    @sequence_ai.loss(steps=20_000, batch_size=64)
     def loss_user(self, observations_user, actions):
         return self.model_user.loss_user(observations_user, actions)
 ```
@@ -165,17 +168,19 @@ says how the names begin.
 
 ## The optimizer
 
-`@seq.optimizer` is handed the weights that are trained and returns any torch optimizer, or a tuple of several and
-their learning rate schedulers, each stepped once a step. One that takes `steps` is handed how many there are.
+`@sequence_ai.optimizer` is handed the weights that are trained and returns any torch optimizer, or a tuple of several
+and their learning rate schedulers, each stepped once a step. One that takes `steps` is handed how many there are.
+On a GPU, `torch.optim.AdamW(params, lr=1e-3, fused=True)` takes less memory: without `fused`, each step of torch's
+AdamW makes a copy of the weights it moves.
 
 ```python
 import torch
 
-import seq
+import sequence_ai
 
 
 class PushT_user:
-    @seq.optimizer(clip_norm=1.0)                          # the gradients scaled down where their norm is above 1
+    @sequence_ai.optimizer(clip_norm=1.0)                  # the gradients scaled down where their norm is above 1
     def optimizer_user(self, params, steps):
         matrices_user = [weight_user for weight_user in params if weight_user.ndim == 2]
         rest_user = [weight_user for weight_user in params if weight_user.ndim != 2]
@@ -185,29 +190,29 @@ class PushT_user:
 
 ## Normalize by the data
 
-`@seq.stats` is handed the statistics of the data before the training, and the same again wherever the trained policy
-is built to serve: `mean`, `std`, `min`, `max`, `q01` and `q99`, numpy arrays, of `actions` and of each of the
+`@sequence_ai.stats` is handed the statistics of the data before the training, and the same again wherever the trained
+policy is built to serve: `mean`, `std`, `min`, `max`, `q01` and `q99`, numpy arrays, of `actions` and of each of the
 observation's numbers.
 
 ```python
 import torch
 
-import seq
+import sequence_ai
 
 
 class PushT_user:
     mean_user, std_user = 0, 1                             # until it is trained
 
-    @seq.stats
+    @sequence_ai.stats
     def stats_user(self, stats):
         self.mean_user = torch.as_tensor(stats["actions"]["mean"], device=DEVICE_user)
         self.std_user = torch.as_tensor(stats["actions"]["std"], device=DEVICE_user)
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, observations_user: dict[str, torch.Tensor]):
         return self.model_user(observations_user) * self.std_user + self.mean_user
 
-    @seq.loss(steps=1_000, batch_size=64)
+    @sequence_ai.loss(steps=1_000, batch_size=64)
     def loss_user(self, observations_user: dict[str, torch.Tensor], actions):
         wanted_user = (actions - self.mean_user) / self.std_user
         return (self.model_user(observations_user) - wanted_user).square().mean()
@@ -225,6 +230,44 @@ class Towels_user:
             self.model_user.gradient_checkpointing_enable()     # less memory, and slower
 ```
 
+## A policy that answers in JAX
+
+What is trained is a torch module. A policy that answers with something else, in JAX, TensorFlow or an engine of its
+own, holds a torch module of the same model where it is built to be trained, and `@sequence_ai.trained` is how it takes
+what that one learned. In JAX, which such a policy has installed already (`pip install jax`):
+
+```python
+import jax
+
+import sequence_ai
+
+
+class Towels_user:
+    def __init__(self, weights_dir, *, training=False):
+        if training:
+            self.model_user = load_in_torch_user(weights_dir)       # what your loss trains
+        else:
+            self.params_user = load_in_jax_user(weights_dir)        # what your infer answers with
+
+    @sequence_ai.trained
+    def trained_user(self, changed):
+        for name_user, change_user in changed.items():
+            key_user = name_user.removeprefix("model_user.")
+            self.params_user[key_user] = jax.device_put(change_user(self.params_user[key_user]))
+```
+
+It is called once, where the trained policy is built to serve, after its constructor. `changed` holds a function for
+each weight training changed, by its name in the torch module, `model_user.layers.0.weight`. `change_user` takes that
+weight as your policy has it, an array whose axes are in the torch module's order, and returns it as it is now, in the
+same precision, a LoRA added. Where yours keeps a matrix the other way round, turn it both ways:
+`change_user(kept_user.T).T`.
+
+A `jax.jit` function that reads `self.params_user` itself, and that your constructor has already run, goes on answering
+with the weights as they were: hand it them as an argument.
+
+An error says so where a weight is not the one the training began from, turned the wrong way round or of another
+checkpoint, and where one that was trained is left out.
+
 ## Datasets
 
 `--dataset` takes a LeRobot dataset, v3.0 or v2.1: a folder, or `hf://org/name`, `hf://org/name@revision` for one of
@@ -234,6 +277,8 @@ its revisions.
   `observation.images.top`, `(height, width, 3)` uint8 RGB; and `task`, the episode's instruction. Depth saved as
   16-bit or float images comes as it was saved, `(height, width)`.
 - **Rate.** Its frames a second are a whole multiple of the policy's `hz`: 30 train a policy at 30, 15 or 10.
+- **Memory.** The pictures a run has decoded stay in memory until it ends, in up to a quarter of the machine's, and its
+  next pass over the dataset does not decode them again.
 - **Several.** Repeat `--dataset` to train on them together. Two whose names or shapes differ are refused, with what
   differs.
 - **Your robot's own runs.** A dataset `sequence data export` wrote has the names your robot sent. The robot has to
@@ -392,11 +437,11 @@ each teaches:
 ```python
 import torch
 
-import seq
+import sequence_ai
 
 
 class Towels_user:
-    @seq.loss(steps=20_000, batch_size=64)
+    @sequence_ai.loss(steps=20_000, batch_size=64)
     def loss_user(self, observations_user: dict[str, torch.Tensor], actions, mask, intervention):
         off_user = (self.model_user(observations_user) - actions).square().mean(-1)     # (batch_size, steps)
         weight_user = mask * torch.where(intervention, 1.0, 0.1)
@@ -431,10 +476,12 @@ the constructor gave it: keep it in a buffer.
 
 The folder is `./<the policy's name>-trained`, or the one `--out` names:
 
-- `trained.safetensors`: the weights training changed, and what `@seq.stats` was handed. The policy above has every
+- `trained.safetensors`: the weights training changed, and what `@sequence_ai.stats` was handed. The policy above has every
   weight in it, 1.7 MB; with a LoRA it holds the LoRA's matrices and what `whole=` names.
-- `log.jsonl`: `step`, `loss`, what else your loss returned, `lr`, `steps_s` and the time `at`, about 1,000 lines a run.
-- `checkpoint.pt`, until the run is finished: what the same command goes on from.
+- `log.jsonl`: `step` and `of` how many, `loss`, what else your loss returned, `lr`, `steps_s`, the time `at`, and in
+  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run.
+- `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
+  it was written after.
 
 The policy is built from the weights it began from, and these go over them. Those the class's `weights=` names are
 downloaded; a folder of your own is named beside:
@@ -444,7 +491,7 @@ sequence serve towels --weights ./base --weights ./towels-trained
 ```
 
 To train on from there, name the folder, and another to write. The new run begins with its weights, by the same
-`@seq.lora`, and normalizes by its statistics:
+`@sequence_ai.lora`, and normalizes by its statistics:
 
 ```bash
 sequence train pusht --dataset ./more --weights ./pusht-trained --out ./pusht-trained-2
@@ -484,7 +531,7 @@ than `--max-usd`; waiting for a card is not billed.
 
 ## What it does not train
 
-- **A policy in JAX.** What is trained is a torch module the policy holds, `self.model_user = ...`; one with none is
-  refused.
-- **What `@seq.observe` keeps.** A policy with it trains on single frames: its loss is handed observations as the robot
-  sends them, without the ones before.
+- **A model with no torch module of it.** What is trained is one the policy holds, `self.model_user = ...`; one with
+  none is refused. [A policy that answers in JAX](#a-policy-that-answers-in-jax) holds one to be trained.
+- **What `@sequence_ai.observe` keeps.** A policy with it trains on single frames: its loss is handed observations as
+  the robot sends them, without the ones before.

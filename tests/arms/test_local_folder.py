@@ -144,8 +144,11 @@ def test_a_folder_is_packed_once_for_its_files_however_often_it_connects(tmp_pat
     assert robot.load("./arm").sha256 == real(folder)[1] != edited.sha256
     (edited.folder / "helpers.py").write_text("raise RuntimeError('changed in the cache')\n")
     (folder / "helpers.py").chmod(0o644)
-    mended = robot.load("./arm")
+    with pytest.warns(UserWarning, match=f"helpers.py changed in .*To run it, make the change in {folder}"):
+        mended = robot.load("./arm")                    # opened from a traceback, which names the copy
     assert mended.sha256 == edited.sha256 and (mended.folder / "helpers.py").read_text().endswith("# edited\n")
+    kept, = (tmp_path / "cache" / "changed" / "my-panda-user").glob("*/helpers.py")
+    assert kept.read_text() == "raise RuntimeError('changed in the cache')\n"
 
 
 def test_the_robot_is_told_once_that_it_runs_a_local_folder(tmp_path, robot_here):
@@ -198,7 +201,7 @@ def test_each_connects_report_says_the_local_folder_ran():
     from sequence_ai.act.policy import Policy
 
     records, transport = [], SimpleNamespace(on_trace=None, close=lambda: None)
-    reporter = SimpleNamespace(record=records.append, close=lambda: None)
+    reporter = SimpleNamespace(record=records.append, close=lambda within_s: None)
     arm = robot.RobotArm("my-pi05-user", "ab" * 32, Path("/x"), object(), local=Path("/robot/my_pi05_user/arm"))
     policy = Policy(transport, model="p_user", reporter=reporter, arm=arm)
     transport.on_trace({"connect_id": "c" * 32, "outcome": "ok"})

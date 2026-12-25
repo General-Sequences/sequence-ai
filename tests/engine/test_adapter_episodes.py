@@ -21,6 +21,7 @@ pytest.importorskip("sequence_ai.base")
 
 from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.base.by_name import RESET_GONE  # noqa: E402
+from sequence_ai.base.codec import marked  # noqa: E402
 from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec  # noqa: E402
 from sequence_ai.engine import adapter, record  # noqa: E402
 from sequence_ai.engine.convert import ConversionError  # noqa: E402
@@ -99,7 +100,7 @@ def test_its_hook_runs_as_an_episode_begins_and_as_it_ends_with_the_same_episode
 def test_an_episode_whose_hook_raises_as_it_begins_fails_alone_said_by_its_every_act_and_begins_again_once_ended():
     _Hooked.broken = {"bad"}
     a = _adapter()
-    said = "@seq.on_episode raised as the episode began: ValueError: no gripper"
+    said = "@on_episode raised as the episode began: ValueError: no gripper"
     assert a.observe({"x": 1}, episode_id="bad", seq=0) == {"ok": False, "error": said, "reason": None}
     for _ in range(2):
         with pytest.raises(RuntimeError, match=f"^{said}$") as raised:
@@ -162,6 +163,20 @@ def test_an_episode_whose_frame_failed_answers_no_act_however_many_others_fail_a
         assert [c[:2] for c in a._inst.calls if c[1] == "older"] in ([], [("start", "older")])
 
 
+@pytest.mark.parametrize("cls, bindings", [(_Hooked, HOOKED), (_Latest, {SeqFlags.INFER: "act"})],
+                         ids=["an observe function", "no observe function"])
+def test_a_frame_that_does_not_decode_is_its_robots_to_put_right(cls, bindings):
+    """None of the policy's code has seen it: told "observe raised", its author looks for the fault in his own."""
+    a = _adapter(bindings, episodes="own" if cls is _Hooked else None, cls=cls)
+    assert a.observe({"x": 1}, episode_id="e", seq=0) == {"ok": True}
+    bad = {"x": {marked.MARK: "depth", "v": 2, "codec": "zstd-delta", "dtype": "<u2", "shape": [2], "data": b""}}
+    refused = a.observe(bad, episode_id="e", seq=1)
+    assert refused["reason"] == "observation" and refused["error"].startswith("frame 1 was refused: ")
+    with pytest.raises(ConversionError) as said:
+        a.infer(episode_id="e")
+    assert str(said.value) == refused["error"]
+
+
 def test_an_episode_pushed_out_of_its_copy_is_still_refused():
     """The copy keeps as many as its server places on it: one pushed out by others, its end never having reached the
     copy, may go on - and began again there, its failure forgotten."""
@@ -183,7 +198,7 @@ def test_a_hook_that_raises_as_an_episode_ends_is_said_on_the_servers_log_and_th
     a.observe({"x": 1}, episode_id="e1", seq=0)
     assert a.episode_reset("e1") is None
     assert "e1" not in a._episodes
-    assert "@seq.on_episode for episode e1 raised ValueError: the log is full" in capsys.readouterr().out
+    assert "@on_episode for episode e1 raised ValueError: the log is full" in capsys.readouterr().out
 
 
 def test_an_episode_that_never_began_on_a_copy_or_ended_there_already_has_no_end_there():
@@ -259,7 +274,7 @@ def test_a_hook_that_raises_as_an_act_is_run_again_fresh_is_that_acts_error_and_
     _Hooked.broken = {"e1"}
     for _ in range(2):
         [failed] = a.infer_batch(seeds=[None], episode_ids=["e1"], params=[None], keeps=[4], fresh=[True])
-        assert "@seq.on_episode raised as the episode began: ValueError: no gripper" in str(failed.error)
+        assert "@on_episode raised as the episode began: ValueError: no gripper" in str(failed.error)
     assert "e1" not in a._episodes
 
 
@@ -272,7 +287,7 @@ def test_what_a_checkpoint_takes_of_an_episode_is_its_state_never_its_local():
 
 
 def test_a_policy_that_marks_seq_reset_is_refused_where_it_is_loaded_in_the_sdks_words():
-    with pytest.raises(TypeError, match=r"^_Hooked\.on_episode: @seq\.reset is gone: use @seq\.on_episode") as refused:
+    with pytest.raises(TypeError, match=r"^_Hooked\.on_episode: @reset is gone: use @on_episode") as refused:
         _adapter({SeqFlags.INFER: "act", SeqFlags.RESET: "on_episode"})
     assert str(refused.value) == f"_Hooked.on_episode: {RESET_GONE}"
 

@@ -46,7 +46,7 @@ import numpy as np
 
 from .._core import marked_observe
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import _inside, _reading
+from .lerobot_check import _inside, _reading, with_numpy
 
 __all__ = ["VERSION", "Writer", "instruction"]
 
@@ -746,6 +746,7 @@ def _histogram(picture: np.ndarray) -> np.ndarray:
 
 # --- files ------------------------------------------------------------------------------------------------------------
 def _parquet() -> tuple:
+    with_numpy()
     try:
         import pyarrow as pa
         import pyarrow.parquet as pq

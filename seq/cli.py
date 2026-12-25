@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from seq._http import RetryReads
 from seq.cli_json import _print_json
-from seq.cli_parser import _OVERVIEW, build_parser
+from seq.cli_parser import build_parser
 from seq.errors import SeqAuthoringError
 from sequence_ai._core.plugins import first
 from sequence_ai._core.printable import printable as _printable

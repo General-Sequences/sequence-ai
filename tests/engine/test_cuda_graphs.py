@@ -281,15 +281,22 @@ def cuda_names(monkeypatch):
     return state
 
 
+@pytest.mark.parametrize("own", [False, True])
 @pytest.mark.parametrize("mode", [torch.no_grad, torch.inference_mode])
-def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copies_of_them(cuda_names, mode):
+def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copies_of_them(cuda_names, mode, own):
     """Under torch.autocast a float32 weight is cast once and its copy kept until the autocast exits, which frees it: a
     graph that read the copies would replay whatever came to hold that memory. _Graph, inside an autocast whose copies
     the eager run before it made, reads the weights and its own inputs alone, and leaves autocast's cache as it was -
-    after a capture that fails too."""
-    model = torch.nn.Sequential(*(torch.nn.Linear(16, 16) for _ in range(4)))
+    after a capture that fails too. `own`: the model turns autocast on itself, in one turned off around the act, which
+    keeps its copies as long."""
+    model = layers = torch.nn.Sequential(*(torch.nn.Linear(16, 16) for _ in range(4)))
+    around = torch.autocast("cpu", dtype=torch.bfloat16, enabled=not own)
+    if own:
+        def model(x):
+            with torch.autocast("cpu", dtype=torch.bfloat16):
+                return layers(x)
     x = torch.randn(2, 16)
-    storages = {t.untyped_storage()._cdata for t in model.parameters()}
+    storages = {t.untyped_storage()._cdata for t in layers.parameters()}
     captured = {}
 
     @contextlib.contextmanager
@@ -305,7 +312,7 @@ def test_a_graph_captured_inside_autocast_reads_the_weights_never_autocasts_copi
             super().__init__(*args)
 
     cuda_names.capture = capture
-    with mode(), torch.autocast("cpu", dtype=torch.bfloat16):
+    with mode(), around:
         model(x)                                                       # eager mode first, as _try runs it: copies made
         Graph(model, (x,), {}, None)
         assert torch.is_autocast_cache_enabled()
@@ -642,63 +649,6 @@ class _Net(torch.nn.Module):
 
     def forward(self, x):
         return x + self.lin(x)
-
-
-class _Checking:
-    """A policy that checks what it holds before it runs, as a flow policy's reference path does (FLUX's
-    `assert isinstance(self.dit, JointSingleSeq), "call prepare_inference before prediction"`, and its type itself),
-    then draws its noise from the random state passed to its call and calls its net 4 times on it."""
-
-    def __init__(self) -> None:
-        self.net = _Net()
-
-    def act(self):
-        assert isinstance(self.net, _Net) and type(self.net) is _Net, "call prepare_inference before prediction"
-        y = torch.randn(1, 8)
-        for _ in range(4):
-            y = self.net(y)
-        return y
-
-
-class _Denoiser(torch.nn.Module):
-    """A small flow model's denoiser: 12 blocks of a norm, a 256-wide linear layer and a GELU, which is many small
-    kernels per step that a graph replays without launching each."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.blocks = torch.nn.ModuleList(
-            torch.nn.Sequential(torch.nn.LayerNorm(256), torch.nn.Linear(256, 256), torch.nn.GELU()) for _ in range(12))
-
-    def forward(self, x):
-        for block in self.blocks:
-            x = x + 0.1 * block(x)
-        return x
-
-
-class _Flow:
-    """A policy on the GPU that checks what it holds before it runs, as FLUX's reference path does, then denoises the
-    noise its call draws in 10 steps."""
-
-    def __init__(self) -> None:
-        self.dit = _Denoiser().cuda().eval()
-
-    def act(self):
-        assert isinstance(self.dit, _Denoiser), "call prepare_inference before prediction"
-        with torch.no_grad():
-            x = torch.randn(1, 256, device="cuda")
-            for _ in range(10):
-                x = self.dit(x)
-            return x.cpu()
-
-
-class _Strict(_Checking):
-    """A policy whose own code rejects a net whose forward is not its class's, as code that inspects or swaps its
-    modules' forward may."""
-
-    def act(self):
-        if "forward" in vars(self.net):
-            raise RuntimeError("this net's forward is not its own")
-        return super().act()
 
 
 def test_a_model_that_is_itself_a_module_is_counted_by_its_own_paths():

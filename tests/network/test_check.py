@@ -485,7 +485,7 @@ def test_a_server_that_takes_no_robots_stream_says_so_and_sends_no_act():
         rows, status = check.run(url, pings=2)
     got, said = by_name(rows), "does not take the robot's stream (no x-seq-stream/3 in X-Seq-Act-Formats)"
     assert got["server"].status == "no" and said in got["server"].detail
-    for name in ACTS:
+    for name in ("pings when idle", *ACTS):                 # its /ping answers 200, and says nothing of either
         assert got[name] == check.Row("--", name, "needs a server that takes the robot's stream")
     assert status == 1
 

@@ -4,6 +4,7 @@
 answers as it does, whatever the policy is made of, and told from a folder that is anybody else's."""
 import copy
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -324,6 +325,255 @@ def test_a_stopped_run_goes_on_from_the_weights_it_was_begun_from_alone(tmp_path
     with pytest.raises(InvalidRequest, match="taken was begun from other weights than these .* model.0.weight among"):
         run(Wide(moved=1e-3), tmp_path / "taken", lora=LORA)
     assert ends_as(whole, run(Wide(), tmp_path / "taken", lora=LORA)[0])
+
+
+# --- a policy that answers with no torch module ----------------------------------------------------------------------
+def takes(method):
+    method.__seq_trained__ = {}
+    return method
+
+
+def turned(array):
+    return array.T if array.ndim == 2 else array
+
+
+class Three(Plain):
+    """A matrix as wide as it is high among its layers, which turned the wrong way round is of the right shape."""
+
+    def __init__(self, dtype=torch.float32, moved=0.0):
+        torch.manual_seed(0)
+        self.model = torch.nn.Sequential(torch.nn.Linear(3, 16), torch.nn.ReLU(), torch.nn.Linear(16, 16),
+                                         torch.nn.ReLU(), torch.nn.Linear(16, 4)).to(dtype)
+        with torch.no_grad():
+            for weight in self.model.parameters():
+                weight.add_(moved)
+
+
+class Numbers(Three):
+    """Trained as a torch module, and answers without one: with numpy arrays under names of its own, each matrix the
+    other way round, as a model in another framework keeps them."""
+
+    def __init__(self, dtype=torch.float32, moved=0.0, training=False):
+        super().__init__(dtype, moved)
+        if not training:
+            self.arrays = {name.replace(".", "/"): self.kept(turned(weight.detach())) for name, weight in
+                           self.model.named_parameters()}
+            del self.model
+
+    def kept(self, tensor):
+        return tensor.numpy().copy()
+
+    def answer(self, state):
+        if hasattr(self, "model"):
+            return super().answer(state)
+        x = np.asarray(state, np.float32)
+        for at in (0, 2, 4):
+            x = (np.maximum(x, 0) if at else x) @ self.arrays[f"{at}/weight"] + self.arrays[f"{at}/bias"]
+        return torch.as_tensor(x).reshape(-1, 2, 2)
+
+    @takes
+    def take(self, changed):
+        for name, change in changed.items():
+            at = name.removeprefix("model.").replace(".", "/")
+            self.arrays[at] = turned(change(turned(self.arrays[at])))
+
+
+ONES = {"every weight": (None, 6), "lora": (LORA, 3), "a lora and a layer whole": ({**LORA, "whole": r"\.4\."}, 4)}
+
+
+def learned(out, lora=None, make=Numbers, **how):
+    """What `make`'s policy answers, trained into `out`."""
+    policy = make(training=True, **how)
+    run(policy, out, lora=lora)
+    with torch.no_grad():
+        return policy.answer(STATE)
+
+
+@pytest.mark.parametrize("lora, count", ONES.values(), ids=ONES)
+def test_a_policy_without_a_torch_module_answers_as_the_one_that_was_trained(tmp_path, lora, count):
+    wanted, served = learned(tmp_path, lora), Numbers()
+    before = served.answer(STATE)
+    assert trained.lay(tmp_path, served) == count
+    assert torch.allclose(served.answer(STATE), wanted, atol=1e-5) and not torch.allclose(before, wanted, atol=1e-2)
+
+
+def test_one_built_to_be_trained_has_them_laid_over_its_module(tmp_path):
+    """As one that trains on from an earlier run is: what it answers with is there."""
+    wanted, again = learned(tmp_path), Numbers(training=True)
+    trained.lay(tmp_path, again)
+    assert torch.allclose(again.answer(STATE), wanted, atol=1e-5)
+
+
+@pytest.mark.parametrize("kind", ["bfloat16", "float16", "a torch tensor", "read only"])
+def test_a_weight_comes_back_as_it_was_handed(tmp_path, kind):
+    """In its own precision and its own kind, and the array handed in is left as it was."""
+    ml_dtypes = pytest.importorskip("ml_dtypes") if kind == "bfloat16" else None
+    dtype = {"bfloat16": torch.bfloat16, "float16": torch.float16}.get(kind, torch.float32)
+
+    class Kept(Numbers):
+        def kept(self, tensor):
+            if kind == "bfloat16":
+                return tensor.contiguous().view(torch.int16).numpy().view(ml_dtypes.bfloat16).copy()
+            held = tensor.clone() if kind == "a torch tensor" else tensor.numpy().copy()
+            if kind == "read only":
+                held.flags.writeable = False
+            return held
+
+        def __init__(self, **how):
+            super().__init__(dtype, **how)
+
+    learned(tmp_path, LORA, Kept)
+    laid, served = Three(dtype), Kept()
+    before = dict(served.arrays)
+    held = {name: copy.deepcopy(array) for name, array in before.items()}
+    trained.lay(tmp_path, laid)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                      # torch warns of an array it may not write in
+        trained.lay(tmp_path, served)
+    for name, weight in laid.model.named_parameters():
+        now, was = served.arrays[name.replace(".", "/")], before[name.replace(".", "/")]
+        assert type(now) is type(was) and now.dtype == was.dtype and now.shape == was.shape
+        as_torch = torch.as_tensor(np.asarray(now, np.float32))
+        # one LoRA added to two layouts of one weight: a matrix product may end in another last bit on x86
+        assert torch.allclose(as_torch, turned(weight.detach()).float(), atol=1e-6), name
+        assert np.array_equal(np.asarray(was), np.asarray(held[name.replace(".", "/")]))
+
+
+def test_a_weight_is_the_policys_own_and_not_the_files(tmp_path):
+    """Its folder may be written over, or go, while the policy serves."""
+    learned(tmp_path)
+    served, path = Numbers(), tmp_path / trained.FILE
+    trained.lay(tmp_path, served)
+    with open(path, "r+b") as f:
+        start = 8 + int.from_bytes(f.read(8), "little")
+        f.seek(start)
+        f.write(bytes(path.stat().st_size - start))
+    assert all(array.any() for array in served.arrays.values())
+
+
+@pytest.mark.parametrize("lora", [None, LORA], ids=["every weight", "lora"])
+def test_a_weight_handed_as_the_trained_module_does_not_have_it_is_refused(tmp_path, lora):
+    learned(tmp_path, lora)
+
+    class Turned(Numbers):
+        @takes
+        def take(self, changed):
+            for name in ("model.2.weight", "model.0.weight"):
+                with pytest.raises(InvalidRequest) as said:
+                    changed[name](self.arrays[name.removeprefix("model.").replace(".", "/")])
+                self.said.append(str(said.value))
+            super().take(changed)
+
+        said = []
+
+    trained.lay(tmp_path, Turned())
+    square, wide = Turned.said
+    assert square.startswith("model.2.weight, as Turned.take() hands it, is not what it was before the training: ")
+    assert wide.startswith("model.0.weight is (16, 3) in the module that was trained, and Turned.take() hands it as (3")
+
+
+class Heads(Plain):
+    """Widths that are multiples of 32, as a model's are: a layer whose columns are 8 heads of 16, and a picture's
+    patches, as high as they are wide."""
+
+    def __init__(self):
+        torch.manual_seed(0)
+        self.model = torch.nn.ModuleDict({"patch": torch.nn.Conv2d(3, 64, 4, 4), "act": torch.nn.Linear(128, 64)})
+
+    def loss(self, obs, actions):
+        picture = torch.as_tensor(obs["state"]).mean().expand(1, 3, 4, 8)
+        return self.model["act"](self.model["patch"](picture).reshape(1, 128)).square().mean()
+
+
+@pytest.mark.parametrize("lora, name, wrong", [
+    (None, "act", lambda kept: kept.reshape(64, 16, 8).swapaxes(1, 2).reshape(64, 128)),
+    (LORA, "act", lambda kept: kept.reshape(64, 16, 8).swapaxes(1, 2).reshape(64, 128)),
+    (None, "patch", lambda kept: kept.swapaxes(2, 3))],
+    ids=["the heads along one axis", "those under a lora", "a picture's height and width"])
+def test_a_weight_in_another_order_and_of_the_right_shape_is_refused(tmp_path, lora, name, wrong):
+    """What was first in it still is, and its first column is the same."""
+    run(Heads(), tmp_path, lora=lora, steps=1)
+
+    class Serves(Heads):
+        @takes
+        def take(self, changed):
+            for one, change in changed.items():
+                kept = self.kept[one]
+                change(wrong(kept) if one == f"model.{name}.weight" and self.turned else kept)
+
+        def __init__(self, turned):
+            super().__init__()
+            self.turned = turned
+            self.kept = {f"model.{n}": t.detach().numpy() for n, t in self.model.named_parameters()}
+            del self.model
+
+    trained.lay(tmp_path, Serves(turned=False))
+    with pytest.raises(InvalidRequest, match=f"^model.{name}.weight, as .*take.. hands it, is not what it was before "):
+        trained.lay(tmp_path, Serves(turned=True))
+
+
+@pytest.mark.parametrize("lora", [None, LORA], ids=["every weight", "lora"])
+def test_weights_trained_from_another_checkpoint_are_refused_without_a_module_too(tmp_path, lora):
+    learned(tmp_path, lora)
+    with pytest.raises(InvalidRequest, match="is not what it was before the training: build the policy from the wei"):
+        trained.lay(tmp_path, Numbers(moved=1e-2))
+
+
+def test_a_method_that_leaves_a_weight_as_it_was_is_told_of_it(tmp_path):
+    learned(tmp_path, LORA)
+
+    class Forgets(Numbers):
+        @takes
+        def take(self, changed):
+            changed["model.0.weight"](self.arrays["0/weight"].T)
+
+    with pytest.raises(InvalidRequest, match=r"Forgets.take\(\) left 2 of the 3 weights that were trained as they were"
+                                             r", model.2.weight among them: "):
+        trained.lay(tmp_path, Forgets())
+
+
+def test_a_policy_that_has_no_way_to_take_them_is_told_how_to_write_one(tmp_path):
+    learned(tmp_path)
+
+    class Silent(Numbers):
+        take = None
+
+    with pytest.raises(InvalidRequest) as said:
+        trained.lay(tmp_path, Silent())
+    assert str(said.value).startswith("Silent holds no torch module for the trained weights to go over: write how it "
+                                      "takes them,\n    @sequence_ai.trained\n    def trained(self, changed):\n")
+
+
+def test_what_a_module_keeps_beside_its_weights_is_handed_too_and_said_where_it_is_left(tmp_path, monkeypatch):
+    """The running statistics of a normalization, which a run changes and no optimizer does."""
+    from sequence_ai.engine import adapter
+
+    class Batches(Policy):
+        @takes
+        def take(self, changed):
+            self.took = {n: change(self.was[n]) for n, change in changed.items() if "batches" not in n}
+
+    policy, served = Batches(), Batches()
+    run(policy, tmp_path)
+    served.was = {n: t.numpy().copy() for n, t in served.model.state_dict(prefix="model.").items()}
+    del served.model
+    said = []
+    monkeypatch.setattr(adapter, "say", said.append)
+    trained.lay(tmp_path, served)
+    assert np.array_equal(served.took["model.1.running_mean"], policy.model[1].running_mean.numpy())
+    assert said == ["trained: Batches.take() did not take 1 of the buffers of the module that was trained: "
+                    "model.1.num_batches_tracked"]
+
+
+def test_a_file_an_earlier_version_wrote_is_handed_too(tmp_path):
+    """It says nothing of what the weights trained whole were before."""
+    wanted = learned(tmp_path)
+    about = trained.about(tmp_path)
+    about.pop("began")
+    written(tmp_path, about, tensors(tmp_path / trained.FILE))
+    served = Numbers()
+    trained.lay(tmp_path, served)
+    assert torch.allclose(served.answer(STATE), wanted, atol=1e-5)
 
 
 # --- the folder ------------------------------------------------------------------------------------------------------

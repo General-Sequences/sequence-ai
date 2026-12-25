@@ -103,18 +103,21 @@ Standard library and torch only; torch is imported where it is used, so importin
 from __future__ import annotations
 
 import copy
+import functools
+import inspect
 import os
 import re
 import sys
 import threading
 import time
+import types
 import warnings
 import weakref
 from collections import defaultdict
 from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 from itertools import zip_longest
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, NamedTuple, Optional
 
 NOT_A_TENSOR = (bool, int, float, str, type(None))
 # Whether wrapped modules replay their graphs: set it False to time the same model in eager mode, True otherwise.
@@ -208,9 +211,15 @@ def _autocast() -> Optional[str]:
 @contextmanager
 def _live_weights() -> Iterator[None]:
     """What runs here casts a model's own weights under autocast, never a copy that autocast keeps (module notes):
-    autocast's cache is off, and then as it was."""
+    autocast's cache is off, and then as it was. In no autocast there is none to keep, and it is left alone: what
+    torch.compile compiled is compiled again once that changes."""
     import torch
 
+    # one turned off around the call is one too: it keeps the copies that one turned on within makes, until it exits
+    torch.autocast_increment_nesting()
+    if torch.autocast_decrement_nesting() == 0 and _autocast() is None:
+        yield
+        return
     kept = torch.is_autocast_cache_enabled()
     torch.set_autocast_cache_enabled(False)
     try:
@@ -1140,25 +1149,100 @@ def modules_of(inst: Any, depth: int = 3) -> dict[str, object]:
         return {}
     import torch
 
-    found: dict[str, object] = {}
+    return {path: obj for path, obj in _reached(inst, depth) if isinstance(obj, torch.nn.Module)}
+
+
+def _reached(inst: Any, depth: int) -> Iterator[tuple[str, Any]]:
+    """Each object reached from `inst` through attributes and dicts, `depth` levels down, by its path from it; a torch
+    module's own attributes are not searched."""
+    import torch
+
     seen: set[int] = set()
 
-    def walk(obj, path: str, left: int) -> None:
+    def walk(obj, path: str, left: int) -> Iterator[tuple[str, Any]]:
         if id(obj) in seen:
             return
         seen.add(id(obj))
-        if isinstance(obj, torch.nn.Module):
-            found[path] = obj
-            return
-        if left <= 0 or isinstance(obj, (*NOT_A_TENSOR, bytes, type)) or callable(obj) and not hasattr(obj, "__dict__"):
+        yield path, obj
+        if (isinstance(obj, (torch.nn.Module, *NOT_A_TENSOR, bytes, type)) or left <= 0
+                or callable(obj) and not hasattr(obj, "__dict__")):
             return
         items = obj.items() if isinstance(obj, dict) else vars(obj).items() if hasattr(obj, "__dict__") else ()
         for name, value in items:
             if isinstance(name, str) and not name.startswith("__"):
-                walk(value, f"{path}.{name}" if path else name, left - 1)
+                yield from walk(value, f"{path}.{name}" if path else name, left - 1)
 
-    walk(inst, "", depth + 1)
-    return found
+    return walk(inst, "", depth + 1)
+
+
+class Compiled(NamedTuple):
+    """One thing a policy compiled itself (compiled_in). `inside`: the ids of the modules that run in it, as far as its
+    code names them; `graphs`: whether torch.compile launches it as CUDA graphs of its own (mode="reduce-overhead")."""
+    inside: "set[int]"
+    graphs: bool = False
+
+
+def compiled_in(inst: Any, depth: int = 3) -> dict[str, Compiled]:
+    """What the policy `inst` is the names of (as modules_of takes it) compiled itself, by torch.compile - a module it
+    wrapped or compiled in place, a method of one, a function of its own - or by torch.jit.script: each by its path."""
+    parts: dict[str, Compiled] = {}
+    inside, seen = set(), set()
+    if "torch" not in sys.modules:
+        return parts
+    import torch
+
+    def found(fn: Any) -> bool:
+        return (isinstance(fn, types.FunctionType) and id(fn) not in seen and hasattr(fn, "_torchdynamo_orig_callable")
+                and not getattr(fn, "_torchdynamo_disable", False))      # torch.compiler.disable's: never compiled
+
+    def take(path: str, fn: Any, modules: Any, but: Any = None) -> None:
+        """`but`: a module among them whose call is Python's still, what it calls compiled."""
+        seen.add(id(fn))
+        ids = {id(m) for module in modules for m in module.modules() if m is not but}
+        config = getattr(fn, "get_compiler_config", lambda: None)()
+        graphs = isinstance(config, dict) and bool(config.get("triton.cudagraphs"))
+        had = parts.get(path, Compiled(set()))
+        parts[path] = Compiled(had.inside | ids, had.graphs or graphs)
+        inside.update(ids)
+
+    for path, obj in _reached(inst, depth):
+        if found(obj):                                               # a function of the policy's
+            take(path, obj, _named(None, obj._torchdynamo_orig_callable, set()))
+        for name, module in obj.named_modules() if isinstance(obj, torch.nn.Module) else ():
+            at = f"{path}.{name}" if path and name else name or path
+            if id(module) not in inside and isinstance(module, torch.jit.RecursiveScriptModule):
+                parts[at] = Compiled({*map(id, module.modules())})
+                inside.update(parts[at].inside)
+            for attr, fn in () if id(module) in inside else [*vars(module).items()]:
+                if not found(fn):
+                    continue
+                itself = attr in ("forward", "_compiled_call_impl")          # its own call: said as the module
+                take(at if itself else f"{at}.{attr}" if at else attr, fn,
+                     [module] if itself else _named(module, fn._torchdynamo_orig_callable, set()),
+                     but=module if attr == "forward" else None)
+    return parts
+
+
+def _named(obj: Any, fn: Any, seen: set) -> Iterator[Any]:
+    """The torch modules of `obj`'s that `fn`, a method of it, names in its code, and those the methods it names do.
+    `obj` None: what `fn` is bound to. Read under what wraps it, as torch.no_grad does a method."""
+    import torch
+
+    while True:
+        obj = getattr(fn, "__self__", None) if obj is None else obj
+        if not hasattr(fn, "__wrapped__"):
+            break
+        fn = fn.__wrapped__
+    code = getattr(getattr(fn, "__func__", fn), "__code__", None)
+    for name in getattr(code, "co_names", ()) if hasattr(obj, "__dict__") else ():
+        if name in seen:
+            continue
+        seen.add(name)
+        modules = [value for held in (vars(obj), getattr(obj, "_modules", {}))
+                   if isinstance(value := held.get(name), torch.nn.Module)]
+        yield from modules
+        if not modules and inspect.isfunction(method := getattr(type(obj), name, None)):
+            yield from _named(obj, method, seen)
 
 
 def resolve(inst: Any, path: str) -> Any:
@@ -1267,7 +1351,7 @@ class Census:
     modules_of returns them), removed by close(); end_act() ends each run. `gpu`: as _gpu_counted takes it. `raised`:
     the first error one of its own CUDA calls raised - an event's record, the device's synchronize, an elapsed time -,
     raised as it was; None while none has. Each module's `untimed` in a run: its calls there inside a capture, counted
-    and not timed.
+    and not timed. `compiled`: what the policy compiled itself (compiled_in), no module inside it hooked.
 
     WHY what it computes is read from its outputs, beside its time: the time between two CUDA events holds the GPU's
     idle time too, so a module that works on the CPU alone takes as long by them as it keeps the GPU waiting.
@@ -1275,13 +1359,20 @@ class Census:
     (torch.cuda.graph, the first time it sees a shape), its modules called inside that capture as they are counted. An
     event recorded there is part of the graph being captured, which CUDA neither runs then nor lets a program time, and
     the time between two such events is no time the act took. Those calls are counted, their time is not: the capture
-    is the policy's, and counting it leaves it as it would be."""
+    is the policy's, and counting it leaves it as it would be.
+    WHY no hook inside what the policy compiled, and one that does nothing as torch.compile traces it: a hook is
+    compiled with the module it is on, and an event breaks the graph there - a model compiled as it was counted came out
+    in pieces, minutes of compiling on a real one, and stayed so for that shape once the hooks were gone. The modules of
+    torch.jit.script take none."""
 
-    def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None) -> None:
+    def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None,
+                 compiled: Mapping[str, Compiled] = types.MappingProxyType({})) -> None:
         import torch
 
         self._cuda = torch.cuda.is_available()
         self._gpu = _gpu_counted(gpu)
+        compiling = getattr(getattr(torch, "compiler", None), "is_compiling", lambda: False)      # torch 2.3 and later
+        inside = set().union(*(part.inside for part in compiled.values()))
         self.acts: list[dict] = []
         self._act: dict = defaultdict(lambda: {"calls": 0, "keys": set(), "spans": [], "untimed": 0, "gpu": False})
         self._open: dict[int, list] = defaultdict(list)
@@ -1289,9 +1380,11 @@ class Census:
         self.raised: Optional[BaseException] = None
         for root, module in roots.items():
             for name, sub in module.named_modules():
+                if id(sub) in inside or isinstance(sub, torch.jit.RecursiveScriptModule):
+                    continue
                 path = f"{root}.{name}" if root and name else name or root
-                self._hooks.append(sub.register_forward_pre_hook(self._pre(path), with_kwargs=True))
-                self._hooks.append(sub.register_forward_hook(self._post(path), with_kwargs=True))
+                self._hooks.append(sub.register_forward_pre_hook(self._pre(path, compiling), with_kwargs=True))
+                self._hooks.append(sub.register_forward_hook(self._post(path, compiling), with_kwargs=True))
 
     def _mark(self):
         """Now, as a span of a call begins or ends: a CUDA event recorded on the current stream (the wall clock with no
@@ -1317,16 +1410,20 @@ class Census:
                 self.raised = exc
             raise
 
-    def _pre(self, path: str):
+    def _pre(self, path: str, compiling: Callable[[], bool]):
         def hook(module, args, kwargs):
+            if compiling():
+                return
             row = self._act[path]
             row["calls"] += 1
             row["keys"].add(signature(args, kwargs))
             self._open[id(module)].append(self._mark())
         return hook
 
-    def _post(self, path: str):
+    def _post(self, path: str, compiling: Callable[[], bool]):
         def hook(module, args, kwargs, output):
+            if compiling():
+                return
             opened, row = self._open[id(module)], self._act[path]
             if opened:
                 began, ended = opened.pop(), self._mark()
@@ -1411,7 +1508,14 @@ class Calls:
 
     WHY the profiler and not forward hooks: a policy's whole run is often a method that is not a forward (a flow model's
     sampling loop, its noise drawn in it), which no hook sees; the profiler sees every Python call, and only the calls
-    whose `self` is one of the model's modules are kept. `gpu`: as _gpu_counted takes it."""
+    whose `self` is one of the model's modules are kept. `gpu`: as _gpu_counted takes it.
+    WHY none made in a function torch.compile compiled is counted, but its module's path kept (`compiled`): its frames
+    are calls to the profiler too, and a graph put in front of one is compiled with it. WHY a call that launches CUDA
+    graphs of the policy's own - torch.compile's, or torch.cuda's - says so (`replays`): one captured around another
+    fails, or ends the process."""
+
+    # What launches no graph in torch's files of CUDA graphs: transformers asks the first for each mask it makes
+    _ASKS = ("is_current_stream_capturing", "mark_step_begin")
 
     def __init__(self, roots: dict[str, object], *, gpu: Optional[str] = None) -> None:
         import torch
@@ -1425,6 +1529,13 @@ class Calls:
         self.acts: list[list[dict]] = []
         self._stack: list = []
         self._act: list[dict] = []
+        code = os.path.dirname(torch.__file__)
+        self._compile = os.path.join(code, "_dynamo", "eval_frame.py")
+        self._graphs = {os.path.join(code, "cuda", "graphs.py"), os.path.join(code, "_inductor", "cudagraph_trees.py")}
+        self._inside = None                       # the frame of the compiled function under way, and the module that
+        self._wrapped: Optional[str] = None       # is torch.compile's around one, where it is one's
+        self.compiled: set[str] = set()
+        self._launched: set[str] = set()          # the modules, and the methods, that launched graphs of their own
 
     @contextmanager
     def run(self) -> Iterator[None]:
@@ -1441,24 +1552,44 @@ class Calls:
     def _hook(self, frame, event, arg) -> None:
         if event == "call":
             code = frame.f_code
+            if code.co_filename in self._graphs and self._launches(frame):
+                self._launched.update(_method(path, name) for _, path, name, _, _ in self._stack)
+                self._launched.update(() if self._wrapped is None else (self._wrapped,))
+            elif code.co_filename == self._compile and self._inside is None and code in _compiled_calls():
+                self._inside = frame
+                self._wrapped = next((path for at in (frame, frame.f_back) if at is not None and (
+                    path := self._paths.get(id(at.f_locals.get("self")))) is not None), None)
             if not code.co_argcount or code.co_varnames[0] != "self" or code.co_filename.startswith(self._torch):
                 return
             path = self._paths.get(id(frame.f_locals.get("self")))
-            if path is not None:
+            if path is not None and self._inside is not None:
+                self.compiled.add(path)
+            elif path is not None:
                 parent = self._stack[-1][3] if self._stack else None
                 self._stack.append((frame, path, code.co_name, len(self._act), time.perf_counter()))
                 self._act.append({"path": path, "method": code.co_name, "parent": parent, "ms": 0.0, "gpu": False})
+        elif event == "return" and frame is self._inside:
+            self._inside = self._wrapped = None
         elif event == "return" and self._stack and self._stack[-1][0] is frame:
             _, _, _, index, started = self._stack.pop()
             self._act[index].update(ms=(time.perf_counter() - started) * 1e3,          # `arg`: what it returned
                                     gpu=not self._gpu or _computes((), arg, self._gpu))
 
-    def outermost(self, *, most: int = 4) -> list[dict]:
+    def _launches(self, frame) -> bool:
+        """Whether a call in torch's files of CUDA graphs launches one that none can be captured around: not one of this
+        file's own (a policy may install() them itself), whose module runs in eager mode in another's capture."""
+        while frame is not None and frame.f_code.co_filename in self._graphs:
+            if frame.f_code.co_name in self._ASKS:
+                return False
+            frame = frame.f_back
+        return frame is None or frame.f_code.co_filename != Graphed.__call__.__code__.co_filename
+
+    def outermost(self, *, most: Optional[int] = 4) -> list[dict]:
         """The calls worth a whole graph, in the order to try them: each made the same number of times in every run
         counted and returning something computed on the GPU, the outermost first (those no other counted call made),
-        then the calls they made, the slowest first within each; at most `most`. Each as {"path": the module's path, or
-        its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run, "within": the paths of
-        the calls it was made in, there}."""
+        then the calls they made, the slowest first within each; at most `most` (None: all of them). Each as {"path":
+        the module's path, or its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run,
+        "within": the paths of the calls it was made in, there}."""
         if not self.acts:
             return []
         counts = [defaultdict(int) for _ in self.acts]
@@ -1470,9 +1601,7 @@ class Calls:
         first, rows, seen = self.acts[0], [], set()
 
         def named(call: dict) -> str:
-            if call["method"] == "forward":
-                return call["path"]
-            return f"{call['path']}.{call['method']}" if call["path"] else call["method"]
+            return _method(call["path"], call["method"])
 
         def within(call: dict) -> list[str]:
             made_in = None if call["parent"] is None else first[call["parent"]]
@@ -1487,6 +1616,43 @@ class Calls:
                     rows.append({"path": named(call), "calls": counts[0][key], "ms": round(call["ms"], 2),
                                  "within": within(call)})
         return rows[:most]
+
+    def replays(self, path: str) -> bool:
+        """Whether the call at `path` - a module's, or a method's of one - launched CUDA graphs of the policy's own, or
+        a module in it did."""
+        return any(own == path or _within(own, path) for own in self._launched)
+
+    def ran(self, compiled: Mapping[str, Compiled]) -> dict[str, Compiled]:
+        """`compiled` (compiled_in) as the runs ran it: without the modules they called as those are written, and those
+        in them; what is left with none is left out.
+        WHY: a policy may compile what its acts do not run so - torch.compile(model) compiles the model's forward alone,
+        and an act that calls its `sample_actions` runs all of it as it is written -, whose modules are any others."""
+        inside = set().union(*(part.inside for part in compiled.values()))
+        called = {call["path"] for act in self.acts for call in act}
+        tops = {path for i, path in self._paths.items() if i in inside and path in called}
+        plain = {i for i, path in self._paths.items() if i in inside and _under(path, tops)
+                 and not _under(path, self.compiled)}
+        return {path: part._replace(inside=part.inside - plain) for path, part in compiled.items()
+                if not part.inside or part.inside - plain}
+
+
+def _under(path: str, tops: set) -> bool:
+    """Whether the module at `path` is one of those at `tops`, or inside one."""
+    return "" in tops or path in tops or any(path[:i] in tops for i, c in enumerate(path) if c == ".")
+
+
+@functools.lru_cache(maxsize=1)
+def _compiled_calls() -> frozenset:
+    """The code of what torch.compile puts in front of a function. torch.compiler.disable's is in the same file, and
+    what it is in front of runs as it is written."""
+    from torch._dynamo.eval_frame import _TorchDynamoContext
+
+    return frozenset(c for c in _TorchDynamoContext.__call__.__code__.co_consts if isinstance(c, types.CodeType))
+
+
+def _method(path: str, name: str) -> str:
+    """The path of a module's method `name`: the module's own for its forward."""
+    return path if name == "forward" else f"{path}.{name}" if path else name
 
 
 def _depths(act: list[dict]):

@@ -178,7 +178,6 @@ class Split:
             finally:
                 self._calls = {}
 
-        forward.__seq_pipeline_parallel__ = True
         return forward
 
     def _shaped(self, hidden: Any) -> Any:

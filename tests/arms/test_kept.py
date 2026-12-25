@@ -16,13 +16,14 @@ import http.server
 import json
 import sys
 import threading
+import warnings
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from sequence_ai.arms import robot
 from sequence_ai.arms.package import pack
-from sequence_ai.errors import AuthError, InvalidRequest
+from sequence_ai.errors import AuthError, InvalidRequest, SequencesError
 from tests.arms.robots import write_arm
 
 pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="an arm runs on Python 3.10 or later")
@@ -87,8 +88,7 @@ class _Platform:
         if self.old:
             said.update(version=len(versions), package_url=f"/v1/arms/{name}/package?version={len(versions)}")
         else:
-            said.update(scope="platform" if whose[0] is None else
-                        "account-" + hashlib.sha256(whose[0].encode()).hexdigest()[:20],
+            said.update(scope="platform" if whose[0] is None else _scope(whose[0]),
                         package_url=f"/v1/arms/{name}/package?sha256={sha}")
         return 200, {"content-type": "application/json"}, json.dumps(said).encode()
 
@@ -107,8 +107,8 @@ def platform(tmp_path, monkeypatch):
     p.close()
 
 
-def _asked(p):
-    return [path for path, _ in p.asked]
+def _scope(account):
+    return "account-" + hashlib.sha256(account.encode()).hexdigest()[:20]
 
 
 @pytest.mark.parametrize("ref", ["s1-user@v1", "s1-user@v12", "s1-user@latest"])
@@ -196,15 +196,119 @@ def test_each_platform_and_each_owner_keeps_its_own_copy(tmp_path, platform, mon
         other.close()
 
 
-def test_a_kept_copy_whose_files_changed_is_never_run(tmp_path, platform, monkeypatch):
+def _put_aside(tmp_path, name="s1-user"):
+    """Each change kept of the arm, the newest last: its files by their paths."""
+    return [{p.relative_to(d).as_posix(): p.read_text() for p in sorted(d.rglob("*")) if p.is_file()}
+            for d in sorted((tmp_path / "cache" / "changed" / name).glob("*"))]
+
+
+@pytest.mark.parametrize("edited, said", [
+    ({"calibration.json": '{"mine": 1}'}, "calibration.json"),
+    ({"helpers.py": "mine = 1\n", "meshes/new.stl": "mine"}, "helpers.py and meshes/new.stl"),
+    ({f"{i}.txt": "mine" for i in range(5)}, "0.txt, 1.txt and 3 more")], ids=["added", "changed", "many"])
+@pytest.mark.parametrize("how", ["connect", "pull", "push"])
+def test_what_was_changed_by_hand_in_a_copy_is_kept_and_said_as_the_copy_is_made_again(tmp_path, platform, edited, said,
+                                                                                       how):
+    """A robot's owner sets its motors' calibration.json where the arm runs from: it was deleted, and nothing said."""
     first = platform.push("s1-user", write_arm(tmp_path / "s1"))
-    arm = robot.load("s1-user", base_url=platform.url)
-    (arm.folder / "arm.py").write_text((arm.folder / "arm.py").read_text() + "\nraise RuntimeError('changed')\n")
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    whole = {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    for name, text in edited.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(text)
+    with pytest.warns(UserWarning) as told:
+        if how == "push":
+            robot.keep("s1-user", pack(tmp_path / "s1")[0], first, scope=_scope("a"), base_url=platform.url)
+        else:
+            (robot.load if how == "connect" else robot.pull)("s1-user", base_url=platform.url)
+    text, = [str(w.message) for w in told]
+    assert text.startswith(f"arm s1-user: {said} changed in {folder}, "), text
+    assert f"{tmp_path / 'cache' / 'changed' / 's1-user'}/" in text and 'arm="./my_arm"' in text, text
+    assert _put_aside(tmp_path) == [edited]
+    now = {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*")
+           if p.is_file() and "__pycache__" not in p.parts}
+    assert now == {rel: data for rel, data in whole.items() if "__pycache__" not in rel}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert robot.load("s1-user", base_url=platform.url).sha256 == first
+
+
+def test_the_platforms_arm_changed_by_hand_says_the_command_that_writes_a_folder_of_ones_own(tmp_path, platform,
+                                                                                            monkeypatch):
+    monkeypatch.delenv("SEQUENCES_API_KEY")
+    platform.push("s1-user", write_arm(tmp_path / "s1"), owner=None)
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    (folder / "calibration.json").symlink_to(write_arm(tmp_path / "mine") / "robot.urdf")         # a link is one too
+    with pytest.warns(UserWarning, match="calibration.json changed in ") as told:
+        robot.load("s1-user", base_url=platform.url)
+    assert str(told[0].message).endswith("To run it, `sequence init s1-user my_s1_user_user`, put it there and connect "
+                                         'with arm="./my_s1_user_user"'), told[0].message
+    kept, = (tmp_path / "cache" / "changed" / "s1-user").glob("*/calibration.json")
+    assert kept.is_symlink() and (tmp_path / "mine" / "robot.urdf").is_file()
+
+
+def test_a_copy_that_only_lacks_files_is_made_again_with_nothing_said(tmp_path, platform, recwarn):
+    first = platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    (folder / "helpers.py").unlink()
+    assert robot.load("s1-user", base_url=platform.url).sha256 == first and (folder / "helpers.py").is_file()
+    assert _put_aside(tmp_path) == [] and not recwarn.list
+
+
+def test_a_copy_changed_here_and_no_way_to_download_it_says_what_keeps_it_from_running(tmp_path, platform, monkeypatch):
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    (folder / "arm.py").write_text("mine = 1\n")
     with monkeypatch.context() as m:
         m.delenv("SEQUENCES_API_KEY")
-        with pytest.raises(AuthError, match="no key"):
+        with pytest.raises(AuthError, match="no key") as refused:
             robot.load("s1-user", base_url=platform.url)
-    assert robot.load("s1-user", base_url=platform.url).sha256 == first
+    assert refused.value.hint.startswith(f"arm.py changed in {folder}, "), refused.value.hint
+    assert "set SEQUENCES_API_KEY" in refused.value.hint
+    platform.close()
+    with pytest.raises(SequencesError) as unreached:
+        robot.load("s1-user", base_url=platform.url)
+    assert f"arm.py changed in {folder}, " in str(unreached.value)
+    assert (folder / "arm.py").read_text() == "mine = 1\n" and _put_aside(tmp_path) == []
+
+
+def test_two_programs_that_connect_at_once_to_a_copy_changed_by_hand_both_connect(tmp_path, platform, monkeypatch):
+    """Each robot of a cell runs a program of its own, started together: the other one moved the file first."""
+    first = platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    (folder / "calibration.json").write_text("mine")
+    move = robot.os.replace
+
+    def second(source, to):
+        if str(source).endswith("calibration.json"):
+            move(source, to)                                       # the other program's
+        move(source, to)
+    monkeypatch.setattr(robot.os, "replace", second)
+    with pytest.warns(UserWarning, match="calibration.json changed in "):
+        assert robot.load("s1-user", base_url=platform.url).sha256 == first
+    assert _put_aside(tmp_path) == [{"calibration.json": "mine"}]
+
+
+def test_bytes_that_are_not_what_was_pushed_move_nothing_of_the_copy(tmp_path, platform):
+    first = platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    (folder / "arm.py").write_text("mine = 1\n")
+    with pytest.raises(ValueError, match="not unpacked"):
+        robot.keep("s1-user", b"another", first, scope=_scope("a"), base_url=platform.url)
+    assert (folder / "arm.py").read_text() == "mine = 1\n" and _put_aside(tmp_path) == []
+
+
+def test_an_arm_that_writes_into_its_own_folder_at_each_run_keeps_the_newest_changes_alone(tmp_path, platform,
+                                                                                          monkeypatch):
+    platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    clock = iter(range(100))
+    monkeypatch.setattr(robot.time, "strftime", lambda form: f"20261223-{next(clock):06d}")
+    for run in range(23):
+        (folder / "log.txt").write_text(str(run))
+        with pytest.warns(UserWarning, match="log.txt changed"):
+            robot.load("s1-user", base_url=platform.url)
+    assert [files["log.txt"] for files in _put_aside(tmp_path)] == [str(run) for run in range(3, 23)]
 
 
 def test_a_gateway_of_before_is_read_its_version_left_unsaid(tmp_path, monkeypatch):

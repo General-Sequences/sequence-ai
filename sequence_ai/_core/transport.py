@@ -14,7 +14,9 @@ import functools
 import json
 import os
 import re
+import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from typing import Any, Optional
 
@@ -440,6 +442,16 @@ class Transport:
 
                        else _proxy.transport(limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=300.0))),
         )
+        self._by = (ipv4, local_address, interface)
+
+        self._sockets: weakref.WeakSet = weakref.WeakSet()
+        self._noting = threading.Lock()
+
+    @functools.cached_property
+    def _anew(self) -> httpx.Client:
+        """A client that keeps no connection open: what asked_anew dials."""
+        return httpx.Client(base_url=self._base, headers=self._client.headers,
+                            transport=_through(*self._by, limits=httpx.Limits(max_keepalive_connections=0)))
 
     def _check_address(self, met: object = None) -> str | None:
         """address_hint, until the platform has answered on this transport (`answered`)."""
@@ -459,7 +471,8 @@ class Transport:
 
     def post(self, path: str, payload: dict[str, Any],
              timeout_s: float | None = None, *,
-             rid: Optional[str] = None, metrics: Any = None) -> dict[str, Any]:
+             rid: Optional[str] = None, metrics: Any = None,
+             ended: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
         """
         POST and translate the outcome into one of our typed errors.
 
@@ -478,11 +491,22 @@ class Transport:
         end to end. `metrics` (a `CallMetrics`) is filled with the pure-HTTP `rtt_ms` and the rid the
         server echoed back — measured around the socket call so it is the round trip and nothing else.
         Both are optional and default off, so every existing caller of `post()` is unchanged.
+
+        `ended`: given for what an act waits for, its robot cut off - asked on another connection where the one kept
+        open went with the network, until it says that the robot is closed (asked_anew).
         """
         headers = {RID_HEADER: rid} if rid else None
         t0 = time.monotonic()
         try:
-            if timeout_s is None:
+            if ended is not None:
+                from .asked_anew import Asked
+
+                waits_s, what = DEFAULT_TIMEOUT_S if timeout_s is None else timeout_s, {"json": payload, "headers": headers}
+                with self._noting:
+                    sockets = tuple(self._sockets)
+                r = self._past_strangers(lambda: Asked(self._client, sockets, lambda: self._anew, path, what, waits_s,
+                                                       ended).answer())
+            elif timeout_s is None:
                 r = self._past_strangers(lambda: self._client.post(path, json=payload, headers=headers))
             else:
                 r = self._past_strangers(lambda: self._client.post(path, json=payload, timeout=_waits(timeout_s),
@@ -598,6 +622,11 @@ class Transport:
         """`_unwrap` for a call to the gateway: a non-2xx no server of ours wrote is the platform not having answered
         (errors.not_the_platform); a worker's own answers go to `_unwrap` alone. `answered`: a word of the platform's
         has come on this transport, which says its address is right (Policy._nothing_of_ours_there)."""
+        stream = r.extensions.get("network_stream")
+        sock = stream.get_extra_info("socket") if stream is not None else None
+        if sock is not None:
+            with self._noting:
+                self._sockets.add(sock)
         if _a_strangers(r):
             raise not_the_platform(r.status_code, text=r.text, headers=r.headers, address=self._check_address())
         if r.status_code < 300 or _by_the_platform(r):
@@ -639,6 +668,8 @@ class Transport:
 
     def close(self) -> None:
         self._client.close()
+        if "_anew" in vars(self):
+            self._anew.close()
 
 
 @functools.lru_cache(maxsize=None)

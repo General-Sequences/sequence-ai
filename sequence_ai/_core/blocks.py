@@ -7,7 +7,7 @@ In one sentence: observe() cuts each unmarked numpy array, bytes or str of
 MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
 MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of its sha256, on the robot's own thread
 (Cut) → its frame carries references in their place → its post (observe_stream) carries the content of each block its
-worker does not hold, as both sides count it (Retention: what the last KEEP_OBSERVATIONS observations that used a block
+worker does not hold, as this side counts it (Held: what the last KEEP_OBSERVATIONS observations that used a block
 used), each compressed where that pays (compress.Squeeze) → the worker turns each frame back as its turn comes; one that
 lacks a block refuses the episode's next act from it (409 frames_missing), and the robot sends from there with every
 block. One whose blocks its worker would have no room for goes whole (Table).
@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from collections import deque
-from typing import Any, Iterable, Optional
+from typing import Any, Optional
 
 from . import msgpack_io as _msgpack
 
@@ -141,7 +141,8 @@ def whole(inputs: bytes, contents: dict, squeeze: Any = None) -> bytes:
 class Held:
     """The blocks of an episode its robot counts on its worker holding: those its newest observation used, and those
     the ones before it did, newest first, as far as they all come to TABLE_BYTES - of the last KEEP_OBSERVATIONS that
-    used any (Retention, the worker's own count). What it no longer counts on goes again with the next that names it.
+    used any (codec.blocks.Retention, the worker's own count). What it no longer counts on goes again with the next that
+    names it.
     WHY TABLE_BYTES: a worker that says whether it has room (observe_stream.ROOM_FORMAT) lets go of the blocks used
     longest ago where new ones need theirs, past MAX_STREAM_BYTES, and these are used last - with as many bytes left as
     may be on their way. One that names a block let go of is refused, its act with it, and sent again whole. A worker
@@ -203,26 +204,3 @@ class Cut:
         encoded, contents, used, paths = encode(value)
         self.last = (used, contents, paths) if used else None
         return encoded if self._squeeze is None else self._squeeze.apply(encoded)
-
-
-class Retention:
-    """The blocks an episode's worker holds, as the robot and the worker both count them (sequence_ai.base
-    codec.blocks.Retention, the same rule): those the last `keep` observations that used any block used, in their
-    order; an observation of no block moves nothing."""
-
-    def __init__(self, keep: int = KEEP_OBSERVATIONS) -> None:
-        self._recent: deque = deque(maxlen=keep)
-
-    def holds(self, bid: bytes) -> bool:
-        return any(bid in used for used in self._recent)
-
-    def held(self) -> set:
-        return set().union(*self._recent) if self._recent else set()
-
-    def use(self, ids: Iterable[bytes]) -> set:
-        ids = frozenset(ids)
-        if not ids:
-            return set()
-        before = self.held()
-        self._recent.append(ids)
-        return before - self.held()

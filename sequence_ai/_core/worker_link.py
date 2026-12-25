@@ -17,12 +17,13 @@ import socket
 import ssl
 import threading
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlencode, urlsplit
 
 import httpx
 
 from ..errors import AuthError, CertPinError, InvalidRequest, StreamRefused
+from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
 from . import proxy as _proxy
@@ -117,12 +118,13 @@ _PING_STATUS = frozenset(("not-ready", "failed", "draining", "healthy", "error",
 _PING_BESIDE = ("policy", "load_error", "oldest_act_s")
 
 _WHO_S = 3.0
+_RUN_WITH_ONE = ("run it with `sequence serve`; an uvicorn of your own takes one with "
+                 "ws=sequence_ai.network.websocket.protocol(), and a proxy has to pass Upgrade on")
 
 
-def _takes(stream: Any) -> bool:
-    """Whether the worker `stream` opened to says it takes a robot's messages as this side sends them."""
-    said = stream.said.get("x-seq-act-formats") or ""
-    return _stream.FORMAT in {part.strip().lower() for part in said.split(",")}
+def _takes(said: Mapping[str, str]) -> bool:
+    """Whether the worker whose answer's headers are `said` says it takes a robot's messages as this side sends them."""
+    return _stream.FORMAT in {part.strip().lower() for part in (said.get("x-seq-act-formats") or "").split(",")}
 
 
 def _is_local(host: str) -> bool:
@@ -133,12 +135,14 @@ def _is_local(host: str) -> bool:
         return host == "localhost"
 
 
-def _no_worker(base: str, verify: Any) -> Optional[InvalidRequest]:
+def _no_worker(base: str, verify: Any, *, refused: Optional[int] = None) -> Optional[InvalidRequest]:
     """What a robot is told where a program that is no policy worker of Sequence's answers at `base`: asked its GET
     /ping - with no token, whose answer names a worker: 200 for a platform worker's, whoever asks, 401 from serve() - it
     says neither X-Seq-Server, which serve() says on every answer, nor X-Seq-Act-Formats, which a platform worker's
     harness - and the guard in front of it - says on every answer, nor a worker's status beside what it serves
-    (PingAnswer). None where it is a worker, or where nothing said who it is: what is said of one then stands. A
+    (PingAnswer). And where serve()'s App says it takes the stream and its upgrade was `refused` with 404, the App's to
+    a request that came to it as no WebSocket: any other status is a proxy's, for now or for good. None where it is a
+    worker, or where nothing said who it is: what is said of one then stands. A
     robot's own address, on this machine, is named; one further away never is, as a worker's never is.
 
 
@@ -154,6 +158,9 @@ def _no_worker(base: str, verify: Any) -> Optional[InvalidRequest]:
 
 
 
+    if refused == 404 and "x-seq-server" in answer.headers and _takes(answer.headers):
+        return InvalidRequest("a robot's requests reach this server on one WebSocket, and what runs the server, or a "
+                              "proxy in front of it, takes no WebSocket", hint=_RUN_WITH_ONE)
     if "x-seq-server" in answer.headers or "x-seq-act-formats" in answer.headers:
         return None
     try:
@@ -181,7 +188,7 @@ def _refused(exc: _stream.StreamRefused, base: str, verify: Any) -> Optional[Exc
                          hint=_MAY_BE_THE_NETWORK)
     if exc.status >= 500:
         return None
-    other = _no_worker(base, verify)
+    other = _no_worker(base, verify, refused=exc.status)
     if other is not None:
         return other
     if exc.status == 404:
@@ -245,7 +252,7 @@ class StreamLink:
                     _log.debug("the connection to its worker: its stream did not open: %s", self._warm_failed)
                     return
                 break
-            if not _takes(stream):
+            if not _takes(stream.said):
                 stream.close()
                 self._stream_error = _no_worker(self._at, self._verify) or _built_before()
                 self._warm_failed = str(self._stream_error)
@@ -337,7 +344,7 @@ class StreamLink:
             if address == self._base and traces[address].stopped_in() is not None:
                 _addresses.say_stopped(address, why, by, known)
                 if not known:
-                    _addresses.lets_443_alone(bind)
+                    _addresses.lets_443_alone(bind, self._base, self._verify)
 
         def stopped(address: str) -> bool:
             return traces[address].stopped_in() == "tcp"
@@ -445,6 +452,36 @@ class StreamLink:
         worker's policy reads each act's latest observation alone (x-seq-latest/1)."""
         return self._latest is True
 
+    @property
+    def takes_diffs(self) -> bool:
+        """Whether the server the robot's stream is open to now turns a picture's differences back
+        (compress.DIFF_FORMAT), as it said when that stream opened. False with none open: the next to open may reach a
+        server started again on an older sequence-ai, which the last one's word says nothing of."""
+        stream = self._stream
+        return stream is not None and stream.alive and stream.takes(_compress.DIFF_FORMAT)
+
+    @property
+    def out(self) -> bool:
+        """Whether nothing passes on the robot's stream to this worker now: none open, or one silent for SILENT_S, as
+        look_for_silence dials beside it for. Its network is out or its worker gone: no slow line, which is never silent
+        (WorkerStream.silent_s)."""
+        stream = self._stream
+        return stream is None or not stream.alive or (self._answers_pings and stream.silent_s() >= SILENT_S)
+
+    @property
+    def reads_each(self) -> bool:
+        """Whether its policy is known to read every observation: its stream opened and did not say latest_only - or has
+        not opened yet, and the worker its robot had before did (`read_each`)."""
+        return self._latest is False or (self._latest is None and self.read_each)
+
+    @property
+    def goes_on(self) -> bool:
+        """Whether its robot's episode may yet go on with every observation of it once this worker, which answers nothing
+        now, is reached again: its policy reads each one, and neither the platform said that it is not the robot's any
+        more, nor it did itself - or the one in its place reads back what it kept (resumes)."""
+        return self.reads_each and (self.resumes is True
+                                    or not (self.replaced or self.turned_away or self._given_up))
+
     def room(self, timeout_s: float = 0.0) -> bool:
         """Whether the robot's stream has room for another observation post (worker_stream.WorkerStream.room), waited
         for up to `timeout_s`. None while it opens: the observations wait where they were handed over and go as it opens,
@@ -466,7 +503,8 @@ class StreamLink:
         """One observation post queued on the robot's stream now, behind every request handed over before it, never
         waiting (observe_stream queues them under its lock, in the order it picks them): True, and `done(error,
         write_s)` called once it is taken - None - or refused or lost: what post_observe raises; and how long its
-        writing took, where it was written. False while no stream is open: the post waits for one by post_observe."""
+        writing took, where it was written. False while no stream is open, or none this post was made for (compress.
+        Diffed): it waits for one by post_observe."""
         stream = self._stream
         if stream is None or not stream.alive:
             return False
@@ -578,8 +616,7 @@ class StreamLink:
                 self._warm_stop.wait(0.05)
                 if fresh.unheard_s() >= ASK_S and not fresh.silent_s():
                     fresh.ping()
-            if (not over() and fresh.alive and fresh.answers_pings and fresh.silent_s() < SILENT_S
-                    and _takes(fresh)):
+            if not over() and fresh.alive and fresh.silent_s() < SILENT_S and _takes(fresh.said):
                 with self._sends:
                     went = not self._closed and self._stream is silent
                     if went:
@@ -621,6 +658,12 @@ class StreamLink:
         nothing, or with no stream open."""
         stream = self._stream
         return stream.unwritten_since() if stream is not None and stream.alive else None
+
+    def unwritten(self) -> tuple[int, int, float]:
+        """What the robot's stream has left to write, and what its socket took of it (WorkerStream.unwritten): nothing
+        with none open."""
+        stream = self._stream
+        return stream.unwritten() if stream is not None and stream.alive else (0, 0, 0.0)
 
     @property
     def says_room(self) -> bool:

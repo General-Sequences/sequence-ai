@@ -43,7 +43,7 @@ import threading
 import time
 import weakref
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as _wait_futures
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -58,6 +58,8 @@ from .._core import gil as _gil
 from .._core import marked_observe as _marked
 from .._core import seat as _seat
 from .._core import which as _which
+from .._core.daemons import Daemons
+from .._core.worker_transport import _episode_ended
 from .._core.late import LateAnswers
 from .._core.observe_stream import FRAMES_OVER_LIMIT
 from .._core.pace import Pace, plays_of
@@ -74,8 +76,8 @@ from .._core.reporting import (
     Reporter,
     error_of,
 )
-from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, Interrupted, _RobotsWaits, _StartWait, _Waits, _gpu_said,
-                    _network, _span)
+from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, _RobotsWaits, _StartWait, _Waits, _gpu_said, _network,
+                    _span)
 from .chained import _Chained, _Overdue
 from .episodes import _NAMES_KEPT, _Episodes
 from .gate import _Moving
@@ -158,6 +160,7 @@ def _end_reports(reason: str) -> None:
 
     """
     _seat.end_open()
+    until = time.monotonic() + _seat._GIVE_BACK_WAIT_S if _seat.exits_by is None else _seat.exits_by
     for policy in list(_OPEN):
         try:
             late = getattr(policy, "_late", None)
@@ -165,7 +168,8 @@ def _end_reports(reason: str) -> None:
                 late.close(reason)
             rep = getattr(policy, "_act_reporter", None)
             if rep is not None:
-                rep.close()
+
+                rep.close(_seat._END_OPEN_S if policy._closed else max(_seat._END_OPEN_S, until - time.monotonic()))
         except Exception:
             continue
 
@@ -217,6 +221,10 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
         self._pace = Pace(clock=lambda: time.monotonic())
+
+
+
+        self._arm_on = threading.current_thread()
         self._late = LateAnswers(on_run=self._report_run, pace=self._pace)
 
 
@@ -232,6 +240,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         self._goes_on = False
 
         self._playing_again: float | None = None
+
+        self._asked_off = False
 
 
         self._left_shift: float | None = 0.0
@@ -253,8 +263,9 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
         said = None if arm is None else arm.said
 
+
         if said is not None and hasattr(self._t, "arm"):
-            self._t.arm = said["name"]
+            self._t.arm, self._t.arm_sha256 = said["name"], said.get("sha256")
         if reporter is not None and hasattr(self._t, "on_trace"):
             self._t.on_trace = lambda report: reporter.record({"connect": report if said is None else
                                                                {**report, "arm": said}})
@@ -319,7 +330,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
 
-        self._pool: ThreadPoolExecutor | None = None
+        self._pool: Daemons | None = None
 
 
 
@@ -338,6 +349,10 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
         self._drive_lock = threading.RLock()
+
+        self._driver: tuple[int, threading.Event] | None = None
+
+        self._ended_on: int | None = None
 
 
 
@@ -363,10 +378,14 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                 "Policy per robot — sequence_ai.connect() is cheap, and the connection handshake "
                 "is paid once per Policy rather than once per call."
             )
+        before, self._driver = self._driver, (threading.get_ident(), threading.Event())
+        over = self._driver[1]
         try:
             yield
         finally:
+            self._driver = before
             self._drive_lock.release()
+            over.set()
 
 
 
@@ -374,7 +393,9 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         """An attempt that ended without a chunk: reported as warming when it is waited out (_wait_out: a worker loading, or
         the robot's place in line, asked for again every few seconds), else as an error — whatever was raised, not only the platform's own errors, so a failure nobody expected
         still shows on the platform beside the acts that were served. Warming and errors are tagged apart so the
-        extreme values land away from the served p50."""
+        extreme values land away from the served p50. Not an act its robot ended the episode of before it was sent."""
+        if isinstance(exc, Unavailable) and exc.details.get("reason") == "episode_ended":
+            return
         waits = isinstance(exc, Unavailable) and (exc.warming or exc.queued)
         metrics.outcome = OUTCOME_WARMING if waits else OUTCOME_ERROR
         if metrics.outcome == OUTCOME_ERROR:
@@ -392,7 +413,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
     def observe(self, inputs: Any, *, episode_id: str | None = None) -> int:
         """Hand one observation to the policy as the robot makes it, and get its number in the episode at once. Every
-        input goes through observe(); act() carries none.
+        input goes through observe(); act() carries none. One whose episode another thread ended as it was made goes
+        nowhere, and gets 0.
 
             for obs in camera.frames():
                 policy.observe(obs)                 # every one, as it comes
@@ -402,21 +424,21 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         On a policy that names its methods (L0), each goes to its observe function - every one, in order, before the
         next act() calls its act function - on a connection of its own. It waits on nothing but its first connect,
         which waits out a worker that is starting as a first act() does - within the policy's startup_timeout_s (0:
-        Unavailable at once) - and never a later one: one made while its worker restarts mid-episode, or while a connect
-        to it is under way (an act's reconnect, on another thread), is kept for the episode's next act, which waits for
-        the worker and sends it - and, kept until it is more than 5 s old, sends neither (Unavailable, details.reason
-        "waited"): the robot's own thread is never held up by a connection made again. One that connect's wait leaves
-        more than 5 s old is
-        not sent - the robot would be moved by a scene that is gone: it keeps its number, and the act after it raises
-        Unavailable (details.reason "waited") until the episode's next observation is sent. With connect(arm=), what
-        the arm's observation() raises is raised here as it raised it, and the episode's acts raise until its next
-        observation is sent.
+        Unavailable at once) - and never a later one: the robot's own thread is never held up by a connection made
+        again. What it makes while the network is out waits, and goes up once it is back, every one in order, where the
+        observe function is handed each: 5 s of them, or as many as its server keeps of an episode, 960 of them or 60
+        MB, where that is more, past which this raises Unavailable (details.reason "backlog") and the observation takes
+        no number. While another worker starts in place of its own, the last 5 s of them wait. An act is never answered
+        from an observation that such a wait, or its first connect's, left more than 5 s old: it raises Unavailable
+        (details.reason "waited") until the episode's next observation is sent. With connect(arm=), what the arm's
+        observation() raises is raised here as it raised it, and the episode's acts raise until its next observation is
+        sent.
 
         One that cannot be sent is refused (InvalidRequest) and takes no number: a key that starts with "seq.", a value
-        that is no plain value, bytes or numpy array, or - on the platform - a dict key that is not a string ({0: 0.1}:
-        write {"0": 0.1}). After it, or one not sent for another reason, act() raises until the episode's next one is
-        sent or the episode ends; after one its server refuses, until end_episode(). An act is never answered from an
-        observation older than the newest your robot made.
+        that is no plain value, bytes, numpy array or PIL image (its policy reads the array of its pixels), or - on the
+        platform - a dict key that is not a string ({0: 0.1}: write {"0": 0.1}). After it, or one not sent for another
+        reason, act() raises until the episode's next one is sent or the episode ends; after one its server refuses,
+        until end_episode(). An act is never answered from an observation older than the newest your robot made.
 
         `episode_id`: a name of the robot's own for its episode, of 1 to 243 characters, else this handle's current one
         - opened by the first observe() or act() after none was, or after end_episode() - which the next act() goes
@@ -445,8 +467,9 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                 raise
             raw, inputs = inputs, converted
             with self._episode_lock:
-                self._raw[episode] = raw
-                self._raw.move_to_end(episode)
+                if self._open_as(episode) is not None:
+                    self._raw[episode] = raw
+                    self._raw.move_to_end(episode)
                 while len(self._raw) > _NAMES_KEPT:
                     self._raw.popitem(last=False)
         self._t.check(inputs, episode)
@@ -578,7 +601,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         the wait for the model. What the robot waits for is said by _say_loading."""
         while not loading.wait(0.05 if deadline is None else max(0.0, min(0.05, deadline - time.monotonic()))):
             if self._interrupt.is_set():
-                raise Interrupted()
+                raise self._stopped()
             if deadline is not None and time.monotonic() >= deadline:
                 return
 
@@ -644,7 +667,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                               f"asking again{f' - {exc.hint}' if exc.hint else ''}", file=sys.stderr, flush=True)
                     wait = max(0.5, min(poll_s, 2.0 ** (missed - 1), wait_for.deadline - time.monotonic()))
                     if self._interrupt.wait(wait):
-                        raise Interrupted()
+                        raise self._stopped()
                     continue
                 missed = 0
                 wait_for.saw(body)
@@ -695,7 +718,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                                   "asking again", file=sys.stderr, flush=True)
                         wait = max(0.5, min(poll_s, 2.0 ** (unplaced - 1), wait_for.deadline - time.monotonic()))
                         if self._interrupt.wait(wait):
-                            raise Interrupted()
+                            raise self._stopped()
                         continue
                     unplaced = 0
                     line = exc.queued
@@ -764,7 +787,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
             asked = body.get("retry_after_s") if status in ("queued", "starting") else None
             wait = max(0.5, min(poll_s, asked or poll_s, wait_for.deadline - time.monotonic()))
             if self._interrupt.wait(wait):
-                raise Interrupted()
+                raise self._stopped()
 
     def act(self, *, episode_id: str | None = None, seed: int | None = None) -> Any:
         """
@@ -787,8 +810,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
         `seed`: the sampling seed the policy's act function is handed, for a reproducible answer; None, none. Nothing
         else goes with an act: how many steps of an answer are valid, when the next is asked for and at
-        what rate is the policy's to declare (@seq.policy(hz=, action_chunk_valid_len=, action_chunk_replan_at=)), and
-        what differs
+        what rate is the policy's to declare (@sequence_ai.policy(hz=, action_chunk_valid_len=,
+        action_chunk_replan_at=)), and what differs
         between robots goes in their observations.
 
         What the platform noted of an answer is said with warnings.warn, once for each kind.
@@ -849,14 +872,16 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
                 asked_at = self._read_before_act(options["episode_id"], self._act_wait())
-            answer = self._answer(options, asked_at=asked_at)
             arm = getattr(self, "_arm", None)
+            state = None if arm is None else self._raw.get(options["episode_id"])
+            answer = self._answer(options, asked_at=asked_at)
             if arm is None:
                 return answer
 
 
+
             with self._episode_lock:
-                state = self._raw.get(options["episode_id"])
+                state = self._raw.get(options["episode_id"], state)
             steps = arm.action(answer, state)
             self._arm_acts += 1
             if self._arm_acts == 2 and not self._checks and self._gate is None:
@@ -910,6 +935,9 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         keyframe of its own, gauges.picture_qp: with "keyframes" 17 for one of 100,000 pixels or fewer, 28 from 640x480
         on (codec.marked.picture_qp), whatever the connection; with "auto" 17, 23 or 28 as the connection asks for, and
         none while they go as they are - as with "exact", the default.
+        While its connection does not keep up with its cameras at full quality, gauges.upload_bytes_per_s: what the
+        connection carries, or its busy server reads, as it was measured; none while it keeps up, nor where only its
+        answers come late.
         On the platform, what this connection's model calls have cost the account so far, "cost_usd" (GET
         /v1/act/model-calls, read again at most every 2 s), of it the episode under way's, "episode_cost_usd", and the
         last ended one's, "last_episode_cost_usd" (each end_episode() marks the number then) - none of them where the
@@ -934,6 +962,9 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         qp = _marked.pictures_qp(self._t)
         if qp is not None:
             out["gauges"]["picture_qp"] = qp
+        carries = _marked.upload_rate(self._t)
+        if carries is not None:
+            out["gauges"]["upload_bytes_per_s"] = carries
         names = getattr(self._t, "_lines", None)
         if names:
             stream = getattr(getattr(self._t, "_worker", None), "_stream", None)
@@ -1010,6 +1041,13 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         if dropped:
             self._playing_ends, self._playing_took, took = took, None, None
         ends, rows = getattr(self, "_playing_ends", None), getattr(self, "_playing_rows", None)
+        arm_on = getattr(getattr(self, "_gate", None), "thread", None) or getattr(self, "_arm_on", None)
+        still = arm_on is threading.current_thread()
+
+
+        off, self._asked_off = getattr(self, "_asked_off", False), arm_on is not None and not still
+        if still and off and None not in (ends, asks_s) and ends <= asked_at:
+            dropped = True
         rows_end, since = rows or (None, 0.0)
 
 
@@ -1046,11 +1084,12 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
         pace = getattr(self, "_pace", None)
         if pace is not None:
-            pace.asked(ends is not None and not dropped, getattr(self._t, "_plays", None), stood)
+            pace.asked(ends is not None and not dropped, getattr(self._t, "_plays", None), stood, still=still)
         watch.asking(ends, self._name_of(options.get("episode_id")))
         try:
             body = self._predict_raw(options)
         except BaseException:
+            self._asked_off = self._asked_off or off or dropped
             watch.failed()
             if pace is not None:
                 pace.failed()
@@ -1275,6 +1314,10 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                         raise self._read_once(raised) from None
                     raise
             except Exception as exc:
+                if (isinstance(exc, InvalidRequest) and exc.details.get("reason") == "no_observation"
+                        and getattr(self, "_ended_on", None) not in (None, threading.get_ident())):
+
+                    raise _episode_ended() from None
                 self._report_failed(metrics, exc)
                 raise
         if capture is not None:
@@ -1371,6 +1414,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
         """
+        self._arm_on = threading.current_thread()
         arm = getattr(self, "_arm", None)
         if arm is None:
             return step
@@ -1387,8 +1431,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
     def interrupt(self) -> None:
         """
         Stop what this Policy is waiting on now: an act's wait for a starting worker or a slot, or for its answer, an
-        observe()'s first connect, wait_until_ready(). It raises `Interrupted` out of that call. Thread-safe, and the
-        only method meant to be called from a thread other than the one driving.
+        observe()'s first connect, wait_until_ready(). It raises `Interrupted` out of that call. Thread-safe, for a
+        thread other than the one driving; so is close(), which stops them for good.
 
         Idempotent and safe to call when nothing is waiting: the flag is cleared at the start of each act, so an
         interrupt arriving between acts does not cancel the next one.
@@ -1402,31 +1446,45 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
             rep.record({"run": {**run, "session": getattr(self._t, "_session", None)}})
 
     def close(self) -> None:
-        """Close the connection. Idempotent."""
+        """Close the connection, as the end of its `with` does: the robot's seat given back, the act on its way waited
+        for, the last reports sent, its episode ended. The network has 5 s for all of it together, however dead it is
+        (seat._GIVE_BACK_WAIT_S): an act not answered by then is let go of, and raises `Interrupted` on the thread that
+        waits in act(). What record= holds is written besides, its disk given as long as ever (record._END_S).
+        Idempotent."""
         if self._closed:
             return
         self._closed = True
+        until = time.monotonic() + _seat._GIVE_BACK_WAIT_S
 
+        def left(after: int) -> float:
+            """What is left of its time, a round trip of it kept for each of the `after` that come after this."""
+            return max(0.0, until - after * _seat._END_OPEN_S - time.monotonic())
 
-
-
-
-
-
+        closes_by = getattr(self._t, "closes_by", lambda until: None)
+        closes_by(until)
 
         give_back = getattr(self._t, "_give_back", None)
         if callable(give_back):
-            give_back()
+            _seat.aside(give_back, left(2))
         if self._recording is not None:
+            began = time.monotonic()
             self._recording.close()
+            until += time.monotonic() - began
+            closes_by(until)
         getattr(self._t, "end_waits", lambda: None)()
+        on_its_way = getattr(self, "_act_future", None)
+        acting = on_its_way is not None and not on_its_way.done()
+        if acting and _wait_futures([on_its_way], timeout=left(2)).not_done:
+            print(f"[sequences] closing without the answer to its last act: none came in {_seat._GIVE_BACK_WAIT_S:g} s",
+                  file=sys.stderr, flush=True)
+        if getattr(self, "_acted_on", None) is not threading.current_thread():
+            self._interrupt.set()
         if self._pool is not None:
-            on_its_way = getattr(self, "_act_future", None)
-            if on_its_way is not None and not on_its_way.done():
-                print("[sequences] closing: its seat given back, it waits for the act on its way to be answered - at "
-                      "most its request's timeout", file=sys.stderr, flush=True)
-            self._pool.shutdown(wait=True)
+            self._pool.shutdown()
             self._pool = None
+        driven = getattr(self, "_drive_lock", None)
+        if acting and driven is not None and driven.acquire(timeout=min(left(2), _seat._END_OPEN_S)):
+            driven.release()
 
         late = getattr(self, "_late", None)
         if late is not None:
@@ -1441,11 +1499,16 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
         rep = getattr(self, "_act_reporter", None)
         if rep is not None:
-            rep.close()
+            rep.close(left(1))
         self._t.close()
 
     def __enter__(self) -> "Policy":
         return self
 
-    def __exit__(self, *exc: Any) -> None:
-        self.close()
+    def __exit__(self, kind: Any, raised: Any, where: Any) -> None:
+        try:
+            self.close()
+        except Exception as exc:
+            if raised is None:
+                raise
+            print(f"[sequences] closing met {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)

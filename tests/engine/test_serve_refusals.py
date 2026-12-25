@@ -186,6 +186,20 @@ def test_an_act_whose_observations_are_not_what_its_policy_reads_is_a_400_with_i
     assert not [r for r in caplog.records if r.exc_info], "a robot's error is no traceback in the server's log"
 
 
+@pytest.mark.parametrize("bad, reason, said", [
+    ({**FINE, "seq.x": 1}, "reserved_key", 'frame 1 was refused: "seq.x" is the platform\'s: '),
+    ({**FINE, "x_user": UNREADABLE}, "observation", "frame 1 was refused: not a marked item of version "),
+    ({"do_user": "refuse", "x_user": 1}, "observation", "frame 1 was refused: `robot` is 'so101', not 'arx_x5'"),
+], ids=["a key of the platform's", "one that does not read", "one the policy refuses"])
+def test_a_policy_with_an_observe_function_refuses_them_the_same_way(bad, reason, said, caplog):
+    """An item that did not read never came to its observe function, and its robot was told that function raised."""
+    with caplog.at_level("WARNING", logger="sequence_ai.serve"):
+        status, refused = _asked("class that observes", [FINE, bad])
+    assert (status, refused["code"], refused["details"]) == (400, "invalid_request", {"reason": reason}), refused
+    assert refused["detail"].startswith(said), refused
+    assert not [r for r in caplog.records if r.exc_info], "a robot's error is no traceback in the server's log"
+
+
 @pytest.mark.parametrize("frame, said", [
     ({"do_user": "answer"}, "_Class.act takes its inputs by name (do_user, x_user), and these lack 'x_user'"),
     ({**FINE, "y_user": 2}, "_Class.act takes its inputs by name (do_user, x_user), and these hold 'y_user', which it "
@@ -364,7 +378,7 @@ def test_this_packages_frames_are_hidden_where_it_is_imported_through_a_link(tmp
     assert "test_serve_refusals.py" in tb.splitlines()[1] and "/sequence_ai/" not in tb.replace("\\", "/"), tb
 
 
-@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("kind", EVERY_KIND)
 def test_an_item_that_breaks_its_decoder_is_said_as_the_policys_own_error(kind):
     status, refused = _asked(kind, [FINE, {**FINE, "x_user": BROKEN}])
     message = "frame 1 could not be read: KeyError: 'dtype'"
@@ -375,7 +389,7 @@ def test_an_item_that_breaks_its_decoder_is_said_as_the_policys_own_error(kind):
 
 def test_an_on_episode_that_raises_as_its_episode_begins_is_said_by_each_act_of_a_class_with_no_observe_function():
     status, refused = _asked("class", [FINE], "begin-fails-1")
-    message = "@seq.on_episode raised as the episode began: GripperStuck: no arm is free"
+    message = "@on_episode raised as the episode began: GripperStuck: no arm is free"
     assert (status, refused["code"]) == (500, "policy_error")
     assert refused["details"] == {"exception": {"type": "RuntimeError", "message": message}}
 

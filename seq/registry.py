@@ -6,9 +6,6 @@ produce the `PolicyRegistration` the harness loader introspects.
 WHY the registration is built from the SHARED `sequence_ai.base` types and nothing SDK-specific: a harness that
 imports ONLY `sequence_ai.base` (never any SDK authoring package) must be able to importlib-load the handler and
 resolve every lifecycle entrypoint from a `PolicyRegistration` alone.
-
-
-
 """
 from __future__ import annotations
 
@@ -76,10 +73,9 @@ def build_registration(cls: type, policy_kwargs: dict[str, Any], *, applied: tup
     try:
 
 
-
         if _REG_ATTR in cls.__dict__:
             raise PolicyDefinitionError(
-                f"@seq.policy is applied more than once to {cls.__name__}; apply it exactly once"
+                f"@policy is applied more than once to {cls.__name__}; apply it exactly once"
             )
 
 
@@ -146,17 +142,16 @@ def _check_plan(cls: type, bindings: dict[SeqFlags, str]) -> None:
 
 
 def registration(cls: type) -> PolicyRegistration:
-    """Return the `PolicyRegistration` attached by `@seq.policy`.
+    """Return the `PolicyRegistration` attached by `@sequence_ai.policy`.
 
-    WHY it raises when absent: introspecting a class that was never `@seq.policy`-decorated (a bare class,
+    WHY it raises when absent: introspecting a class that was never `@sequence_ai.policy`-decorated (a bare class,
     or lifecycle decorators without the class decorator) has no registration to give — that is a user error
     and must be readable, not an `AttributeError`.
-
     """
     reg = cls.__dict__.get(_REG_ATTR)
     if reg is None:
         raise PolicyDefinitionError(
-            f"{cls.__name__} is not a @seq.policy class (no registration); decorate it with @seq.policy(...)"
+            f"{cls.__name__} is not a @policy class (no registration); decorate it with @policy(...)"
         )
     if isinstance(reg, Refused):
         reg.refuse()
@@ -177,10 +172,9 @@ def _collect_bindings(cls: type) -> tuple[dict[SeqFlags, str], float | None]:
     it is built on - as flag→method-name bindings, the raw functions restored; then its act function and its sample,
     where none is marked, by their names (_BY_NAME). Returns (bindings, plan_every_s).
 
-    WHY along the MRO (seq._partial.hooks_along), where only the class's own attributes were read: a subclass of a
-    policy had none of its parent's hooks ("has no @seq.infer method"). Restoring raw functions still never mutates a
-    shared base class: a base is read, `cls` alone is written. Two methods of one class claiming one flag are refused,
-    as before.
+    WHY along the MRO (seq._partial.hooks_along): the class's own attributes alone would leave a subclass of a policy
+    none of its parent's hooks ("has no @seq.infer method"). Restoring raw functions never mutates a shared base class:
+    a base is read, `cls` alone is written. Two methods of one class claiming one flag are refused.
     """
     bindings, every_s = hooks_along(cls, _REG_ATTR, PolicyDefinitionError)
     for flag, name in _BY_NAME:
@@ -280,9 +274,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
                    episodes: str | None = None) -> PolicySpec:
     """Lower the `@seq.policy` kwargs (+ handles + concurrency) into the wire `PolicySpec`, verbatim/typed.
 
-    WHY each value passes through unchanged: the goal requires "the values as the user wrote them" — a captured gpu
-    list is the same list, a captured weights URI is the same string.
-
+    Each value passes through as the user wrote it: a captured weights URI is the same string.
     """
 
 
@@ -303,14 +295,14 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
     elif isinstance(kw["weights"], dict):
         parts = dict(kw["weights"])
         if not parts:
-            raise PolicyDefinitionError("@seq.policy(weights={...}) needs at least one named part")
+            raise PolicyDefinitionError("@policy(weights={...}) needs at least one named part")
         from sequence_ai.base.contract.policy import check_weights_parts
 
         weights_name = next(iter(parts))
         try:
             check_weights_parts(weights_name, {n: None for n in list(parts)[1:]})
         except ValueError as exc:
-            raise PolicyDefinitionError(f"@seq.policy(weights={{...}}): {exc}") from None
+            raise PolicyDefinitionError(f"@policy(weights={{...}}): {exc}") from None
         weights = validate_weights_uri(parts[weights_name])
         extra_weights = {name: validate_weights_uri(uri) for name, uri in list(parts.items())[1:]} or None
     else:
@@ -329,7 +321,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
         image_spec = image
     else:
         raise PolicyDefinitionError(
-            f"image= must be a seq.Image, got {type(image).__name__}"
+            f"image= must be an Image, got {type(image).__name__}"
         )
 
 
@@ -341,7 +333,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
             secrets.append(sec)
         else:
             raise PolicyDefinitionError(
-                f"secrets entries must be seq.Secret.from_name(...), got {type(sec).__name__}"
+                f"secrets entries must be Secret.from_name(...), got {type(sec).__name__}"
             )
 
 
@@ -380,7 +372,7 @@ def _assemble_spec(cls: type, kw: dict[str, Any], bindings: dict[SeqFlags, str] 
     try:
         return PolicySpec(**fields)
     except Exception as exc:
-        raise PolicyDefinitionError(f"invalid @seq.policy declaration: {_each_error(exc)}") from exc
+        raise PolicyDefinitionError(f"invalid @policy declaration: {_each_error(exc)}") from exc
 
 
 
@@ -466,15 +458,24 @@ def _concurrency(cls: type, bindings: dict[SeqFlags, str]) -> Concurrency | None
     infer = bindings.get(SeqFlags.INFER)
     for name, member in vars(cls).items():
         if name != infer and getattr(member, "__seq_concurrent__", None):
-            raise PolicyDefinitionError(f"{cls.__name__}.{name}: @seq.concurrent goes on the @seq.infer method")
+            raise PolicyDefinitionError(f"{cls.__name__}.{name}: @concurrent goes on the @infer method")
     declared = dict(getattr(vars(cls).get(infer), "__seq_concurrent__", None) or {}) if infer else {}
 
-    declared.pop("collate", None)
+    collate = declared.pop("collate", True)
     if "sizes" in declared:
-
         from seq.policy import policy_sizes
 
         declared["sizes"] = policy_sizes(declared["sizes"])
+        size = declared["sizes"][0]
+        if size > 1 and (not collate or SeqFlags.OBSERVE in bindings):
+
+            why = ("its @observe method is handed the observations and infer none" if collate else
+                   "with collate=False infer is handed the acts as they came")
+            listed = [n for n in (1, 2, 4, 8, 16, 32, 64, 128) if n < size] + [size]
+            raise PolicyDefinitionError(
+                f"@concurrent(sizes=[{size}]) has the platform fill every call of infer up to {size} rows, and {why}: "
+                f"{'' if collate else 'take collate=False out, or '}list sizes={listed} and fill each call up to "
+                f"{size} in infer")
     fields = {k: v for k, v in declared.items() if v is not None}
     if not fields:
         return None
@@ -590,13 +591,9 @@ def _validate(cls: type, spec: PolicySpec, bindings: dict[SeqFlags, str]) -> Non
     """Cross-cutting checks that need spec + bindings together: INFER presence/shape, and how the episodes it keeps meet
     @seq.concurrent. Raises a readable error rather than producing an unservable registration."""
 
-
-
-
     if SeqFlags.INFER not in bindings:
-        raise PolicyDefinitionError(f"{cls.__name__} has no @seq.infer method, and no method named infer: mark the "
-                                    "method that answers each act with @seq.infer")
-
+        raise PolicyDefinitionError(f"{cls.__name__} has no @infer method, and no method named infer: mark the "
+                                    "method that answers each act with @infer")
 
 
     if SeqFlags.OBSERVE not in bindings:
@@ -610,16 +607,16 @@ def _validate(cls: type, spec: PolicySpec, bindings: dict[SeqFlags, str]) -> Non
             written = _one_annotation(hook(cls, bindings[SeqFlags.INFER]), name, kind) if asked else None
             if written:
                 raise PolicyDefinitionError(
-                    f"{cls.__name__}: a @seq.concurrent infer is handed a batch's {what} as a list, one for each "
-                    f"observation in order - annotate it `{name}: list[seq.{kind}]`, not `{name}: {written}`")
+                    f"{cls.__name__}: a @concurrent infer is handed a batch's {what} as a list, one for each "
+                    f"observation in order - annotate it `{name}: list[{kind}]`, not `{name}: {written}`")
 
 
 
         if SeqFlags.SAMPLE not in bindings:
             raise PolicyDefinitionError(
-                f"{cls.__name__}: @seq.concurrent needs @seq.sample - its build check times each listed batch size on "
+                f"{cls.__name__}: @concurrent needs @sample - its build check times each listed batch size on "
                 "the class's sample episode. Mark a method that returns one episode's calls in order, "
-                "[(\"observe\", what a robot's observe() sends), (\"act\",), ...], with @seq.sample")
+                "[(\"observe\", what a robot's observe() sends), (\"act\",), ...], with @sample")
 
 
 def _check_infer_signature(cls: type, method_name: str) -> None:
@@ -651,7 +648,7 @@ def plan_one_machine(card: str) -> str:
     """Why a policy with a @seq.plan does not run across several machines, `card` the type its deploy names: every machine
     of the copy has a `self` of its own and would plan its robots apart. The worker and the platform
     say the same."""
-    return (f"a policy with a @seq.plan runs on one machine: across several, each machine would plan apart. Deploy it "
+    return (f"a policy with a @plan runs on one machine: across several, each machine would plan apart. Deploy it "
             f"on at most {MACHINE_CARDS} cards (--gpu {card}:{MACHINE_CARDS})")
 
 

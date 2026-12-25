@@ -55,7 +55,7 @@ def how_it_trains(cls: type) -> tuple[Recipe, int]:
     horizon = how.action_chunk_len or spec.action_chunk_valid_len
     if horizon is None:
         raise PolicyDefinitionError(f"{spec.name} does not say how many steps of actions an answer holds, which its "
-                                    "loss is handed: write @seq.policy(action_chunk_valid_len=50)")
+                                    "loss is handed: write @policy(action_chunk_valid_len=50)")
     return how, horizon
 
 
@@ -63,8 +63,8 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
           gpu: str | None = None, weights: str | list[str] | None = None, max_usd: float | None = None,
           out: str | os.PathLike | None = None, api_key: str | None = None, base_url: str | None = None,
           say: Callable[[str], Any] = print) -> Path | str:
-    """Train a policy - a @seq.policy class, or the folder that holds one - by its own @seq.loss and @seq.optimizer: the
-    folder that holds what training changed, which `sequence serve --weights` takes.
+    """Train a policy - a @sequence_ai.policy class, or the folder that holds one - by its own @sequence_ai.loss and
+    @sequence_ai.optimizer: the folder that holds what training changed, which `sequence serve --weights` takes.
 
     `dataset`: a LeRobot dataset, a folder here or hf://org/name, or several to train on together. `arm`: the arm of
     the robot they were recorded on, as connect(arm=) takes it, where they hold its own units: what it recorded with
@@ -82,7 +82,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
 
         there = getattr(first("seq.api"), "train", None)
         if there is None:
-            raise MissingPackage(needs_cloud("seq.train(gpu=...)"))
+            raise MissingPackage(needs_cloud("train(gpu=...)"))
         return there(policy, dataset=dataset, arm=arm, gpu=gpu, weights=weights, max_usd=max_usd, out=out,
                      api_key=api_key, base_url=base_url, say=say)
     if not isinstance(policy, type):

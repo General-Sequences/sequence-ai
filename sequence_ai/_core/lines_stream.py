@@ -29,11 +29,14 @@ from typing import Any, Callable, Optional, Sequence
 import httpx
 
 from . import worker_stream as _stream
+from .daemons import Daemons
 
 
 REOPEN_S = 1.0
 
 LATER_KEPT = 64
+
+LATELY_S = 2.0
 
 
 class _Line:
@@ -62,7 +65,8 @@ class LinesStream:
     """
     The robot's stream over two or more lines (the module's docstring), as one WorkerStream to the transport that keeps
     it (worker_link.StreamLink): `said`, `alive`, `why_closed`, `submit`, `handle`, `room`, `unwritten_since`,
-    `unsaid_s`, `silent_s` and what goes with it, `ping`, `send_message`, `close`, and each line's numbers in `stats()`.
+    `unwritten`, `unsaid_s`, `silent_s` and what goes with it, `ping`, `send_message`, `close`, and each line's numbers
+    in `stats()`.
 
     names       the lines, by their network interface, in order: the first one's opening answer is `said`
     open_line   open_line(name, timeout_s, on_quiet) -> the WorkerStream of the line `name`, its connection bound to
@@ -81,7 +85,13 @@ class LinesStream:
         self._open_line, self._reopen_s, self._timeout_s = open_line, reopen_s, timeout_s
         self._lock = threading.Lock()
         self._closed: Optional[str] = None
-        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=4 * len(names), thread_name_prefix="seq-line")
+        self._pool = Daemons(4 * len(names), "seq-line")
+
+
+        self.measures = True
+        self._on: list = []
+        self._measured: list = []
+        self._measured_at = 0.0
         self.said: dict = {}
         opened, left, first_error = threading.Event(), [len(self._lines)], []
 
@@ -180,6 +190,12 @@ class LinesStream:
     def why_closed(self) -> Optional[str]:
         return self._closed
 
+    def takes(self, name: str) -> bool:
+        """Whether the server behind each open line named `name` as that line's stream opened: a post goes on every one,
+        and a line opened again may reach a server started again since."""
+        lines = self._open_lines()
+        return bool(lines) and all(_stream.named(line.stream.said, name) for line in lines)
+
     @property
     def dialled(self) -> Optional[tuple]:
         """Where the first of its open lines was dialled (worker_stream.WorkerStream.dialled)."""
@@ -191,12 +207,19 @@ class LinesStream:
         """One request queued on every open line (an observation post on those with room, where any has), never
         waiting: a pending done as the first line's is done well - an observation post its server took, an answer -
         or, once every line's is done and none was, with the first line's refusal, else its error. StreamClosed with no
-        line open."""
+        line open, or none whose server a post was made for (worker_stream._refuse_untaken)."""
         lines = self._open_lines()
         if not lines:
             raise _stream.StreamClosed(self._closed or "no line is open")
         if not control:
             lines = [line for line in lines if line.stream.room(0.0)] or lines
+        if silent and body:
+            measured, self.measures = self.measures, False
+            self._on = [line.stream for line in lines]
+            if measured:
+                self._measured, self._measured_at = self._on, time.monotonic()
+            for stream in self._on:
+                stream.measures = measured
         merged = _stream._Pending(0, trace, control, silent, on_done)
         merged.begun = True
         state = {"left": len(lines), "refused": None, "error": None, "done": False}
@@ -337,6 +360,45 @@ class LinesStream:
     def silent_s(self) -> float:
         return min((line.stream.silent_s() for line in self._open_lines()), default=0.0)
 
+    def line_takes(self) -> float:
+        """WorkerStream.line_takes, of the line that takes the most: 0 where one of them does not say."""
+        each = [line.stream.line_takes() for line in self._open_lines()]
+        return max(each, default=0.0) if all(each) else 0.0
+
+    def measure(self) -> None:
+        """WorkerStream.measure, on each line alike that the last observation went on: what is left of one that a line
+        has written whole is no measure of them, as that one may have brought it."""
+        self.measures = True
+        if all(stream.unwritten_since() is not None for stream in self._on):
+            self._measured = self._on
+            for stream in self._measured:
+                stream.measure()
+
+    def coming(self) -> Optional[list]:
+        """WorkerStream.coming, of the line that brought the most lately: an observation is taken as the first line
+        brings it - of one that began since, where there is one, as nothing compares with it yet. [] once one brought
+        all of it."""
+        each = [came for stream in self._measured if stream.alive and (came := stream.coming()) is not None]
+        if not each or [] in each:
+            return [] if each else None
+        since, last = time.monotonic() - LATELY_S, max(each, key=lambda came: came[0][0])
+        if last[0][0] > since:
+            return last
+        return max(each, key=lambda came: came[-1][1] - next((had for at, had in reversed(came) if at <= since),
+                                                             came[0][1]))
+
+    @property
+    def brought(self) -> list:
+        """WorkerStream.brought, of the line that had the last measured one there first; [] while none has."""
+        each = [stream.brought for stream in self._measured]
+        return min((came for came in each if came and came[0][0] >= self._measured_at),
+                   key=lambda came: came[-1][0], default=[])
+
+    def unwritten(self) -> tuple[int, int, float]:
+        """WorkerStream.unwritten of the line the least behind - and nothing of what its socket took: that line may have
+        been another a moment ago."""
+        return min((line.stream.unwritten()[0] for line in self._open_lines()), default=0), 0, 0.0
+
     def ping(self) -> None:
         for line in self._open_lines():
             line.stream.ping()
@@ -364,7 +426,7 @@ class LinesStream:
             streams = [line.stream for line in self._lines if line.stream is not None]
         for stream in streams:
             stream.close(why)
-        self._pool.shutdown(wait=False)
+        self._pool.shutdown()
 
     def stats(self) -> list:
         """Each line's numbers, in order: its interface, whether it is open (and why not), the acts sent on it, how

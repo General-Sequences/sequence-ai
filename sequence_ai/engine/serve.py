@@ -20,7 +20,8 @@ WebSocket) → each observation goes on it as it is made (POST /observe: a seque
 by episode and turned back on a thread of its own (engine.data_plane) → each act names how many observations of its
 episode came before it (POST /act, {"call": "act", "episode_id", "seq"}) → once those are in, the policy is called with
 the newest on a thread of its own, one call at a time (with `batch`, on a list of the observations waiting) → its
-output goes back in msgpack, numpy arrays as arrays, with how long the server took ({"outputs", "perf"}).
+output goes back in msgpack, numpy arrays as arrays, with how long the server took ({"outputs", "perf"}) - in JSON, its
+arrays as lists, to a request whose Accept does not name msgpack.
 
 What each part does by default, and how to change it:
 
@@ -114,7 +115,8 @@ WHY torch and JAX outputs are copied to numpy on the policy's thread: copying a 
 it, which must not happen on the event loop; msgpack carries numpy arrays.
 
 `App` is the ASGI app serve() runs, for an ASGI server of your own: uvicorn.run(WholeResponse(App(policy)),
-http=one_write_http(), ws=network.websocket.protocol()) is serve() without its listening sockets, logging and limits.
+http=one_write_http(), ws=network.websocket.protocol()) is serve() without its listening sockets, logging, limits and
+how it stops (engine.stopping).
 
 Needs Python 3.10 or later, where the contract it reads a robot's stream with, sequence_ai.base, comes with sequence-ai;
 uvicorn, which sequence-ai installs, is imported when serve() starts.
@@ -147,6 +149,7 @@ from ..network.loop import steps as _steps
 from . import ranks as _ranks
 from . import recorder as _record
 from . import slack, split_trials
+from . import stopping as _stopping
 from . import tls as _tls
 
 try:                                    # the platform's data plane, on Python 3.10+: it reads sequence_ai.base
@@ -163,7 +166,7 @@ __all__ = ["App", "serve", "time_policy", "TOKEN_ENV", "LIMIT", "KEEP_ALIVE_S"]
 
 log = logging.getLogger("sequence_ai.serve")
 # Said once a server starts with no example: what it leaves out, and what gives one
-NO_EXAMPLE = ("no example observation, so the policy is not warmed up and no speed-up is tried: add a @seq.sample "
+NO_EXAMPLE = ("no example observation, so the policy is not warmed up and no speed-up is tried: add a @sample "
               "method to the policy")
 # Said once of a policy that answered None, which reaches the robot as it is: it may mean to
 ANSWERED_NONE = ("the policy returned None, and act() hands your robot that None: if it was to answer with actions, "
@@ -181,6 +184,9 @@ FAILED_SAID_S = 3.0               # how long a server whose warm-up failed answe
 KEPT_S, KEPT_MOST, KEPT_BYTES = 40.0, 1024, 64 * 2**20
 # The codes of a refusal the policy itself gave - it ran, and raised or ran out of time: kept as the act's answer
 _RAN = frozenset({"policy_error", "timeout"})
+# The most numbers of its arrays an answer goes back with in JSON. Written on the event loop, which no other robot of
+# this server is served meanwhile: as many take 25 ms, one picture of 1920x1080 takes 1.7 s.
+LISTED_MOST = 100_000
 # A robot's stream (GET /stream): how often the server pings the robot, and how long it waits for the pong before it
 # lets the stream go - a robot whose network went holds it no longer than that. The robot's own pings, every 0.1 s
 # while it is idle, keep it warm.
@@ -194,9 +200,10 @@ _SESSION = b"x-seq-session"
 _RID = b"x-seq-request-id"
 _SERVER = SERVER_HEADER.lower().encode()
 # What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, that a robot may ask
-# whether there is room for an observation (GET /observe/room), and that the policy reads each act's newest observation
-# alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
-ROOM_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-latest/1"
+# whether there is room for an observation (GET /observe/room), that a camera's picture may come as its differences
+# (contract.dataplane), and that the policy reads each act's newest observation alone, so a robot leaves out a frame a
+# newer one stood behind before it was sent (never a video's).
+ROOM_FORMAT, PICTURE_DIFF_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-picture-diff/1", "x-seq-latest/1"
 # Each path answered, and the methods it is answered by.
 _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/room": "GET",
             "/act/episode_end": "POST", "/example": "GET"}
@@ -288,7 +295,7 @@ class _Fleet:
             _, beside = await self.count(robots + [(robot, outside)])
             put_out = set(beside) - set(over) - {robot}
             if robot in beside or put_out:
-                return self._late(robot, outside, robots, sorted(put_out))
+                return self._late(outside, robots, sorted(put_out))
             if look:
                 return None
             self.seats[robot] = _Seat(outside, time.perf_counter())
@@ -370,12 +377,17 @@ class _Fleet:
             seat.episode = None
             self.aligner.pause(robot)
 
+    def size_of(self, acts: int) -> int:
+        """The batch size a call for `acts` acts is timed as: theirs, or the one size alone its policy lists, which its
+        copy fills fewer acts up to (engine.adapter)."""
+        return max(acts, self.sizes[0])
+
     def answered(self, robot: Optional[str], size: int, dispatched: float, model_s: float,
                  *, episode: Optional[str] = None) -> None:
         """An act answered, its batch of `size` dispatched at `dispatched` and the policy's call `model_s`: its time in
         the server once dispatched into slack.Served, and its robot's answer, leaving now, into the Aligner."""
         now = time.perf_counter()
-        self.served.add(size, (now - dispatched) * 1000.0, model_s * 1000.0)
+        self.served.add(self.size_of(size), (now - dispatched) * 1000.0, model_s * 1000.0)
         seat = self.seats.get(robot) if robot is not None else None
         # An answer still in flight when its episode ended must not mark the next episode as playing.
         if seat is not None and seat.episode == episode:
@@ -416,8 +428,8 @@ class _Fleet:
                 f"({self.sizes[-1]}). Serve this robot from another GPU, or act again once one of them has stopped: "
                 f"{self._again()}")
 
-    def _late(self, robot: str, outside: Optional[float], robots: list, put_out: list) -> str:
-        """Why `robot` is not seated, in words its robot is shown: by the round trip it reports, or a default one where
+    def _late(self, outside: Optional[float], robots: list, put_out: list) -> str:
+        """Why a robot is not seated, in words its robot is shown: by the round trip it reports, or a default one where
         it reported none, each said without a number."""
         away = ("at the round trip it reports" if outside is not None else
                 "at a default round trip, having reported none")
@@ -519,6 +531,46 @@ def _refusal(refused: Any, robot: str = "") -> tuple:
     extra = [(b"retry-after", str(max(1, int(-(-refused.retry_after_s // 1)))).encode())] \
         if refused.retry_after_s is not None else []
     return refused.status, refused.body(robot), _JSON, extra
+
+
+def _in_json(answer: dict) -> bytes:
+    """`answer` in JSON, each numpy array or scalar in it as the list or number its tolist() gives, as a worker of the
+    platform answers. ValueError for arrays of more than LISTED_MOST numbers, or a number JSON has no word for."""
+    import numpy as np
+
+    numbers = 0
+
+    def listed(value: Any) -> Any:
+        nonlocal numbers
+        if not isinstance(value, (np.ndarray, np.generic)):
+            raise TypeError(f"{type(value).__name__} is no JSON value")
+        numbers += value.size
+        if numbers > LISTED_MOST:
+            raise ValueError(f"its arrays hold more than {LISTED_MOST:,} numbers")
+        return value.tolist()
+
+    try:
+        return json.dumps(answer, default=listed, allow_nan=False).encode()
+    except ValueError as e:
+        if str(e).startswith("Out of range float"):    # json's own words for one, of an array or of the policy's list
+            raise ValueError("NaN and infinity are no JSON values") from None
+        raise
+
+
+def _unsent(answer: dict, why: Exception, binary: bool) -> "_Refused":
+    """An act's answer that does not go back as it was asked for: the request's to put right where that was JSON and
+    msgpack carries it, else the policy's."""
+    if not binary:
+        try:
+            msgpack_io.pack(answer)
+        except (msgpack_io.MsgpackError, TypeError, ValueError) as e:
+            why = e
+        else:
+            return _Refused("INVALID_REQUEST", f"the policy's answer cannot go back as JSON ({why}): ask for it in "
+                            f"msgpack, with the header Accept: {msgpack_io.MEDIA_TYPE}", details={"reason": "msgpack"})
+    kind = "msgpack" if binary else "JSON or msgpack"
+    return _Refused("POLICY_ERROR", f"the policy's answer cannot go back as {kind}: {why}"[:1000],
+                    details={"reason": "msgpack"})
 
 
 def _sender(scope) -> Optional[tuple]:
@@ -713,9 +765,11 @@ class App:
             aligner, sizes = self._fleet.aligner, list(self._sizes or (1,))
             hold = lambda keys: aligner.hold_s(keys, time.perf_counter())                       # noqa: E731
             first = lambda keys, free: aligner.split(keys, time.perf_counter(), sizes, free)    # noqa: E731
+        takes = self._sizes or (1,)
+        if copy is not None and len(takes) == 1:
+            takes = range(1, takes[0] + 1)         # its copy fills any fewer acts up to its one size (engine.adapter)
         # without a robot's time no act waits for another: the batch is what waited while the policy ran
-        self._batcher = Batcher(self._run, sizes=self._sizes or (1,), wait_ms=0.0, runners=1, hold=hold,
-                                first=first)
+        self._batcher = Batcher(self._run, sizes=takes, wait_ms=0.0, runners=1, hold=hold, first=first)
         self._token = token.encode() if token else None
         self._limit = int(limit)
         if example is None and examples:
@@ -764,7 +818,8 @@ class App:
         # how a robot sends to it: on its stream - and that each act reads its episode's latest observation alone, so a
         # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
         latest = getattr(self._plane.copy, "takes_latest", False)
-        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, *([LATEST_FORMAT] if latest else [])]).encode()
+        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, PICTURE_DIFF_FORMAT,
+                                   *([LATEST_FORMAT] if latest else [])]).encode()
         # what all its robots' streams hold at once: eight times its limit where that is more, so that a server given a
         # larger one has room for a request that large
         self._intake = StreamIntake(self._http, headers=self._stream_headers, authorized=self._may_open,
@@ -851,7 +906,7 @@ class App:
         got = [output if isinstance(output, Failed) else (output, took, dispatched, len(items))
                for output, took in answered]
         if self._fleet is not None and not any(isinstance(one, Failed) for one in got):
-            self._fleet.table.ran(len(items), answered[0][1] * 1000.0)
+            self._fleet.table.ran(self._fleet.size_of(len(items)), answered[0][1] * 1000.0)
         return got
 
     def _start(self) -> None:
@@ -863,6 +918,7 @@ class App:
             self._group.listen()                         # rank 0: the other ranks join it as they come up
         elif self._example_body is None:
             self._state = "ready"
+            log.info("ready")
             return
         self._state = "warming"
         self._warming = asyncio.ensure_future(self._warm_up())
@@ -958,7 +1014,7 @@ class App:
         warm-up's seconds, "sizes": {n: {"ms": the runs' times, in order}}, "on": the speed-ups kept, "card_bytes",
         "torch_bytes": _gpu_memory's}. The policy's error, or a rank's, is raised."""
         if self._example_body is None:
-            raise ValueError("timing a policy takes an observation to time it on: example=, or its @seq.sample")
+            raise ValueError("timing a policy takes an observation to time it on: example=, or its @sample")
         began = time.perf_counter()
         asyncio.run(self._warm_up())
         warm_s = time.perf_counter() - began
@@ -1404,11 +1460,10 @@ class App:
             perf["handler_ms"] = round((time.perf_counter() - began) * 1000, 3)
         answer = {"outputs": output, "perf": perf}
         try:
-            payload = msgpack_io.pack(answer) if binary else json.dumps(answer).encode()
+            payload = msgpack_io.pack(answer) if binary else _in_json(answer)
         except (msgpack_io.MsgpackError, TypeError, ValueError) as e:
-            log.error("the policy's output cannot be sent: %s", e)
-            refused = _Refused("POLICY_ERROR", f"the policy's answer cannot go back as msgpack: {e}"[:1000],
-                               details={"reason": "msgpack"})
+            refused = _unsent(answer, e, binary)
+            log.log(logging.WARNING if refused.status < 500 else logging.ERROR, "%s", refused)
             return refused.status, refused.body(), _JSON
         if self._fleet is not None:
             self._fleet.answered(name, size, dispatched, model_s, episode=episode)
@@ -1756,8 +1811,8 @@ def _uvicorn(app: App, log_level: Optional[str], *, limit: int = LIMIT,
              certificate: Optional[tuple] = None) -> Any:
     """The uvicorn server serve() runs `app` on: each response in one write, the app's lifespan for its warm-up, a
     robot's stream on the WebSocket network.websocket serves - a message as large as a request may be, the robot pinged
-    every WS_PING_S -, no line per request, idle connections kept KEEP_ALIVE_S. `certificate`, (certfile, keyfile)
-    as engine.tls.files gives it: HTTPS on it, else plain HTTP."""
+    every WS_PING_S -, no line per request, idle connections kept KEEP_ALIVE_S or until it is told to stop
+    (engine.stopping). `certificate`, (certfile, keyfile) as engine.tls.files gives it: HTTPS on it, else plain HTTP."""
     try:
         import uvicorn
     except ImportError as missing:
@@ -1775,7 +1830,7 @@ def _uvicorn(app: App, log_level: Optional[str], *, limit: int = LIMIT,
                             ws=websocket.protocol(), ws_max_size=limit + (1 << 20),
                             ws_ping_interval=WS_PING_S, ws_ping_timeout=WS_PONG_S, log_level=log_level,
                             access_log=False, timeout_keep_alive=KEEP_ALIVE_S, server_header=False, **secure)
-    return uvicorn.Server(config)
+    return _stopping.server(config)
 
 
 def _resolve(host: Optional[str], port: int) -> tuple:

@@ -16,7 +16,6 @@ from urllib.parse import quote
 from sequence_ai.errors import InvalidRequest
 
 _SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-_UNSAFE = re.compile(r"[/\\%?#\x00-\x1f\x7f]")
 
 
 def segment(value: object, what: str = "name") -> str:
@@ -39,18 +38,3 @@ def name_or_id(value: object) -> str:
         return quote(value, safe="")
     raise InvalidRequest(f"{value!r} is not a name: a name is letters, digits, '.', '_' or '-', starting with a letter "
                          "or digit, or an id models() gives, such as accounts/sequences/models/hexashell")
-
-
-def label(value: object, what: str = "robot") -> str:
-    """A name the user writes freely (a robot's, 'arm 7'), quoted into one segment: refused only for what would leave
-    or re-route the segment - '/', '\\', '%', '?', '#', a control character, or '.' / '..' alone."""
-    if isinstance(value, str) and value not in ("", ".", "..") and not _UNSAFE.search(value):
-        return quote(value, safe="")
-    raise InvalidRequest(f"{value!r} is not a {what}'s name: it cannot hold '/', '\\', '%', '?' or '#'")
-
-
-def file_path(value: object) -> str:
-    """A file of a listing (`sequence policy data export`): segments as above, joined by '/'."""
-    if isinstance(value, str) and all(_SEGMENT.fullmatch(p) for p in value.split("/")):
-        return value
-    raise InvalidRequest(f"{value!r} is not a file of this listing")

@@ -61,7 +61,6 @@ __all__ = ["DataPlane", "Refused", "say_failed"]
 
 log = logging.getLogger("sequence_ai.serve")
 
-_JSON = "application/json"
 # The most of an exception's message, and of a refusal's words, an answer carries: the rest is in the server's log.
 _MESSAGE_MOST, _DETAIL_MOST = 4000, 1000
 # The most of a policy's traceback an answer carries, its last characters - where it raised - kept: the whole is in

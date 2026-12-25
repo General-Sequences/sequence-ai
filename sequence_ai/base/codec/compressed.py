@@ -11,6 +11,11 @@ The map, version 1 (inside the observe body's msgpack; `data` is bin):
   {"__seq__": "compressed", "v": 1, "codec": "zstd" | "zlib", "n": <bytes before>, "data": <compressed>}
       bytes as they were
   ... and "type": numpy's string for its dtype, "shape": the array's - an array, its data C-ordered
+  ... and "codec": "zstd-diff" | "zlib-diff", "across": <bool> - a camera's picture alone, "type" "|u1" and "shape"
+      [height, width, 3], each side PICTURE_MIN_SIDE to PICTURE_MAX_SIDE: its data is that of the picture's differences
+      (_differences) - each row less the one above it and, `across`, each pixel less the one before it, then the first
+      and the third byte of each pixel less its second, mod 256 -, sent to a worker that names PICTURE_DIFF_FORMAT
+      (contract.dataplane) and to no other
 `n` is checked against the bytes the data turns back into, and against the most one item may hold (the bytes of an
 episode's observations a worker keeps): a map that says less than it holds is refused rather than decompressed past it.
 
@@ -19,6 +24,11 @@ is reserved in observe data, not two; a compressed item is never inside a marked
 its markers and leaves their maps as they are - and expand() does not look inside one.
 WHY decompressed as the post comes, at the parent: the stream, Field data and the standby's saves all read a post's
 frames as it comes, and each must keep the robot's data, not the wire's.
+WHY the differences have codecs of their own, not a key beside the old ones: a worker built before them refuses a codec
+it does not know, where it passes over a key - and would hand its policy the differences as the picture.
+WHY these differences: numpy alone turns them back, whole rows at a time, on the worker's one event loop. A video
+codec's lossless mode comes to fewer bytes still, and would have it read what a robot sent as video. WHY two ways:
+across its rows too a photograph's come to a tenth fewer bytes, a noisy or a drawn picture's to a tenth more.
 
     wire = compress(frame, "zstd")                       # a reference encoder (the SDK has its own, with its rule)
     value, grew = expand(post_inputs, limit=64 << 20)    # one value
@@ -32,12 +42,16 @@ from typing import Any
 from sequence_ai.base.codec.marked import MARK, is_marked
 from sequence_ai.base.constants.limits import MAX_POST_BYTES, MAX_POST_ITEMS, MAX_STREAM_BYTES
 
-__all__ = ["CODECS", "KIND", "VERSION", "CompressedError", "compress", "expand", "expand_post", "holds",
-           "is_compressed", "past_post_limits"]
+__all__ = ["CODECS", "KIND", "PICTURE_CODECS", "PICTURE_MAX_SIDE", "PICTURE_MIN_SIDE", "VERSION", "CompressedError",
+           "compress", "expand", "expand_post", "holds", "is_compressed", "past_post_limits"]
 
 KIND = "compressed"
 VERSION = 1
 CODECS = ("zstd", "zlib")
+PICTURE_CODECS = ("zstd-diff", "zlib-diff")
+
+
+PICTURE_MIN_SIDE, PICTURE_MAX_SIDE = 32, 16384
 _LEVEL = 1
 
 
@@ -90,35 +104,114 @@ def _zstd():
         return (lambda b: zstd.compress(b, level=_LEVEL), unzstd)
 
 
-def compress(value: Any, codec: str = "zstd") -> dict:
-    """`value` - a numpy array or bytes - as its compressed item: a reference encoder, for tests and the platform's own
-    senders; the robot's SDK decides by its own rule what to compress."""
+def _differences(picture: Any, across: bool) -> Any:
+    """A picture's differences - height x width x 3 uint8, C-contiguous -, each byte where the picture's was: `across`,
+    each pixel less the one before it in its row, the first as it is; each row less the one above it, the first as it
+    is; then of each pixel its first and its third byte less its second, all mod 256. A camera's pixels are much like
+    those beside them, and a pixel's colors like each other: what is left is mostly small."""
     import numpy as np
 
+    rows = picture.reshape(len(picture), -1)
+    if across:
+        left = np.empty_like(rows)
+        left[:, :3] = rows[:, :3]
+        np.subtract(rows[:, 3:], rows[:, :-3], out=left[:, 3:])
+        rows = left
+    left = np.empty_like(rows)
+    left[0] = rows[0]
+    np.subtract(rows[1:], rows[:-1], out=left[1:])
+    greens = left & _green(rows.shape[1])
+    left[:, :-1] -= greens[:, 1:]
+    left[:, 1:] -= greens[:, :-1]
+    return left
+
+
+def _green(size: int) -> Any:
+    """What keeps, of a row of `size` bytes, each pixel's second: whole rows are added so, not one byte in three."""
+    import numpy as np
+
+    out = np.zeros(size, np.uint8)
+    out[1::3] = 255
+    return out
+
+
+def _picture(raw: bytes, height: int, width: int, across: bool) -> Any:
+    """The picture whose differences `raw` holds, read-only. Its rows' sums, each of all above it, in about
+    2 log2(height) additions of many rows at once - twice the picture's bytes in all - and, `across`, its pixels',
+    each of all before it in its row, in log2(width) of the whole picture."""
+    import numpy as np
+
+    rows = np.frombuffer(raw, np.uint8).reshape(height, 3 * width).copy()
+    greens = rows & _green(3 * width)
+    rows[:, :-1] += greens[:, 1:]
+    rows[:, 1:] += greens[:, :-1]
+    step = 1
+    while 2 * step <= height:
+        to = rows[2 * step - 1::2 * step]
+        to += rows[step - 1::2 * step][:len(to)]
+        step *= 2
+    while step > 1:
+        step //= 2
+        to = rows[3 * step - 1::2 * step]
+        to += rows[2 * step - 1::2 * step][:len(to)]
+    step = 3 if across else 3 * width
+    while step < 3 * width:
+        rows[:, step:] += rows[:, :-step]
+        step *= 2
+    rows.flags.writeable = False
+    return rows.reshape(height, width, 3)
+
+
+def compress(value: Any, codec: str = "zstd", *, across: bool = False) -> dict:
+    """`value` - a numpy array or bytes; for one of PICTURE_CODECS a picture, height x width x 3 uint8, `across` its
+    rows too - as its compressed item: a reference encoder, for tests and the platform's own senders; the robot's SDK
+    decides by its own rule what to compress."""
+    import numpy as np
+
+    if codec not in (*CODECS, *PICTURE_CODECS):
+        raise CompressedError(f"no codec {codec!r}: {', '.join((*CODECS, *PICTURE_CODECS))}")
     if isinstance(value, np.ndarray):
-        raw = np.ascontiguousarray(value).tobytes()
+        data = np.ascontiguousarray(value)
         extra = {"type": value.dtype.str, "shape": list(value.shape)}
     else:
-        raw, extra = bytes(value), {}
-    if codec == "zstd":
-        data = _zstd()[0](raw)
-    elif codec == "zlib":
-        data = zlib.compress(raw, _LEVEL)
-    else:
-        raise CompressedError(f"no codec {codec!r}: {', '.join(CODECS)}")
-    return dict([(MARK, KIND), ("v", VERSION), ("codec", codec), ("n", len(raw)), *extra.items(), ("data", data)])
+        data, extra = bytes(value), {}
+    if codec in PICTURE_CODECS:
+        extra["across"] = across
+        _sides({**extra, "codec": codec, "n": len(data) if isinstance(data, bytes) else data.nbytes})
+        data = _differences(data, across)
+    raw = data if isinstance(data, bytes) else data.tobytes()
+    packed = _zstd()[0](raw) if codec.startswith("zstd") else zlib.compress(raw, _LEVEL)
+    return dict([(MARK, KIND), ("v", VERSION), ("codec", codec), ("n", len(raw)), *extra.items(), ("data", packed)])
+
+
+def _sides(item: dict) -> "tuple[int, int]":
+    """The height and width of the picture a PICTURE_CODECS item says it holds: CompressedError where it says no
+    picture, or an `n` that is not its bytes."""
+    kind, shape, n = item.get("type"), item.get("shape"), item.get("n")
+    if kind != "|u1" or not isinstance(shape, list) or len(shape) != 3 or shape[2] != 3 or not all(
+            isinstance(d, int) and not isinstance(d, bool) for d in shape) or not all(
+            PICTURE_MIN_SIDE <= d <= PICTURE_MAX_SIDE for d in shape[:2]):
+        raise CompressedError(f"a {item['codec']} item of type {kind!r} and shape {shape!r}: it holds a picture alone, "
+                              f"type '|u1' and shape [height, width, 3], each side {PICTURE_MIN_SIDE} to "
+                              f"{PICTURE_MAX_SIDE}")
+    if not isinstance(item.get("across"), bool):
+        raise CompressedError(f"a {item['codec']} item that does not say whether its differences go across its rows: "
+                              f"across {item.get('across')!r}")
+    if shape[0] * shape[1] * 3 != n:
+        raise CompressedError(f"a {item['codec']} item, a picture of shape {shape}, that says it holds {n!r} bytes")
+    return shape[0], shape[1]
 
 
 def _raw(item: dict, limit: int) -> bytes:
     codec, n, data = item.get("codec"), item.get("n"), item.get("data")
-    if codec not in CODECS:
-        raise CompressedError(f"a compressed item of codec {codec!r}: {', '.join(CODECS)} are read")
+    if codec not in (*CODECS, *PICTURE_CODECS):
+        raise CompressedError(f"a compressed item of codec {codec!r}: {', '.join((*CODECS, *PICTURE_CODECS))} are read")
     if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= limit:
         raise CompressedError(f"a compressed item of {n!r} bytes: at most {limit} are taken")
     if not isinstance(data, (bytes, bytearray)):
         raise CompressedError("a compressed item whose data is not bytes")
     try:
-        if codec == "zstd":
+        if codec.startswith("zstd"):
             raw = _zstd()[1](bytes(data), n)
         else:
             d = zlib.decompressobj()
@@ -135,6 +228,9 @@ def _raw(item: dict, limit: int) -> bytes:
 
 
 def _value(item: dict, limit: int) -> Any:
+    if item.get("codec") in PICTURE_CODECS:
+        height, width = _sides(item)
+        return _picture(_raw(item, limit), height, width, item["across"])
     raw = _raw(item, limit)
     if "type" not in item and "shape" not in item:
         return raw

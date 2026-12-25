@@ -4,11 +4,11 @@ folder - and what each side is told.
 
 In one sentence: the CLI sends the deployment as its folder has it now (DeploymentChange: the whole DeploymentRequest it
 deploys with) → the gateway tells what differs from the state it keeps (ChangeKind) → one asked `rebuild` (a deploy of
-the name again, `sequence deploy`) is built whole, anew from scratch beside what serves, its workers moving to it once
-no robot is on them; one that is not (`sequence deploy --dev`, and each save it watches) is taken
-only while no robot is on the deployment's workers, kept and handed to them (WorkerOrder: POST /change on an up worker,
-SEQ_LIVE on one starting) → each worker puts it in place with no robot on it, plays its sample, and goes back to what it
-ran when that fails → DeploymentChangeState says where each of them is.
+the name again, `sequence deploy`) is built whole, anew from scratch beside what serves, which serves until that is live,
+a robot connected then staying on it until it leaves; one that is not (`sequence deploy --dev`, and each save it watches)
+is taken only while no robot is on the version that serves, kept and handed to its workers (WorkerOrder: POST /change on
+an up worker, SEQ_LIVE on one starting) → each worker puts it in place with no robot on it, plays its sample, and goes
+back to what it ran when that fails → DeploymentChangeState says where each of them is.
 
 WHY the whole request and not a diff: the gateway holds what the deployment runs, so it alone can tell what differs, and
 the CLI sends the body it deploys with. WHY no list of the changes: GS keeps no versions - the gateway keeps the latest
@@ -249,8 +249,8 @@ class SpeedupsState(BaseModel):
 
 
 class RebuildState(BaseModel):
-    """A REBUILD's new image: building; built, its workers moving to it once no robot is on them; or failed, the old
-    image serving on."""
+    """A REBUILD's new image: building; built, the one before serving until it is live, a robot connected then staying on
+    the one before until it leaves; or failed, the one before serving on."""
 
     model_config = ConfigDict(extra="forbid")
 

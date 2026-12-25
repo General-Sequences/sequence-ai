@@ -14,14 +14,14 @@ In one sentence: a post's frames are kept by episode, in order of their numbers,
 is whole (`through`) → each goes on to the copy of the policy that serves its episode in order as it comes (`forward`) →
 an act, which says how many came before it (seq), waits until every one of them went, STREAM_WAIT_S at most (`before`) →
 one that never comes refuses the act (409 frames_missing, details.from: the first missing, which the robot sends again
-from), and where its robot left out the newest, the act waits for a newer one (409 observation_left_out where none
-comes) - as one whose copy left the newest out, its video following a gap in its stream, waits for the next it reads;
-one that failed - refused, unreadable, or never handed over - refuses every act of its episode until its robot ends it
-(`fail`, EpisodeFailed), and where the policy reads every observation (`every`: it has an observe function), so does one
-its robot left out, as its policy never sees it; an episode past what a server keeps refuses the post (413
-frames_over_limit) - but for a post that may shed (`put`'s shed: a robot a person drives, whose policy is reading
-nothing), which lets the episode's oldest unread observations go in its place, so the picture its operators watch and
-what its recorders keep go on.
+from), and counts as left out once its robot shows that it keeps it no more (_lost); where its robot left out the
+newest, the act waits for a newer one (409 observation_left_out where none comes) - as one whose copy left the newest
+out, its video following a gap in its stream, waits for the next it reads; one that failed - refused, unreadable, or
+never handed over - refuses every act of its episode until its robot ends it (`fail`, EpisodeFailed), and where the
+policy reads every observation (`every`: it has an observe function), so does one its robot left out, as its policy
+never sees it; an episode past what a server keeps refuses the post (413 frames_over_limit) - but for a post that may
+shed (`put`'s shed: a robot a person drives, whose policy is reading nothing), which lets the episode's oldest unread
+observations go in its place, so the picture its operators watch and what its recorders keep go on.
 An observation whose large arrays, bytes and text came as references to blocks (sequence_ai.base.codec.blocks: a post's
 blocks, kept by episode) is turned back as its turn comes, in order, before anything reads it - what each episode holds
 counted as its robot counts it (blocks.Retention) - and one naming a block this server does not hold refuses its
@@ -36,6 +36,11 @@ it did not read is answered from what the robot saw before it - and the robot mo
 where every act and every observation of an episode meets, whichever policy serves it, and WHY nothing but its robot's
 end ends that (engine.failed): its record goes when the episode is idle, its copy or its server's place for it may go,
 and none of those may let the same episode go on.
+WHY a number its robot gave out may never come: sequence-ai to 0.78.0 lost an observation handed over as an act of
+another thread's connected again, its number given out and the observation nowhere. A robot runs the version it was
+built with, so its server goes past that number: each act of the episode would be refused for it, to its end. WHY by
+what its robot sends and asks, never by how long it did not come: an observation held on a network that drops comes
+late, and the episode of a policy that reads each would end for it.
 WHY an act waits past its own number where its robot left out the newest observation before it: one a newer observation
 stood behind is left out for that one, and one a server had no room for is left out with none to follow - either way
 the copy's newest is from before what the robot saw. WHY a second at most, and then an error no client tries again: a
@@ -132,7 +137,8 @@ _DEFERRED_FIRST_S, _DEFERRED_MAX_S = 0.05, 0.5
 class _Episode:
     __slots__ = ("frames", "skipped", "through", "began", "holds", "bytes", "used", "arrived", "asked", "forwarded",
                  "handed", "forwarding", "heard", "unkept", "gap", "deferred", "deferred_no_place", "blocks",
-                 "block_bytes", "retention", "missing", "fresh", "pins", "posted", "shed")
+                 "block_bytes", "retention", "missing", "fresh", "pins", "told", "again", "passed", "turned",
+                 "lost", "observe", "posted", "shed")
 
     def __init__(self, now: float) -> None:
         self.frames: dict[int, tuple[object, int]] = {}   # seq -> (inputs, the bytes counted for it)
@@ -176,6 +182,15 @@ class _Episode:
         self.fresh: list[tuple[int, object]] = []
         # each block a post brought, by id: that post's last number, until which it is kept whatever the count says
         self.pins: dict[bytes, int] = {}
+        # the next observation, where an act was told that it did not come, where its robot sent again from past it
+        # then, and where it last asked for room for one past it; those there was no room for, which their robot keeps
+        # and sends again; the last ones it keeps no more (_lost); and its copy's observe, for what waits behind them
+        self.told: int | None = None
+        self.again: int | None = None
+        self.passed: int | None = None
+        self.turned: set[int] = set()
+        self.lost = range(0)
+        self.observe: Callable[..., Awaitable[list]] | None = None
         self.posted = 0                   # its posts' bytes as they came, since an act of it last said them (posted)
         self.shed = 0                     # its observations let go unread, room made for newer ones (put's shed)
 
@@ -216,9 +231,6 @@ class StreamStore:
     wait_s                 how long an act waits for the observations before it
     max_worker_block_bytes what the whole server may hold of blocks' contents
     ttl_s                  how long an episode with no post and no act is kept
-    refuse_gap_early       an act whose observation is missing while later ones of its episode are here is refused at
-                           once rather than after `wait_s`: on a robot's stream observations come in order, so the
-                           missing one is not on its way
     every                  whether its policy reads every observation (it has an observe function), not each act's
                            newest alone: one its robot left out then fails its episode (forward)
     """
@@ -227,7 +239,7 @@ class StreamStore:
                  max_worker_bytes: int = MAX_WORKER_STREAM_BYTES, wait_s: float = STREAM_WAIT_S,
                  max_worker_block_bytes: int = MAX_WORKER_BLOCK_BYTES,
                  ttl_s: float = 300.0, clock: Callable[[], float] = time.monotonic,
-                 refuse_gap_early: bool = False, every: Callable[[], bool] = lambda: False) -> None:
+                 every: Callable[[], bool] = lambda: False) -> None:
         self._max_frames, self._max_bytes, self._max_worker = max_frames, max_bytes, max_worker_bytes
         self._wait_s, self._ttl_s, self._clock = wait_s, ttl_s, clock
         self._eps: dict[str, _Episode] = {}
@@ -236,7 +248,7 @@ class StreamStore:
         self._failed = FailedEpisodes()
         self._bytes = 0
         self._block_bytes, self._max_blocks = 0, max_worker_block_bytes
-        self._refuse_gap_early, self._every = refuse_gap_early, every
+        self._every = every
 
     def __len__(self) -> int:
         return len(self._eps)
@@ -272,12 +284,20 @@ class StreamStore:
         ep.posted += sent
         if frames:
             ep.heard = ep.used
-        if ep.began is None:
+        first = min([s for s, _ in frames] + list(skipped), default=None)
+        if ep.began is None and first is not None:
             # whole from the first number this server is sent, though it has no room for it: its robot sends it again
-            first = min([s for s, _ in frames] + list(skipped), default=None)
-            if first is not None:
-                ep.began = ep.through = first - 1
-                self._lacks(episode_id, ep)
+            ep.began = ep.through = first - 1
+            self._lacks(episode_id, ep)
+        elif (first is not None and ep.told == ep.through + 1 < first and ep.told not in ep.turned
+              and (first in ep.frames or first in ep.skipped)):
+            # told of it, its robot sends again in order from past it. One there was no room for it keeps: the rest
+            # comes right behind that one, before the robot heard. Where the policy reads each, whose episode ends for
+            # it, told twice: one that came and was lost on this side is sent again each time
+            if self._every() and ep.again != ep.told:
+                ep.again, ep.told = ep.told, None
+            else:
+                self._lost(ep)
         each = size // max(1, len(frames)) if frames else 0
         new = [(s, v) for s, v in frames if s > ep.through and s not in ep.frames and s not in ep.skipped]
         again = [(s, v) for s, v in frames if s > ep.through and s in ep.frames]
@@ -297,6 +317,7 @@ class StreamStore:
                                        f"{which} refused: {each} bytes each, more than the {self._max_bytes} a server "
                                        "keeps of an episode's"})
             ep.unkept = str(exc)
+            ep.turned = {s for s in (*ep.turned, *(s for s, _ in frames)) if s > ep.through}
             raise
         if blocks:
             # kept until the post's last frame is turned back: its robot carried one again for a later frame of it,
@@ -330,6 +351,10 @@ class StreamStore:
             ep = _Episode(self._clock())
         ep.used = self._clock()
         began, through = ep.began, ep.through
+        if began is not None:
+            # it asks behind all it sent, for the first that is not on its way: the next is none it has, but where there
+            # was no room for that one, which it may not have heard yet
+            ep.passed = through + 1 if seq > through + 1 and through + 1 not in ep.turned else None
         if began is None:
             ep.began = ep.through = seq - 1           # as put begins one
         new = [(seq, None)] if seq > ep.through and seq not in ep.frames and seq not in ep.skipped else []
@@ -500,6 +525,8 @@ class StreamStore:
         episode that holds the copy. One forwarding at a time an episode: what a post brings while it runs goes in its
         next round."""
         ep = self._eps.get(episode_id)
+        if ep is not None:
+            ep.observe = observe
         if ep is None or ep.forwarding or episode_id in self._failed:
             return
         ep.forwarding = True
@@ -521,7 +548,8 @@ class StreamStore:
                         missed = s
                 if missed is not None and self._every():
                     why = f": {ep.unkept}" if ep.unkept else ""
-                    self.fail(episode_id, f"observation {missed} was left out{why}")
+                    self.fail(episode_id, f"observation {missed} never came, and its robot has it no more"
+                              if missed in ep.lost else f"observation {missed} was left out{why}")
                     break
                 queued = False             # whether its answers say its queue has them (handed), not that it read them
 
@@ -577,7 +605,8 @@ class StreamStore:
         where its copy did (took's gap), for the next it reads - never answered from an older one: returns the number
         its copy has every observation before - `n`, or one past that. Where none newer comes in _NEWER_S, StreamError
         (left_out), as none is on its way; where they come and this server has room for none, or its copy reads none,
-        it is busy. `resends`: its robot sends its newest again by itself once it is told (left_out), so at once."""
+        it is busy. `resends`: its robot sends its newest again by itself once it is told (left_out), so at once. One
+        its robot keeps no more is waited for no longer (_lost)."""
         self._expire()
         ep = self._eps.get(episode_id)
         if ep is None:
@@ -595,11 +624,6 @@ class StreamStore:
                 return end
             if ep.missing is not None and ep.missing < end:
                 raise self._lacking(episode_id, ep)       # a block not held: no wait brings it
-            if self._refuse_gap_early and ep.through + 1 < end and any(s > ep.through + 1 for s in ep.frames):
-                # a later observation is here and this one is not: on the robot's stream they come in order, so it is
-                # not on its way - sent again now, not after the wait
-                raise StreamError(f"observation {ep.through + 1} of episode {episode_id} did not come, and later ones "
-                                  f"did", missing=True, first=ep.through + 1)
             left = deadline - self._clock()
             # whether none newer than what was left out is here for its copy to read: soon, or none is on its way
             if first is None:
@@ -611,6 +635,10 @@ class StreamStore:
                 why = " (its video follows a gap in its stream, and is no keyframe)" if behind else \
                     f" ({ep.unkept})" if ep.unkept else ""
                 if quiet <= 0:
+                    if self._goes_on(episode_id, ep):
+                        came = self._clock()
+                        deadline = came + self._wait_s
+                        continue
                     raise StreamError(f"observation {n - 1} of episode {episode_id} was not taken{why}, and no newer "
                                       "one came: observe() again, then act()", left_out=True, first=n - 1)
                 if left <= 0:
@@ -622,6 +650,12 @@ class StreamStore:
                     # every one came, and no copy has taken them yet: busy, which its robot waits out, never "did not
                     # come", which would send them again for nothing
                     raise _busy(episode_id, ep)
+                if self._goes_on(episode_id, ep):
+                    came = self._clock()
+                    deadline = came + self._wait_s
+                    continue
+                if first == ep.through + 1:
+                    ep.told = first
                 raise StreamError(f"the observations of episode {episode_id} from {first} to {end - 1} did not reach "
                                   f"its policy within {self._wait_s:.0f} s", missing=True, first=first)
             ep.arrived.clear()
@@ -629,6 +663,28 @@ class StreamStore:
                 await asyncio.wait_for(ep.arrived.wait(), timeout=left)
             except asyncio.TimeoutError:
                 pass
+
+    def _goes_on(self, episode_id: str, ep: _Episode) -> bool:
+        """Whether an act about to be refused goes on instead: its robot asked for room for an observation past the one
+        it lacks (room), so keeps that one no more, and what is here after it is on its way to its copy. A robot that
+        waits for room sends nothing again when it is told."""
+        if ep.passed != ep.through + 1 or not self._lost(ep):
+            return False
+        if ep.observe is not None:
+            asyncio.ensure_future(self.forward(episode_id, ep.observe))
+        return True
+
+    def _lost(self, ep: _Episode) -> bool:
+        """Its robot keeps what did not come no more: up to the first observation here after it, it counts as left out.
+        False where none came after it, to answer from, or where the next is here."""
+        first = ep.through + 1
+        later = min((s for s in (*ep.frames, *ep.skipped) if s > first), default=None)
+        if later is None or first in ep.frames or first in ep.skipped:
+            return False
+        ep.lost = range(first, later)
+        ep.skipped.update(ep.lost)
+        self._advance(ep)
+        return True
 
     async def caught_up(self, episode_id: str) -> None:
         """For a planner's read of the episode: every observation of it that came before the read handed to its copy

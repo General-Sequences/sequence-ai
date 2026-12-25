@@ -15,7 +15,7 @@ MOST_MEMBERS = 64
 
 MOST_LAYERS = 3
 
-PLANNERS_GONE = ("@seq.planner is gone: planning is part of the policy now. Put a @seq.plan method in your @seq.policy "
+PLANNERS_GONE = ("@planner is gone: planning is part of the policy now. Put a @plan method in your @policy "
                  "class - def plan(self, robot), returning the next step - and connect to the policy by its name, "
                  "connect(\"<policy>\").")
 

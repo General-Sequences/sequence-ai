@@ -32,28 +32,28 @@ openpi's policy server calls the model once for each request, with no batching a
 policy server holds one robot session (both verified in their source code:
 [the comparison page](comparison.md)). To
 serve several robots in one forward pass, the requests must reach the model as a batch. With `sequence serve` that is
-one decorator, `@seq.concurrent`. For an openpi policy, copy [`openpi_fast.py`](../examples/openpi_fast.py) beside your
-policy and use its `infer_batch(policy, observations)` in openpi's environment with sequence-ai installed beside
-openpi (`pip install sequence-ai`):
+one decorator, `@sequence_ai.concurrent`. For an openpi policy, copy [`openpi_fast.py`](../examples/openpi_fast.py)
+beside your policy and use its `infer_batch(policy, observations)` in openpi's environment with sequence-ai installed
+beside openpi (`pip install sequence-ai`):
 
 ```python
 from openpi.policies import droid_policy
 
-import seq
+import sequence_ai
 from openpi_fast import create_trained_policy, infer_batch     # openpi_fast.py, beside your policy
 
 
-@seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class Pi05DroidBatched_user:
     def __init__(self):
         self.policy_user = create_trained_policy(config_user, checkpoint_dir_user)   # openpi's arguments
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         return [("observe", droid_policy.make_droid_example()), ("act",)] * 3
 
-    @seq.concurrent(sizes=[1, 2, 4], collate=False)
-    @seq.infer
+    @sequence_ai.concurrent(sizes=[1, 2, 4], collate=False)
+    @sequence_ai.infer
     def infer_user(self, observations_user):                        # the acts that run together, as a list
         return infer_batch(self.policy_user, observations_user, sizes=(1, 2, 4))   # an answer for each
 ```
@@ -82,8 +82,8 @@ also leaves out of the batch what no token attends to - an image masked out in e
 padding where several run together - and pads the batch to the smallest listed size that holds it. Each action draws
 its own noise, or takes the one you pass for it (`noises=`, as `infer(observation, noise=...)` takes it). The
 [FAQ's output comparison](faq.md#does-any-of-this-change-my-policys-outputs) gives measured differences by batch size.
-Under JAX each batch size compiles on its first call. Compilation can take tens of seconds, so `@seq.sample` runs it
-before the server says it is ready.
+Under JAX each batch size compiles on its first call. Compilation can take tens of seconds, so `@sequence_ai.sample`
+runs it before the server says it is ready.
 
 A server that holds a batch by each robot's slack runs its own loop with `slack` in place of `Batcher`:
 [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md#measured) has what one GPU answered in time.

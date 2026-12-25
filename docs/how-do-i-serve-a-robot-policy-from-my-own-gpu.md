@@ -6,19 +6,19 @@ here is open source and runs on a GPU you already have: no account and no servic
 On the GPU, `policy.py` in a folder of its own:
 
 ```python
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
 class MyPolicy_user:
     def __init__(self):
         self.model_user = load_model_user()                       # your model, loaded once
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         return [("observe", observation_user), ("act",)] * 3     # an episode as your robot plays it
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, observation_user):                       # the latest observation in, its actions out
         return self.model_user(observation_user["image"], observation_user["state"])   # one a step, time first
 ```
@@ -62,36 +62,38 @@ hold
 
 ## Your model, in a class
 
-`__init__` loads the model once. `@seq.infer` is called with the observation the robot sent, a dict with numpy arrays as
-arrays, and returns what the robot gets back: a dict, an array or a list, with numpy arrays, torch tensors or JAX arrays
-in it. `@seq.sample` is an episode as your robot plays it, observations and acts in order: the server warms the model up
-on it before it says it is ready, so the first robot does not wait for a model compiled on its first inference.
+`__init__` loads the model once. `@sequence_ai.infer` is called with the observation the robot sent, a dict with numpy
+arrays as arrays, and returns what the robot gets back: a dict, an array or a list, with numpy arrays, torch tensors or
+JAX arrays in it. `@sequence_ai.sample` is an episode as your robot plays it, observations and acts in order: the server
+warms the model up on it before it says it is ready, so the first robot does not wait for a model compiled on its first
+inference.
 
 Return an action chunk, its first dimension time: the steps the robot plays while it asks for the next one. A policy
 that returns one step at a time, a network round trip away, leaves a 30 Hz arm waiting for each step: OpenVLA, which
-returns one step, held a simulated arm still for all 1,200 steps of a 40 s run. `@seq.policy` says how the chunk plays:
-`hz` steps a second, the first `action_chunk_valid_len` steps of each, the next asked for at `action_chunk_replan_at`.
+returns one step, held a simulated arm still for all 1,200 steps of a 40 s run. `@sequence_ai.policy` says how the chunk
+plays: `hz` steps a second, the first `action_chunk_valid_len` steps of each, the next asked for at
+`action_chunk_replan_at`.
 
-A PyTorch module, LeRobot's, GR00T's or your own, is called in `@seq.infer` on the inputs it takes, as
+A PyTorch module, LeRobot's, GR00T's or your own, is called in `@sequence_ai.infer` on the inputs it takes, as
 [`examples/pytorch_policy/policy.py`](../examples/pytorch_policy/policy.py) does, PyTorch installed beside sequence-ai
 (`pip install torch sequence-ai`):
 
 ```python
 import torch
 
-import seq
+import sequence_ai
 
 
-@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
 class TorchPolicy_user:
     def __init__(self):
         self.model_user = load_model_user().to(DEVICE_user).eval()
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         return [("observe", observation_user), ("act",)] * 3
 
-    @seq.infer
+    @sequence_ai.infer
     @torch.inference_mode()
     def infer_user(self, observation_user):
         image_user = torch.as_tensor(observation_user["image"], device=DEVICE_user).permute(2, 0, 1)[None].float() / 255
@@ -110,37 +112,43 @@ from openpi.policies import droid_policy
 from openpi.shared import download
 from openpi.training import config as openpi_config
 
-import seq
+import sequence_ai
 from openpi_fast import create_trained_policy, infer_batch  # beside this file, in place of openpi's own
 
 SIZES_USER = (1, 2, 4, 8)         # the batch sizes the model runs at: each compiled once, in the warm-up on the sample
 
 
-@seq.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=15, action_chunk_replan_at=8)
 class Pi05DroidBatched_user:
     def __init__(self):
         # openpi's checkpoint, fetched once into ~/.cache/openpi, from the address openpi's README gives
         checkpoint_dir_user = download.maybe_download("gs://openpi-assets/checkpoints/pi05_droid")
         self.policy_user = create_trained_policy(openpi_config.get_config("pi05_droid"), checkpoint_dir_user)
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):     # two 224x224 pictures, 7 joint positions, a gripper, a prompt: an act after each
         return [("observe", droid_policy.make_droid_example()), ("act",)] * 3
 
-    @seq.concurrent(sizes=list(SIZES_USER), collate=False)
-    @seq.infer
+    @sequence_ai.concurrent(sizes=list(SIZES_USER), collate=False)
+    @sequence_ai.infer
     def infer_user(self, observations_user):     # the acts that run together, as a list
         return infer_batch(self.policy_user, observations_user, sizes=SIZES_USER)
 ```
 
-**Batching.** `@seq.concurrent(sizes=[1, 2, 4, 8])` on the `@seq.infer` method hands it the observations of the acts
-that wait while the policy runs, together: each array stacked along a new first axis, in the largest listed size they
-fill. It returns one batch, a row an act, and each robot gets its own row back. With `collate=False`, as in the openpi
-policy above, it hands them as a list instead, each act's observation as its robot sent it, and returns a list, an
-answer an act. List the sizes your model is compiled
+**Batching.** `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])` on the `@sequence_ai.infer` method hands it the observations
+of the acts that wait while the policy runs, together: each array stacked along a new first axis, in the largest listed
+size they fill. It returns one batch, a row an act, and each robot gets its own row back. With `collate=False`, as in
+the openpi policy above, it hands them as a list instead, each act's observation as its robot sent it, and returns a
+list, an answer an act. List the sizes your model is compiled
 or graphed for: a batch of an unlisted size is never sent to it. Batching serves several robots in fewer forward
 passes; one robot's request is no faster for it.
 [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md) has what it gained on one model.
+
+**The same actions, alone or shared.** List one size alone, `@sequence_ai.concurrent(sizes=[4])`, and `infer` gets 4
+rows at every call. The rows no robot sent are copies, and their answers go to nobody. On one kind of GPU, the same
+observation and seed then give a robot the same bytes, whoever acts with it. Every answer takes as long as 4 do. Draw
+each row's noise from its own seed, and pad text and windows to a fixed length, never to the longest of the batch. An
+`infer` that takes `episode` gets one for each robot's row, none for the copies.
 
 Robots need not all send the same sizes:
 
@@ -186,17 +194,20 @@ shows how to get the same numbers for your own link.
   `~/.config/sequence-ai/tls`, so a server started again has the same fingerprint. Connect to a GPU you rent this way
   too: once you remove it, its address can pass to somebody else's machine, and a robot still running sends your token
   to your own server or to nobody.
-- **The first answer.** A model compiled on its first inference takes tens of seconds. `@seq.sample` runs it before
-  the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its answer
-  unless `connect(timeout_s=...)` says longer.
-- **Several robots on one GPU.** `@seq.concurrent(sizes=[1, 2, 4, 8])`, above. One replica of a model per GPU:
+- **The first answer.** A model compiled on its first inference takes tens of seconds. `@sequence_ai.sample` runs it
+  before the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its
+  answer unless `connect(timeout_s=...)` says longer. With `connect(observe=)`, as the
+  [Quickstart's loop](quickstart.md#5-run-the-robots-loop) connects, it is 5 s and `timeout_s` does not lengthen it: no
+  arm moves on an older picture.
+- **Several robots on one GPU.** `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])`, above. One replica of a model per GPU:
   [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md)
 - **No GPU near the robot.** [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md)
 
 ## Plans and episodes
 
-`@seq.plan` (one that declares no `models=`), `@seq.observe` and `@seq.on_episode` run on `sequence serve` as on a deployment: each robot's episodes are its
-own, `on_episode` gets `phase="end"` when one ends, and a plan never holds up an act.
+`@sequence_ai.plan` (one that declares no `models=`), `@sequence_ai.observe` and `@sequence_ai.on_episode` run on
+`sequence serve` as on a deployment: each robot's episodes are its own, `on_episode` gets `phase="end"` when one ends,
+and a plan never holds up an act.
 
 ## See also
 

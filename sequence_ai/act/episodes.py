@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import secrets
 import string
+import threading
 import uuid
 from typing import Any
 
@@ -17,6 +18,9 @@ _OWN, _OWN_LEN = string.ascii_lowercase + string.digits, 12
 _NAME_MOST = 256 - 1 - _OWN_LEN
 
 _NAMES_KEPT = 256
+
+
+_ACT_ENDS_S = 0.5
 
 
 def _id_for(name: Any) -> str:
@@ -42,10 +46,11 @@ class _Episodes:
         current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
         observations reach the policy's observe method, in order, before the act that follows them, with no episode
         named."""
+        if getattr(getattr(self, "_chain_local", None), "reading", False):
+            return episode_id
         recording = getattr(self, "_recording", None)
         with self._episode_lock:
-
-            if recording is not None and not getattr(self._chain_local, "reading", False):
+            if recording is not None:
                 recording.acting()
             if episode_id is not None:
                 opened = self._open_as(episode_id)
@@ -84,6 +89,10 @@ class _Episodes:
         when they name none, or the last they named), unless `episode_id` names another; the next call opens a new one -
         so a policy that keeps an episode's state frees it at once (its end runs) and its copy is free for the robot's
         next episode. close() ends the one left open.
+        With another thread in an act() of it: one not sent yet never is, and raises Unavailable (details.reason
+        "episode_ended"), so a loop that asks again on one goes on with the next episode; one its worker has is answered
+        all the same, and waited for here, a few seconds at most. That thread is out of act() as this returns, so the
+        next episode may begin on this one.
         Returns the id it ended - its name first, where the robot gave it one; after a reset (its copy stopped, the
         robot moved) the new one it went on under - which its policy's episode.id begins with; None when none was open.
         With connect(record=), the steps moved since its first act() or observe(), or since the first a person drove,
@@ -114,6 +123,8 @@ class _Episodes:
             if current:
 
                 self._episode = None
+            if episode:
+                self._ended_on = threading.get_ident()
 
             name = self._names.get(episode) if episode else None
             if name is not None and self._named.get(name) == episode:
@@ -139,4 +150,9 @@ class _Episodes:
         if not episode or end is None:
             return None
         self._mark_episode_cost()
-        return end(episode) or episode
+        driver = getattr(self, "_driver", None)
+        ended = end(episode) or episode
+        if driver is not None and driver[0] != threading.get_ident():
+
+            driver[1].wait(_ACT_ENDS_S)
+        return ended

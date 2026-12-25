@@ -170,7 +170,7 @@ def test_an_act_whose_episode_could_not_begin_fails_alone():
     a._obs.take("bad", 0, _frame(2))                # observed on this copy with its episode not begun by it
     outcomes = _batch(a, "e1", "bad")
     assert outcomes[0] == {"id": "e1", "acts": 1, "steps": 0} and len(a._inst.calls) == 1
-    assert _said(outcomes)[1] == "RuntimeError: @seq.on_episode raised as the episode began: ValueError: no gripper"
+    assert _said(outcomes)[1] == "RuntimeError: @on_episode raised as the episode began: ValueError: no gripper"
     assert "bad" not in a._episodes
 
 
@@ -491,7 +491,7 @@ def test_an_infer_that_answers_the_wrong_number_fails_its_call():
     a = _adapter(Short, collate=False, episodes=None)
     _seen(a, e1=_frame(1), e2=_frame(2))
     outcomes = _batch(a, "e1", "e2")
-    assert _said(outcomes) == ["TypeError: a @seq.concurrent infer returns one ActionChunk per observation: 2 in, "
+    assert _said(outcomes) == ["TypeError: a @concurrent infer returns one ActionChunk per observation: 2 in, "
                                "list of 1 out"] * 2 and outcomes[0].together
 
 

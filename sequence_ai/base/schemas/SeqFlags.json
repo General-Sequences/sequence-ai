@@ -18,7 +18,7 @@
   ],
   "title": "SeqFlags",
   "type": "integer",
-  "x-contract-version": "0.5.78",
+  "x-contract-version": "0.5.79",
   "x-flag-names": {
     "CHECK": 65536,
     "INFER": 16,

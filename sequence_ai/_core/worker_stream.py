@@ -55,6 +55,7 @@ try:
 except ImportError:
     pass
 
+from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import own_server as _own
 from . import proxy as _proxy
@@ -92,6 +93,21 @@ _CARRIED_S, SLOWEST_BPS = 10.0, 4_000
 
 
 PIECE_BYTES = 16 * 1024
+
+
+
+
+MEASURED_BYTES = (2 * 1024, 14 * 1024)
+
+
+
+
+QUEUED_S = 0.1
+
+
+
+
+SHUT = 0.2
 
 
 
@@ -354,7 +370,7 @@ class _Pending:
     thread."""
 
     __slots__ = ("number", "trace", "control", "silent", "on_done", "sent", "done", "begun", "taken", "dropped",
-                 "answer", "error", "queued_at", "began_at", "sent_at", "upto")
+                 "answer", "error", "queued_at", "began_at", "sent_at", "upto", "measured")
 
     def __init__(self, number: int, trace: Any, control: bool, silent: bool,
                  on_done: Optional[Callable[["_Pending"], None]]) -> None:
@@ -369,6 +385,7 @@ class _Pending:
         self.began_at: Optional[float] = None
         self.sent_at: Optional[float] = None
         self.upto = 0
+        self.measured = False
 
     def _event(self, phase: str) -> None:
         if self.trace is not None:
@@ -384,6 +401,19 @@ class _Pending:
                 self.on_done(self)
             except Exception:
                 pass
+
+
+def named(said: dict, name: str) -> bool:
+    """Whether a server named `name` in X-Seq-Act-Formats among its opening's headers, `said` (WorkerStream.said)."""
+    return name in (part.strip().lower() for part in (said.get("x-seq-act-formats") or "").split(","))
+
+
+def _refuse_untaken(stream: Any, body: bytes) -> None:
+    """StreamClosed for a post that holds pictures' differences (compress.Diffed) on a stream whose server did not say
+    it turns them back: the one it was made for is gone, and it goes again, made for this one, as after any that
+    ended."""
+    if isinstance(body, _compress.Diffed) and not stream.takes(_compress.DIFF_FORMAT):
+        raise StreamClosed("the server this post was made for is not the one the stream is open to")
 
 
 class _Socket:
@@ -404,6 +434,20 @@ def _kernel_holds(sock: socket.socket) -> int:
         return struct.unpack("i", fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4)))[0]
     except (NameError, AttributeError, OSError, ValueError):
         return 0
+
+
+def _tcp_info(sock: socket.socket) -> tuple:
+    """What this machine's kernel says of `sock`: how long a round trip takes now, and took at the least (tcpi_rtt,
+    tcpi_min_rtt); the bytes a second it saw go (tcpi_delivery_rate); how long there was something to write or on its
+    way since it opened, and of that, how long the other end had no room for more (tcpi_busy_time, tcpi_rwnd_limited):
+    each time in us. Zeros where the system does not tell: Linux does."""
+    if not sys.platform.startswith("linux"):
+        return (0,) * 5
+    try:
+        said = sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 184)
+        return (*(struct.unpack_from("=I", said, at)[0] for at in (68, 148)), *struct.unpack_from("=3Q", said, 160))
+    except (OSError, struct.error):
+        return (0,) * 5
 
 
 class WorkerStream:
@@ -432,6 +476,8 @@ class WorkerStream:
         self._bulk: deque = deque()
         self._last_bulk: dict = {}
         self._out_bytes = 0
+        self._sent_bytes = 0
+        self._sent_last = (0, 0.0)
         self._buf = memoryview(b"")
         self._marks: deque = deque()
         self._buf_sent = 0
@@ -455,7 +501,15 @@ class WorkerStream:
 
         self._wrote = self._pings = 0
         self._came: deque = deque([(self.last_sent, 0)])
-        self._before: deque = deque(maxlen=64)
+        self._before: deque = deque(maxlen=1024)
+
+
+
+
+        self.measures = True
+        self._measured_from, self._measured_to = (self.last_sent, 0), 0
+        self._measured_info = (0,) * 5
+        self.brought: list = []
         self._quiet_s, self._on_quiet = quiet_s, on_quiet
         self._on_push, self._on_end = on_push, on_end
         self._last_control, self._quiet_said = time.monotonic(), False
@@ -474,12 +528,19 @@ class WorkerStream:
     def why_closed(self) -> Optional[str]:
         return self._closed
 
+    def takes(self, name: str) -> bool:
+        """Whether its server named `name` as the stream opened (named): the one that reads what goes on it, whatever
+        server answers elsewhere."""
+        return named(self.said, name)
+
     def submit(self, method: str, path: str, headers: list, body: bytes, trace: Any = None, *, control: bool = False,
                silent: bool = False, on_done: Optional[Callable[[_Pending], None]] = None, key: Optional[str] = None,
                after: Optional[str] = None) -> _Pending:
         """Queue one request behind every one handed over before it - an act (`control`) behind the acts alone, and
         the requests queued before it under `after` (its episode's observation posts, each queued under its `key`) -
-        and never wait. StreamClosed once the stream ended."""
+        and never wait. StreamClosed once the stream ended, and for a post made for another server than its own
+        (_refuse_untaken)."""
+        _refuse_untaken(self, body)
         body = memoryview(bytes(body))
         head = {"m": method, "p": path, "h": headers}
         with self._lock:
@@ -493,6 +554,8 @@ class WorkerStream:
             else:
                 self._bulk.append([pending, head, body, 0, key])
                 self._out_bytes += len(body)
+                if silent and body:
+                    pending.measured, self.measures = self.measures, False
                 if key is not None:
                     self._last_bulk[key] = pending
         self._wake()
@@ -545,6 +608,12 @@ class WorkerStream:
             oldest = next((p.queued_at for p in self._waiting.values() if p.silent), None)
         return time.monotonic() - oldest if oldest is not None else 0.0
 
+    def unwritten(self) -> tuple[int, int, float]:
+        """What is left to write of the requests queued, the acts' aside, in bytes; and how many its socket had taken as
+        it took the last piece of them, and when (video_line)."""
+        with self._lock:
+            return (self._out_bytes, *self._sent_last)
+
     def ping(self) -> None:
         """A ping, ahead of what waits (keep-warm, worker_transport._keep_warm); answered by the worker's WebSocket
         itself, its number with it. Nothing once the stream ended, nor while one waits."""
@@ -583,24 +652,56 @@ class WorkerStream:
         due = max(last, heard + (before - self._came[-1][1]) / max(SLOWEST_BPS, self.carried()))
         return max(0.0, now - due)
 
+    def line_takes(self) -> float:
+        """The bytes a second the line takes of what is written here, as the robot's kernel saw them go, where they wait
+        on it: a round trip takes QUEUED_S longer than the shortest did, and the other end had room for them (SHUT)
+        since the measured ones on their way began to go. 0 where they do not, and where the kernel does not tell."""
+        now, least, takes, busy, shut = _tcp_info(self._sock)
+        busy, shut = busy - self._measured_info[3], shut - self._measured_info[4]
+        return float(takes) if least and now - least > QUEUED_S * 1e6 and shut <= SHUT * busy else 0.0
+
     def carried(self) -> float:
         """The bytes a second that came of what was written here, over the last _CARRIED_S that any did: 0 for none."""
         (began, first), (last, all_) = self._came[0], self._came[-1]
         return (all_ - first) / max(last - began, 0.1)
+
+    def measure(self) -> None:
+        """The next observation post measured, and what is not written yet of those queued."""
+        with self._lock:
+            self.measures = True
+            for pending, *_ in self._bulk:
+                pending.measured = pending.measured or pending.silent
+
+    def coming(self) -> Optional[list]:
+        """[(when, how many bytes of what was written here its worker had)] since the measured observations on their way
+        began to go: [] once all of each is there, None while none has begun."""
+        with self._lock:
+            if self._measured_there():
+                return None if any(pending.measured for pending, *_ in self._bulk) else []
+            return self._measured_came()
+
+    def _measured_there(self) -> bool:
+        return self._came[-1][1] >= self._measured_to
+
+    def _measured_came(self) -> list:
+        return [self._measured_from, *(came for came in self._came if came[1] > self._measured_from[1])]
 
     def _reached(self, upto: int, ping: int = 0) -> None:
         """Its worker has the first `upto` bytes written here, and each ping up to number `ping` (from the stream's
         thread): those before them are asked after no more."""
         now = time.monotonic()
         with self._lock:
+            there = self._measured_there()
             while self._before and (self._before[0][0] <= ping or self._before[0][1] < upto):
                 _, before, at = self._before.popleft()
                 upto, self._ping_s = max(upto, before), now - at
             self._pinged = self._before[0][2] if self._before else None
-        if upto > self._came[-1][1]:
-            self._came.append((now, upto))
-            while now - self._came[0][0] > _CARRIED_S and len(self._came) > 2:
-                self._came.popleft()
+            if upto > self._came[-1][1]:
+                self._came.append((now, upto))
+                if not there and self._measured_there():
+                    self.brought = self._measured_came()
+                while now - self._came[0][0] > _CARRIED_S and len(self._came) > 2:
+                    self._came.popleft()
 
     def send_message(self, message: dict) -> None:
         """One whole message to the worker, {"t": ...} - a heartbeat (worker_link.post_heartbeat) - ahead of everything
@@ -687,6 +788,10 @@ class WorkerStream:
             self._end(f"{type(exc).__name__}: {exc}"[:300])
         finally:
             self._end("the stream ended")
+            with self._lock:
+                self._control.clear()
+                self._bulk.clear()
+                self._buf, self._marks = memoryview(b""), deque()
             selector.close()
             for s in (sock, self._wake_r, self._wake_w):
                 try:
@@ -851,7 +956,8 @@ class WorkerStream:
                 if queue is self._bulk:
                     self._out_bytes -= len(body)
                 continue
-            part = body[at:at + PIECE_BYTES]
+            most = MEASURED_BYTES[bool(at % sum(MEASURED_BYTES))] if pending.measured else PIECE_BYTES
+            part = body[at:at + most]
             piece: dict = {"i": pending.number, "b": bytes(part)}
             if at == 0:
                 piece.update(head)
@@ -879,9 +985,17 @@ class WorkerStream:
         def put(got) -> None:
             nonlocal size
             pending, frame, last, bulk = got
+            if pending.measured and self._measured_there():
+                self._measured_from = time.monotonic(), self._wrote + size
+                self._measured_info = _tcp_info(self._sock)
             frames.append(frame)
             size += len(frame)
             marks.append((size, pending, last, bulk))
+            if pending.measured:
+                self._pings, self._measured_to = self._pings + 1, self._wrote + size
+                self._before.append((self._pings, self._measured_to, time.monotonic()))
+                frames.append(client_frame(0x9, struct.pack(">Q", self._pings)))
+                size += len(frames[-1])
 
         if not self._frames and self._pong_due is not None:
             self._frames.append(client_frame(0xA, self._pong_due))
@@ -928,8 +1042,11 @@ class WorkerStream:
             self._wrote += sent
             self._buf, self._buf_sent = self._buf[sent:], self._buf_sent + sent
             while self._marks and self._marks[0][0] <= self._buf_sent:
-                at, done, last, _ = self._marks.popleft()
+                at, done, last, bulk = self._marks.popleft()
                 self.last_sent = time.monotonic()
+                if bulk:
+                    self._sent_last = (self._sent_bytes, self.last_sent)
+                    self._sent_bytes += bulk
                 if done is not None and last:
                     done.sent_at, done.upto = self.last_sent, self._wrote - (self._buf_sent - at)
                     done._event("complete")

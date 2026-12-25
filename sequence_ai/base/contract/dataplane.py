@@ -66,7 +66,9 @@ The headers a worker sends:
     X-Seq-Request-Id       on an act's answer, and on an error that names a request
     X-Seq-Act-Formats      on its answers, its stream's upgrade among them: what it takes (FORMATS), always
                            STREAM_FORMAT; LATEST_FORMAT where its policy reads the latest observation
-                           alone, RESUME_FORMAT where it reads an episode's checkpoint back. A robot goes by the latest
+                           alone, RESUME_FORMAT where it reads an episode's checkpoint back, PICTURE_DIFF_FORMAT where
+                           it turns back a camera's picture sent as its differences (codec.compressed), which a robot
+                           sends on no stream whose upgrade did not name it. A robot goes by the latest
                            answer that says it, takes an error without it as one from in front of the worker, and uses
                            no worker that does not name STREAM_FORMAT
     X-Seq-Leaving          why its version no longer serves (LEAVING_MAX ASCII characters at most): its robots move to
@@ -132,7 +134,8 @@ __all__ = [
     "EPISODE_LABEL_PATH", "EpisodeEndAnswer", "EpisodeEndRequest",
     "FORMATS", "HEALTH_PATH", "HEARTBEAT_EVERY_S", "HEARTBEAT_MOST_BYTES", "HEARTBEAT_STATES", "Heartbeat",
     "HeartbeatStale", "KEPT_CODES", "LATEST_FORMAT", "LEAVING_MAX", "OBSERVE_PATH", "ON_A_TASK",
-    "OUTSIDE_FIRST", "OUTSIDE_MAX_MS", "OUTSIDE_WINDOW", "OverRobot", "PIECE_BYTES", "PING_PATH", "PING_STATUSES",
+    "OUTSIDE_FIRST", "OUTSIDE_MAX_MS", "OUTSIDE_WINDOW", "OverRobot", "PICTURE_DIFF_FORMAT", "PIECE_BYTES", "PING_PATH",
+    "PING_STATUSES",
     "Perf", "PingAct", "PingAnswer", "REASONS", "REQUEST_ID_PATTERN", "RESERVED_PREFIX",
     "RESUME_FORMAT",
     "Reason", "SESSION_PATTERN", "SILENT", "STALE_REASONS", "STREAM_FORMAT", "STREAM_PATH",
@@ -165,7 +168,8 @@ STREAM_PING_TIMEOUT_S = 310.0
 
 LATEST_FORMAT = "x-seq-latest/1"
 RESUME_FORMAT = "x-seq-resume/1"
-FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT)
+PICTURE_DIFF_FORMAT = "x-seq-picture-diff/1"
+FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT, PICTURE_DIFF_FORMAT)
 
 
 SESSION_PATTERN = r"[A-Za-z0-9_-]{1,128}"

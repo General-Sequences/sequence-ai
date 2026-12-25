@@ -13,10 +13,18 @@ catches up → what late.py and stale.py say in place of a step to ask at. One l
 module, stale.py and late.py sees a robot's own loop asking later than the declared numbers first says it whole
 (explain_once), and what the other two have of the same loop goes on the log at INFO. No deadline moves by it, and no
 rate is said: the SDK sees when a robot asks, never how it plays its rows.
-Not counted: the interval after an act whose answer the robot waited for before it played a row of it (a connection's or
-an episode's first, one that took as long as it plays, the one asked again in its place), one whose answer came later
-than (replan - 1) / hz after its send (the robot may have waited for it to ask again: its network's time, not its
-loop's), one after an act that raised, and any across an episode's end: each episode is measured on its own.
+A loop that asks on the thread its arm moves on, twice in a row, stands its arm still while each answer comes, as the
+templates' READMEs have it (stands): its time between two asks is counted from when the answer came, and stale.py and
+late.py warn of none of its waits, which it means to have, but for one past a max_wait_for_batch its policy declares.
+One that keeps asking more than a step before its rows till the replan step can have been played there - a thread that
+connects and asks, its arm moved by another - is held to its sends. on_stale, the late answers counted and what is
+reported of them are timed for it as for any other.
+Not counted: the interval after an act that raised, and any across an episode's end: each episode is measured on its
+own. Nor, of a loop whose arm stands still, the one before an act asked in place of an answer it dropped. Nor, of one
+that asks ahead, the one after an act whose answer the robot waited for before it played a row of it (a connection's or
+an episode's first, one that took as long as it plays, the one asked again in its place), and one whose answer came
+later than (replan - 1) / hz after its send (the robot may have waited for it to ask again: its network's time, not
+its loop's).
 
 WHY facts alone: the SDK cannot see what an act's rows are or how the robot plays them, only when it asks.
 WHY a loop that keeps its declared numbers is never told: a warning that can be wrong is worse than none.
@@ -135,27 +143,30 @@ def causes(hz: float, replan: int) -> str:
     return f"Either the loop takes longer than {ms(1.0 / hz)} a step, or it asks later than step {replan}."
 
 
-def fix(hz: float, valid: int, replan: int) -> str:
+def fix(hz: float, valid: int, replan: int, stands: bool = False) -> str:
     """How to ask on time: at the replan step counted from each act's send, in the background, with nothing in the
-    loop that waits; and, where the robot cannot step that fast, each row played when the clock says it is due - bounded
-    to the answer, the next asked once that row reaches the replan step - never each row for longer. Never a step to
-    ask at, nor a rate to declare."""
-    return lines(f"Ask at step {replan}, counted from each act's send, in the background; keep camera reads out of the "
-                 f"loop.",
+    loop that waits - or, of a loop whose arm `stands` still for each answer, counted from when it came; and, where the
+    robot cannot step that fast, each row played when the clock says it is due - bounded to the answer, the next asked
+    once that row reaches the replan step - never each row for longer. Never a step to ask at, nor a rate to declare."""
+    since = "since its answer came" if stands else "since its act was sent"
+    ahead = f"Ask at step {replan}, counted from each act's send, in the background; keep camera reads out of the loop."
+    after = (f"Ask at step {replan}, counted from when each answer came; keep camera reads out of the loop.",
+             "An arm that plays on while act() waits: counted from each act's send, in the background.")
+    return lines(*(after if stands else (ahead,)),
                  f"A robot that cannot step every {ms(1.0 / hz)} plays the row the clock says is due, not each row "
                  f"longer:",
-                 f"row min(int(elapsed * {hz:g}), {valid - 1}), elapsed since its act was sent; it asks again once "
+                 f"row min(int(elapsed * {hz:g}), {valid - 1}), elapsed {since}; it asks again once "
                  f"that reaches {replan}.")
 
 
-def held_up(hz: float, valid: int, replan: int) -> str:
+def held_up(hz: float, valid: int, replan: int, stands: bool = False) -> str:
     """What a warning gives as what it can be and what to do: where macOS runs this process in the background and
     holds its timers back (background(), read as it is said), that alone and how to run it in the foreground - neither
     asking earlier nor anything in the loop changes it; else the two things an ask later than declared can be, and how
     to ask on time."""
     held = background()
     if held is None:
-        return lines(causes(hz, replan), fix(hz, valid, replan))
+        return lines(causes(hz, replan), fix(hz, valid, replan, stands))
     return lines(f"macOS runs this process in the background ({held}) and holds back its timers, so its loop sleeps "
                  f"longer than it asks.",
                  "Start it from a terminal window or an ssh session.",
@@ -190,7 +201,8 @@ class Asks:
     """What an episode's asks were, against its policy's declared numbers: `interval_s` the median time between two of
     them, of the `intervals` counted, `after` of those that came after the answer before had run out by those numbers,
     and `waited_s` the median time those acts' answers took - with the policy's `hz`, `valid` (action_chunk_valid_len)
-    and `replan` (action_chunk_replan_at). Nothing in it says how the robot plays its rows."""
+    and `replan` (action_chunk_replan_at). Of a robot whose arm `stands` still for each answer, `interval_s` is counted
+    from when the answer before came. Nothing in it says how the robot plays its rows."""
     interval_s: float
     hz: float
     valid: int
@@ -198,6 +210,7 @@ class Asks:
     intervals: int
     after: int = 0
     waited_s: Optional[float] = None
+    stands: bool = False
 
     @property
     def late(self) -> bool:
@@ -206,8 +219,13 @@ class Asks:
 
     def measured(self) -> str:
         """What was measured, against where the declared numbers have it: a line."""
-        return (f"this robot asked for each answer {ms(self.interval_s)} after the one before (the median of its last "
-                f"{self.intervals}); {declared(self.hz, self.replan)}.")
+        return f"{self._asked()} (the median of its last {self.intervals}); {declared(self.hz, self.replan)}."
+
+    def _asked(self) -> str:
+        """When it asked, by what it is counted from."""
+        if self.stands:
+            return f"this robot asked again {ms(self.interval_s)} after each answer came"
+        return f"this robot asked for each answer {ms(self.interval_s)} after the one before"
 
     def then(self) -> str:
         """What follows by the declared numbers: on_stale may be called before the next answer comes, the time an answer
@@ -241,18 +259,19 @@ class Asks:
 
     def short(self) -> str:
         """Its numbers alone, for a warning after the one that explained them."""
-        return (f"this robot asked for each answer {ms(self.interval_s)} after the one before; "
-                f"{declared(self.hz, self.replan)}, as said before.")
+        return f"{self._asked()}; {declared(self.hz, self.replan)}, as said before."
 
     def explained(self) -> str:
         """The warning an episode's asks later than the declared numbers are said in, the one of its loop
-        (explain_once): what was measured, what follows by the declared numbers, the two things it can be, how to ask
-        on time."""
+        (explain_once): what was measured, what follows by the declared numbers - of on_stale, which an arm that stands
+        still for its answers has no use for - the two things it can be, how to ask on time."""
+        what = held_up(self.hz, self.valid, self.replan, self.stands)
+        if self.stands:
+            return lines(self.measured(), what, link(_TAIL))
         if self.after:
 
-            return lines(self.unwatched(), cap(self.measured()), self.then(), held_up(self.hz, self.valid, self.replan),
-                         link(_TAIL))
-        return lines(self.measured(), self.then(), held_up(self.hz, self.valid, self.replan), link(_TAIL))
+            return lines(self.unwatched(), cap(self.measured()), self.then(), what, link(_TAIL))
+        return lines(self.measured(), self.then(), what, link(_TAIL))
 
 
 def plays_of(plays: Any) -> Optional[tuple]:
@@ -278,13 +297,14 @@ class Pace:
     failed() as it raises, ended() as its episode ends; late() the episode's asks where they are later than the
     declared numbers have them, seen() the last two asks and last_ask() the last one as they were (what stale.py says
     as an answer runs out), known() whether enough of the episode was counted to say, rows_per_s() replan steps over
-    the median time between asks. Thread-safe: acts and the stale watch read it from their own threads. Nothing here
-    moves a deadline."""
+    the median time between asks, stands() whether its arm stands still for its answers. Thread-safe: acts and the stale
+    watch read it from their own threads. Nothing here moves a deadline."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
         self._lock = threading.Lock()
         self._kept: deque = deque(maxlen=_KEPT)
+        self._standing = False
         self._waits: deque = deque(maxlen=_KEPT)
         self._last: Optional[tuple] = None
         self._came: Optional[float] = None
@@ -294,14 +314,20 @@ class Pace:
         self._fresh = True
         self._behind = False
 
-    def asked(self, playing: bool, plays: Any, stood: float = 0.0) -> None:
+        self._still = self._stands = False
+        self._soon = False
+
+    def asked(self, playing: bool, plays: Any, stood: float = 0.0, still: bool = False) -> None:
         """An act sent now, with an answer playing (`playing`) or none, its policy playing as `plays` says: the interval
         since the act before counted where the robot's own loop set this send, and kept as the last pair of asks
         wherever both were of the episode; then the episode's asks said where they just fell behind or caught up. An
         episode's first act is sent with nothing playing whatever `playing` says: the interval after it, its answer
         waited for, is no ask of the loop's. `stood`: how long its arm stood still for the answer it plays, where it went
         on from the row it had stopped at (act/policy.py _arm_watched): the answer's time, not the loop's, so it is no
-        part of the interval."""
+        part of the interval. `still`: whether the robot's own loop asks, on its thread, its arm still till the answer
+        comes: after another such act, the interval is counted from when that one's answer came. The second in a row to
+        go more than a step before the rows till its replan step can have been played is none: another thread plays
+        them. One alone - an answer dropped, a first act to warm up - is no interval of the loop's."""
         now = self._clock()
         read = plays_of(plays)
         said: Optional[tuple] = None
@@ -309,6 +335,12 @@ class Pace:
             last, came = self._last, self._came
             seen: Optional[tuple] = None
             self._after = False
+            soon = still and playing and None not in (read, came) and now - came < (read[2] - 1) / read[0]
+            still, self._soon = still and not (soon and self._soon), soon
+            self._stands, self._still = still and self._still, still
+            if read is not None and self._stands and playing and not soon and None not in (last, came) and read[2] > 1:
+
+                self._keep(now - came, False)
             if read is not None and last is not None and last[1] and came is not None and now > last[0]:
                 hz, valid, replan = read
                 interval, waited = now - last[0] - stood, came - last[0]
@@ -316,9 +348,9 @@ class Pace:
 
 
 
-                if replan > 1 and waited <= (replan - 1) / hz:
+                if replan > 1 and waited <= (replan - 1) / hz and not self._stands:
                     self._after = interval >= valid / hz
-                    self._kept.append((interval, self._after))
+                    self._keep(interval, self._after)
             if read is not None and read != self._plays:
 
                 self._kept.clear()
@@ -331,14 +363,25 @@ class Pace:
         if said is not None:
             self._say(*said)
 
+    def _keep(self, interval: float, after: bool) -> None:
+        """Under the lock: an interval counted. Those of the other kind go: one counted from an act's send and one from
+        its answer make no median together."""
+        if self._standing is not self._stands:
+            self._kept.clear()
+            self._waits.clear()
+            self._standing, self._behind = self._stands, False
+        self._kept.append((interval, after))
+
     def _asks(self) -> Optional[Asks]:
-        """Under the lock: the episode's asks as its counted intervals say them, once _AT_LEAST are in; None before."""
-        if self._plays is None or len(self._kept) < _AT_LEAST:
+        """Under the lock: the episode's asks as its counted intervals say them, once _AT_LEAST are in; None before, and
+        while it asks the other way than as those were counted."""
+        if self._plays is None or len(self._kept) < _AT_LEAST or self._standing is not self._stands:
             return None
         hz, valid, replan = self._plays
         after = sum(1 for _, a in self._kept if a)
         return Asks(statistics.median(i for i, _ in self._kept), hz, valid, replan, intervals=len(self._kept),
-                    after=after, waited_s=statistics.median(self._waits) if after and self._waits else None)
+                    after=after, waited_s=statistics.median(self._waits) if after and self._waits else None,
+                    stands=self._standing)
 
     def _turned(self) -> Optional[tuple]:
         """Under the lock: whether the episode's asks just fell behind the declared numbers, or caught up again (back at
@@ -364,11 +407,14 @@ class Pace:
         same at each. Python prints a WARNING record of a logger no handler takes (logging.lastResort), an INFO one
         never."""
         if what == "caught up":
-            _log.info("this robot asks for its answers %s after the one before again, within %s",
+            _log.info("this robot asks again %s after each answer came, within %s" if asks.stands else
+                      "this robot asks for its answers %s after the one before again, within %s",
                       ms(asks.interval_s), declared(asks.hz, asks.replan))
             return
-        fell = ("this robot asked for each of its last %d answers %s after the one before this episode, later than %s "
-                "- on_stale and late answers are timed by the declared numbers all the same")
+        fell = ("this robot asked again after each of its last %d answers came, %s after it this episode, later "
+                if asks.stands else
+                "this robot asked for each of its last %d answers %s after the one before this episode, later ")
+        fell += "than %s - on_stale and late answers are timed by the declared numbers all the same"
         said = (asks.intervals, ms(asks.interval_s), declared(asks.hz, asks.replan))
 
         with _SAID_LOCK:
@@ -409,10 +455,15 @@ class Pace:
             self._waits.clear()
             self._fresh, self._behind = True, False
 
+    def stands(self) -> bool:
+        """Whether its robot's arm stands still for its answers: its own loop asked the last two on its thread."""
+        with self._lock:
+            return self._stands
+
     def known(self) -> bool:
         """Whether enough of the episode's intervals were counted to say its asks, late or not."""
         with self._lock:
-            return self._plays is not None and len(self._kept) >= _AT_LEAST
+            return self._asks() is not None
 
     def rows_per_s(self) -> Optional[float]:
         """action_chunk_replan_at steps over the median time between the episode's counted asks - rows a second only

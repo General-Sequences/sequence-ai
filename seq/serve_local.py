@@ -31,6 +31,7 @@ import functools
 import inspect
 import itertools
 import os
+import re
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -90,7 +91,7 @@ def weights_given(spec: Any, weights: Any, *,
         if say is None and not os.path.exists(folder):
             raise PolicyDefinitionError(f"--weights {given}: no such folder" + (
                 " - it takes one of this machine: a Hugging Face repo is named in the class, "
-                f'@seq.policy(weights="{folder}")' if folder.startswith("hf://") else ""))
+                f'@policy(weights="{folder}")' if folder.startswith("hf://") else ""))
     over, others = apart({given: folder for given, (_, folder) in named.items()})
     declared, own, by = list(_declared(spec)), {}, {}
     for given in sorted(others, key=lambda one: named[one][0] is not None) if say else others:
@@ -256,9 +257,10 @@ def _runs(spec: Any, folder: Path, own: dict[str | None, str], over: str | None,
 
 
 def _commit(folder: str) -> str | None:
-    """The commit of a Hugging Face repo downloaded to `folder`, whose cache keeps each in snapshots/<commit>."""
-    path = Path(folder)
-    return path.name if path.parent.name == "snapshots" else None
+    """The commit of a Hugging Face repo downloaded to `folder`, all of it or one folder or file (hub.folder), whose
+    cache keeps each in snapshots/<commit>."""
+    kept = re.search(r"/snapshots/([0-9a-f]{40})(?:/|$)", Path(folder).as_posix())
+    return kept[1] if kept else None
 
 
 def _code(folder: Path) -> str | None:
@@ -415,6 +417,8 @@ def _call(infer: Callable, sizes: list[int] | None, collate: bool, seeded: bool)
 
     from sequence_ai.engine import stack
 
+    least = sizes[0]
+
     def batch(observations: list, seed: list | None = None) -> list:
         n = len(observations)
         seeds = list(seed) if seed is not None else [None] * n
@@ -424,9 +428,9 @@ def _call(infer: Callable, sizes: list[int] | None, collate: bool, seeded: bool)
         try:
             together = stack.stack(observations)
         except stack.Unstackable:
-            if n == 1:
+            if all(each is observations[0] for each in observations):
                 raise
-            return [batch([one], [own])[0] for one, own in zip(observations, seeds)]
+            return [batch([one] * least, [own] * least)[0] for one, own in zip(observations, seeds)]
         return stack.unstack(infer(together, **kwargs), n)
 
     return batch
@@ -634,7 +638,7 @@ def time_acts(folder: str | os.PathLike, name: str | None = None, *, weights: li
     load_s = _clock.perf_counter() - began
     try:
         if served.example is None:
-            print(f"{served.name} has no @seq.sample: --time times the policy on its sample episode's observations")
+            print(f"{served.name} has no @sample: --time times the policy on its sample episode's observations")
             return 2
         said = time_policy(served.call, runs=runs, batch=served.batch, example=served.example,
                            examples=served.examples, copy=served.copy, **(served.plays or {}), **speedups)
@@ -650,7 +654,7 @@ def _times(name: str, said: dict, runs: int, *, batched: bool) -> str:
 
     from sequence_ai.engine.serve import _duration
 
-    lines = [f"{name}: its @seq.sample on this machine, warmed up as it is served, then {runs} calls of each batch "
+    lines = [f"{name}: its @sample on this machine, warmed up as it is served, then {runs} calls of each batch "
              "size", "",
              f"  {'load':<13} {_duration(said['load_s'])}   (its code imported, its class built, its weights read)",
              f"  {'warm-up':<13} {_duration(said['warm_s'])}   (the speed-ups tried - a capture or a compile in it - "
@@ -713,7 +717,7 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     served = build(folder, name, weights=weights, api_key=api_key, base_url=base_url)
     plays = served.plays or {}
     if plays and served.example is None:
-        print(f"{served.name} declares how its answers play, and has no @seq.sample to time its batches on: its robots "
+        print(f"{served.name} declares how its answers play, and has no @sample to time its batches on: its robots "
               "are not held or seated by their time")
         plays = {}
 

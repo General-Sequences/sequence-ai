@@ -1,6 +1,6 @@
 ---
 name: sequence
-description: Deploy a robot policy to a cloud GPU with General Sequences and connect a robot to it. Use when the user wants to deploy, host or serve a robot policy, a VLA, or any model that turns camera frames and robot state into actions; wants one trained or fine-tuned on their own demonstrations; mentions General Sequences, sequence-ai or SequenceLink; writes or fixes seq_policy.py or a @seq.policy class; runs sequence deploy, sequence serve, sequence train or sequence_ai.connect(); or asks what a deployed policy costs, why it failed, or how to stop or delete it.
+description: Deploy a robot policy to a cloud GPU with General Sequences and connect a robot to it. Use when the user wants to deploy, host or serve a robot policy, a VLA, or any model that turns camera frames and robot state into actions; wants one trained or fine-tuned on their own demonstrations; mentions General Sequences, sequence-ai or SequenceLink; writes or fixes seq_policy.py or a @sequence_ai.policy class; runs sequence deploy, sequence serve, sequence train or sequence_ai.connect(); or asks what a deployed policy costs, why it failed, or how to stop or delete it.
 license: Apache-2.0
 compatibility: Needs Python 3.10 or later and the internet; deploying needs a General Sequences API key.
 ---
@@ -48,17 +48,17 @@ uploads that folder whole, 64 MiB at most: no weights or datasets in it.
 """In: {"image": HxWx3 uint8 RGB, "state": [7] float32, "task": str}. Out: [16, 7] joint targets in radians."""
 import pathlib
 import numpy as np
-import seq
+import sequence_ai
 
 IMAGE_user = (
-    seq.Image.debian_slim(python="3.11")
+    sequence_ai.Image.debian_slim(python="3.11")
     .apt_install("git", "libgl1", "libglib2.0-0")
     .run_commands("git clone https://github.com/<org>/<repo> /opt/model", "git -C /opt/model checkout <commit>")
     .uv_pip_install("torch==<version>", "-e /opt/model")  # one step, at the versions the repository pins
 )
 
 
-@seq.policy(
+@sequence_ai.policy(
     name="<name>",
     hz=15,                         # the steps a second its actions are for
     action_chunk_valid_len=16,     # the rows of an answer that are worth playing
@@ -67,18 +67,18 @@ IMAGE_user = (
     weights="hf://<org>/<model>@<commit>",
     init={"weights_dir": "{weights}"},
 )
-class MyPolicy_user(seq.Policy):
+class MyPolicy_user:
     def __init__(self, weights_dir):
         import torch
         from model_user import load_user
         self.model_user = load_user(weights_dir, device="cuda" if torch.cuda.is_available() else "cpu")
 
-    @seq.sample                    # an episode as the robot sends it: the check on the GPU plays it
+    @sequence_ai.sample            # an episode as the robot sends it: the check on the GPU plays it
     def sample_user(self):
         frame_user = np.load(pathlib.Path(__file__).with_name("sample.npz"))
         return [("observe", {**frame_user, "task": "pick up the cup"}), ("act",)] * 2
 
-    @seq.infer                     # the robot's newest observation in, its next actions out
+    @sequence_ai.infer             # the robot's newest observation in, its next actions out
     def infer_user(self, obs, *, seed=None):
         import torch
         if seed is not None:

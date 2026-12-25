@@ -93,8 +93,9 @@ def _track(track: Any, moov: Any, size: int) -> tuple:
             wait += int(lasts_for) / per_s
         else:
             begin, end = int(begins), int(lasts_for) / per_s or np.inf
+    whole = times[order] >= times[:1]                   # one shown before the first decoded needs what is not there
     times = (times[order] - begin) / _rate(_box(track, b"mdia", b"mdhd"))
-    played = (times > -1e-6) & (times < end - 1e-6)
+    played = whole & (times > -1e-6) & (times < end - 1e-6)
     return times[played] + wait, sizes[order][played], int(ends.max(initial=0))
 
 
@@ -110,7 +111,7 @@ def _demuxed(path: str | os.PathLike) -> tuple:
         raise ValueError("it holds no video") from None
     except av.error.FFmpegError as exc:
         raise ValueError(exc.strerror) from None
-    times, sizes = np.array(sorted(each)).reshape(-1, 2).T
+    times, sizes = np.array(sorted(one for one in each if one[0] >= each[0][0])).reshape(-1, 2).T
     return times, sizes.astype(np.int64)
 
 

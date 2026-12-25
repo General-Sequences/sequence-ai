@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-A PyTorch model as a policy: @seq.infer turns the robot's observation into the model's inputs, and the tensor the model
-returns reaches the robot as a numpy array. On the CPU where there is no GPU.
+A PyTorch model as a policy: @sequence_ai.infer turns the robot's observation into the model's inputs, and the tensor
+the model returns reaches the robot as a numpy array. On the CPU where there is no GPU.
 
     pip install sequence-ai torch
     sequence serve examples/pytorch_policy               # then, on the robot: python examples/quickstart_robot.py
@@ -10,7 +10,7 @@ returns reaches the robot as a numpy array. On the CPU where there is no GPU.
 import numpy as np
 import torch
 
-import seq
+import sequence_ai
 
 DEVICE_user = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -37,16 +37,16 @@ def load_model_user() -> torch.nn.Module:
 observation_user = {"image": np.zeros((224, 224, 3), dtype=np.uint8), "state": np.zeros(7, dtype=np.float32)}
 
 
-@seq.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
+@sequence_ai.policy(hz=15, action_chunk_valid_len=8, action_chunk_replan_at=5)
 class TorchPolicy_user:
     def __init__(self):
         self.model_user = load_model_user().to(DEVICE_user).eval()
 
-    @seq.sample
+    @sequence_ai.sample
     def sample_user(self):
         return [("observe", observation_user), ("act",)] * 3
 
-    @seq.infer
+    @sequence_ai.infer
     @torch.inference_mode()
     def infer_user(self, observation_user):
         image_user = torch.as_tensor(observation_user["image"], device=DEVICE_user).permute(2, 0, 1)[None].float() / 255

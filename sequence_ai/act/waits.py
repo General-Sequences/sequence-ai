@@ -11,7 +11,6 @@ import math
 import threading
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait as _wait_futures
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -20,10 +19,13 @@ from typing import Any, Optional
 
 import httpx
 
+from .._core import marked_observe as _marked
 from .._core import own_server as _own
 from .._core.capacity import queue_eta as _queue_eta
+from .._core.daemons import Daemons
 from .._core.reporting import CallMetrics
 from .._core.rid import new_rid
+from .._core.seat import Closed
 from .._core.warn import warn
 from .._core.worker_addresses import rules_said
 from ..errors import Unavailable
@@ -136,8 +138,21 @@ def _held(held_by: str, act: str) -> str:
     return f"{who} held {act}"
 
 
+def told_of_line(error: Unavailable, up: Optional[tuple]) -> Unavailable:
+    """`error`, what an act raises for a picture too old, behind why its connection leaves it so and what would keep up,
+    where that is known (`up`, VideoLine.up's): the first thing said is what its developer can change."""
+    if up is None:
+        return error
+    what = "its connection, or its busy server," if up[2] else "its connection"
+    return Unavailable(f"{up[0]}. {error.message[0].upper()}{error.message[1:]}", retryable=True,
+                       details={**error.details, "upload_s": round(up[1], 1),
+                                "words": f"{what} takes longer over one observation than the picture an act is "
+                                         "answered from may be old"},
+                       hint="hold the arm still and act on a new observation" + up[2])
+
+
 def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str] = None,
-           said: Optional[str] = None, stopped: Optional[str] = None) -> Unavailable:
+           said: Optional[str] = None, stopped: Optional[str] = None, up: Optional[tuple] = None) -> Unavailable:
     """What an act raises where a wait for its worker left the newest observation it would go on older than FRESH_S: how
     long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
     to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
@@ -159,6 +174,7 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     for it - every copy serving another robot, or none able to take a new episode - the hint is what to do where acting
     again meets the same; where it was still starting the act's episode (_EPISODE_STARTING), to act again; where its
     server had no room for the act or the observations before it (_NO_ROOM_AT_ALL), that is said, and what makes room.
+    `up`: why, where its connection takes longer over one observation than a picture may be old (told_of_line).
     details["words"]: what held the robot, in words with no seconds in them - the seconds stay in details, for
     programs reading the structured error."""
     details = {"reason": "waited", "waited_s": round(waited_s, 1), "observation_age_s": round(age_s, 1),
@@ -233,14 +249,14 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     what, by = _held(held_by, "this act"), _held(held_by, "its act")
     what += " for" if held_by == "answer" else ""
     first = f"{said}: " if said else ""
-    return Unavailable(
+    return told_of_line(Unavailable(
         f"{first}{what} {waited_s:.0f} s, and the observation it would be answered from was made {age_s:.0f} s ago: it "
         "was not answered from it, so the robot is not moved by a scene that is gone",
         retryable=True,
         details={**details, "held_by": held_by,
                  "words": f"{by} until the picture it would be answered from was too old to move by"},
         hint="hold the arm still, observe() again and act() on this same policy: it is answered from the new "
-             "observation" + _OBSERVE_HINT)
+             "observation" + _OBSERVE_HINT), up)
 
 
 def _network(exc: Unavailable) -> bool:
@@ -450,8 +466,8 @@ class _StartWait:
 
 class Interrupted(BaseException):
     """
-    Raised out of a wait - act()'s for a starting worker or a slot, observe()'s first connect, wait_until_ready() - when
-    `Policy.interrupt()` stops it.
+    Raised out of a wait - act()'s for a starting worker, a slot or its answer, observe()'s first connect,
+    wait_until_ready() - when `Policy.interrupt()` stops it, or a close() on another thread, which it then says.
 
     BaseException and not Exception on purpose: a caller's code around the wait is entitled to `except Exception` around
     its own hardware errors, and an interrupt that such a handler could swallow would leave the robot waiting after a stop
@@ -554,7 +570,7 @@ class _Waits:
         stop = None if self._interrupt.is_set() else self._interrupt
         missed = ahead(wait=True, wait_s=wait_s, stop=stop)
         if stop is not None and stop.is_set():
-            raise Interrupted()
+            raise self._stopped()
         if missed is not None and missed.stage == "elsewhere":
             return True
         if missed is not None:
@@ -677,7 +693,7 @@ class _Waits:
             self._say_queued(exc.queue_position, _queue_eta(exc), time.monotonic() - t_wait0,
                              exc.details.get("reason"), exc.hint, details=exc.details)
             if self._interrupt.wait(wait):
-                raise self._gave_up(Interrupted())
+                raise self._gave_up(self._stopped())
             return
         if not exc.warming:
             if _network(exc):
@@ -714,7 +730,7 @@ class _Waits:
 
 
         if self._interrupt.wait(wait):
-            raise self._gave_up(Interrupted())
+            raise self._gave_up(self._stopped())
 
     def _unreached(self, exc: Unavailable, tried_s: float) -> Unavailable:
         """unreached(), naming where this robot's calls go: the platform, or a server of the robot's own at its
@@ -732,11 +748,11 @@ class _Waits:
         return exc
 
 
-    def _ensure_pool(self) -> ThreadPoolExecutor:
+    def _ensure_pool(self) -> Daemons:
         """The one thread an act's HTTP call runs on while its caller's thread watches for a stop
         (_post_interruptible), made on first use."""
         if self._pool is None:
-            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence-ai-act")
+            self._pool = Daemons(1, "sequence-ai-act")
         return self._pool
 
     def _post_interruptible(self, payload: dict[str, Any], rid: str, metrics: Any, *,
@@ -783,20 +799,42 @@ class _Waits:
         no observe= has it after one stopped - is never sent: sent later, it would spend the policy's time on an answer
         no act takes. An act given up on has none such: under observe= an act asks only once the call before it has
         ended (chained._Chained._after_the_call_before), so its own request is on its way as its time runs out."""
+        began = time.monotonic()
         while not fut.done():
-            if self._interrupt.is_set():
+            if self._interrupt.is_set() and not fut.done():
                 fut.cancel()
-                raise Interrupted()
+                raise self._stopped()
+            self._look_at_line(began)
             stop = give_up() if give_up is not None else None
             if stop is not None:
                 raise stop
             _wait_futures([fut], timeout=0.02)
         try:
             return fut.result()
+        except Closed:
+            raise self._stopped() from None
         finally:
             del fut
+
+    def _stopped(self) -> Interrupted:
+        """What a wait that was stopped raises: by interrupt(), or by close() on another thread than the one waiting."""
+        if getattr(self, "_closed", False):
+            return Interrupted("this policy was closed - its close(), or the end of its `with`, on another thread - "
+                               "while this call waited; it was not the network that ended it")
+        return Interrupted()
+
+    def _look_at_line(self, began: float) -> None:
+        """While an act waits, since `began`: what its observation's way up says of the robot's line, said once
+        (marked_observe.look) - four times a second: one that is answered sooner costs nothing."""
+        now = time.monotonic()
+        if now < max(began, getattr(self, "_looked_at", 0.0)) + 0.25:
+            return
+        self._looked_at = now
+        said = _marked.look(self._t, now - began)
+        if said is not None:
+            warn(said)
 
     def _pause(self, seconds: float) -> None:
         """Wait `seconds` before asking again, an interrupt() ending the wait (Interrupted)."""
         if self._interrupt.wait(max(0.0, seconds)):
-            raise Interrupted()
+            raise self._stopped()

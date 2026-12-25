@@ -79,7 +79,7 @@ The tests run on a machine with no GPU: the `cuda_graphs` tests substitute a fak
   and a test verifies it.
 - **Nothing on the robot is changed without its owner.** The client reads a machine's settings and reports what to
   change; it does not change them.
-- **No names from outside the project**: no cloud provider's name, internal address or customer's name in code,
+- **No names from outside the project**: no cloud's name, internal address or customer's name in code,
   comments or tests.
 
 ## Review

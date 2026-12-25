@@ -60,7 +60,6 @@ class Recorder:
         from ..errors import AuthError
 
         token = token_of(token)
-        self._ws_mod = worker_stream
         self._items: queue.Queue = queue.Queue()
         self._ended = threading.Event()
         self.last: Optional[int] = None

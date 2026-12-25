@@ -67,6 +67,7 @@ class Found:
     suspicious: list = field(default_factory=list)      # the same of what is worth a look
     unread: dict = field(default_factory=dict)          # {a column of the observations no example holds: why}
     unread_files: set = field(default_factory=set)      # the data files that cannot be read
+    between: set = field(default_factory=set)           # the episodes whose videos hold more frames between their own
 
     def left_out(self) -> dict:
         """{an episode that cannot be trained on: why}. InvalidRequest where none can."""
@@ -137,9 +138,24 @@ def listed(folder: Path) -> dict:
     return out
 
 
+def with_numpy(needs: str = "a LeRobot dataset is parquet files, and") -> None:
+    """MissingPackage, `needs` said first, where this machine's pyarrow does not load beside its numpy, with the command
+    that puts in one that does: from 26 on it takes no numpy 1, and one of before 16 no numpy 2, and pip puts in either.
+    Of a machine with no pyarrow at all its caller says what to install."""
+    try:
+        import pyarrow  # noqa: F401
+    except ModuleNotFoundError:
+        return
+    except ImportError as exc:
+        fits = "'pyarrow<26'" if np.__version__.startswith("1.") else "-U pyarrow"
+        raise MissingPackage(f"{needs} pyarrow does not load beside numpy {np.__version__}: {exc}",
+                             hint=f"pip install {fits}") from None
+
+
 def check(folder: str | os.PathLike, *, videos: bool = True) -> Found:
     """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
     is no such dataset. `videos=False`: of one whose videos are not here, everything but them."""
+    with_numpy()
     try:
         import pyarrow  # noqa: F401
     except ImportError:
@@ -165,6 +181,7 @@ class _Rows:
     high: np.ndarray
     pace: float                                         # frames a second, by their timestamps; 0 where they say none
     digest: Any                                         # of its numbers, and then of its videos' frames
+    between: bool = False                               # whether a video of it holds more frames between them
 
 
 class _Check:
@@ -418,6 +435,7 @@ class _Check:
                 if why:
                     self._wrong(n, path, why)
         good = set(self._good())
+        self.found.between = {n for n in good if self.rows[n][0].between}
         for path, parts in wanted.items():              # frames two have in common, though not all: whose are they?
             parts = sorted((begin, n) for n, begin, _ in parts if n in good)
             for (begin, n), (after, m) in zip(parts, parts[1:]):
@@ -453,6 +471,7 @@ class _Check:
         if not there.all():
             return f"the video has {int(there.sum()) or 'none'} of its {rows.n} frames"
         rows.digest.update(sizes[k].tobytes())
+        rows.between |= bool((np.diff(k) != 1).any())
         if end is not None and end - begin < (rows.n - 0.5) / self.fps:
             return (f"meta/episodes gives it {end - begin:.2f} s of the video, and its {rows.n} frames are "
                     f"{rows.n / self.fps:.2f} s")

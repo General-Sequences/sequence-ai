@@ -39,8 +39,9 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 from urllib.parse import urljoin, urlsplit
 
 from ..errors import (
@@ -177,9 +178,9 @@ def _note(env: str, scope: str, name: str, sha: str, folder: Path) -> None:
     _write(_record(env, scope, name), {"name": name, "sha256": sha, "scope": scope, "files": _files(folder)})
 
 
-def _copy(env: str, scope: str, name: str) -> Optional[Tuple[str, Path]]:
-    """(sha256, folder) of the copy of `name` this machine keeps under `scope` from `env`, its files those its note
-    names, each with its sha256 - else None: none kept, or one whose files changed, which is never run."""
+def _noted_copy(env: str, scope: str, name: str) -> Optional[Tuple[str, Path, Dict[str, str]]]:
+    """(sha256, folder, files) of the copy of `name` this machine keeps under `scope` from `env`, as its note says them,
+    whatever is in the folder now; None where it keeps none."""
     try:
         said = json.loads(_record(env, scope, name).read_text())
     except (OSError, ValueError):
@@ -187,12 +188,78 @@ def _copy(env: str, scope: str, name: str) -> Optional[Tuple[str, Path]]:
     sha = said.get("sha256") if isinstance(said, dict) else None
     if not isinstance(sha, str) or not _SHA256.fullmatch(sha) or not isinstance(said.get("files"), dict):
         return None
-    folder = cache_dir() / sha
+    return sha, cache_dir() / sha, said["files"]
+
+
+def _copy(env: str, scope: str, name: str) -> Optional[Tuple[str, Path]]:
+    """(sha256, folder) of the copy of `name` this machine keeps under `scope` from `env`, its files those its note
+    names, each with its sha256 - else None: none kept, or one whose files changed, which is never run."""
+    sha, folder, files = _noted_copy(env, scope, name) or (None, None, None)
+    if sha is None:
+        return None
     try:
-        same = folder.is_dir() and _files(folder) == said["files"]
+        same = folder.is_dir() and _files(folder) == files
     except (OSError, ValueError):
         same = False
     return (sha, folder) if same else None
+
+
+# How many times what was changed in an arm's copy is kept, the newest: an arm that writes into its own folder changes
+# it at each run, and must not fill its robot's disk.
+_CHANGES_KEPT = 20
+
+
+def _made_again(name: str, sha: str, data: bytes, folder: Path, to_run: str) -> None:
+    """The package `sha` (`data`) unpacked in `folder`, in place of a copy of it that is not whole. What was changed or
+    added in there by hand - a calibration.json beside arm.py, an arm.py opened from a traceback - is moved to
+    changed/<name>/<when> beside the copies first, and said with `to_run`, how its owner runs it.
+    WHY not run where it is: a robot reports the content it runs, which is what was pushed."""
+    from .._core.warn import warn
+    from .package import not_of, sums, unpack
+
+    mine = not_of(folder, sums(data, sha)) if folder.is_dir() else []
+    if mine:
+        kept = cache_dir() / "changed" / name / time.strftime("%Y%m%d-%H%M%S")
+        for rel in mine:
+            (kept / rel).parent.mkdir(parents=True, exist_ok=True)
+            # gone where another robot's program here, connecting at the same moment, moved it first
+            with contextlib.suppress(FileNotFoundError):
+                os.replace(folder / rel, kept / rel)
+        for old in sorted(kept.parent.iterdir())[:-_CHANGES_KEPT]:
+            shutil.rmtree(old, ignore_errors=True)
+        warn(f"arm {name}: {_listed(mine)} changed in {folder}, this machine's copy of it, and a changed copy is never "
+             f"run. What was changed is kept in {kept}. To run it, {to_run}")
+    shutil.rmtree(folder, ignore_errors=True)
+    unpack(data, sha, folder)
+
+
+def _say_changed(exc: SequencesError, env: str, name: str, scopes: Set[Optional[str]]) -> None:
+    """`exc`, why arm `name` could not be downloaded, said with what keeps the copy this machine has of it, under one of
+    `scopes`, from running: the files changed in it by hand."""
+    from .package import not_of
+
+    for scope in filter(None, scopes):
+        _, folder, files = _noted_copy(env, scope, name) or ("", None, {})
+        mine = not_of(folder, files) if folder is not None and folder.is_dir() else []
+        if mine:
+            said = (f"{_listed(mine)} changed in {folder}, this machine's copy of it, and a changed copy is never run: "
+                    f"undo that, or {_own_folder(name, scope == 'platform')}")
+            exc.hint = f"{said}; {exc.hint}" if exc.hint else said
+            return
+
+
+def _listed(files: List[str]) -> str:
+    """"a", "a and b", "a, b and 3 more"."""
+    said = files if len(files) <= 3 else files[:2] + [f"{len(files) - 2} more"]
+    return " and ".join(filter(None, (", ".join(said[:-1]), said[-1])))
+
+
+def _own_folder(name: str, official: bool) -> str:
+    """How an owner runs an arm `name` with files of their own, `official` one of the platform's."""
+    if official:
+        own = f"my_{name.replace('-', '_')}_user"
+        return f"`sequence init {name} {own}`, put it there and connect with arm=\"./{own}\""
+    return "put it in the folder the arm is pushed from and push that, or connect with the folder: arm=\"./my_arm\""
 
 
 def _held(env: str, name: str) -> List[str]:
@@ -539,7 +606,6 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
     runs."""
     from .._core.names import segment
     from .._core.transport import Transport
-    from .package import unpack
 
     transport = Transport(api_key=key, base_url=base_url, timeout_s=timeout_s, require_key=False)
     try:
@@ -567,8 +633,7 @@ def _newest(ref: str, name: str, key: Optional[str], base_url: Optional[str], ti
                 raise InternalError("the arm package's bytes differ from those the platform recorded for this version: "
                                     "it is not the package that was pushed, and is not unpacked",
                                     hint="report this error to General Sequences")
-            shutil.rmtree(folder, ignore_errors=True)
-            unpack(data, sha, folder)
+            _made_again(name, sha, data, folder, _own_folder(name, scope == "platform"))
         return sha, folder, scope
     finally:
         transport.close()
@@ -615,6 +680,7 @@ def load(ref: Any, *, api_key: Optional[str] = None, base_url: Optional[str] = N
         scope = _keyless(env, name) if key and not known and _unreached(exc) else None
         kept = _copy(env, scope, name) if scope else None
         if kept is None:
+            _say_changed(exc, env, name, {known, scope, "platform"})
             raise
         return _made(name, *kept, official=scope == "platform")
     if key and scope != "platform":
@@ -652,8 +718,6 @@ def keep(ref: Any, data: bytes, sha256: str, *, scope: Optional[str], api_key: O
     connect here runs from now on: what `sequence arm push` calls once the platform holds what it pushed, so the
     machine it was pushed from runs it next. ValueError where the bytes are not `sha256`'s, the scope is none the
     platform says, or it is None and there is no key to mark."""
-    from .package import unpack
-
     name = parse(ref)
     env, key = _env(base_url), _key(api_key)
     if scope is None and key:
@@ -663,8 +727,7 @@ def keep(ref: Any, data: bytes, sha256: str, *, scope: Optional[str], api_key: O
                          "no scope said and no key to keep the arm by")
     folder = cache_dir() / sha256
     if not _whole(folder, sha256):
-        shutil.rmtree(folder, ignore_errors=True)
-        unpack(data, sha256, folder)
+        _made_again(name, sha256, data, folder, _own_folder(name, scope == "platform"))
     if key and scope != "platform":
         _remember(env, key, scope)
     was = _copy(env, scope, name)
@@ -722,14 +785,14 @@ def _noted(record: Path) -> Optional[str]:
     return sha if isinstance(sha, str) and _SHA256.fullmatch(sha) else None
 
 
-def _local_copy(folder: Path) -> Tuple[str, Path]:
-    """(sha256, folder) of the copy this machine keeps of the package of `folder` (package.pack): packed and unpacked
+def _local_copy(folder: Path, name: str) -> Tuple[str, Path]:
+    """(sha256, folder) of the copy this machine keeps of the package of `folder`, arm `name`'s (package.pack): packed
     where no folder of the same files was before - each file's path, its bytes and whether its owner may run it, all
     that a package holds - or where the copy's files changed since.
     WHY known by its files: gzip of an arm's meshes takes seconds - 2.2 s of so101's 49 MB on a laptop, and twice that
     with the copy packed again to check it - where a robot may connect for every episode; reading them takes tens of
     ms."""
-    from .package import files_of, pack, unpack
+    from .package import files_of, pack
 
     files, runs = _files(folder), []
     for rel in files_of(folder):
@@ -746,8 +809,7 @@ def _local_copy(folder: Path) -> Tuple[str, Path]:
     data, sha = pack(folder)
     copy = cache_dir() / sha
     if not _whole(copy, sha):
-        shutil.rmtree(copy, ignore_errors=True)
-        unpack(data, sha, copy)
+        _made_again(name, sha, data, copy, f"make the change in {folder}")
     if _files(copy) == files:                               # else one was saved as it was packed: known at no connect
         _write(record, {"sha256": sha})
     return sha, copy
@@ -771,7 +833,7 @@ def _local(ref: Any, folder: Path, doing: str) -> RobotArm:
                              "arm.py is in, and one of the platform's is written by its name alone: "
                              "arm=\"my-panda-user\"")
     name = _checked(folder, to="run")[0].name
-    sha, copy = _local_copy(folder)
+    sha, copy = _local_copy(folder, name)
     arm = _made(name, sha, copy, source=folder)
     # said without its sha256, so a folder is said once at a line however often it connects, as Python says a warning
     # (policy.arm.sha256 and the report say which content ran)

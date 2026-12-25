@@ -166,6 +166,7 @@ FIRST_RAISED = ("the policy raised the first time it played these acts, as the c
 FIRST_AGAIN = f"{FIRST_RAISED} - its checks begun again once already"
 # What a policy whose first try alone raised is to change, said after the error and where it was raised
 FIRST_FIX = "make its first try answer as the later ones do - what it sets up the first time, set up as it loads"
+REPLAYS = "{} replays CUDA graphs of its own, and one cannot be captured around another"
 # Why neither graph switch is tried on a model that computes nothing on the GPU (cuda_graphs.Census.idle): its user left
 # it on the CPU of a machine with a GPU, and reads it here
 ON_CPU = ("the policy's modules compute nothing on the GPU: they run on the CPU, and a graph replays the GPU's work "
@@ -324,7 +325,7 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     if not roots and not (found and found.jitted):
         return off_all("the policy holds no torch module" + (", and no function jax.jit made" if found else ""))
     if not examples:
-        return off_all("no observation to check the outputs on: give examples=, or the policy a @seq.sample method")
+        return off_all("no observation to check the outputs on: give examples=, or the policy a @sample method")
     if not roots:
         return _jax(policy, found, examples, sizes, on, asked, limits, report, off_all,
                     dict(min_speedup=min_speedup, seed=seed, budget_s=budget_s, say=say))
@@ -348,6 +349,7 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     try:
         trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples), batched=sizes is not None,
                        episode=len(examples))
+        trial.compiled = graphs.compiled_in(names)
         # its checks begun again from the first act where the error was the policy's first try's alone - once, at the
         # most (the module's notes)
         for again in (False, True):
@@ -675,6 +677,7 @@ class _Trial:
         self.skip: set = set()                   # values that change from run to run with the same random state
         self.exact_why: Optional[str] = None     # why no exact switch can be checked, when none can
         self.census = self.calls = None
+        self.compiled: dict = {}                 # what the policy compiled itself (cuda_graphs.compiled_in)
         self.eager_ms: Optional[float] = None    # the act's median time in eager mode, and with what is on now
         self.now_ms: Optional[float] = None
         self.now_stacked = False                 # now_ms was timed under a _Stack's graphs, which are not on (yet)
@@ -728,24 +731,16 @@ class _Trial:
         notes)."""
         counted: Optional[list] = None               # the counted pass's outputs, a run's each; None where none was
         if roots is not None:
-            self.census, self.calls = graphs.Census(roots, gpu=gpu), graphs.Calls(roots, gpu=gpu)
-            played, failed, counted = 0, None, []
-            try:
-                with self.passing():
-                    for run in self.runs:
-                        played += 1
-                        # counted: its outputs, under hooks, eager mode's only where they are so bit for bit (below)
-                        counted.append(self.play(run, self.census.act)[0])
-            except Exception as exc:  # noqa: BLE001 (whose it is, the policy's or the check's: _whose)
-                failed = exc
-            finally:
-                self.census.close()
-            if failed is not None:
-                raise self._whose(failed, self.runs[:played], roots, graphs, gpu)
-            self._model_runs()
+            counted = self._count(roots, graphs, gpu)
+            self.calls = graphs.Calls(roots, gpu=gpu)
             with self.passing():                     # its first two runs: the sample's first acts, in their order
                 for run in self.runs[:2]:
                     self.play(run, self.calls.run)
+            ran = self.calls.ran(self.compiled)
+            if ran != self.compiled:                 # compiled, and called as it is written: counted, as any other is
+                self.compiled = ran
+                counted = self._count(roots, graphs, gpu)
+            self._model_runs()
         # eager mode's outputs, what every switch is held to: a pass of their own, with nothing of the check's on (the
         # module's notes); a pass begun again (optimize) takes none of them from the pass before it
         with self.passing():
@@ -764,6 +759,25 @@ class _Trial:
             self.exact_why = (f"its outputs ({leaf}) differ from one eager run to the next with the same random state, "
                               "so no switch can be shown to keep them exactly")
 
+    def _count(self, roots: dict, graphs, gpu: Optional[str]) -> list:
+        """A pass over the runs with its modules' calls counted (`census`): each run's outputs, under its hooks - eager
+        mode's only where they are so bit for bit (baseline). What it raises is said to be whose it is (_whose)."""
+        self.census = graphs.Census(roots, gpu=gpu, compiled=self.compiled)
+        counted: list = []
+        played, failed = 0, None
+        try:
+            with self.passing():
+                for run in self.runs:
+                    played += 1
+                    counted.append(self.play(run, self.census.act)[0])
+        except Exception as exc:  # noqa: BLE001 (whose it is, the policy's or the check's: _whose)
+            failed = exc
+        finally:
+            self.census.close()
+        if failed is not None:
+            raise self._whose(failed, self.runs[:played], roots, graphs, gpu)
+        return counted
+
     def _whose(self, exc: Exception, runs: list, roots: dict, graphs, gpu: Optional[str]) -> Exception:
         """Whose error the first pass raised (`exc`, as it played `runs` with the policy's modules timed; `roots`,
         `graphs` and `gpu` as baseline takes them): the policy's where those runs, played again with nothing of the
@@ -779,7 +793,7 @@ class _Trial:
             return again
         if self.census.raised is not None:
             return _Whose(exc, "timing")
-        census = graphs.Census(roots, gpu=gpu)
+        census = graphs.Census(roots, gpu=gpu, compiled=self.compiled)
         try:
             with self.passing():
                 for run in runs:
@@ -1210,9 +1224,10 @@ class _Trial:
         faster."""
         if self.census.idle:
             return self._off("cuda_graphs", ON_CPU), []
-        found = self.census.candidates(most=None)
+        found, own = self.graphable()
         if not found:
-            return self._off("cuda_graphs", "no module is called more than once a run with the same shapes"), []
+            return self._off("cuda_graphs", REPLAYS.format(own[0]["path"]) if own else self._beside_compiled(
+                "no module is called more than once a run with the same shapes")), []
         paths = [row["path"] for row in found]
         installed = graphs.install(names, paths, say=_quiet, capture=capture)
         if not installed:
@@ -1245,16 +1260,34 @@ class _Trial:
         result["modules"] = list(installed)
         return result, list(installed)
 
+    def graphable(self) -> tuple[list[dict], list[dict]]:
+        """The modules worth a graph (the census' candidates) that one can be put in front of - none that is called in
+        what the policy compiled -, and those that replay CUDA graphs of their own, which none can be captured
+        around."""
+        rows = [row for row in self.census.candidates(most=None) if row["path"] not in self.calls.compiled]
+        own = [row for row in rows if self.calls.replays(row["path"])]
+        return [row for row in rows if row not in own], own
+
+    def _beside_compiled(self, why: str) -> str:
+        """`why` nothing is left to try, with what the policy compiled itself, which is left as it is."""
+        paths = list(self.compiled)
+        if not paths:
+            return why
+        more = f" and {len(paths) - 3} more" if len(paths) > 3 else ""
+        return f"the policy compiles {', '.join(paths[:3])}{more} itself, which stays as it is; beside that, {why}"
+
     def whole_graph(self, names: dict, graphs, capture, modules: set) -> dict:
         """The outermost calls a run makes into the model, tried one at a time as a whole graph: the first whose
         outputs stay the same and whose act is faster than with the modules alone stays on - or, of calls made beside
         it, none within the other, the one whose act is the fastest."""
         if self.census.idle:
             return self._off("whole_graph", ON_CPU)
-        tried = [row for row in self.calls.outermost(most=WHOLE_TRIES + len(modules)) if row["path"] not in modules]
-        tried = tried[:WHOLE_TRIES]
+        rows = [row for row in self.calls.outermost(most=None) if row["path"] not in modules]
+        own = [row for row in rows if self.calls.replays(row["path"])]
+        tried = [row for row in rows if row not in own][:WHOLE_TRIES]
         if not tried:
-            return self._off("whole_graph", "the model's calls were not found")
+            return self._off("whole_graph", REPLAYS.format(own[0]["path"]) if own else self._beside_compiled(
+                "the model's calls were not found"))
         whys, passed, best = [], [], None         # best: the fastest of those that `passed`: its graphs and verdict
         for row in tried:
             path = row["path"]
@@ -1318,7 +1351,7 @@ class _Stack:
 
     def __init__(self, trial: _Trial, names: dict, graphs, capture) -> None:
         self.trial, self.names, self.graphs, self.capture = trial, names, graphs, capture
-        self.paths = [row["path"] for row in trial.census.candidates(most=None)]    # the modules cuda_graphs graphs
+        self.paths = [row["path"] for row in trial.graphable()[0]]                  # the modules cuda_graphs graphs
         self.under: Optional[dict] = None        # {path: Graphed} of what runs now, without the switch being timed
         self.over: Optional[dict] = None         # {path: Graphed} of what runs with it
 

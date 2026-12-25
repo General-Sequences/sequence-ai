@@ -5,7 +5,7 @@ What this machine has for sequence-ai, and what it lacks: run it where a policy 
 lines into a question about a machine where something does not work.
 
     sequence doctor
-    python -m sequence_ai.doctor          # where `seq` does not run (a robot's Python 3.9)
+    python -m sequence_ai.doctor          # where `sequence` does not run (a robot's Python 3.9)
 
 Each line is one thing a policy or a robot here may need, marked `ok`, `no` (the line says how to get it) or `--` (not
 something this machine needs, or nothing to read it with):
@@ -20,7 +20,8 @@ something this machine needs, or nothing to read it with):
     speed-ups        which of serve()'s speed-ups this machine can run (sequence_ai.engine.optimize)
     flash-attn       installed or not: many policies' attention kernels, which sequence-ai leaves to them
     PyAV             what observe() encodes a Video, Depth or Tactile item with
-    zstd             what large arrays are compressed with: Python 3.14's own, else zstandard; zlib without either
+    zstd             what camera pictures and large arrays are compressed with: Python 3.14's own, else zstandard; zlib
+                     without either
     GS's platform    whether this machine reaches GS's API (its /v1/health): said in no time, and named
                      "(SEQUENCES_BASE_URL)" when that variable chose the address rather than the package's default
 
@@ -185,7 +186,8 @@ def _kernels_and_codecs() -> List[Row]:
     elif zstandard:
         rows.append(Row("ok", "zstd", f"zstandard {zstandard}"))
     else:
-        rows.append(Row("--", "zstd", "neither Python 3.14's own nor zstandard: large arrays go as zlib"))
+        rows.append(Row("--", "zstd", "neither Python 3.14's own nor zstandard: camera pictures and large arrays go "
+                                      "as zlib"))
     return rows
 
 

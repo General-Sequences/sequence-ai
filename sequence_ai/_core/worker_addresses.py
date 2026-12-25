@@ -20,9 +20,12 @@ was learned of the number would never be used; and no rule lets that one out and
 WHY ask for more (`more`): a machine just started has its name a moment after its robot's first connect. A robot whose
 network stops the one address it was given asks the platform again before it is told so; one it lets through never asks.
 WHY the platform is told (`reaches`): a worker at a port it was given as it started may have no name on 443, and a robot
-on a network that lets out 443 alone never reaches it. It learns so once - of a worker the platform sees and it does
-not, or that opened at 443 and not at its own port (lets_443_alone) -, and its connects say it from then on: the platform
-gives it a worker it reaches, and it tries no such port again.
+on a network that lets out 443 alone never reaches it. It learns so once - of a worker at such a port that the platform
+sees and it does not, or of one that opened at 443 and not at its own port (lets_443_alone) -, and its connects say it
+from then on: the platform gives it a worker it reaches, and no act of it tries such a port again.
+WHY the port is tried again all the same (look_again): one out for a moment, as a machine just started may have it,
+reads as such a network, and a robot that goes by 443 alone would never find out. Beside what the robot does, ever less
+often: no act waits for it, and a network that does let out 443 alone is taken for one as long as it is.
 Only openings are here: no act is sent, or sent again, because of an address.
 """
 from __future__ import annotations
@@ -50,13 +53,28 @@ BESIDE_S = 1.5
 ASK_EVERY_S = 1.0
 
 
+
+LOOK_S, LOOK_MOST_S = 10.0, 3600.0
+_LOOK_FOR_S = 5.0
+
+
 NAMED_PORTS = frozenset((443, 8080))
 
+_now = time.monotonic
 _lock = threading.Lock()
 
 _goes_by: Dict[Optional[str], int] = {}
-_only_443: set = set()
+
+_only_443: Dict[Optional[str], "_Stopped"] = {}
 _said: set = set()
+
+
+class _Stopped:
+    """A port a network stopped: the address of the worker that is there at it and what checks its certificate, when it
+    is tried again, and how long after that the next time (look_again)."""
+
+    def __init__(self, address: Optional[str], verify: Any) -> None:
+        self.address, self.verify, self.due, self.wait_s = address, verify, _now() + LOOK_S, 2 * LOOK_S
 
 
 class NoneOpened(_stream.StreamClosed):
@@ -115,15 +133,52 @@ def reaches(uplinks: Iterable[Optional[str]]) -> str:
     return "443" if all(uplink in _only_443 for uplink in uplinks) else "any"
 
 
-def lets_443_alone(uplink: Optional[str]) -> None:
-    """The network behind `uplink` stopped a worker that is there at its own port."""
-    _only_443.add(uplink)
+def lets_443_alone(uplink: Optional[str], address: Optional[str] = None, verify: Any = None) -> None:
+    """The network behind `uplink` stopped a worker that is there at `address`, its own port, which is tried again
+    (look_again) - with none said, never."""
+    _only_443[uplink] = _Stopped(address, verify)
+
+
+def look_again(uplink: Optional[str], own: Optional[str], verify: Any) -> None:
+    """The port the network behind `uplink` stopped tried again, once that is due, on a thread of its own: let through
+    now, it was out for a moment, and nothing is learned of that network (lets_any). At `own`, the address of the worker
+    a robot is on by now (None: on none), where that one says as much of the port (lets_out), else at the one it was
+    stopped at."""
+    was = _only_443.get(uplink)
+    if was is None or was.address is None:
+        return
+    with _lock:
+        if _now() < was.due:
+            return
+        was.due, was.wait_s = _now() + was.wait_s, min(2 * was.wait_s, LOOK_MOST_S)
+        if own is not None and lets_out(port_of(was.address), (port_of(own),)):
+            was.address, was.verify = own, verify
+    with contextlib.suppress(RuntimeError):
+        threading.Thread(target=_look, args=(uplink, was), daemon=True, name="seq-port-again").start()
+
+
+def _look(uplink: Optional[str], was: _Stopped) -> None:
+    """A connection to the worker at `was`'s address as far as its certificate, which only the worker itself shows: one
+    that a firewall takes and cuts, or answers itself, is let through no more than one it drops."""
+    address, verify = was.address, was.verify
+    host = urlsplit(address).hostname or ""
+    try:
+        raw = _proxy.connect(host, port_of(address), _LOOK_FOR_S, bind=uplink)
+        try:
+            verify.wrap_socket(raw, server_hostname=host).close()
+        finally:
+            raw.close()
+    except Exception:
+        return
+    if _only_443.get(uplink) is was:
+        lets_any((uplink,))
 
 
 def lets_any(uplinks: Iterable[Optional[str]]) -> None:
     """Nothing is learned of the networks behind `uplinks`: a robot's next connect goes to any port again, as theirs may
     let it out by now."""
-    _only_443.difference_update(uplinks)
+    for uplink in uplinks:
+        _only_443.pop(uplink, None)
 
 
 def let_through(address: str, uplink: Optional[str] = None) -> bool:

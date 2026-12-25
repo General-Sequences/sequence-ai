@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 What a server keeps on disk so that the next one starts sooner (kept.py). Each test pins one guarantee:
-  JAX's compiled programs go in our folder before JAX is imported, unless JAX was told its own folder or none; a folder
-  that cannot be written leaves JAX as it was, said, and never stops a start; the folder is held to its size, what was
-  unused longest going first;
+  JAX's compiled programs go in our folder before JAX is imported, unless JAX was told its own folder or none, or runs
+  on a CPU, where a second start answers as the first did; a folder that cannot be written leaves JAX as it was, said,
+  and never stops a start; the folder is held to its size, what was unused longest going first;
   a second process reads what the first compiled and answers the same, byte for byte, and compiles again, answering
   the same, when every file it reads is damaged;
   a policy checked once is put in place by the next start and not checked again, its outputs as eager mode's;
@@ -26,6 +26,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -42,7 +43,20 @@ SEEDS = [7, 8, 9, 10]
 
 
 # ── JAX's compiled programs ──────────────────────────────────────────────────────────────────────────────────────────
-def test_jax_keeps_its_compiled_programs_in_our_folder(tmp_path):
+def machine(monkeypatch, driver="580.95.05", *packages):
+    """One whose NVIDIA driver says `driver`, "" for none, with `packages`, name==version, installed."""
+    held = [SimpleNamespace(metadata={"Name": name}, version=version) for name, version in
+            (each.split("==") for each in packages or ("jax==0.5.3", "jaxlib==0.5.3", "jax-cuda12-plugin==0.5.3"))]
+    monkeypatch.setattr(kept, "_driver", lambda: driver)
+    monkeypatch.setattr("importlib.metadata.distributions", lambda: iter(held))
+
+
+@pytest.fixture
+def card(monkeypatch):
+    machine(monkeypatch)
+
+
+def test_jax_keeps_its_compiled_programs_in_our_folder(tmp_path, card):
     environ: dict = {}
     folder = tmp_path / "cache" / "jax"
     assert kept.jax_cache(environ, folder=folder) == folder and folder.is_dir()
@@ -60,7 +74,25 @@ def test_jax_told_its_own_folder_or_none_is_left_as_it_is(tmp_path, told):
     assert environ == told and not (tmp_path / "jax").exists()
 
 
-def test_a_folder_that_cannot_be_written_leaves_jax_as_it_was_and_says_so(tmp_path):
+@pytest.mark.parametrize("told, here", [
+    ({}, [""]), ({"JAX_PLATFORMS": "cpu"}, []), ({"JAX_PLATFORMS": "cpu,cuda"}, []), ({"CUDA_VISIBLE_DEVICES": ""}, []),
+    ({}, ["580.95.05", "jax==0.5.3", "jaxlib==0.5.3", "torch==2.7.1+cu126"]),
+], ids=["no GPU", "told to", "told to first", "shown no GPU", "a jax that uses none"])
+def test_where_jax_runs_on_a_cpu_nothing_is_kept(tmp_path, monkeypatch, told, here):
+    machine(monkeypatch, *here)
+    environ = dict(told)
+    assert kept.jax_on_a_cpu(environ) and kept.jax_cache(environ, folder=tmp_path / "jax") is None
+    assert environ == told and not (tmp_path / "jax").exists()
+
+
+@pytest.mark.parametrize("plugin", ["jax-cuda12-plugin==0.5.3", "jax_cuda13_plugin==0.12.2",
+                                    "jaxlib==0.4.20+cuda12.cudnn89"])
+def test_a_jax_with_cuda_of_its_own_runs_on_the_gpu(monkeypatch, plugin):
+    machine(monkeypatch, "580.95.05", "jax==0.5.3", plugin)
+    assert not kept.jax_on_a_cpu({}) and not kept.jax_on_a_cpu({"JAX_PLATFORMS": "cuda,cpu"})
+
+
+def test_a_folder_that_cannot_be_written_leaves_jax_as_it_was_and_says_so(tmp_path, card):
     (tmp_path / "file").write_text("not a folder")
     environ, said = {}, []
     assert kept.jax_cache(environ, folder=tmp_path / "file" / "jax", say=said.append) is None
@@ -86,6 +118,8 @@ JAX_POLICY = textwrap.dedent("""
     import hashlib, json, os, sys
     from pathlib import Path
     from sequence_ai.engine import kept
+    if "as on a GPU" in sys.argv:                              # whose programs are kept: this CPU's stand in for them
+        kept.jax_on_a_cpu = lambda environ: False
     folder = kept.jax_cache(folder=Path(sys.argv[1])) if len(sys.argv) > 1 else None
     import jax, jax.numpy as jnp
     import numpy as np
@@ -99,15 +133,20 @@ JAX_POLICY = textwrap.dedent("""
             return x + 0.1 * jnp.tanh((x + state) @ weights) * jnp.cos(i)
         return jax.lax.fori_loop(0, 10, step, x)
 
+    @jax.jit
+    def denoised(x, time):                                      # as flow matching samples its actions
+        return jax.lax.while_loop(lambda c: c[1] > 0.05, lambda c: (c[0] + jnp.sin(c[1]), c[1] - 0.1), (x, time))[0]
+
     weights = jax.random.normal(jax.random.key(0), (32, 32))
     actions = [np.asarray(sample(weights, jnp.full((8, 32), i / 10), jax.random.key(i))) for i in range(4)]
     print(json.dumps({"digest": hashlib.sha256(b"".join(a.tobytes() for a in actions)).hexdigest(),
                       "hits": sum(e.endswith("compilation_cache/cache_hits") for e in read),
+                      "denoised": round(float(denoised(jnp.zeros((64, 64)), 1.0)[0, 0]), 4),
                       "folder": str(folder) if folder else None}))
 """)
 
 
-def _start(folder=None) -> dict:
+def _start(folder=None, *more) -> dict:
     """A policy server's process: its actions' digest, and how many programs it read that another compiled."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("JAX_")}
     env["JAX_PLATFORMS"] = "cpu"
@@ -115,7 +154,7 @@ def _start(folder=None) -> dict:
         env["JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"] = "0"
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
-    got = subprocess.run([sys.executable, "-c", JAX_POLICY, *([str(folder)] if folder is not None else [])],
+    got = subprocess.run([sys.executable, "-c", JAX_POLICY, *([str(folder)] if folder is not None else []), *more],
                          capture_output=True, text=True, env=env, timeout=300)
     assert got.returncode == 0, got.stderr[-2000:]
     return json.loads(got.stdout.strip().splitlines()[-1])
@@ -126,16 +165,25 @@ def test_a_second_start_reads_what_the_first_compiled_and_acts_the_same_and_a_da
     damaged, and of one that kept none: the same, byte for byte."""
     pytest.importorskip("jax")
     folder = tmp_path / "jax"
-    first = _start(folder)
+    first = _start(folder, "as on a GPU")
     programs = [p for p in folder.rglob("*") if p.is_file()]
     assert first["hits"] == 0 and programs and first["folder"] == str(folder)
-    second = _start(folder)
+    second = _start(folder, "as on a GPU")
     assert second["hits"] > 0
     for path in programs:
         path.write_bytes(b"damaged")
-    damaged = _start(folder)
+    damaged = _start(folder, "as on a GPU")
     assert damaged["hits"] == 0
     assert {run["digest"] for run in (first, second, damaged, _start())} == {first["digest"]}
+
+
+def test_a_second_start_on_a_cpu_answers_as_the_first(tmp_path):
+    """With no GPU. jaxlib 0.5.3, which official templates have, reads back a loop over 4,096 numbers that ends where it
+    began: 0.0 here."""
+    pytest.importorskip("jax")
+    runs = [_start(tmp_path / "jax") for _ in range(2)]
+    assert [run["denoised"] for run in runs] == [5.0139] * 2 and runs[0]["digest"] == runs[1]["digest"]
+    assert [run["hits"] for run in runs] == [0, 0]
 
 
 # ── what optimize()'s checks kept ────────────────────────────────────────────────────────────────────────────────────
@@ -208,6 +256,22 @@ def test_it_is_checked_again_when_what_it_was_checked_on_changes(tmp_path, check
     change(monkeypatch, options)
     _start_on(tmp_path, **options)
     assert len(checks) == 2 and len(list(tmp_path.iterdir())) == 2
+
+
+def test_it_is_checked_again_when_torch_compile_is_turned_on_or_told_to_launch_graphs_of_its_own(tmp_path, checks):
+    """By a setting that no file of its code holds: the graphs kept without it, put in front of what is compiled now,
+    would end the server at each start."""
+    def model(compiled):
+        flow = _Flow().eval()
+        if compiled is not None:
+            flow.dit.compile(backend="eager")
+            vars(flow.dit)["_compiled_call_impl"].get_compiler_config = lambda: compiled
+        return flow
+
+    for checked, compiled in enumerate((None, {}, {"triton.cudagraphs": True}), 1):
+        _start_on(tmp_path, model(compiled))
+        _start_on(tmp_path, model(compiled))                       # put in place as it is
+        assert len(checks) == checked
 
 
 def test_it_is_checked_again_when_a_package_its_model_comes_from_is_another_version(tmp_path, checks, monkeypatch):

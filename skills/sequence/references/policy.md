@@ -9,8 +9,8 @@
 - The robot's newest `observe(x)` reaches `infer` as it was sent: a dict of arrays, numbers and strings, the task among
   them. Nothing resizes, converts or checks it, so raise an error at the top of `infer` that names a missing key.
 - A camera picture (an HxWx3 uint8 array) is the one thing that travels compressed. The robot shrinks it first to the
-  size the model reads: `np.asarray(sequence_ai.resize_image(frame_user, 320, 240, mode="pad", filter="bilinear"))`,
-  width then height, with the mode and filter the model was trained with. `infer` reads it as a [240, 320, 3] array.
+  size the model reads: `sequence_ai.resize_image(frame_user, 320, 240, mode="pad", filter="bilinear")`, width then
+  height, with the mode and filter the model was trained with. `infer` reads it as a [240, 320, 3] uint8 array.
 - What `infer` returns reaches the robot as it is. Return every row of the answer, one a step, with no batch dimension.
   A method that returns one action a call, as `select_action` does, has the robot wait for the network at every step.
 
@@ -20,28 +20,28 @@ Any whose `config.json` says `"n_obs_steps": 1`. The robot sends the keys in its
 
 ```python
 IMAGE_user = (
-    seq.Image.debian_slim(python="3.12")                 # LeRobot 0.7 needs 3.12
+    sequence_ai.Image.debian_slim(python="3.12")         # LeRobot 0.7 needs 3.12
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
     .uv_pip_install("lerobot[<type>]==<version>")        # config.json's "type"; its training's version or later
 )
 
 
-@seq.policy(name="<name>", hz=30, action_chunk_valid_len=50, image=IMAGE_user,
-            weights="hf://<org>/<checkpoint>@<commit>", init={"checkpoint": "{weights}"})
-class LeRobot_user(seq.Policy):
+@sequence_ai.policy(name="<name>", hz=30, action_chunk_valid_len=50, image=IMAGE_user,
+                    weights="hf://<org>/<checkpoint>@<commit>", init={"checkpoint": "{weights}"})
+class LeRobot_user:
     def __init__(self, checkpoint):
         import torch
         from lerobot.configs import PreTrainedConfig
         from lerobot.policies import get_policy_class, make_pre_post_processors
         config_user = PreTrainedConfig.from_pretrained(checkpoint)
         config_user.device = "cuda" if torch.cuda.is_available() else "cpu"
-        class_user = get_policy_class(config_user.type)
-        self.policy_user = class_user.from_pretrained(checkpoint, config=config_user).eval()
+        config_user.pretrained_backbone_weights = None       # ACT: its backbone is in the checkpoint, not downloaded
+        self.policy_user = get_policy_class(config_user.type).from_pretrained(checkpoint, config=config_user).eval()
         self.pre_user, self.post_user = make_pre_post_processors(
             config_user, pretrained_path=checkpoint,
             preprocessor_overrides={"device_processor": {"device": config_user.device}})
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, obs, *, seed=None):
         import torch
         if seed is not None:
@@ -75,13 +75,13 @@ without a deploy: `sequence policy set <name> action_chunk_replan_at=8`.
 ## A model that reads past frames
 
 ```python
-    @seq.observe                           # every observation, in the order the robot sent it
+    @sequence_ai.observe                   # every observation, in the order the robot sent it
     def keep_user(self, obs, episode):
         past_user = episode.local.setdefault("past_user", [])
         past_user.append(obs)
         del past_user[:-8]                 # the last 8
 
-    @seq.infer
+    @sequence_ai.infer
     def infer_user(self, episode, *, seed=None):
         images_user = np.stack([obs_user["image"] for obs_user in episode.local["past_user"]])
         return self.model_user(images_user)
@@ -115,6 +115,6 @@ the average of five answers each, which should be nearer to each other than sing
 
 ## Several robots on one GPU
 
-Deploy for one robot first. Then `@seq.concurrent(sizes=[1, 2, 4])` above `@seq.infer` hands it the acts that wait
-together: arrays stacked on a new first axis, strings and seeds as lists. It returns one answer a row, and needs
-`@seq.sample`. The rest is at https://generalsequences.com/docs/policy/#batching.
+Deploy for one robot first. Then `@sequence_ai.concurrent(sizes=[1, 2, 4])` above `@sequence_ai.infer` hands it the acts
+that wait together: arrays stacked on a new first axis, strings and seeds as lists. It returns one answer a row, and
+needs `@sequence_ai.sample`. The rest is at https://generalsequences.com/docs/policy/#batching.

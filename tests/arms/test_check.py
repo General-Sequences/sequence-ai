@@ -127,9 +127,9 @@ def test_two_names_one_file_on_macos_or_windows_are_said_before_a_push(tmp_path,
 @pytest.mark.parametrize("arm_py, words", [
     (None, "has no arm.py"),
     ("import seq\nraise RuntimeError('calibration missing')\n", "does not import: RuntimeError: calibration missing"),
-    ("import seq\n", "names 0 @seq.arm classes"),
+    ("import seq\n", "names 0 @arm classes"),
     (ARM_PY.replace("{name}", "s1-user") + "\n\n@seq.arm(name='two-user')\nclass Two_user(S1_user):\n    pass\n",
-     "names 2 @seq.arm classes \\(S1_user, Two_user\\)"),
+     "names 2 @arm classes \\(S1_user, Two_user\\)"),
     ("import seq\n\n@seq.arm(name='x')\nclass A_user:\n    pass\n", "an arm's name is lowercase letters"),
 ])
 def test_an_arm_py_that_is_not_one_arm_is_said(tmp_path, arm_py, words):

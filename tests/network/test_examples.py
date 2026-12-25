@@ -101,11 +101,11 @@ def test_the_readmes_quick_start_runs_as_a_reader_copies_it(tmp_path):
     quick = (EXAMPLES.parent / "README.md").read_text().split("## Quick start", 1)[1].split("\n## ", 1)[0]
     # the policy's block and its robot's: the blocks after the toy policy's, which the test below runs
     blocks = re.findall(r"```python\n(.*?)```", quick, re.S)
-    policy = next(b for b in blocks if "@seq.policy" in b)
+    policy = next(b for b in blocks if "@sequence_ai.policy" in b)
     robot = blocks[blocks.index(policy) + 1]
     # connect() waits until the policy can answer before the robot moves, so its robot neither opts out (wait=False)
     # nor waits again
-    assert "@seq.sample" in policy and "gpu=" not in policy
+    assert "@sequence_ai.sample" in policy and "gpu=" not in policy
     assert "wait=False" not in robot and "wait_until_ready()" not in robot
     assert _served_and_asked(tmp_path, "my_policy_user", policy, robot).splitlines()[-1] == "(10, 7)"
 

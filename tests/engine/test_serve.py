@@ -222,9 +222,9 @@ def test_every_response_says_it_is_serve_and_the_ping_says_more():
     version = serving._version()
     for _, headers, _ in answers:
         assert headers["x-seq-server"] == f"sequence-ai/{version}"
-        # and how a robot sends to it: on its stream, asking whether there is room, the policy reading each act's
-        # newest observation - nothing of an arm, which runs on the robot
-        formats = [serving.STREAM_FORMAT, serving.ROOM_FORMAT, serving.LATEST_FORMAT]
+        # and how a robot sends to it: on its stream, asking whether there is room, a camera's picture as its
+        # differences, the policy reading each act's newest observation - nothing of an arm, which runs on the robot
+        formats = [serving.STREAM_FORMAT, serving.ROOM_FORMAT, serving.PICTURE_DIFF_FORMAT, serving.LATEST_FORMAT]
         assert headers["x-seq-act-formats"] == ", ".join(formats)
     (_, _, refused_body), (status, headers, body) = answers[0], answers[1]
     said = json.loads(body)
@@ -500,12 +500,13 @@ def test_without_an_example_the_server_is_ready_at_once_has_none_to_hand_out_and
         finally:
             app.close()
 
-    with caplog.at_level("WARNING", logger="sequence_ai.serve"):
+    with caplog.at_level("INFO", logger="sequence_ai.serve"):
         (status, _, _), (example_status, _, body) = _run(go())
     assert status == 200 and example_status == 404 and b"serve(example=...)" in body
-    assert [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"] == [serving.NO_EXAMPLE]
+    # `ready`, the line the docs say to wait for, is written with no example too
+    assert [r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"] == [serving.NO_EXAMPLE, "ready"]
     assert "not warmed up" in serving.NO_EXAMPLE
-    assert serving.NO_EXAMPLE.endswith("add a @seq.sample method to the policy")
+    assert serving.NO_EXAMPLE.endswith("add a @sample method to the policy")
 
 
 def test_the_lifespan_starts_the_warm_up_and_its_end_stops_the_policys_thread():
@@ -625,6 +626,73 @@ def test_an_output_that_cannot_be_sent_is_a_500_that_says_so():
 
     status, _, body = _run(go())
     assert status == 500 and b"cannot go back as msgpack" in body
+
+
+def _in_json(policy, *accepts: str) -> list:
+    """An act over plain HTTP, once for each Accept header it may name ("" for none): (status, content type, body)."""
+    async def go():
+        app, out = App(policy), []
+        try:
+            for accept in accepts:
+                episode = f"json-{next(_EPISODES)}"
+                body = json.dumps({"episode_id": episode, "frames": [{"seq": 0, "inputs": {"state": [0.0]}}]}).encode()
+                json_kind = [("Content-Type", "application/json")]
+                assert (await _request(app, "POST", "/observe", body, headers=json_kind))[0] == 200
+                status, headers, said = await _request(app, "POST", "/act", _act_call(episode),
+                                                       headers=json_kind + ([("Accept", accept)] if accept else []))
+                out.append((status, headers["content-type"], said))
+        finally:
+            app.close()
+        return out
+
+    return _run(go())
+
+
+def test_red_an_act_that_does_not_ask_for_msgpack_is_answered_in_json_with_its_arrays_as_lists():
+    answer = {"actions": np.arange(6, dtype=np.float32).reshape(2, 3), "steps": np.int64(2), "done": np.bool_(True)}
+    for status, kind, body in _in_json(lambda o: answer, "", "application/json", "*/*"):
+        assert (status, kind) == (200, "application/json"), body
+        assert json.loads(body)["outputs"] == {"actions": [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], "steps": 2, "done": True}
+
+
+def test_red_an_answer_json_cannot_carry_names_the_header_that_gets_it():
+    asked, whole = _in_json(lambda o: {"png": b"\x89PNG", "actions": np.zeros(2)}, "", msgpack_io.MEDIA_TYPE)
+    refused = json.loads(asked[2])
+    assert (asked[0], refused["code"], refused["details"]) == (400, "invalid_request", {"reason": "msgpack"})
+    assert refused["detail"] == ("the policy's answer cannot go back as JSON (bytes is no JSON value): ask for it in "
+                                 "msgpack, with the header Accept: application/x-seq-msgpack")
+    assert whole[0] == 200 and msgpack_io.unpack(whole[2])["outputs"]["png"] == b"\x89PNG"
+
+
+@pytest.mark.parametrize("value, why", [
+    (np.array([1.0, np.nan], np.float32), "NaN and infinity are no JSON values"),
+    (np.float32("inf"), "NaN and infinity are no JSON values"),
+    (np.float64("nan"), "NaN and infinity are no JSON values"),
+    ([[0.5, float("-inf")]], "NaN and infinity are no JSON values"),
+    (np.zeros((224, 224, 3), np.uint8), "its arrays hold more than 100,000 numbers"),
+    ([np.zeros(60_000), np.zeros(60_000)], "its arrays hold more than 100,000 numbers")],
+    ids=["NaN", "infinity", "a NaN of 64 bits", "the policy's own list", "a picture", "two arrays"])
+def test_red_an_array_json_has_no_word_for_or_that_is_too_long_for_it_names_the_header_that_gets_it(value, why):
+    asked, whole = _in_json(lambda o: {"x": value}, "", msgpack_io.MEDIA_TYPE)
+    refused = json.loads(asked[2])
+    assert (asked[0], refused["code"]) == (400, "invalid_request"), refused
+    assert refused["detail"] == (f"the policy's answer cannot go back as JSON ({why}): ask for it in msgpack, with the "
+                                 "header Accept: application/x-seq-msgpack")
+    assert whole[0] == 200
+    np.testing.assert_array_equal(msgpack_io.unpack(whole[2])["outputs"]["x"], value)
+
+
+@pytest.mark.parametrize("value", [np.arange(100_000), list(range(150_000))], ids=["an array", "the policy's own list"])
+def test_as_many_numbers_as_json_takes_and_a_policys_own_list_of_any_length_go_back(value):
+    (status, kind, body), = _in_json(lambda o: value, "")
+    assert (status, kind) == (200, "application/json") and json.loads(body)["outputs"] == list(range(len(value)))
+
+
+def test_an_answer_neither_carries_is_the_policys_to_fix_and_names_no_header():
+    (status, _, body), = _in_json(lambda o: {"seen": {1, 2}}, "")
+    refused = json.loads(body)
+    assert (status, refused["code"]) == (500, "policy_error") and "Accept" not in refused["detail"]
+    assert refused["detail"].startswith("the policy's answer cannot go back as JSON or msgpack: ")
 
 
 def test_other_paths_and_methods():

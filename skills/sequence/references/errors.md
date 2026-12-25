@@ -18,15 +18,15 @@ is. After a 7 from `sequence deploy`, run `sequence policy status <name>` first:
 |---|---|
 | `imports 'torch', which is not installed here` | move the import into the method that uses it |
 | `an earlier step of this image installed ..., and this step needs another version` | put both in one `uv_pip_install` |
-| `a package it asks for does not run on Python 3.11` | `seq.Image.debian_slim(python="3.12")` |
+| `a package it asks for does not run on Python 3.11` | `sequence_ai.Image.debian_slim(python="3.12")` |
 | `too large to upload with a deploy` | a folder of its own for the policy, or a `.seqignore` |
-| `holds no class decorated @seq.policy` | deploy the folder `seq_policy.py` is in |
+| `holds no class decorated @policy` | deploy the folder `seq_policy.py` is in |
 | `holds 2 classes to deploy` | `--name`, or move the other out of the folder |
 
 ## In the build, or its check
 
-The check loads the policy on the card and plays its `@seq.sample` episode. `sequence policy logs <name> --build` has
-the traceback.
+The check loads the policy on the card and plays its `@sequence_ai.sample` episode. `sequence policy logs <name>
+--build` has the traceback.
 
 | It says | Do |
 |---|---|

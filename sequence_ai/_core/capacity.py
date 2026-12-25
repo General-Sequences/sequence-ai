@@ -49,8 +49,7 @@ _PARTS = (("build", "build checks"), ("shell", "shells"), ("gpu", "GPUs"))
 def held(in_use: Optional[Mapping[str, Any]]) -> str:
     """What holds the account's GPUs, each part the platform reports said, 0 among them: 'serving 6, build checks 1,
     shells 0'. GET /v1/account and every gpu_limit_reached answer report them, and they add up to the cards held; a count
-    it could not read says 'unknown'; a part the in_use does not carry is left out. The "eval" an older platform sends is
-    never said: no eval holds a card."""
+    it could not read says 'unknown'; a part the in_use does not carry is left out."""
     u = in_use if isinstance(in_use, Mapping) else {}
     words = f"serving {count(u.get('serving'))}"
     return words + "".join(f", {name} {count(u.get(key))}" for key, name in _PARTS if key in u)

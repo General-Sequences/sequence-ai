@@ -24,9 +24,15 @@ and LoRA.
         def stats(self, stats):
             self.norm = stats                           # {"observation.state": {"mean", "std", ...}, "actions": ...}
 
+        @seq.trained                                    # for a policy that answers with no torch module: in JAX, say
+        def trained(self, changed):
+            for name, change in changed.items():
+                self.params[name] = change(self.params[name])
+
 `sequence train <folder> --dataset <dataset>` trains it. The recipe is the policy's code; the data and the GPU are the
 command's. A constructor with a parameter `training` - def __init__(self, weights_dir, *, training=False) - is handed
-True there: gradient checkpointing, or weights kept in float32, which serving has no use for.
+True there: gradient checkpointing, weights kept in float32, or, for a policy that answers with no torch module, the
+torch module of the same model that is trained, which serving has no use for.
 
 The marks ride on the methods, as @seq.concurrent's does: no worker reads them, so a policy that trains deploys as one
 that does not.
@@ -42,19 +48,22 @@ from typing import Any, Callable
 from seq.errors import PolicyDefinitionError
 from sequence_ai.base.by_name import takes_by_name
 
-__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats"]
+__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats", "trained"]
 
 _LOSS, _OPTIMIZER, _LORA, _STATS = "__seq_loss__", "__seq_optimizer__", "__seq_lora__", "__seq_stats__"
+_TRAINED = "__seq_trained__"
 
-HOW_LOSS = "@seq.loss(steps=20_000, batch_size=64) on the method that returns the loss"
+HOW_LOSS = "@loss(steps=20_000, batch_size=64) on the method that returns the loss"
 _HOW = {_LOSS: HOW_LOSS,
-        _OPTIMIZER: "@seq.optimizer on the method that returns the optimizer",
-        _LORA: "@seq.lora(rank=16) on the @seq.loss method",
-        _STATS: "@seq.stats on a method that takes the statistics: def stats(self, stats)"}
+        _OPTIMIZER: "@optimizer on the method that returns the optimizer",
+        _LORA: "@lora(rank=16) on the @loss method",
+        _STATS: "@stats on a method that takes the statistics: def stats(self, stats)",
+        _TRAINED: "@trained on a method that takes what training changed: def trained(self, changed)"}
 
 _CALLED = {_LOSS: ("the observations", ("actions", "mask", "success", "intervention"), "(self, obs, actions)"),
            _OPTIMIZER: ("the weights to train", ("steps",), "(self, params)"),
-           _STATS: ("the statistics", (), "(self, stats)")}
+           _STATS: ("the statistics", (), "(self, stats)"),
+           _TRAINED: ("what training changed", (), "(self, changed)")}
 
 
 @dataclass(frozen=True)
@@ -101,7 +110,8 @@ def _written_as(attr: str) -> Callable[[Any], Any]:
 @_written_as(_LOSS)
 def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
          action_chunk_len: Any = None) -> Callable[[Any], Any]:
-    """`@seq.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs, actions).
+    """`@sequence_ai.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs,
+    actions).
 
     `obs` is a batch of observations as infer is handed them - each array with a first axis of batch_size, text a list -
     and `actions` the actions that followed each, (batch_size, steps, numbers a step), a torch tensor on the policy's
@@ -112,55 +122,70 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
     (batch_size, steps), whether a person drove each step. A loss that takes either of these two is handed every step
     there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole."""
     if fn is not None or steps is None or batch_size is None:
-        raise PolicyDefinitionError(f"@seq.loss needs its steps and batch size: write {HOW_LOSS}")
-    said = {"steps": _whole("@seq.loss(steps=...)", steps),
-            "batch_size": _whole("@seq.loss(batch_size=...)", batch_size),
+        raise PolicyDefinitionError(f"@loss needs its steps and batch size: write {HOW_LOSS}")
+    said = {"steps": _whole("@loss(steps=...)", steps),
+            "batch_size": _whole("@loss(batch_size=...)", batch_size),
             "action_chunk_len": None if action_chunk_len is None else
-            _whole("@seq.loss(action_chunk_len=...)", action_chunk_len)}
+            _whole("@loss(action_chunk_len=...)", action_chunk_len)}
     return _mark(_LOSS, said)
 
 
 @_written_as(_OPTIMIZER)
 def optimizer(fn: Any = None, *, clip_norm: Any = None) -> Any:
-    """`@seq.optimizer` on the method that makes the optimizer: `def optimizer(self, params)`, handed the weights that
-    are trained, returns any torch optimizer. Several - Muon for the matrices and AdamW for the rest - and their
-    learning rate schedulers go in a tuple; each is stepped once a step. One that takes `steps` by name is handed how
-    many there are. `@seq.optimizer(clip_norm=1.0)`: the gradients scaled down where their norm, all together, is above
-    it (default: never)."""
-    mark = _mark(_OPTIMIZER, {"clip_norm": _above_0("@seq.optimizer(clip_norm=...)", clip_norm)})
+    """`@sequence_ai.optimizer` on the method that makes the optimizer: `def optimizer(self, params)`, handed the
+    weights that are trained, returns any torch optimizer. Several - Muon for the matrices and AdamW for the rest - and
+    their learning rate schedulers go in a tuple; each is stepped once a step. One that takes `steps` by name is handed
+    how many there are. `@sequence_ai.optimizer(clip_norm=1.0)`: the gradients scaled down where their norm, all
+    together, is above it (default: never)."""
+    mark = _mark(_OPTIMIZER, {"clip_norm": _above_0("@optimizer(clip_norm=...)", clip_norm)})
     return mark if fn is None else mark(fn)
 
 
 @_written_as(_LORA)
 def lora(fn: Any = None, *, rank: Any = None, alpha: Any = None, on: Any = None,
          whole: Any = None) -> Callable[[Any], Any]:
-    """`@seq.lora(rank=16)` on the @seq.loss method, above it or below: the policy's weights stay as they are, and what
-    is trained is two small matrices on each linear layer, of this rank. `whole="action_head"`: the weights whose name
-    holds it are trained themselves (default: none). `on`: what the names of the layers that get a LoRA must hold
-    (default: every linear layer). Both are regular expressions, and a name is where the weight is on the policy,
-    model.action_head.0.weight for self.model's. `alpha`: the two are scaled by alpha / rank (default: rank, a scale of
-    1). It is of that one method: a policy built on another, whose loss is written again without it, trains every
-    weight."""
+    """`@sequence_ai.lora(rank=16)` on the @sequence_ai.loss method, above it or below: the policy's weights stay as
+    they are, and what is trained is two small matrices on each linear layer, of this rank. `whole="action_head"`: the
+    weights whose name holds it are trained themselves (default: none). `on`: what the names of the layers that get a
+    LoRA must hold (default: every linear layer). Both are regular expressions, and a name is where the weight is on the
+    policy, model.action_head.0.weight for self.model's. `alpha`: the two are scaled by alpha / rank (default: rank, a
+    scale of 1). It is of that one method: a policy built on another, whose loss is written again without it, trains
+    every weight."""
     if fn is not None or rank is None:
-        raise PolicyDefinitionError(f"@seq.lora needs its rank: write {_HOW[_LORA]}")
-    rank = _whole("@seq.lora(rank=...)", rank)
-    alpha = _above_0("@seq.lora(alpha=...)", alpha)
+        raise PolicyDefinitionError(f"@lora needs its rank: write {_HOW[_LORA]}")
+    rank = _whole("@lora(rank=...)", rank)
+    alpha = _above_0("@lora(alpha=...)", alpha)
     for what, given in (("on", on), ("whole", whole)):
         try:
             re.compile(given or "")
         except (TypeError, re.error) as exc:
-            raise PolicyDefinitionError(f"@seq.lora({what}=...) is a regular expression, got {given!r}: "
+            raise PolicyDefinitionError(f"@lora({what}=...) is a regular expression, got {given!r}: "
                                         f"{exc}") from None
     return _mark(_LORA, {"rank": rank, "alpha": alpha or float(rank), "on": on, "whole": whole})
 
 
 @_written_as(_STATS)
 def stats(fn: Any) -> Any:
-    """`@seq.stats` on the method that keeps what the policy normalizes by: `def stats(self, stats)`, called before
-    training with the statistics of the data - {"observation.state": {"mean", "std", "min", "max", "q01", "q99"}, ...,
-    "actions": {...}}, numpy arrays named as the observations are - and again, with the same, wherever the trained
+    """`@sequence_ai.stats` on the method that keeps what the policy normalizes by: `def stats(self, stats)`, called
+    before training with the statistics of the data - {"observation.state": {"mean", "std", "min", "max", "q01", "q99"},
+    ..., "actions": {...}}, numpy arrays named as the observations are - and again, with the same, wherever the trained
     policy is built to serve. Without it a policy normalizes as its own code does, trained or not."""
     return _mark(_STATS, {})(fn)
+
+
+@_written_as(_TRAINED)
+def trained(fn: Any) -> Any:
+    """`@sequence_ai.trained` on the method by which a policy that answers with no torch module - in JAX, in TensorFlow,
+    in an engine of its own - takes what training changed: `def trained(self, changed)`, called where the trained policy
+    is built to serve, once its constructor has read the weights it was trained from.
+
+    What is trained is a torch module of the same model, which the constructor makes where it is handed
+    `training=True`. `changed` is {name: change}: each weight training changed, by its name in that module,
+    "model.layers.0.weight" for self.model's, and a function from what it was to what it is. `change(was)` takes the
+    weight as this policy has it, any array, with its axes in the order that module has them, and returns it as it is
+    now, a LoRA added, in the precision and the kind it was handed. A weight that is not what the training began from is
+    refused, and so is a policy that leaves one as it was."""
+    return _mark(_TRAINED, {})(fn)
 
 
 def trains(cls: type) -> bool:
@@ -171,7 +196,7 @@ def trains(cls: type) -> bool:
 def recipe(cls: type) -> Recipe | None:
     """How `cls` trains, from its marks - its own methods' and those it inherits, the nearest first - or None for a
     policy with no @seq.loss. PolicyDefinitionError, saying what to write, for marks that do not make a recipe."""
-    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _LORA, _STATS)}
+    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _LORA, _STATS, _TRAINED)}
     if found[_LOSS] is None:
         for attr, marked in found.items():
             if marked is not None:
@@ -181,10 +206,10 @@ def recipe(cls: type) -> Recipe | None:
     for klass in cls.__mro__:
         for other, fn in vars(klass).items():
             if hasattr(fn, _LORA) and not hasattr(fn, _LOSS):
-                raise PolicyDefinitionError(f"{klass.__name__}.{other}: @seq.lora goes on the @seq.loss method, {name}")
+                raise PolicyDefinitionError(f"{klass.__name__}.{other}: @lora goes on the @loss method, {name}")
     if found[_OPTIMIZER] is None:
-        raise PolicyDefinitionError(f"{cls.__name__} has a @seq.loss and no optimizer: add\n"
-                                    "    @seq.optimizer\n"
+        raise PolicyDefinitionError(f"{cls.__name__} has a @loss and no optimizer: add\n"
+                                    "    @sequence_ai.optimizer\n"
                                     "    def optimizer(self, params):\n"
                                     "        return torch.optim.AdamW(params, lr=1e-4)")
     for attr in _CALLED:
@@ -196,8 +221,8 @@ def recipe(cls: type) -> Recipe | None:
 
 
 def _seq(attr: str) -> str:
-    """A mark's decorator as it is written: "@seq.loss"."""
-    return f"@seq.{attr.strip('_').removeprefix('seq_')}"
+    """A mark's decorator as an error names it: "@loss"."""
+    return f"@{attr.strip('_').removeprefix('seq_')}"
 
 
 def _marked(cls: type, attr: str) -> tuple[str, Any] | None:

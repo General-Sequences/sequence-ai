@@ -28,7 +28,7 @@ import tarfile
 import tempfile
 import unicodedata
 from pathlib import Path, PurePosixPath
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Mapping, Tuple, Union
 
 from .._core.file_names import parts_of, why_refused
 
@@ -127,6 +127,39 @@ def pack(folder: PathLike) -> Tuple[bytes, str]:
     return data, hashlib.sha256(data).hexdigest()
 
 
+def _are(data: bytes, sha256: str) -> None:
+    got = hashlib.sha256(data).hexdigest()
+    if got != str(sha256).lower():
+        raise ValueError(f"the arm package's sha256 is {got}, not the {sha256} it was named by: not unpacked")
+
+
+def sums(data: bytes, sha256: str) -> Dict[str, str]:
+    """Each file `data`, an arm package, holds, by its path, with the sha256 of its bytes: `data` checked against
+    `sha256` first, as unpack checks it, and nothing written."""
+    _are(data, sha256)
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        held = ((member.name, tar.extractfile(member)) for member in tar if member.isreg())
+        return {name: hashlib.sha256(file.read()).hexdigest() for name, file in held if file is not None}
+
+
+def not_of(folder: PathLike, held: Mapping[str, str]) -> List[str]:
+    """The files under `folder` that are not `held` ({path: sha256}, as sums() says them), by their paths, sorted:
+    changed, added, or a link to a file elsewhere - none that `pack` leaves out, none that is gone."""
+    root, found = Path(folder), []
+    for here, dirs, files in os.walk(root, followlinks=False):
+        linked = [d for d in dirs if os.path.islink(os.path.join(here, d))]
+        dirs[:] = [d for d in dirs if d not in _SKIP_DIRS]
+        for name in files + linked:
+            path = Path(here, name)
+            rel = path.relative_to(root).as_posix()
+            if name in _SKIP_FILES or name.endswith(_SKIP_SUFFIXES):
+                continue
+            if (path.is_symlink() or not path.is_file()
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != held.get(rel)):
+                found.append(rel)
+    return sorted(found)
+
+
 def unpack(data: bytes, sha256: str, into: PathLike) -> Path:
     """`data`, an arm package, unpacked into the folder `into`, which is made whole or not at all: its sha256 checked
     against `sha256` first - ValueError where they differ, nothing written - then each member, regular files alone, by
@@ -138,9 +171,7 @@ def unpack(data: bytes, sha256: str, into: PathLike) -> Path:
     WHY checked first: an arm is code the robot runs, so bytes that are not what was pushed never reach the disk.
     WHY the names checked all the same: a package made by hand stays inside its folder, as every archive the package
     unpacks does - by the one check they all make."""
-    got = hashlib.sha256(data).hexdigest()
-    if got != str(sha256).lower():
-        raise ValueError(f"the arm package's sha256 is {got}, not the {sha256} it was named by: not unpacked")
+    _are(data, sha256)
     dest = Path(into)
     dest.parent.mkdir(parents=True, exist_ok=True)
     # made beside the destination, so the last step is a rename within one file system

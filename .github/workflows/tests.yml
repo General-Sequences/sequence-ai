@@ -64,10 +64,11 @@ jobs:
         run: python -m pytest -q
 
   numpy-floor:
-    # the oldest numpy the package takes, pyproject.toml's numpy>=1.21.5: the one ROS 2 Humble's Ubuntu 22.04 has, which
-    # its rclpy, cv_bridge and cv2 are built for. The wheel is installed as a user installs it, with numpy held there by
-    # a constraint, so a release whose own metadata or a dependency leaves 1.21.5 out fails here; the dev extra comes
-    # with it but jax, which needs numpy 1.22 or later (an override whose marker is never true).
+    # the oldest numpy, PyAV and uvicorn the package takes, pyproject.toml's floors: the numpy ROS 2 Humble's Ubuntu
+    # 22.04 has, which its rclpy, cv_bridge and cv2 are built for, the PyAV LeRobot's datasets take and the uvicorn
+    # Isaac Sim pins. The wheel is installed as a user installs it, with each held there by a constraint, so a release
+    # whose own metadata or a dependency leaves one of them out fails here; the dev extra comes with it but jax, which
+    # needs numpy 1.22 or later (an override whose marker is never true).
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
@@ -79,13 +80,17 @@ jobs:
           python -m pip install --upgrade pip uv
           uv build --wheel --out-dir dist .
           echo "numpy==1.21.5" > numpy-floor.txt
+          echo "av==15.0.0" >> numpy-floor.txt
+          echo "uvicorn==0.29.0" >> numpy-floor.txt
           echo "jax; sys_platform == 'never'" > no-jax.txt
           uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu
           # --refresh-package: uv keeps an index's answer for ten minutes
           bash .github/until_listed.sh uv pip install --system --refresh-package sequence-cloud -c numpy-floor.txt \
             --override no-jax.txt "$(ls dist/*.whl)[dev]"
           uv pip check --system
-          python -c "import numpy; assert numpy.__version__ == '1.21.5', numpy.__version__"
+          while IFS== read -r name _ floor; do
+            python -c "import $name; assert $name.__version__ == '$floor', $name.__version__"
+          done < numpy-floor.txt
       - name: Test
         run: python -m pytest -q
 

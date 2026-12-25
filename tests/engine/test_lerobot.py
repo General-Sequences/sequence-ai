@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """A LeRobot dataset read to train on (engine/lerobot.py): each example's pictures, numbers and actions are its own
 frame's, in both of LeRobot's forms, and a dataset this package wrote gives back what the robot sent."""
+import gc
 import io
 import json
 import os
 import pickle
 import shutil
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -19,7 +21,7 @@ pq = pytest.importorskip("pyarrow.parquet")
 av = pytest.importorskip("av")
 
 from sequence_ai._core.dataset import write_steps  # noqa: E402
-from sequence_ai.engine import compiled  # noqa: E402
+from sequence_ai.engine import compiled, load  # noqa: E402
 from sequence_ai.engine import lerobot as reader  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes, Together, stats  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
@@ -584,7 +586,264 @@ def test_a_frame_its_video_does_not_hold_is_not_the_one_after_it(tmp_path):
             with pytest.raises(InvalidRequest, match="a.mp4 has no frame at 0.300 s"):
                 held.at(i / FPS, 0.5 / FPS)
         else:
-            assert abs(float(held.at(i / FPS, 0.5 / FPS).mean()) - shade(i)) < 4.5, i
+            assert abs(float(reader._rgb(held.at(i / FPS, 0.5 / FPS)).mean()) - shade(i)) < 4.5, i
+
+
+def moving(path, codec="libx264", rate=FPS, ticks=None, frames=48, height=48, form="yuv420p", colors=None, **options):
+    """A video of a square that moves, over shades that change: no two of its frames are alike. `ticks`: when each frame
+    is shown, in frames of `rate`; `colors`: the colorspace and the range it says that it is in."""
+    y, x = np.mgrid[0:height, 0:64]
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream(codec, rate=rate, options={k.replace("_", "-"): str(v) for k, v in options.items()})
+        stream.codec_context.width, stream.codec_context.height, stream.codec_context.pix_fmt = 64, height, form
+        if colors:
+            stream.codec_context.colorspace, stream.codec_context.color_range = colors
+        for i, at in enumerate(ticks or range(frames)):
+            seen = np.stack([(3 * x + 5 * i) % 200, (4 * y + 9 * i) % 200, (x + y + 7 * i) % 200], axis=2)
+            seen[i % 40:i % 40 + 8, (3 * i) % 56:(3 * i) % 56 + 8] = 250
+            frame = av.VideoFrame.from_ndarray(seen.astype(np.uint8), format="rgb24")
+            frame.pts = at
+            out.mux(stream.encode(frame))
+        out.mux(stream.encode())
+    return path
+
+
+class Counted:
+    """A video's container, or a packet of it, that counts the frames decoded of it."""
+
+    def __init__(self, held, count):
+        self._held, self._count = held, count
+
+    def __getattr__(self, name):
+        return getattr(self._held, name)
+
+    def decode(self, *stream):
+        for frame in self._held.decode(*stream):
+            self._count.append(frame.pts)
+            yield frame
+
+    def demux(self, stream):
+        return (Counted(packet, self._count) for packet in self._held.demux(stream))
+
+
+@pytest.mark.parametrize("codec, every", [("libx264", 2), ("libsvtav1", 2), ("libx264", 5), ("libx264", 1)])
+def test_no_frame_is_decoded_that_a_picture_does_not_need(tmp_path, codec, every):
+    """Those from the last keyframe on, and it alone where it is the picture: every other frame of LeRobot's is one."""
+    path, count = moving(tmp_path / "a.mp4", codec, g=every, bf=0), []
+    with av.open(str(path)) as video:
+        keys = [i for i, packet in enumerate(video.demux(video=0)) if packet.is_keyframe]
+    held = reader._Video(path)
+    held.container = Counted(held.container, count)
+    for i in np.random.default_rng(0).permutation(48).tolist():
+        held.frames = None                                              # sought, and not read on to
+        count.clear()
+        held.at(i / FPS, 0.5 / FPS)
+        assert len(count) == i - max(k for k in keys if k <= i) + 1, i
+
+
+def test_a_video_of_few_keyframes_is_not_held_in_memory(tmp_path):
+    held = reader._Video(moving(tmp_path / "a.mp4", frames=300, x264_params="keyint=1000:scenecut=0:bframes=0"))
+    count, waiting = [], []
+    held.container = Counted(held.container, count)
+    demux = held.container.demux
+
+    def read(stream):
+        for n, packet in enumerate(demux(stream), 1):
+            waiting.append(n - len(count))
+            yield packet
+
+    held.container.demux = read
+    held.at(299 / FPS, 0.5 / FPS)
+    assert len(count) == 300 and max(waiting) <= 70
+
+
+def test_a_video_that_is_closed_leaves_no_memory_behind(tmp_path):
+    """At once, and not when Python next looks for what holds itself: a dataset of many files closes one a picture."""
+    held = reader._Video(moving(tmp_path / "a.mp4", g=2))
+    held.at(7 / FPS, 0.5 / FPS)
+    left = weakref.ref(held)
+    gc.disable()
+    try:
+        held.close()
+        del held
+        assert left() is None
+    finally:
+        gc.enable()
+
+
+def test_a_picture_is_turned_by_the_thread_that_asks_for_it_alone(tmp_path):
+    """As many of those as there are processors read at once: what others did beside them would be in their way."""
+    with av.open(str(moving(tmp_path / "a.mp4", height=480))) as video:
+        frame = next(video.decode(video=0))
+    reader._rgb(frame)
+    whole, own = time.process_time(), time.thread_time()
+    for _ in range(500):
+        reader._rgb(frame)
+    whole, own = time.process_time() - whole, time.thread_time() - own
+    assert whole < 1.5 * own
+
+
+VIDEOS = {"AV1, as LeRobot's": dict(codec="libsvtav1", g=2, crf=30), "a keyframe every other frame": dict(g=2, bf=0),
+          "two in a hundred frames": dict(g=80, frames=100), "one in a hundred": dict(g=1000, frames=100),
+          "frames decoded in another order": dict(g=12, bf=3),
+          "HEVC, whose keyframe the frame before it needs": dict(codec="libx265", g=2, x265_params="log-level=none"),
+          "HEVC, whose keyframe the three before it need": dict(codec="libx265", g=4, x265_params="log-level=none"),
+          "H.264 in groups that lean on the next": dict(g=8, bf=3, x264_params="open-gop=1"),
+          "frames gone, others decoded in another order": dict(g=3, ticks=[i for i in range(60) if i % 7 and i % 11]),
+          "three frames in the time of one": dict(rate=3 * FPS, g=4, frames=144),
+          "frames gone here and there": dict(g=3, bf=0, ticks=[i for i in range(60) if i % 7 and i % 11])}
+
+
+@pytest.mark.parametrize("kind", VIDEOS)
+def test_a_picture_is_the_first_of_its_time_in_whatever_order_they_are_read(tmp_path, kind):
+    """To the byte what a video read from its beginning on holds."""
+    path = moving(tmp_path / "a.mp4", **VIDEOS[kind])
+    with av.open(str(path)) as video:
+        whole = [(float(f.pts * f.time_base), f.to_ndarray(format="rgb24")) for f in video.decode(video=0)]
+    held, half, read = reader._Video(path), 0.5 / FPS, 0
+    asked = np.random.default_rng(1).permutation(int(whole[-1][0] * FPS) + 1).tolist()
+    for i in (*asked, *range(9), *asked[::-1]):
+        shown = next((picture for at, picture in whole if at > i / FPS - half), None)
+        if any(i / FPS - half < at < i / FPS + half for at, _ in whole):
+            assert np.array_equal(reader._rgb(held.at(i / FPS, half)), shown), i
+            read += 1
+        else:
+            with pytest.raises(InvalidRequest, match="has no frame at"):
+                held.at(i / FPS, half)
+    assert read > len(asked)
+
+
+def pictures(data, order, threads=8):
+    """{a frame: the pictures an example of it holds}, read in `order` by several threads."""
+    with ThreadPoolExecutor(threads) as pool:
+        seen = pool.map(lambda i: data[i]["observation"], order)
+        return {i: {k: v for k, v in one.items() if k.startswith("observation.images.")} for i, one in zip(order, seen)}
+
+
+def alike(some, others):
+    return all(some[i].keys() == others[i].keys() for i in some) and all(
+        some[i][k].dtype == v.dtype and np.array_equal(some[i][k], v) for i in some for k, v in others[i].items())
+
+
+def counted(monkeypatch, of, name):
+    """The arguments of each call of a method from now on."""
+    calls, method = [], getattr(of, name)
+    monkeypatch.setattr(of, name, lambda self, *a: calls.append(a) or method(self, *a))
+    return calls
+
+
+KINDS = {"as most are": {}, "three times the dataset's rate": dict(rate=3 * FPS, frames=3 * TOTAL),
+         "of a height whose planes PyAV does not take back": dict(height=50), "of HD's colors": dict(colors=(1, 1)),
+         "of all 256 shades": dict(form="yuvj420p"), "of a color for each of its points": dict(form="yuv444p"),
+         "in groups that lean on the next": dict(codec="libx265", x265_params="log-level=none")}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_picture_that_a_run_kept_is_the_one_it_decoded(tmp_path, monkeypatch, kind):
+    """To the byte, whatever a policy did to the last it was handed; and nothing is decoded a second time."""
+    folder = lerobot(tmp_path / "d", "v3.0")
+    moving(folder / VIDEO, **{"g": 4, "frames": TOTAL, **KINDS[kind]})
+    data, rng = Episodes(folder, hz=FPS, horizon=1), np.random.default_rng(0)
+    plain, decoded = pictures(data, range(TOTAL)), counted(monkeypatch, reader._Video, "at")
+    with reader._keeping(1 << 30):
+        for turn in range(3):
+            seen = pictures(data, rng.permutation(TOTAL).tolist())
+            assert alike(seen, plain), turn
+            for one in seen.values():
+                one["observation.images.top"][:] = 0
+            assert len(decoded) <= TOTAL
+        assert {i for *_, i in reader._files().kept.held} == set(range(TOTAL))
+    assert reader._files().kept is None and pictures(data, [3], 1) and decoded[-1][0] == 3 / FPS
+
+
+def test_a_picture_kept_in_a_datasets_own_files_is_unpacked_once_a_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(compiled, "CACHE", tmp_path / "cache")
+    rng = np.random.default_rng(0)
+    held = {"observation.images.depth": rng.integers(200, 4000, (6, 24, 32)).astype(np.uint16),
+            "observation.images.range": rng.uniform(0.2, 4, (6, 24, 32)).astype(np.float32),
+            "observation.images.top": rng.integers(0, 255, (6, 24, 32, 3)).astype(np.uint8)}
+    data = Episodes(stills(tmp_path / "d", held), hz=FPS, horizon=1)
+    unpacked = counted(monkeypatch, Episodes, "_still")
+    with reader._keeping(1 << 30):
+        for order in (range(6), (5, 0, 3), range(6)):
+            seen = pictures(data, order)
+            assert alike(seen, {i: {k: v[i] for k, v in held.items()} for i in range(6)})
+            for one in seen.values():
+                for each in one.values():
+                    if each.flags.writeable:
+                        each[:] = 0
+    assert len(unpacked) == 18
+
+
+def test_what_a_picture_is_decoded_from_is_kept_with_it(tmp_path, monkeypatch):
+    """A robot's own video has a keyframe a second, and to decode the last of that second is to decode them all; but not
+    as frames of this episode's what is in the video before it begins."""
+    folder, first = lerobot(tmp_path / "d", "v3.0"), LENGTHS[0]
+    moving(folder / VIDEO, frames=TOTAL, x264_params="keyint=1000:scenecut=0:bframes=0")
+    data = Episodes(folder, hz=FPS, horizon=1)
+    plain, decoded = pictures(data, range(TOTAL)), counted(monkeypatch, reader._Video, "at")
+    with reader._keeping(1 << 30):
+        data[first + 5]
+        assert {i for *_, i in reader._files().kept.held} == set(range(first, first + 6))
+        assert alike(pictures(data, range(first, first + 6)), plain) and len(decoded) == 1
+
+
+def test_a_run_keeps_what_there_is_room_for_and_lets_it_go(tmp_path):
+    data = Episodes(lerobot(tmp_path / "d", "v3.0"), hz=FPS, horizon=1)
+    plain, size = pictures(data, range(TOTAL)), 64 * 48 * 3 // 2
+    with reader._keeping(5 * size + 100):
+        for _ in range(3):
+            assert alike(pictures(data, range(TOTAL)), plain)
+        kept = weakref.ref(reader._files().kept)
+        assert [held.nbytes for held, *_ in kept().held.values()] == [size] * 5 and kept().room == 100
+    assert kept() is None
+
+
+def test_a_run_goes_on_where_the_system_gives_it_no_memory_to_keep_pictures_in(tmp_path, monkeypatch):
+    data = Episodes(lerobot(tmp_path / "d", "v3.0"), hz=FPS, horizon=1)
+    plain = pictures(data, range(TOTAL))
+
+    def none(*a):
+        raise OSError(12, "Cannot allocate memory")
+
+    monkeypatch.setattr(reader.mmap, "mmap", none)
+    with reader._keeping(1 << 30):
+        assert alike(pictures(data, range(TOTAL)), plain) and not reader._files().kept.held
+
+
+@pytest.mark.parametrize("limit, quarter", [("max", None), (f"{8 << 30}", 2 << 30), (f"{1 << 62}", None), (None, None)])
+def test_a_run_keeps_a_quarter_of_the_memory_it_may_have(tmp_path, monkeypatch, limit, quarter):
+    """Of its container's, where that has less than the machine; and half of what is free, where that is less."""
+    if limit:
+        (tmp_path / "memory.max").write_text(limit + "\n")
+    monkeypatch.setattr(reader, "_LIMITS", (str(tmp_path / "memory.max"), str(tmp_path / "of an older kernel")))
+    monkeypatch.setattr(load, "_available", lambda: 0)                          # as where it is not said
+    assert reader._room() == (quarter or os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // 4)
+    monkeypatch.setattr(load, "_available", lambda: 100 << 20)
+    assert reader._room() == 50 << 20
+    assert [reader._room(size << 20) for size in (40, 100, 900)] == [30 << 20, 0, 0]        # beside a checkpoint
+
+
+@pytest.mark.parametrize("form", [{}, {"movflags": "frag_keyframe+empty_moov"}], ids=["an MP4", "one in fragments"])
+def test_an_episode_whose_first_frames_need_what_its_video_does_not_hold_is_left_out(tmp_path, form):
+    """As one that was cut out of a longer video leaves them: listed, and decoded by nothing."""
+    whole = moving(tmp_path / "whole.mp4", codec="libx265", g=6, frames=TOTAL + 20, x265_params="log-level=none")
+    folder = lerobot(tmp_path / "d", "v3.0")
+    with av.open(str(whole)) as held, av.open(str(folder / VIDEO), "w", options=form) as cut:
+        packets = [p for p in held.demux(video=0) if p.pts is not None]
+        begins = next(i for i, p in enumerate(packets) if p.is_keyframe and any(q.pts < p.pts for q in packets[i:]))
+        packets, stream = packets[begins:], cut.add_stream_from_template(held.streams.video[0])
+        first = min(p.pts for p in packets)
+        assert first < packets[0].pts
+        for p in packets:
+            p.pts, p.dts, p.stream = p.pts - first, p.dts - first, stream
+            cut.mux(p)
+    with av.open(str(folder / VIDEO)) as video:
+        shown = [float(f.pts * f.time_base) for f in video.decode(video=0)]
+    there = sum(any(abs(at - i / FPS) < 0.5 / FPS for at in shown) for i in range(LENGTHS[0]))
+    data = Episodes(folder, hz=FPS, horizon=1)
+    assert 0 < there < LENGTHS[0] and f"the video has {there} of its {LENGTHS[0]} frames" in data.left_out[0]
+    assert list(data.left_out) == [0] and len(pictures(data, range(len(data)))) == LENGTHS[1]
 
 
 def outside(folder):

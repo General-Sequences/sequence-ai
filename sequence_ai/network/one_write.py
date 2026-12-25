@@ -31,7 +31,10 @@ from __future__ import annotations
 
 import asyncio
 import socket
-from typing import Iterable
+import sys
+from typing import Any, Iterable
+
+_SO_NWRITE = 0x1024                     # macOS: what its kernel holds to send on a socket (sys/socket.h)
 
 
 class OneWriteTransport:
@@ -70,7 +73,10 @@ class OneWriteTransport:
         """Send what was written, then close the connection."""
         # A response that closes its connection (Connection: close, a 400) is sent before the connection closes.
         self._flush()
-        self._transport.close()
+        # Once: asyncio's TLS transport, closed again, lets go of the connection under it, which then stays until its
+        # peer says goodbye, abort() reaching nothing.
+        if not self._transport.is_closing():
+            self._transport.close()
 
     def abort(self) -> None:
         """Drop what was buffered and abort the connection."""
@@ -82,6 +88,16 @@ class OneWriteTransport:
         """Bytes waiting to be sent: the wrapped transport's own and what is buffered here."""
         # uvicorn's flow control reads how much is waiting to be sent: what is buffered here counts too.
         return self._transport.get_write_buffer_size() + sum(len(p) for p in self._pending)
+
+    def unsent(self) -> int:
+        """About how many of the bytes written to this connection its peer has not taken: what is buffered here, by
+        asyncio and by the kernel. It falls as the peer takes them."""
+        tls = getattr(self._transport, "_ssl_protocol", None)
+        under = getattr(tls, "_transport", None)            # a TLS transport hands them on, encrypted, to the TCP one
+        if tls is not None and under is None:
+            return 0                                        # the connection is lost, and on 3.10 asking raises
+        return (self.get_write_buffer_size() + (under.get_write_buffer_size() if under is not None else 0)
+                + _in_the_kernel(self._transport.get_extra_info("socket")))
 
     def __getattr__(self, name: str):
         # get_extra_info, is_closing, pause_reading, resume_reading, ...: the wrapped transport's own.
@@ -120,6 +136,19 @@ class WholeResponse:
         await self.app(scope, receive, whole)
         if held is not None:                    # a response that ended with no body message: its start is sent alone
             await send(held)
+
+
+def _in_the_kernel(sock: Any) -> int:
+    """The bytes the kernel holds to send on `sock` until its peer has them; 0 where it cannot say (Windows)."""
+    try:
+        if sys.platform == "darwin":
+            return sock.getsockopt(socket.SOL_SOCKET, _SO_NWRITE)
+        import fcntl
+        import termios
+
+        return int.from_bytes(fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4)), sys.byteorder)
+    except (ImportError, AttributeError, OSError, TypeError, ValueError):      # or the socket has closed meanwhile
+        return 0
 
 
 def _nodelay(transport: asyncio.BaseTransport) -> None:

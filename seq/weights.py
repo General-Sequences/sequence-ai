@@ -29,14 +29,14 @@ _SUPPORTED_SCHEMES = ("hf://",)
 class Weights:
     """Where a policy's weights come from when they are an official template's checkpoint:
 
-        weights=seq.Weights.template("pi05-droid")              # the template's latest published version
-        weights=seq.Weights.template("pi05-droid", version=1)   # one version, pinned
+        weights=sequence_ai.Weights.template("pi05-droid")              # the template's latest published version
+        weights=sequence_ai.Weights.template("pi05-droid", version=1)   # one version, pinned
 
     The platform resolves the name (and the version, when none is pinned) at deploy. While the policy's code is that
     template's, unchanged, its machines read the platform's read-only copy of that version - nothing copied, nothing
     billed as storage; with any line of its code changed, the deployment keeps a copy of its own, billed as storage.
     Your own weights are an hf:// repo or a volume you uploaded with `sequence volume put`
-    (weights=seq.Volume.from_name("my_ckpt_user"))."""
+    (weights=sequence_ai.Volume.from_name("my_ckpt_user"))."""
 
     @staticmethod
     def template(name: str, version: int | str | None = None) -> str:
@@ -74,8 +74,8 @@ def validate_weights_uri(uri) -> str:
             raise PolicyDefinitionError(f"weights {exc}") from None
         return uri
     if not isinstance(uri, str) or not uri:
-        raise PolicyDefinitionError("weights must be seq.Weights.template(...), an hf:// repo or an uploaded "
-                                    "seq.Volume (vol://)")
+        raise PolicyDefinitionError("weights must be Weights.template(...), an hf:// repo or an uploaded "
+                                    "Volume (vol://)")
     scheme: str | None = None
     for s in _SUPPORTED_SCHEMES:
         if uri.startswith(s):
@@ -88,8 +88,8 @@ def validate_weights_uri(uri) -> str:
             raise PolicyDefinitionError(f"weights {uri!r} uses a single-slash scheme; the form is hf://org/repo")
         head = uri.split("://", 1)[0] if "://" in uri else uri.split(":", 1)[0]
         raise PolicyDefinitionError(
-            f"weights {uri!r} has unsupported scheme {head!r}; use seq.Weights.template(...), an hf:// repo or an "
-            "uploaded seq.Volume (vol://)"
+            f"weights {uri!r} has unsupported scheme {head!r}; use Weights.template(...), an hf:// repo or an "
+            "uploaded Volume (vol://)"
         )
 
 

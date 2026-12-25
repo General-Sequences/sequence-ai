@@ -3,6 +3,256 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.80.0 — 2026-12-24
+
+Camera pictures reach your policy sooner on a slow upload, every pixel the same, a training waits less for its data, and a GPU that failed comes back with your files.
+
+### Added
+
+- `sequence gpu reopen <id>` brings back a GPU whose machine failed, or that your balance ran out on, with your files on it.
+
+### Changed
+
+- On its way to the policy, a real camera's picture takes 1.4 to 1.8 times fewer bytes than it did, every pixel the same.
+- `sequence train` waits less for its data: from its second pass over a dataset on, the pictures come from memory.
+
+### Upgrading
+
+`sequence deploy` now refuses a policy whose answer holds a JAX array, as its check plays the sample episode:
+`infer() answered a ArrayImpl`. Such a policy passed before, and then every act of a robot raised that error. Return
+`np.asarray(...)` of the array. `sequence serve` takes either, as before.
+
+A PyTorch policy that compiles its model itself with `torch.compile` comes up under `sequence serve` on a GPU: trying
+the CUDA graphs ended the server as it warmed up, or left what the policy had compiled in pieces, up to 2.8 times
+slower. What you compile now stays as you compiled it, and a part of the model you compiled in `torch.compile`'s default
+mode, called several times an act, is graphed as any module is. A policy that holds a model of `torch.jit.load`'s has
+the rest of it tried, where the check said `register_forward_pre_hook is not supported on ScriptModules` and tried
+nothing.
+
+`sequence serve` and `sequence train` take weights that are one file or one folder of a Hugging Face repo,
+`hf://org/name@revision/path`, as `sequence deploy` does, and download that part alone, where they said the repo had no
+such revision.
+
+`sequence_ai.deploy()` of a name you have deployed already builds it anew in place, as `sequence deploy` does, where it
+was refused, `reason` `"name_exists"`. The address stays, and so does each setting the call leaves out. Robots finish on
+what they are connected to, and when a build fails, what ran before it goes on serving. A script that ran it at every
+start and passed over that refusal now replaces what your robots act by each time, and pays for the build: take the call
+out of it, or give it another name. A warning says so before anything is sent.
+
+The docs, the examples and `sequence --help` now write a policy with the one package your robot imports too:
+`@sequence_ai.policy`, `@sequence_ai.infer` and `sequence_ai.Image`, on a class with no base. There is nothing to change
+in yours: `import seq` works as it did. An error about your policy names its decorator alone, `@policy` or `@infer`,
+whichever import your file has.
+
+A policy that lists one batch size alone, `@sequence_ai.concurrent(sizes=[4])`, gives a robot the same actions however
+many robots act with it, and each answer takes as long as four do.
+
+Pictures take fewer bytes where the server your robot connects to runs this release too, `sequence serve` as well as the
+platform; to one that does not, they go as they did. On a 20 Mbps upload, a round trip with three 224x224 pictures takes
+85 ms, where it took 157.
+
+A large array on a slow upload is compressed also where a modem or a router on the way holds what your robot sent, where
+it went as it was.
+
+While an act waited for the platform, over the robot's lease or a move to another worker, `observe()` on another thread
+waited too, up to 30 s. Now it returns at once. Your policy is sent the picture, or, where the robot moves to another
+worker, gets it with the next `act()`.
+
+On a network that lets out port 443 alone, a robot that the platform moved to another worker could wait a minute and a
+half for its next act, where that worker's address on port 443 came a moment after its first one. The robot now learns
+that address before the act comes, and is answered at once.
+
+After the network was out, a policy on the platform that reads every observation goes on in the same episode and reads
+each one your robot made meanwhile, where it began a new episode after some 5 s. What waited goes up first: with 1 MB of
+pictures a second on an upload that carries 2, your robot acts again 11 s after a network that was out for 15 s is back.
+Past 5 s of them, once 960 observations or 60 MB wait, `observe()` refuses the next one, `reason` `"backlog"`, and says
+how many wait and for how long none has reached your policy: where a thread of your own reads the camera, catch
+`Unavailable` there, as the FAQ shows. Where the platform has put your robot on another worker by then, one that cannot
+go on with the episode begins a new one from the last 5 s of them, and a warning says how many are left out. While what
+waited goes up, `observe()` can refuse new ones for some 2 s, saying that they take more than your connection carries:
+those your robot made in the outage all reach your policy. A server that takes them slower than your robot makes them
+has `observe()` refuse at as many, whatever they hold.
+
+While no server answers, a robot whose policy reads every observation holds less in its memory, and lets it go once the
+server is back: a minute into an outage, with a 300 KB depth map at 30 Hz, a Mac's took 80 MB more than before it, where
+it took 240.
+
+Where the platform has put your robot on another worker while the network was out, it moves again within 2 s of the
+network being back, where it could stand still for up to 28 s more: it waited for the platform to say which worker, on a
+connection that had gone with the network.
+
+A robot on `sequence-ai` 0.66 to 0.78 that lost an observation as it connected again goes on by itself: its act waits
+3 s once, then is answered from its newest observation, where every act of that episode raised `Conflict`. A policy with
+an observe function begins a new episode, within 10 s. There is nothing to change on the robot, nor on the platform:
+where you run `sequence serve` yourself, update the machine it runs on.
+
+A robot whose connection to the platform breaks as it connects again is back at its next act. On many Pythons up to
+3.14.10, those `uv` installs among them, its acts went on raising `Unavailable` for seconds, saying that this machine's
+network did not reach the platform, which had answered each time.
+
+A robot whose answers only come back late, through a tunnel or from a busy server, is no longer told that its connection
+is too slow for its cameras, nor refused an observation for it. On a connection that does not keep up, with a policy
+that reads every observation, `observe()` raises `Unavailable`, `reason` `"backlog"`, once what waits would take over
+5 s to go up, or, where that cannot be measured, once nothing on its way was answered for in 5 s.
+
+Where your connection takes over 5 s to carry one observation, an act refused for it says so from the first one on:
+what your connection carries, how long one takes and what would keep up, where it said that its server may still be
+computing. Which acts are answered is as it was. `pictures="auto"` lowers the second picture, where it lowered the
+third, and does so on any connection that takes over 2 s for one. On a connection that gets that slow later in a run,
+the second act says so and `pictures="auto"` lowers the next picture, where nothing did and the robot stood still.
+
+Where answers come too late, the step the warning says to ask at is one the docs' loop keeps moving with: it is counted
+in whole steps, where an arm could still stop at the step it named. The warning for an observation past 1 MB says first
+to send each frame at the size your policy reads, `sequence_ai.resize_image`, and that `sequence_ai.Video`, smaller
+still, changes its pixels.
+
+`sequence serve` prints `ready` for a policy with no `@sequence_ai.sample` too, so a script may wait for that line
+whatever the policy. A card the platform does not offer ends `sequence deploy
+--dry-run` with no API key, as it ends the deploy. That dry run prices your policy too, at the list prices
+`sequence gpus` shows.
+
+A loop that plays the rows of an answer and then waits in `act()` for the next on the same thread, as the templates'
+READMEs show, is no longer warned that it asked late, where the wait for each answer was counted as the loop's own time.
+One whose steps take longer than your policy's `hz` allows is still told, by the time since each answer came.
+
+Connect to a robot-use agent with one of the platform's arms it cannot drive, a policy's own arm or, for an agent that
+needs a gripper, one with none, and your first `act()` says so at once, with nothing started, where it waited minutes
+for a machine that refused your robot's first frame.
+
+A file you change or add in this machine's copy of an arm, such as a `calibration.json`, is kept in
+`~/.cache/sequence-ai/arms/changed/`, with a warning that says how to run it, where the next `connect(arm=)` deleted it
+and said nothing. A changed copy is never run, as before.
+
+A JAX policy that `sequence serve` ran on a computer with no NVIDIA GPU could answer wrong from its second start on, and
+nothing said so: JAX releases such as 0.5.3 and 0.6.0, the first of them the official π0.5 templates', give other numbers
+from a program they read back from the disk on a CPU. It now compiles at each start there. On a GPU nothing changes.
+
+A policy that answers in JAX, or in anything but torch, can be trained. Its constructor makes a torch module of the same
+model where it is handed `training=True`, and a method marked `@sequence_ai.trained` takes what that one learned: each
+weight the training changed, by its name, as a function from what it was to what it is. Such a policy trained before too,
+and then what it wrote had, as `sequence serve` said, `no place in it`.
+
+`sequence train` keeps the pictures it has decoded in memory until it ends, in up to a quarter of the machine's, and
+does not decode those again. `log.jsonl` has the seconds a step waited for its batch, `data_s` in `timing`. The newest
+gr00t-droid and molmoact2 templates have each batch ready sooner too: on a machine of 8 cores, the 64 examples of a
+gr00t-droid step are ready in 0.5 s, where they took 1.8 s. With a batch smaller than their own, they take less of the
+GPU's memory, as an optimizer of yours does with `torch.optim.AdamW(..., fused=True)`. What a training learns is the
+same.
+
+A dataset whose HEVC or H.264 videos have open GOPs, as x265 writes them, trains to its end, where it stopped halfway
+with `has no frame at`. An episode cut out of a longer video, whose first frames need what was cut off, is left out, by
+its number.
+
+Closing a policy - `policy.close()`, or the end of its `with`, as after Ctrl+C - takes 5 seconds at most on a network
+that is gone, where an act on its way held it for 40 seconds on a server of your own and over 5 minutes on the platform.
+An act with no answer by then raises `sequence_ai.Interrupted` on the thread that waits in `act()`, saying the policy was
+closed. What `connect(record=)` recorded is written whole as before, and now after a second Ctrl+C too. On a network that
+is there, an act answered within that time is waited for, as before.
+
+The docs' loop has two changes for a loop you copied from them. It stops after 300 seconds with no answer, asking again
+once a second, where it stopped after ten errors in a row, about 50 seconds with the network out. And it makes its thread
+pool in a line of its own above `with sequence_ai.connect(...)`, so that Ctrl+C closes the policy first: 5 seconds on a
+network that is gone, where it took 9.
+
+`observe()` takes the picture `resize_image()` returns, a PIL image, and your policy reads the array of its pixels.
+It was refused, `Image cannot be sent as msgpack`.
+
+A training you stopped goes on after you upgraded PyTorch: `sequence train` refused it, `holds a run that differs in
+optimizer()`, where nothing of yours had changed and a newer PyTorch only says more of the same optimizer, as 2.7 does
+of an AdamW.
+
+Where your `pyarrow` does not load beside your `numpy`, `sequence train`, `sequence data export`, `sequence volume put`
+of a dataset and `connect(record=)` say so, with the command that puts it right, where they said that it was not
+installed: from 26 on `pyarrow` takes no numpy 1, and `pip` puts it in all the same.
+
+`sequence serve` ends on Ctrl-C though a client stays connected: a connection that nothing moves on is let go after 2 s,
+and one whose request or answer is still on its way after about 10. Over `--tls`, a quiet one held the server for 30 s,
+and on Python 3.10 for good.
+
+A robot that reaches a server of yours through an uvicorn of your own, or a proxy, that takes no WebSocket is told so,
+and how to give it one, where it was told to `sequence deploy` the same code again. In `sequence check`,
+`pings when idle` goes by whether the server takes the robot's stream, not by what its `/ping` answers.
+
+A robot that met a machine just started, whose port did not answer yet for a moment, took its network for one that lets
+out port 443 alone, and told the platform so, until its program ended. Now it tries that port again 10 seconds later,
+then ever less often, and goes to any port again once it answers. No act waits for that, and nothing changes on a
+network that does let out port 443 alone.
+
+An observation that does not read is its robot's to put right for a policy with `@sequence_ai.observe` too: the
+episode's acts raise `InvalidRequest`, saying which frame and why, where they said `observe raised at frame 3`, as if
+the policy's code had failed.
+
+An act sent to `sequence serve` over plain HTTP, with no SDK, is answered with its arrays as JSON lists where its
+request does not ask for msgpack: it was a 500. An answer that JSON cannot carry - bytes, NaN in an array, arrays of
+more than 100,000 numbers - is a 400 that names the header to add, `Accept: application/x-seq-msgpack`.
+
+`sequence data export --format jsonl` of recordings with nothing in them is refused, as the default format is, where it
+wrote empty files and exited 0.
+
+A GPU that ended without you ending it leaves its disk, free: for 30 days when its machine failed, for one day when your
+balance reached $0. `sequence gpu history` says until when, or why there is none. `sequence gpu reopen <id>`, or
+`sequence_ai.gpu.reopen()`, starts it on that disk with the same id, card, ports, name and command. It waits there for
+its card as long as that takes, and is billed from when its new machine starts. `sequence gpu rm` deletes the disk of
+one that has ended.
+
+`sequence gpu add` and `sequence_ai.gpu.add()` ask again by themselves where the platform does not answer, up to three
+times within four minutes, which never adds a second GPU, and then say as before that it may have been added. An add
+whose GPU is starting goes on waiting for it when the platform does not answer for a moment, where it ended and said to
+run it again. A `sequence deploy` that the platform does not answer says that it may be building your policy all the
+same, and how to look, where it said that the platform could not be reached.
+
+`sequence usage --policy <name>` says how many of each robot's answers came late and, of robots on 0.79.0 or later, what
+took the most over its usual: the network, waiting its turn, the policy, or its own loop asking late. Robots that share
+a key have a line each.
+
+`policy.stats()["gauges"]["upload_bytes_per_s"]` says what your robot's connection carries while it does not keep up
+with its cameras, the figure the warning gives, so you can tell that the upload is what holds it, or, where the warning
+says so, a busy server. There is none while it keeps up.
+
+`sequence policy status` says of a policy whose workers came up and stopped as a robot acted that they did, and why,
+where it said that its starts failed. After three in a row, no new worker starts until you deploy it again or run
+`sequence policy start <name>`.
+
+`sequence policy start` on a policy with no finished build says that robots are refused until it has one, where it said
+that the next connect starts a worker. `sequence deploy` and `sequence policy status` say that, where no worker runs, a
+robot's `connect()` starts one and waits for it, where they said that its first `observe()` or `act()` does.
+
+`sequence deploy` of a policy that is deployed already says how many robots a worker of its new version seats, as the
+first deploy does, and whether that one is live, by its number, with the robots that are still on the one before;
+`sequence policy status` says which one each worker runs. Where the connection is cut before the platform answers it, it
+looks whether the platform has your deploy before it sends it again: it was sent twice, and the build that had begun was
+stopped, and billed. A Ctrl-C before the platform answers a deploy, the first or a later one, says that it may be
+building all the same, where it said `cancelled`, or that nothing was sent.
+
+`sequence deploy --dev` looks first too, where a new image is built for a change: it was built twice. A Ctrl-C before the
+platform answers `sequence policy start`, `sequence policy fork`, `sequence gpu save` or `sequence gpu reopen` says what
+the platform may go on with all the same, and which command shows it. One while the machine of `sequence policy debug`
+opens says that it ends by itself, not billed, and that one up by then may be billed for 10 minutes. Each said
+`cancelled`.
+
+`sequence gpu ls` says when your use could not be read, where it showed `None / 8 GPUs`. `sequence deploy` and
+`sequence policy status` no longer say, of a policy that seats one robot a copy, that its batches seat more. A size
+under 1 MB is in KB, one of a volume's from 1 GB up in GB, and a build step under 10 s to a tenth of a second, as in the
+console; `--json` prints what it did.
+
+`sequence volume rm` and `sequence volume get` never take another file of the volume for one whose name has a `#`, a `?`
+or a `%` in it: `sequence volume rm demos "take#1.mp4"` deleted one named `take`, where there was one.
+
+`sequence volume get` brings a file whose name begins with a dot, such as the `.gitattributes` of a Hugging Face folder:
+it stopped at the first of them, with nothing downloaded.
+
+An episode ended while another thread is in `act()`, as a loop that asks ahead may end one, leaves nothing behind. An
+act not sent by then is never sent, and raises `Unavailable`, `reason` `"episode_ended"`: a loop that asks again on
+`Unavailable` goes on with its next episode. Before, what it had read began a second episode, which could hold a copy of
+your policy for up to 300 s, or it raised `InvalidRequest`, saying the episode "has no observation yet". And the next
+episode's first `act()`, on your loop's own thread, is no longer refused as "already being driven by another thread". An
+act your policy was computing by then is answered as it was; with `connect(arm=)`, your arm's `action()` is now handed
+what the robot saw with it, where it was handed `None`.
+
+Where your robot's own loop is held up, by a camera for example, and throws away the answer that came meanwhile to ask
+again, `on_stale` is called as its arm next runs out of steps too, where it was not called, or came before the arm had
+stopped.
+
 ## 0.79.0 — 2026-12-23
 
 Train your policy on the platform, keep and play your datasets there, record your robot as it runs, and have it go on at
@@ -388,7 +638,7 @@ Perception policies share a GPU among robots, `seq.robot_description()` takes ca
 
 ### Upgrading
 
-`pip install -U sequence-ai` installs 0.74.4, `sequence-cloud` 0.74.4 with it. From 0.74.3, it brings the changes above. A script that reads the exit code of `sequence arm show` with no key and a mistyped arm name now gets 4, not found, as with a key, where it got 3.
+From 0.74.3, `pip install -U sequence-ai` brings the changes above. A script that reads the exit code of `sequence arm show` with no key and a mistyped arm name now gets 4, not found, as with a key, where it got 3.
 
 ## 0.74.3 — 2026-12-18
 
@@ -402,7 +652,7 @@ While no server answers, a robot's memory stays bounded for depth maps, video an
 
 ### Upgrading
 
-`pip install -U sequence-ai` installs 0.74.3, `sequence-cloud` 0.74.3 with it. From 0.74.2, it brings the changes above. 0.71.13 to 0.74.1 were never released on PyPI, so from 0.71.12, 0.74.3 also brings the changes listed under them and under 0.74.2.
+From 0.74.2, `pip install -U sequence-ai` brings the changes above. 0.71.13 to 0.74.1 were never released on PyPI, so from 0.71.12, it also brings the changes listed under them and under 0.74.2.
 
 ## 0.74.2 — 2026-12-17
 
@@ -430,7 +680,7 @@ An act never answers from a picture its own wait made old, and pictures waiting 
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
+Its changes came out with 0.74.2, the next release on PyPI.
 
 ## 0.74.0 — 2026-12-16
 
@@ -444,7 +694,7 @@ Speech is removed from the platform: text to speech, speech to text and the voic
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
+Its changes came out with 0.74.2, the next release on PyPI.
 
 ## 0.73.0 — 2026-12-12
 
@@ -464,7 +714,7 @@ Speech is removed from the platform: text to speech, speech to text and the voic
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
+Its changes came out with 0.74.2, the next release on PyPI.
 
 ## 0.71.13 — 2026-12-09
 
@@ -481,7 +731,7 @@ Why a speed-up is off is said on one line, and `sequence account` names your two
 
 ### Not released on PyPI
 
-`pip install -U sequence-ai` installs 0.74.3, which includes this release's changes.
+Its changes came out with 0.74.2, the next release on PyPI.
 
 ## 0.71.12 — 2026-12-09
 

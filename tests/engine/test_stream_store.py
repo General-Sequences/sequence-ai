@@ -1035,3 +1035,194 @@ def test_a_post_that_may_shed_makes_room_by_bytes_and_in_the_whole_worker_too():
     whole.put("e1", _frames(0, 1, 2), [], 300, shed=True)
     assert whole.put("e1", _frames(3), [], 100, shed=True) == 3
     assert whole.bytes == 300 and whole.shed("e1") == 1
+
+
+# ── one its robot lost ───────────────────────────────────────────────────────────────────────────────────────────────
+_LOOP = asyncio.new_event_loop()                     # one for the acts of a test: a store's are all on its server's
+
+
+def _told(store, n, episode="e1"):
+    """The number an act after `n` observations is told did not come - None where it is answered."""
+    try:
+        _LOOP.run_until_complete(store.before(episode, n))
+    except StreamError as exc:
+        assert exc.missing and not exc.busy and not exc.left_out, exc
+        return exc.first
+    return None
+
+
+def _lost(**more):
+    """A store whose episode has 0, 2, 3 and 4: its robot gave 1 a number and never sent it - sequence-ai to 0.78.0 lost
+    one handed over as an act of another thread's connected again."""
+    store = StreamStore(wait_s=0.02, **more)
+    store.put("e1", _frames(0), [], 100)
+    _observed(store, "e1")
+    for s in (2, 3, 4):
+        assert store.put("e1", _frames(s), [], 100) == 0
+    return store
+
+
+@pytest.mark.parametrize("again", [([2], []), ([2, 3, 4], []), ([4], [2, 3])], ids=["alone", "all", "left out since"])
+def test_a_robot_that_sends_again_from_past_what_did_not_come_has_it_no_more(again):
+    """Told that 1 did not come, it sends all it keeps from there on, in order - and begins at 2, which was here: an act
+    goes on from its newest, 1 as one left out."""
+    store = _lost()
+    assert _told(store, 5) == 1
+    frames, skipped = again
+    assert store.put("e1", _frames(*frames), skipped, 100) == 4
+    assert _observed(store, "e1") == [(2, 2), (3, 3), (4, 4)] and _told(store, 5) is None
+    assert store.put("e1", _frames(1), [], 100) == 4 and _observed(store, "e1") == []       # come after all: not kept
+
+
+def test_what_is_sent_again_from_past_it_is_handed_on_whole_with_its_blocks():
+    """Each names blocks that came the first time: turned back as 1 is gone past, and left so as it is sent again."""
+    store = StreamStore(wait_s=0.02)
+    robot = _Cuts(store)
+    values = [{"a_user": robot.array(20)} for _ in range(4)]
+    robot.post(0, values[0])
+    assert len(_LOOP.run_until_complete(_handed_whole(store))) == 1
+    assert [robot.post(s, values[s]) for s in (2, 3)] == [0, 0] and _told(store, 4) == 1
+    assert robot.post(2, values[2], again=True) == 3
+    seen = _LOOP.run_until_complete(_handed_whole(store))
+    assert [s for s, _ in seen] == [2, 3] and all((got["a_user"] == values[s]["a_user"]).all() for s, got in seen)
+
+
+@pytest.mark.parametrize("every", [False, True], ids=["reads the newest", "reads each"])
+def test_what_did_not_come_is_waited_for_until_its_robot_shows_that_it_has_it_no_more(every):
+    """Neither one sent again before the robot was told, nor new ones, nor act after act - its network may hold what it
+    sends, or what it is told - nor that it waits for room for 1 itself: sent again at last, 1 is read."""
+    store = _lost(every=lambda: every)
+    assert store.put("e1", _frames(2), [], 100) == 0                # twice before any act: a robot that connected again
+    assert [_acts(store, 5).first for _ in range(4)] == [1, 1, 1, 1]
+    assert store.put("e1", _frames(5), [], 100) == 0
+    assert store.room("e1", 1, 100) and _acts(store, 6).first == 1
+    assert store.put("e1", _frames(1), [], 100) == 5
+    assert store.put("e1", _frames(2, 3, 4, 5), [], 400) == 5 and _acts(store, 6) == [1, 2, 3, 4, 5]
+
+
+@pytest.mark.parametrize("every", [False, True], ids=["reads the newest", "reads each"])
+def test_one_there_was_no_room_for_as_it_was_sent_again_is_waited_for(every):
+    """Told of 1, its robot sends it again and the rest right behind it, unheard: there is no room as 1 comes, and there
+    is as 2 does. It has 1 still, and sends it once more."""
+    store = _lost(every=lambda: every)
+    assert _acts(store, 5).first == 1
+    store._max_frames = 0
+    with pytest.raises(StreamError):
+        store.put("e1", _frames(1), [], 100)
+    store._max_frames = 100
+    assert store.put("e1", _frames(2, 3, 4), [], 300) == 0 and _acts(store, 5).first == 1
+    assert store.put("e1", _frames(1), [], 100) == 4 and _acts(store, 5) == [1, 2, 3, 4]
+
+
+def _acts(store, n, episode="e1"):
+    """An act after `n` observations, what waits for it handed on meanwhile: the numbers its copy was handed, once it is
+    answered - or, refused, the error."""
+    seen = []
+
+    async def observe(eid, frames, handed=None):
+        seen.extend(s for s, _ in frames)
+        return [{"ok": True} for _ in frames]
+
+    async def act():
+        await store.forward(episode, observe)
+        try:
+            await store.before(episode, n)
+        except (StreamError, EpisodeFailed) as exc:
+            return exc
+        return seen
+    return _LOOP.run_until_complete(act())
+
+
+def _full(**more):
+    """That store with room for no more: its robot asks for room for 5, the first it has to send."""
+    store = _lost(max_bytes=300, **more)
+    with pytest.raises(StreamError):
+        store.put("e1", _frames(5), [], 100)
+    assert not store.room("e1", 5, 100)
+    return store
+
+
+def test_a_robot_that_waits_for_room_for_one_past_it_has_it_no_more():
+    """It sends nothing again whatever it is told, so it is not told: at the end of its act's wait that goes on from the
+    newest here, and there is room. One that does not come later is waited for as any."""
+    store = _full()
+    assert _acts(store, 5) == [2, 3, 4] and store.put("e1", _frames(5), [], 100) == 5
+    assert store.put("e1", _frames(7), [], 100) == 5 and _acts(store, 8).first == 6
+    assert store.put("e1", _frames(6), [], 100) == 7 and _acts(store, 8) == [6, 7]
+
+
+@pytest.mark.parametrize("every", [False, True], ids=["reads the newest", "reads each"])
+@pytest.mark.parametrize("heard", [False, True], ids=["not heard yet", "asks for it again"])
+def test_one_there_was_no_room_for_is_waited_for_though_its_robot_asked_for_one_past_it(every, heard):
+    """1 and 2 go up together, and 3 is asked of behind them: there is no room as 1 comes, and there is as 2 does. Its
+    robot has 1 still, and sends it again once it hears - on a slow line that takes longer than an act waits."""
+    store = StreamStore(wait_s=0.02, max_bytes=100, every=lambda: every)
+    store.put("e1", _frames(0), [], 100)
+    with pytest.raises(StreamError):
+        store.put("e1", _frames(1), [], 50)
+    assert _observed(store, "e1") == [(0, 0)]
+    assert store.put("e1", _frames(2), [], 50) == 0 and store.room("e1", 3, 50)
+    if heard:
+        store.room("e1", 1, 50)
+    assert _acts(store, 3).first == 1
+    assert store.put("e1", _frames(1), [], 50) == 2 and _acts(store, 3) == [1, 2]
+
+
+def test_an_act_whose_newest_was_left_out_for_want_of_room_goes_on_too():
+    """... and the newest before it left out, as its robot had newer ones waiting for room: it is answered from the one
+    that comes once there is."""
+    store = _full()
+    store.put("e1", [], [5, 6], 0)
+
+    async def main():
+        acting = asyncio.ensure_future(store.before("e1", 7))
+        while not store.room("e1", 7, 100):                          # what it asks every quarter of a second
+            await asyncio.sleep(0.001)
+        store.put("e1", _frames(7), [], 100)
+        await store.forward("e1", store._eps["e1"].observe)
+        return await acting
+    assert _LOOP.run_until_complete(asyncio.wait_for(main(), 5)) == 8
+
+
+def test_the_newest_lost_leaves_nothing_to_answer_from_until_a_newer_one_comes():
+    store = StreamStore(wait_s=0.02)
+    store.put("e1", _frames(0), [], 100)
+    _observed(store, "e1")
+    assert [_told(store, 2) for _ in range(3)] == [1, 1, 1]          # 1 lost, and none after it: never answered from 0
+    assert store.room("e1", 2, 100) and _told(store, 2) == 1
+    assert store.put("e1", _frames(2), [], 100) == 0 and _acts(store, 3) == [2]
+
+
+@pytest.mark.parametrize("shown", ["sent again from past it twice", "waits for room for one past it"])
+def test_a_policy_that_reads_each_is_told_which_was_lost_and_its_robot_begins_anew(shown):
+    store = (_lost if shown.startswith("sent") else _full)(every=lambda: True)
+    for _ in range(2 if shown.startswith("sent") else 0):
+        assert _acts(store, 5).first == 1
+        store.put("e1", _frames(2), [], 100)
+        store.put("e1", _frames(3, 4), [], 200)
+    failed = _acts(store, 5)
+    assert isinstance(failed, EpisodeFailed) and "observation 1 never came, and its robot has it no more" in str(failed)
+    assert failed.kind == "lost" and failed.cause == stream_mod.OBSERVATION_LOST
+
+
+def test_one_lost_on_this_side_as_it_was_sent_again_ends_no_episode_of_a_policy_that_reads_each():
+    """Told of 1, its robot sends all from 1 on again, and 1 is lost here: the rest looks as if it had none."""
+    store = _lost(every=lambda: True)
+    assert _acts(store, 5).first == 1
+    assert store.put("e1", _frames(2), [], 100) == store.put("e1", _frames(3, 4), [], 200) == 0
+    assert _acts(store, 5).first == 1
+    assert store.put("e1", _frames(1), [], 100) == 4 and _acts(store, 5) == [1, 2, 3, 4]
+
+
+def test_several_lost_one_after_another_and_apart():
+    """1, 2 and 5 of 7: each stretch is told of, and gone past."""
+    store = StreamStore(wait_s=0.02)
+    store.put("e1", _frames(0), [], 100)
+    _observed(store, "e1")
+    for s in (3, 4, 6, 7):
+        store.put("e1", _frames(s), [], 100)
+    assert _told(store, 8) == 1
+    assert store.put("e1", _frames(3), [], 100) == 4 and _observed(store, "e1") == [(3, 3), (4, 4)]
+    assert _told(store, 8) == 5
+    assert store.put("e1", _frames(6), [], 100) == 7 and _observed(store, "e1") == [(6, 6), (7, 7)]
+    assert _told(store, 8) is None
