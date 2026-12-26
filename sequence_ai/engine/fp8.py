@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .compiled import largest
+
 __all__ = ["install", "uninstall", "reapply", "unsupported", "eligible", "pack", "matmul", "MAX_ERROR", "CACHE"]
 
 FP8_MAX = 448.0
@@ -77,8 +79,11 @@ class Packed:
 
         w = linear.weight.detach()
         self.in_features, self.out_features = linear.in_features, linear.out_features
-        self.scale = (w.float().abs().amax().clamp_min(1e-12) / FP8_MAX).reshape(1)
-        self.weight = (w.float() / self.scale).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn).contiguous()
+        self.scale = (largest(w).clamp_min(1e-12) / FP8_MAX).reshape(1)
+        # Pack from a contiguous scratch copy so even a transposed layer needs only one packed allocation.
+        scaled = w.to(torch.float32, copy=True, memory_format=torch.contiguous_format)
+        scaled.div_(self.scale).clamp_(-FP8_MAX, FP8_MAX)
+        self.weight = scaled.to(torch.float8_e4m3fn).contiguous()
         self.bias = None if linear.bias is None else linear.bias.detach().to(torch.bfloat16)
 
 
@@ -236,7 +241,7 @@ def _fingerprint(layers: list, key: str, max_error: float) -> str:
     for path, layer in layers:
         w = layer.weight.detach()
         h.update(f"|{path}|{tuple(w.shape)}|{w.dtype}|{float(w.float().sum())!r}|"
-                 f"{float(w.float().abs().amax())!r}".encode())
+                 f"{float(largest(w))!r}".encode())
     return h.hexdigest()[:32]
 
 

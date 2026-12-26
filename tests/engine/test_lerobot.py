@@ -23,7 +23,7 @@ av = pytest.importorskip("av")
 from sequence_ai._core.dataset import write_steps  # noqa: E402
 from sequence_ai.engine import compiled, load  # noqa: E402
 from sequence_ai.engine import lerobot as reader  # noqa: E402
-from sequence_ai.engine.lerobot import Episodes, Together, stats  # noqa: E402
+from sequence_ai.engine.lerobot import Episodes, Together, held_out, numbered, stats  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 
 FPS, LENGTHS = 20, (9, 14)                        # two episodes, one after the other
@@ -222,6 +222,105 @@ def test_two_datasets_are_learned_each_by_its_own_steps(tmp_path):
     starts = np.cumsum([0, *map(len, parts)])
     assert both.frames.tolist() == [i + first for one, first in zip(each, starts) for i in one.frames.tolist()]
     assert both[1:] == tuple(sum(n) for n in zip(*(one[1:] for one in each)))
+
+
+# --- how long a robot stands before it moves --------------------------------------------------------------------------
+def standing(folder, waits, commands=None, frames=40, goes=10):
+    """Episodes of `frames`, twenty a second, whose robots stand for `waits` of them, trembling by a tenth of a step of
+    the `goes` they take after that; None: to the end. `commands`: what the actions say all along, where it is not
+    where the state is."""
+    lerobot(folder, "v2.1", lengths=[frames] * len(waits))
+    for wait, path in zip(waits, sorted((folder / "data").glob("*/*.parquet"))):
+        table, t = pq.read_table(path), np.arange(frames)
+        at = (0 * t if wait is None else np.clip(t - wait, 0, goes)) + (wait is not None) * 0.1 * (t % 2)
+        actions = [at, -at] if commands is None else [0 * t + commands] * 2
+        moves = {"observation.state": at, "action": np.stack(actions, 1)}
+        for name, values in moves.items():
+            column = table.schema.get_field_index(name)
+            table = table.set_column(column, name, pa.array(values.tolist(), table.schema.field(name).type))
+        pq.write_table(table, path)
+    return folder
+
+
+def test_how_long_each_robot_stands_before_it_moves(tmp_path):
+    data = Episodes(standing(tmp_path / "d", (0, 12, None, 25)), hz=20, horizon=2)
+    assert data.waits_s.tolist() == [0, 0.6, 2, 1.25]
+    first = [np.flatnonzero(~data.idle[start: start + 40])[:1].tolist() for start in range(0, 160, 40)]
+    assert first == [[0], [12], [], [25]]                       # from the frame it sets off from on
+    every, moving = data.learned(), data.learned(skip_idle=True)
+    assert len(every.frames) == 160 and moving.frames.tolist() == np.flatnonzero(~data.idle).tolist()
+    assert every[1:] == moving[1:]
+    both = Together([data, Episodes(driven(tmp_path / "driven"), hz=20, horizon=2)])
+    assert both.waits_s.tolist()[:4] == data.waits_s.tolist() and len(both.idle) == len(both)
+    assert both.learned(skip_idle=True).frames[: len(moving.frames)].tolist() == moving.frames.tolist()
+
+
+def test_a_robot_that_goes_by_one_command_does_not_stand(tmp_path):
+    """Its actions are a speed, the same all along, and it moves from the first."""
+    assert Episodes(standing(tmp_path / "d", (0, 0), commands=0.3), hz=20, horizon=2).waits_s.tolist() == [0, 0]
+
+
+def test_a_robot_that_goes_as_slowly_all_along_does_not_stand(tmp_path):
+    """It is 3% of its way on after 1.8 s of a minute; the other stands for 5 s, and then goes as slowly."""
+    data = Episodes(standing(tmp_path / "d", (0, 100), frames=1200, goes=1200), hz=20, horizon=2)
+    assert data.waits_s[0] == 0 and 5 <= data.waits_s[1] < 7
+
+
+# --- the episodes held out of a training ------------------------------------------------------------------------------
+def test_the_episodes_held_out_are_spread_over_those_learned_from_end_to_end(tmp_path):
+    """None that is a failure, nor one that a person took over, which are no example of the task done."""
+    data = Episodes(driven(tmp_path / "d"), hz=20, horizon=3)
+    assert held_out(data, 1).tolist() == [7] and held_out(data, 2).tolist() == [0, 8]
+    with pytest.raises(InvalidRequest, match="^--hold-out 3 leaves nothing to learn from: 3 of its 9 episodes are "
+                                             "learned from end to end, and it takes from those$"):
+        held_out(data, 3)
+    many = Episodes(lerobot(tmp_path / "many", "v2.1", lengths=[2] * 20), hz=20, horizon=3)
+    assert held_out(many, 5).tolist() == held_out(many, 5).tolist() == [2, 6, 10, 14, 18]
+    for count in range(1, 20):
+        assert len(set(held_out(many, count).tolist())) == count
+    both = Together([many, data])
+    assert held_out(both, 4).tolist() == [2, 8, 14, 20] and numbered(both, held_out(both, 4)) == [[2, 8, 14], [0]]
+    assert both.episode.tolist() == [*many.episode.tolist(), *(data.episode + 20).tolist()]
+
+
+def test_an_episode_is_not_held_out_of_one_copy_of_a_dataset_and_learned_from_another(tmp_path):
+    folder = lerobot(tmp_path / "d", "v2.1", lengths=[2] * 4)
+    twice = Together([Episodes(folder, hz=20, horizon=3),
+                      Episodes(shutil.copytree(folder, tmp_path / "copy"), hz=20, horizon=3)])
+    with pytest.raises(InvalidRequest, match="^--hold-out, and one dataset is named twice: an episode held out of the "
+                                             "one would be learned from the other. Name it once$"):
+        held_out(twice, 1)
+
+
+def test_an_episode_there_twice_is_not_held_out_as_its_copy_is_learned_from(tmp_path):
+    """Of a dataset merged into a larger one that is named beside it, and of a take copied in one dataset."""
+    merged = Episodes(lerobot(tmp_path / "merged", "v2.1", lengths=[2] * 9), hz=20, horizon=3)
+    part = Episodes(lerobot(tmp_path / "part", "v2.1", lengths=[2] * 5), hz=20, horizon=3)
+    both = Together([merged, part])
+    assert numbered(both, held_out(both, 3)) == [[5, 7, 8], []]
+    with pytest.raises(InvalidRequest, match="^--hold-out 4 leaves nothing to learn from: 4 of its 14 episodes are "
+                                             "learned from end to end and there once, and it takes from those$"):
+        held_out(both, 4)
+    folder = lerobot(tmp_path / "copied", "v2.1", lengths=[2] * 4)
+    first, last = (folder / f"data/chunk-000/episode_00000{n}.parquet" for n in (0, 3))
+    pq.write_table(pq.read_table(first).set_column(3, "episode_index", pa.array([3, 3])), last)
+    data = Episodes(folder, hz=20, horizon=3)
+    assert data.episodes == 4 and held_out(data, 1).tolist() == [2]
+
+
+def test_an_episode_held_out_is_called_by_its_datasets_own_number(tmp_path):
+    """Though one before it is left out, which cannot be trained on."""
+    folder = lerobot(tmp_path / "d", "v2.1", lengths=[4] * 6)
+    path = folder / "data/chunk-000/episode_000001.parquet"
+    table, nan = pq.read_table(path), pa.array([[float("nan")] * 2] * 4, pa.list_(pa.float32(), 2))
+    pq.write_table(table.set_column(table.schema.get_field_index("action"), "action", nan), path)
+    data = Episodes(folder, hz=20, horizon=2)
+    assert [*data.left_out] == [1] and held_out(data, 1).tolist() == [2] and numbered(data, [0, 2]) == [[0, 3]]
+
+
+def test_a_robot_that_never_moves_is_not_held_out_where_standing_is_not_learned(tmp_path):
+    data = Episodes(standing(tmp_path / "d", (None, 12, 25)), hz=20, horizon=2)
+    assert held_out(data, 1).tolist() == [1] and held_out(data, 1, skip_idle=True).tolist() == [2]
 
 
 def test_the_statistics_are_of_what_is_learned(tmp_path):
@@ -811,7 +910,8 @@ def test_a_run_goes_on_where_the_system_gives_it_no_memory_to_keep_pictures_in(t
         assert alike(pictures(data, range(TOTAL)), plain) and not reader._files().kept.held
 
 
-@pytest.mark.parametrize("limit, quarter", [("max", None), (f"{8 << 30}", 2 << 30), (f"{1 << 62}", None), (None, None)])
+@pytest.mark.parametrize("limit, quarter", [("max", None), (f"{2 << 30}", 512 << 20), (f"{1 << 62}", None),
+                                            (None, None)])
 def test_a_run_keeps_a_quarter_of_the_memory_it_may_have(tmp_path, monkeypatch, limit, quarter):
     """Of its container's, where that has less than the machine; and half of what is free, where that is less."""
     if limit:

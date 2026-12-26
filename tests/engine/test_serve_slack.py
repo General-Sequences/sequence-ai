@@ -34,7 +34,7 @@ import pytest
 
 from sequence_ai.engine import serve as serving
 from sequence_ai.engine import slack
-from sequence_ai.engine.serve import NOT_SEATED, App
+from sequence_ai.engine.serve import App
 from sequence_ai.network import msgpack_io
 from tests.engine import _clock
 
@@ -124,7 +124,7 @@ def _refusal(answer: tuple) -> str:
     """Why an act was refused, as the platform's refusal (ErrorBody) says it: unavailable, its reason not_seated."""
     status, headers, body = answer
     said = json.loads(body)
-    assert status == NOT_SEATED and headers["content-type"].startswith("application/json")
+    assert status == 503 and headers["content-type"].startswith("application/json")
     assert said["code"] == "unavailable" and said["details"] == {"reason": "not_seated"}
     return said["detail"]
 
@@ -620,7 +620,7 @@ def test_an_act_whose_stream_closed_keeps_the_seat_no_longer_than_its_wait_for_a
 
     first, other, kept, (status, _, body), gone_in, gone, seated = _run(go())
     assert first[0] == 200 and kept                                   # its act still waits as its stream closes
-    assert other[0] == NOT_SEATED and "already serves 1 robot" in _refusal(other)
+    assert other[0] == 503 and "already serves 1 robot" in _refusal(other)
     assert status == 409 and json.loads(body)["details"]["reason"] == "frames_missing"
     assert gone and gone_in < 1.0 + 1.0                               # by its wait, before gone_s (3 s)
     assert seated[0] == 200 and _actions(seated[2])

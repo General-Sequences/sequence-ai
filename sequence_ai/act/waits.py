@@ -138,6 +138,12 @@ def _held(held_by: str, act: str) -> str:
     return f"{who} held {act}"
 
 
+def policy_s(perf: Any) -> float | None:
+    """The seconds its worker says the policy's call took (perf.inference_ms): None where it says none."""
+    took = perf.get("inference_ms") if isinstance(perf, dict) else None
+    return took / 1000.0 if isinstance(took, (int, float)) and not isinstance(took, bool) and took >= 0 else None
+
+
 def told_of_line(error: Unavailable, up: Optional[tuple]) -> Unavailable:
     """`error`, what an act raises for a picture too old, behind why its connection leaves it so and what would keep up,
     where that is known (`up`, VideoLine.up's): the first thing said is what its developer can change."""
@@ -540,6 +546,12 @@ class _RobotsWaits:
             waited = min(age_s, one.s + (0.0 if one.since is None else time.monotonic() - one.since))
         return waited if waited > FRESH_S or (waited >= FRESH_S / 5 and age_s - waited <= FRESH_S) else None
 
+    def since_made(self, episode: Any) -> float:
+        """How long the robot of `episode` has waited for its policy since its newest observation was made."""
+        with self._lock:
+            one = self._of.get(episode)
+            return 0.0 if one is None else one.s + (0.0 if one.since is None else time.monotonic() - one.since)
+
     @staticmethod
     def _over(one: _Waited) -> None:
         one.told_no = None
@@ -776,7 +788,9 @@ class _Waits:
             waited = self._robots_waits.left_old(episode, self._age(episode))
             if waited is not None:
                 more["robot_waited"] = waited
-            return self._t.post("/v1/act", payload, rid=rid, metrics=metrics, **more)
+            body = self._t.post("/v1/act", payload, rid=rid, metrics=metrics, **more)
+            self._took_s = policy_s(body.get("perf") if isinstance(body, dict) else None)
+            return body
 
         fut = self._ensure_pool().submit(send)
         self._act_future = fut
@@ -798,7 +812,8 @@ class _Waits:
         stopped act's request not sent yet - waiting on the act's one thread behind a call still running, as an act with
         no observe= has it after one stopped - is never sent: sent later, it would spend the policy's time on an answer
         no act takes. An act given up on has none such: under observe= an act asks only once the call before it has
-        ended (chained._Chained._after_the_call_before), so its own request is on its way as its time runs out."""
+        ended (chained._Chained._after_the_call_before), so its own request is on its way as its time runs out. One
+        given up on with none (oldest._Age.over) may have, and it is never sent either."""
         began = time.monotonic()
         while not fut.done():
             if self._interrupt.is_set() and not fut.done():
@@ -807,7 +822,11 @@ class _Waits:
             self._look_at_line(began)
             stop = give_up() if give_up is not None else None
             if stop is not None:
-                raise stop
+                fut.cancel()
+                try:
+                    raise stop
+                finally:
+                    del stop, fut
             _wait_futures([fut], timeout=0.02)
         try:
             return fut.result()

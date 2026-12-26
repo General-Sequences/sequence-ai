@@ -42,7 +42,7 @@ from . import blocks as _blocks
 from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
-from .video_line import PlainLine, VideoLine
+from .video_line import BACKLOG_S, PlainLine, VideoLine
 from .warn import warn
 
 _log = logging.getLogger("sequence_ai")
@@ -50,7 +50,8 @@ _log = logging.getLogger("sequence_ai")
 _EPISODES_KEPT = 8
 _NEEDS = ("the observation format's markers (sequence_ai.Video, Depth, Tactile) need Python 3.10 or later and their "
           "encoders")
-_INSTALL = "pip install -U sequence-ai, on Python 3.10 or later (3.11 or later on Windows on ARM)"
+_INSTALL = ("pip install -U sequence-ai, on Python 3.10 or later (3.11 or later on Windows on ARM, up to 3.13 on a Linux "
+            "with a glibc older than 2.28)")
 
 
 
@@ -721,23 +722,25 @@ def look(conn: Any, waited_s: float) -> Optional[str]:
     if marks is None or worker is None:
         return None
     stream = getattr(worker, "_stream", None)
+    most_s = min(BACKLOG_S, getattr(conn, "oldest_s", None) or BACKLOG_S)
     if marks.line is None:
-        marks.plain.look(stream, waited_s)
+        marks.plain.look(stream, waited_s, most_s)
         return None
     every = not getattr(worker, "latest_only", False)
-    marks.line.look(stream, every, waited_s)
+    marks.line.look(stream, every, waited_s, most_s)
     return line_words(conn, every)
 
 
-def up(conn: Any, since: float) -> Optional[tuple]:
+def up(conn: Any, since: float, most_s: Optional[float] = None) -> Optional[tuple]:
     """Why an act under way since `since` is not answered, where its connection takes longer over one observation than a
-    picture may be old: in words, how many seconds one takes, and how to tell it from a busy server (VideoLine.up)."""
+    picture may be old, or than its robot allows, `most_s`: in words, how many seconds one takes, and how to tell it
+    from a busy server (VideoLine.up)."""
     marks = conn.__dict__.get("_marked")
     if marks is None:
         return None
     if marks.line is None:
-        return marks.plain.up(since)
-    return marks.line.up(marks.cameras, marks.names, since, auto=marks.auto)
+        return marks.plain.up(since, most_s)
+    return marks.line.up(marks.cameras, marks.names, since, auto=marks.auto, most_s=most_s)
 
 
 def backlog_words(conn: Any, waits: int, most_s: float) -> Optional[str]:

@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Optional
 
@@ -36,6 +36,7 @@ import numpy as np
 
 from ..errors import InvalidRequest
 from .cuda_graphs import modules_of
+from .kept import PIECE
 
 __all__ = ["FILE", "Trained", "about", "apart", "begin", "buffers_of", "changed", "hand_stats", "holds", "lay",
            "others", "prints", "put", "read", "save", "stats_of", "tensors_of", "trainable"]
@@ -203,12 +204,41 @@ def _in_full(tensor: Any) -> None:
 
 
 def _bits(tensors: Mapping) -> dict:
-    """{name: the bits of each of its numbers, added up} of `tensors`, asked of their device once."""
+    """{name: the bits of each of its numbers, added up} of `tensors`, asked of their device once.
+    WHY PIECE of them at a time: torch adds whole numbers up in a copy of 8 bytes each, which of a language model's
+    embedding is 4 GB, and a GPU that trains may have none left: the run would end as it saves, its every step done."""
     import torch
 
     whole = {1: torch.int8, 2: torch.int16, 4: torch.int32}
-    sums = [t.detach().reshape(-1).view(whole.get(t.element_size(), torch.int64)).sum() for t in tensors.values()]
+    sums = []
+    for t in tensors.values():
+        if not t.numel():
+            sums.append(torch.zeros((), dtype=torch.int64, device=t.device))
+            continue
+        size = t.element_size()
+        dtype = whole.get(size, torch.int64)
+        # An element wider than int64 counts as several words toward the reduction's memory limit.
+        count = max(1, PIECE // max(1, size // 8))
+        partial = []
+        for piece in _flat_pieces(t.detach(), count):
+            # A dtype view needs adjacent words, including for a singleton sliced out of a strided weight.
+            if piece.stride(0) != 1:
+                piece = piece.clone(memory_format=torch.contiguous_format)
+            partial.append(piece.view(dtype).sum())
+        sums.append(torch.stack(partial).sum())
     return dict(zip(tensors, torch.stack([s.to(sums[0].device) for s in sums]).tolist())) if sums else {}
+
+
+def _flat_pieces(tensor: Any, count: int) -> Iterator[Any]:
+    """Flatten a strided weight in bounded slices: taking its bits never needs a contiguous copy of the whole weight."""
+    if tensor.is_contiguous() or tensor.numel() <= count:
+        yield from tensor.reshape(-1).split(count)
+        return
+    # Slicing the longest axis makes progress even if one slice still holds more than count numbers.
+    axis = max(range(tensor.ndim), key=tensor.size)
+    per_slice = tensor.numel() // tensor.size(axis)
+    for part in tensor.split(max(1, count // per_slice), dim=axis):
+        yield from _flat_pieces(part, count)
 
 
 def _shared(policy: Any) -> set:

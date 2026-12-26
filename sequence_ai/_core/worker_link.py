@@ -696,18 +696,24 @@ class StreamLink:
             return False
         return True
 
-    def end_episodes(self, episode_ids: list) -> list:
+    def end_episodes(self, episode_ids: list, *, on_way: bool = False) -> list:
         """Each episode's end queued on the robot's stream as it is open now, behind what was handed over before it: what
-        is set as each is answered, or cannot be (threading.Event) - for a program that ends (seat.end_open). None with
-        no stream open: opening one, its address looked up for it, would wait on a network that may be gone."""
+        is set as each is answered, or cannot be (threading.Event) - for a program that ends (seat.end_open), and for a
+        robot that goes on at another worker, `on_way`: its close() of this one waits them out. None with no stream
+        open: opening one, its address looked up for it, would wait on a network that may be gone."""
         stream, asked = self._stream, []
-        if stream is not None and stream.alive:
+        for episode in episode_ids if stream is not None and stream.alive else ():
+            if on_way:
+                with self._sends:
+                    self._on_way += 1
             try:
-                for episode in episode_ids:
-                    asked.append(stream.submit("POST", "/act/episode_end", [["content-type", "application/json"]],
-                                               json.dumps({"episode_id": episode}).encode()).done)
+                asked.append(stream.submit("POST", "/act/episode_end", [["content-type", "application/json"]],
+                                           json.dumps({"episode_id": episode}).encode(),
+                                           on_done=(lambda _: self._done()) if on_way else None).done)
             except _stream.StreamClosed:
-                pass
+                if on_way:
+                    self._done()
+                break
         return asked
 
     def post_heartbeat(self, body: dict) -> None:

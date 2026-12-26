@@ -97,10 +97,12 @@ place of its old one where the old one holds the only copy, whose next act is an
 An act and a post of observations say nothing of an arm: a robot's arm runs on the robot, and the worker is handed the
 observations it made.
 An episode no act came for in its idle time is ended (cause "idle"): constants.serving EPISODE_IDLE_S, raised to
-EPISODE_IDLE_FACTOR times its robot's own gap between acts, EPISODE_IDLE_MAX_S at most. POST /act/episode_end ends an
-episode: its observations are dropped, its checkpoint saved no more, its copy runs @seq.on_episode and returns to the
-pool, and it is answered episode_lost no more; an episode the worker does not hold is answered the same. A top-level key
-of an observation that starts with RESERVED_PREFIX is the platform's own: the worker's policy refuses the observation,
+EPISODE_IDLE_FACTOR times its robot's own gap between acts, EPISODE_IDLE_MAX_S at most; one whose robot left the worker
+before it asked an act of it - its last stream there over for some seconds - as soon as a new episode needs its place.
+POST /act/episode_end ends an episode: its observations are dropped, its checkpoint saved no more, its copy runs
+@seq.on_episode and returns to the pool, and it is answered episode_lost no more; an episode the worker does not hold is
+answered the same. A top-level key of an observation that starts with RESERVED_PREFIX is the platform's own: the
+worker's policy refuses the observation,
 and the episode's next act is answered 400 "reserved_key", naming the key - 400 "observation" where a preset types the
 policy's inputs, as for any key the preset does not name. Of an act's body the worker reads ACT_KEYS alone, and refuses one that carries inputs: 400
 "call".

@@ -97,7 +97,10 @@ PIECE_BYTES = 16 * 1024
 
 
 
-MEASURED_BYTES = (2 * 1024, 14 * 1024)
+
+
+
+MEASURED_BYTES, MEASURED_MOST, ASKS_BYTES = (2 * 1024, 14 * 1024), 1024 * 1024, 256 * 1024
 
 
 
@@ -370,7 +373,7 @@ class _Pending:
     thread."""
 
     __slots__ = ("number", "trace", "control", "silent", "on_done", "sent", "done", "begun", "taken", "dropped",
-                 "answer", "error", "queued_at", "began_at", "sent_at", "upto", "measured")
+                 "answer", "error", "queued_at", "began_at", "sent_at", "upto", "measured", "small")
 
     def __init__(self, number: int, trace: Any, control: bool, silent: bool,
                  on_done: Optional[Callable[["_Pending"], None]]) -> None:
@@ -386,6 +389,7 @@ class _Pending:
         self.sent_at: Optional[float] = None
         self.upto = 0
         self.measured = False
+        self.small = MEASURED_MOST
 
     def _event(self, phase: str) -> None:
         if self.trace is not None:
@@ -502,6 +506,7 @@ class WorkerStream:
         self._wrote = self._pings = 0
         self._came: deque = deque([(self.last_sent, 0)])
         self._before: deque = deque(maxlen=1024)
+        self._took_to = 0.0
 
 
 
@@ -607,6 +612,20 @@ class WorkerStream:
         with self._lock:
             oldest = next((p.queued_at for p in self._waiting.values() if p.silent), None)
         return time.monotonic() - oldest if oldest is not None else 0.0
+
+    def act_there_s(self, made: float) -> float:
+        """How long its worker has had the act that waits for its answer here, and the observation that one goes on,
+        `made` then - in the first post queued since, which the act may go ahead of: of the last _CARRIED_S, as its
+        answers and pongs said it. 0.0: it has not both, as far as it said."""
+        with self._lock:
+            needs = [p for p in self._waiting.values() if p.control][:1] or [None]
+            if self._took_to < made:
+                needs += [p for p in self._waiting.values() if p.silent and p.queued_at >= made][:1] or [None]
+            if any(p is None or p.sent_at is None for p in needs):
+                return 0.0
+            upto = max(p.upto for p in needs)
+            at = next((at for at, had in self._came if had >= upto), None)
+        return 0.0 if at is None else time.monotonic() - at
 
     def unwritten(self) -> tuple[int, int, float]:
         """What is left to write of the requests queued, the acts' aside, in bytes; and how many its socket had taken as
@@ -924,6 +943,7 @@ class WorkerStream:
         with self._lock:
             done = sorted((n for n, p in self._waiting.items() if p.silent and n <= through))
             taken = [self._waiting.pop(n) for n in done]
+            self._took_to = max([self._took_to, *(p.queued_at for p in taken)])
         self._reached(max((p.upto for p in taken), default=0))
         for pending in taken:
             pending._finish()
@@ -945,9 +965,10 @@ class WorkerStream:
                 break
         return left <= AHEAD_BYTES
 
-    def _piece_of(self, queue: deque) -> Optional[tuple[_Pending, bytes, bool, int]]:
+    def _piece_of(self, queue: deque) -> Optional[tuple[_Pending, bytes, bool, int, bool]]:
         """The next piece of `queue`'s first request (under self._lock): (its request, its frame, whether it is its
-        last, the bulk's bytes it carries); None once a request given up before it began is passed and none is left."""
+        last, the bulk's bytes it carries, whether a ping goes behind it); None once a request given up before it began
+        is passed and none is left."""
         while queue:
             entry = queue[0]
             pending, head, body, at, key = entry
@@ -956,8 +977,10 @@ class WorkerStream:
                 if queue is self._bulk:
                     self._out_bytes -= len(body)
                 continue
-            most = MEASURED_BYTES[bool(at % sum(MEASURED_BYTES))] if pending.measured else PIECE_BYTES
+            small = pending.measured and (pending.small > 0 or at % ASKS_BYTES < sum(MEASURED_BYTES))
+            most = MEASURED_BYTES[bool(at % sum(MEASURED_BYTES))] if small else PIECE_BYTES
             part = body[at:at + most]
+            pending.small -= len(part) if small else 0
             piece: dict = {"i": pending.number, "b": bytes(part)}
             if at == 0:
                 piece.update(head)
@@ -973,7 +996,8 @@ class WorkerStream:
                 piece["more"] = True
             bulk = len(part) if queue is self._bulk else 0
             self._out_bytes -= bulk
-            return pending, client_frame(0x2, _msgpack.pack(piece)), last, bulk
+            asks = small or pending.measured and (last or entry[3] % ASKS_BYTES == 0)
+            return pending, client_frame(0x2, _msgpack.pack(piece)), last, bulk, asks
         return None
 
     def _fill(self) -> bool:
@@ -984,7 +1008,7 @@ class WorkerStream:
 
         def put(got) -> None:
             nonlocal size
-            pending, frame, last, bulk = got
+            pending, frame, last, bulk, asks = got
             if pending.measured and self._measured_there():
                 self._measured_from = time.monotonic(), self._wrote + size
                 self._measured_info = _tcp_info(self._sock)
@@ -992,7 +1016,9 @@ class WorkerStream:
             size += len(frame)
             marks.append((size, pending, last, bulk))
             if pending.measured:
-                self._pings, self._measured_to = self._pings + 1, self._wrote + size
+                self._measured_to = self._wrote + size
+            if asks:
+                self._pings += 1
                 self._before.append((self._pings, self._measured_to, time.monotonic()))
                 frames.append(client_frame(0x9, struct.pack(">Q", self._pings)))
                 size += len(frames[-1])

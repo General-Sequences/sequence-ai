@@ -38,16 +38,29 @@ import numpy as np
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
-__all__ = ["Found", "check", "data_files", "listed", "no_action", "read_info"]
+__all__ = ["Found", "action_of", "check", "data_files", "listed", "no_action", "observed", "passed_by", "read_info"]
 
 _VISUAL = ("video", "image")
+_ACTION = ("action", "actions")                     # the column of what a robot was sent: LeRobot's, openpi's scripts'
 _WON = ("next.success", "is_episode_successful", "is_success")      # a frame's columns that say its episode succeeded
+# a frame's column that says a person drove it: LeRobot's own name for it, then what other recorders call it
+_DRIVEN = ("intervention", "complementary_info.is_intervention", "is_intervention", "info.is_intervention")
 _LABELS = "a label is True, False, 1, 0 or nothing"
 _WORDS = {"success": True, "failure": False}        # and in meta/episodes' `episode_success`, which is Evo-RL's
 _COUNTS = ("timestamp", "frame_index", "episode_index", "index", "task_index")     # columns every dataset has
+# of a dataset that names no column observation., the words in a column's name by which no robot sends it: {why: words}
+_NO_ROBOT_SENDS = {"another form of its actions": {"action", "actions"},
+                   "how its episode goes": {"reward", "rewards", "discount", "done", "dones", "terminal", "terminals",
+                                            "terminated", "truncated", "success", "failure"},
+                   "when a frame was": {"timestamp", "timestamps"}}
+# and those that are a column's whole name
+_ALONE = {"value": "how its episode goes", "return": "how its episode goes", "advantage": "how its episode goes",
+          "progress": "how its episode goes", "time": "when a frame was"}
 _WIDE = 1024                    # a column of more numbers a frame is a map, a depth camera's: they are not read here
 _SHORT_S = 1.0                  # an episode shorter than this holds hardly one chunk of actions
 _STILL = 0.01                   # of the dataset's range: an episode in which every number moves by less is still
+_MOVES = 0.03                   # of how far a number goes in its episode: as far from where it began, it has moved
+_STANDS_S = 0.5                 # a robot that stands as long before it moves is worth a word
 _THREADS = 8
 
 
@@ -68,6 +81,7 @@ class Found:
     unread: dict = field(default_factory=dict)          # {a column of the observations no example holds: why}
     unread_files: set = field(default_factory=set)      # the data files that cannot be read
     between: set = field(default_factory=set)           # the episodes whose videos hold more frames between their own
+    idle: dict = field(default_factory=dict)            # {an episode: how many frames pass before its robot sets off}
 
     def left_out(self) -> dict:
         """{an episode that cannot be trained on: why}. InvalidRequest where none can."""
@@ -81,6 +95,10 @@ class Found:
         if len(why) == len(self.frames):
             raise InvalidRequest(f"{self.folder}: {_none_of(why)}")
         return why
+
+    def idle_start(self) -> dict:
+        """How many of its episodes begin with the robot standing still, and for how long (idle_start)."""
+        return idle_start(np.array(list(self.idle.values()), float) / float(self.info["fps"]))
 
 
 def read_info(folder: str | os.PathLike) -> dict:
@@ -182,6 +200,7 @@ class _Rows:
     pace: float                                         # frames a second, by their timestamps; 0 where they say none
     digest: Any                                         # of its numbers, and then of its videos' frames
     between: bool = False                               # whether a video of it holds more frames between them
+    idle: int = 0                                       # how many of them pass before its robot sets off
 
 
 class _Check:
@@ -190,8 +209,13 @@ class _Check:
     def __init__(self, folder: Path, opened: bool) -> None:
         self.folder, self.opened, info = folder, opened, read_info(folder)
         self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
-        seen = {k: f for k, f in info["features"].items() if k.startswith("observation.") or k == "action"}
-        self.found = Found(folder, info, unread={k: _unread(f) for k, f in seen.items() if _unread(f)})
+        self.action = action_of(info["features"])
+        own = observed(info["features"])
+        # what says the robot moves: its action, which may be one velocity all along, and where it is
+        self.moves = [self.action, *(k for k in own if k == "observation.state" or not k.startswith("observation."))]
+        seen = {k: f for k, f in info["features"].items() if k in own or k == self.action}
+        self.found = Found(folder, info, unread={**passed_by(info["features"]),
+                                                 **{k: _unread(f) for k, f in seen.items() if _unread(f)}})
         seen = {k: f for k, f in seen.items() if k not in self.found.unread}
         self.videos = [k for k, f in seen.items() if f["dtype"] == "video"]
         self.images = [k for k, f in seen.items() if f["dtype"] == "image"]
@@ -248,10 +272,9 @@ class _Check:
             if row["episode_index"] in self.found.said:
                 self._wrong(row["episode_index"], "", "meta/episodes lists it twice")
             self.found.said[row["episode_index"]] = row
-        if "action" not in {*self.numbers, *self.maps}:
-            features = self.found.info["features"]
-            self._wrong(None, "meta/info.json", "its column action holds no numbers" if "action" in features else
-                        f"it has {no_action(features)}")
+        if self.action not in {*self.numbers, *self.maps}:
+            self._wrong(None, "meta/info.json", f"its column {self.action} holds no numbers" if self.action else
+                        f"it has {no_action(self.found.info['features'])}")
         path = self.folder / "meta" / ("tasks.parquet" if self.v3 else "tasks.jsonl")
         try:
             self.found.tasks = _tasks(path)
@@ -323,7 +346,7 @@ class _Check:
         digest, wrong, blank = hashlib.blake2b(digest_size=16), [], {}
         for c, width in self.numbers.items():
             why = _unfit(c, *held[c], width)
-            if why and c not in ("action", "observation.state") and np.isnan(held[c][0]).all() and held[c][1].all():
+            if why and c not in (self.action, "observation.state") and np.isnan(held[c][0]).all() and held[c][1].all():
                 blank[c] = why
             elif why:
                 wrong.append(why)
@@ -337,7 +360,8 @@ class _Check:
         return _Rows(file, a, b - a, None if index is None else (index[0], index[-1] + 1),
                      np.unique(held["task_index"][0]).tolist(),
                      {c: _said(held[c][0]) for c in self.won if c in held}, [*wrong, *self._in_time(frame, at)], blank,
-                     numbers.min(axis=0), numbers.max(axis=0), (b - a - 1) / took if took > 0 else 0.0, digest)
+                     numbers.min(axis=0), numbers.max(axis=0), (b - a - 1) / took if took > 0 else 0.0, digest,
+                     idle=_idle([held[c][0] for c in self.moves if c in self.numbers]))
 
     def _in_time(self, frame: Optional[np.ndarray], at: Optional[np.ndarray]) -> Iterable[str]:
         """What is wrong of when an episode's frames are. A picture in a video is found by its frame's place among the
@@ -367,6 +391,7 @@ class _Check:
                 f"none of its {length} frames is in the data" if length else "it has no frame"))
             return
         first, others = rows[0], rows[1:]
+        self.found.idle[n] = first.idle
         for why in first.wrong:
             self._wrong(n, first.file, why)
         begin, end = said.get("dataset_from_index"), said.get("dataset_to_index")
@@ -518,6 +543,42 @@ class _Check:
 
 
 # --- a frame's numbers ------------------------------------------------------------------------------------------------
+def _idle(parts: Sequence[np.ndarray]) -> int:
+    """How many frames of an episode pass before the one its robot sets off from: the last in which none of its numbers,
+    in `parts` a frame a row, is as far from where it began as _MOVES of how far that number goes in the episode. None
+    of one that goes half as fast until then as after it: a slow robot is on its way from the first."""
+    values = np.concatenate(parts, axis=1) if parts else np.zeros((0, 1))
+    if not len(values):
+        return 0
+    with np.errstate(invalid="ignore"):                                     # one with an infinite number is left out
+        goes = np.ptp(values, axis=0)
+        moved = (np.abs(values - values[0]) > _MOVES * goes).any(axis=1)
+        if not moved.any():
+            return len(values)
+        idle = int(moved.argmax()) - 1                                      # the first is as far as itself: none
+        pace = np.abs(np.diff(values[:, goes > 0] / goes[goes > 0], axis=0)).mean(axis=1)
+        return idle if idle and pace[:idle].mean() < pace[idle:].mean() / 2 else 0
+
+
+# what follows idle_said where a training is near
+IDLE_HOW = "from those steps a policy can learn to stand still. @loss(skip_idle_start=True) leaves them out"
+
+
+def idle_start(waits_s: np.ndarray) -> dict:
+    """Of robots that stand `waits_s`, each episode's seconds, before they move: how many `episodes` do for _STANDS_S or
+    more, and for how many `seconds` the middle one of those does."""
+    stand = waits_s[waits_s >= _STANDS_S]
+    return {"episodes": len(stand), "seconds": round(float(np.median(stand)), 3) if len(stand) else 0.0}
+
+
+def idle_said(start: Mapping, episodes: int) -> str:
+    """idle_start's in a sentence, of a dataset of so many `episodes`; "" where fewer than a tenth of them do."""
+    if not start["episodes"] or start["episodes"] * 10 < episodes:
+        return ""
+    return (f"{start['episodes']:,} of {episodes:,} episodes begin with the robot standing still, for "
+            f"{start['seconds']:.1f} s in the middle one")
+
+
 def _numbers(column: Any, width: int) -> tuple:
     """(the numbers of each row, `width` of them; how many each row has) of a column: NaN for what is none."""
     import pyarrow as pa
@@ -573,12 +634,53 @@ def _absent(file: Any, column: str, leaf: str) -> Optional[np.ndarray]:
     return pc.and_(*(pc.struct_field(held, k).is_null() for k in ("bytes", "path"))).to_numpy(zero_copy_only=False)
 
 
+def action_of(features: Iterable[str]) -> Optional[str]:
+    """The column of a dataset's actions: `action`, as LeRobot names it, else `actions`, as openpi's scripts that write
+    a dataset do. None where it has neither."""
+    return next((name for name in _ACTION if name in features), None)
+
+
+def observed(features: Mapping) -> dict:
+    """The columns of a dataset that are what its robot observed: those named observation., as LeRobot names them. Of a
+    dataset with none, as openpi's scripts write one (image, wrist_image, state), its pictures and its floats, but for
+    those that passed_by names."""
+    named = {k: f for k, f in features.items() if k.startswith("observation.")}
+    others = passed_by(features)
+    return named or {k: f for k, f in features.items() if not _apart(k) and k not in others}
+
+
+def passed_by(features: Mapping) -> dict:
+    """{a column of a dataset that names none observation. and that is not taken for what its robot saw: why}: one that
+    no robot sends its policy, by its name or its type, which would learn from what it has on none. None of those that
+    are read for what they are (_apart), nor of one of words, which is said to be that (_unread)."""
+    if any(k.startswith("observation.") for k in features):
+        return {}
+    out = {}
+    for name, feature in features.items():
+        if _apart(name) or feature["dtype"] == "string":
+            continue
+        words = set(re.split(r"[^a-z0-9]+", name.lower()))
+        why = _ALONE.get(name.lower()) or next((why for why, of in _NO_ROBOT_SENDS.items() if words & of), None)
+        if why is None and feature["dtype"] not in _VISUAL and not str(feature["dtype"]).startswith("float"):
+            why = f"numbers of {feature['dtype']}, which count or mark its frames"
+        if why:
+            out[name] = f"{why}, and not what its robot saw"
+    return out
+
+
+def _apart(name: str) -> bool:
+    """Whether a column is read for what it is, and never as an observation: the actions, what counts the frames, how an
+    episode went, who drove it."""
+    return name in (*_ACTION, *_COUNTS, "observed_at", *_WON, *_DRIVEN) or name.startswith("next.")
+
+
 def no_action(features: Iterable[str]) -> str:
     """What is said of a dataset without an action, with the columns it has: those that count its frames, as every
     dataset's do, only where it has no other."""
     names = [name for name in features if name not in _COUNTS] or list(features)
     more = [f"{len(names) - 10:,} more"] if len(names) > 10 else []
-    return "no column named action to train on" + (f", only {_and([*names[:10], *more])}" if names else "")
+    return f"no column named {' or '.join(_ACTION)} to train on" + (
+        f", only {_and([*names[:10], *more])}" if names else "")
 
 
 def _none_of(why: Mapping) -> str:

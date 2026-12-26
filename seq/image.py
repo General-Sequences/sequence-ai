@@ -16,6 +16,7 @@ which is the one disk read, never a build.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -94,6 +95,31 @@ _LOADER_ENV = {
 
 
 _PLATFORM_ENV = ("SEQ_MANIFEST", "SEQ_BENCH_REF")
+
+
+
+_ENV_NAME = re.compile(r"[^\s=\"'$\\`]+")
+
+
+def _cannot_build(said: str) -> None:
+    """A step no image can be built with, refused as it is declared. Nothing on a worker, which declares the image again
+    as it imports the policy: that one is built."""
+    if not _on_platform():
+        raise PolicyDefinitionError(said)
+
+
+def _one_command(command: str) -> str:
+    """`command` as given; one that a line break would end as the image builds is refused: a line goes on over the next
+    only where it ends with a backslash (or the backtick a Dockerfile may set instead), or in a heredoc (<<EOF)."""
+    lines = command.strip().split("\n") if isinstance(command, str) and "<<" not in command else []
+    while lines[1:] and (not lines[-1].strip() or lines[-1].lstrip().startswith("#")):
+        lines.pop()
+    for at, line in enumerate(lines[:-1]):
+        own = not at or not line.lstrip().startswith("#")
+        if line.strip() and own and not line.rstrip().endswith(("\\", "`")):
+            _cannot_build(f"run_commands: {line!r} ends its command at its line break: end each line but the last with "
+                          "a backslash, join them with &&, or give each as a command of its own")
+    return command
 
 
 def _caller_file(up: int) -> str | None:
@@ -359,11 +385,15 @@ class Image:
 
     def apt_install(self, *packages: str) -> "Image":
         """Add an `apt-get install` step for system packages. Its own step, never coalesced."""
+        for package in packages:
+            if isinstance(package, str) and "\n" in package:
+                _cannot_build(f"apt_install({package!r}): name each package on its own")
         return self._extend(ImageStepApt(apt_install=list(packages)))
 
     def run_commands(self, *commands: str, secrets: list | None = None) -> "Image":
         """Add a `run_commands` step — arbitrary build commands, run in order, preserved verbatim, and
-        positioned exactly where called relative to the other steps; never silently dropped.
+        positioned exactly where called relative to the other steps; never silently dropped. A command may go on over
+        several lines, each but the last ended with a backslash, or hold a heredoc.
 
         `secrets=[sequence_ai.Secret.from_name("gh")]` gives these commands alone the secret's variables while they run
         (a private git repo or package index); no other step, no image layer and no worker ever holds them. Not
@@ -379,7 +409,7 @@ class Image:
             else:
                 raise PolicyDefinitionError(
                     f"run_commands(secrets=) entries must be Secret.from_name(...), got {type(sec).__name__}")
-        return self._extend(ImageStepRun(run_commands=list(commands), secrets=refs or None))
+        return self._extend(ImageStepRun(run_commands=[_one_command(c) for c in commands], secrets=refs or None))
 
     def template_files(self, template: str, version: int) -> "Image":
         """Let each run_commands step after this one read an official template version's frozen build files, at
@@ -487,6 +517,9 @@ class Image:
                 raise PolicyDefinitionError(
                     f"env[{key!r}] is never handed to the policy's process: it {_LOADER_ENV[key]}. A build step "
                     "that needs it sets it in its own command")
+            if not _ENV_NAME.fullmatch(key):
+                _cannot_build(f"env[{key!r}] is not the name of an environment variable: write it with letters, digits "
+                              "and _")
             if isinstance(value, Secret):
                 raise PolicyDefinitionError(
                     f"env[{key!r}] is a Secret; a secret value must not travel through the image "
@@ -498,6 +531,9 @@ class Image:
                     f"env[{key!r}] must be a str (a build-time environment value), got "
                     f"{type(value).__name__}"
                 )
+            if "\n" in value:
+                _cannot_build(f"env[{key!r}] has a line break, which an image's environment cannot be given: write it "
+                              "on one line, or ship it in a file (add_local_file)")
             clean[key] = value
         return self._extend(ImageStepEnv(env=clean))
 

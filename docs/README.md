@@ -53,8 +53,8 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 
 - [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md): `@sequence_ai.loss` and
   `@sequence_ai.optimizer` on the policy's class, a LoRA by one more line, LeRobot datasets and recordings in your
-  robot's own units, a run that was stopped gone on with, what it learned deployed, and the same on a card of General
-  Sequences
+  robot's own units, a run that was stopped gone on with, a test on episodes it did not learn from, what it learned
+  deployed, and the same on a card of General Sequences
 
 ## Network layer: `sequence_ai.network`
 

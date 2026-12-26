@@ -198,7 +198,8 @@ shows how to get the same numbers for your own link.
   before the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its
   answer unless `connect(timeout_s=...)` says longer. With `connect(observe=)`, as the
   [Quickstart's loop](quickstart.md#5-run-the-robots-loop) connects, it is 5 s and `timeout_s` does not lengthen it: no
-  arm moves on an older picture.
+  arm moves on an older picture. For a robot that can hurt someone, `connect(max_observation_age_s=...)` makes it
+  shorter.
 - **Several robots on one GPU.** `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])`, above. One replica of a model per GPU:
   [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md)
 - **No GPU near the robot.** [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md)

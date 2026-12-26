@@ -80,7 +80,7 @@ it. Write a policy's model as the CUDA graph checklist says
 - Make checks and mask decisions at the start of each act, outside the denoising loop.
 - Keep each step's shapes the same.
 - Hand what changes between two acts to the call as an argument: a graph sees no change to the model itself, such as
-  another LoRA adapter, a number set on it or a picture kept on it, and goes on answering as before the change. Or serve
+  another LoRA, a number set on it or a picture kept on it, and goes on answering as before the change. Or serve
   with `--no-cuda-graphs --no-whole-graph`.
 - Draw noise from a generator with a seed.
 - Run `sequence serve . --time` on your own machine first, and read its optimize lines.

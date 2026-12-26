@@ -537,6 +537,29 @@ def test_a_dataset_of_another_recorder_still_needs_recorded(robots, tmp_path, tr
     assert left == 2 and "bench-user has no recorded(self, row), which reads a dataset of its robot's own units" in err
 
 
+def test_a_policy_trained_on_it_is_tested_in_its_robots_own_units(robots, tmp_path, train):
+    """By how far the motors would be, in degrees, and the hand, in hundredths, from what they were sent. A policy whose
+    answer is no answer to this arm, which its robot would find out, is told so."""
+    from seq import serve_local
+
+    data, arm, *_ = robots()                                            # two episodes of two answers
+    left, out, err = train("--arm", "./arm", "--hold-out", "1", "--out", "a-row-alone")
+    assert left == 0 and "holding out 1 of 2 episodes, which it does not learn from: 1" in out, err
+    assert "not tested: InvalidRequest: runs: episode 1, frame 0: bench-user's action(native, raw) raised IndexE" in out
+    path, answer = tmp_path / "learns" / "policy.py", 'return self.model(obs["state"]).reshape(-1, 6, 4)\n'
+    assert path.read_text().count(answer) == 1
+    path.write_text(path.read_text().replace(answer, f'return {{"actions": {answer[7:-1]}}}\n'))
+    left, _, err = train("--arm", "./arm", "--hold-out", "1")
+    assert left == 0, err
+    told = json.loads((tmp_path / "learns-user-trained" / "log.jsonl").read_text().splitlines()[-1])["held_out"]
+    assert list(told["trained"]) == ["motors.pan", "motors.lift", "motors.wrist", "hand"] and told["answers"] == 2
+    mine = Recorded(data, arm)
+    served = serve_local.build("learns", weights=["learns-user-trained"], say=lambda _: None)
+    off = [np.abs(np.asarray(served.call(mine[i]["observation"])["actions"]) - mine[i]["actions"])
+           for i in (2 * STEPS, 3 * STEPS)]
+    assert list(told["trained"].values()) == pytest.approx(np.concatenate(off).mean(0) * [*[180 / np.pi] * 3, 100])
+
+
 def test_what_it_recorded_is_told_from_what_a_policy_was_handed(robots, tmp_path):
     robots()
     capture = json.loads((tmp_path / "runs" / "meta" / "capture.json").read_text())

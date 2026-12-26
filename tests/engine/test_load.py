@@ -7,11 +7,15 @@ Weights packed into one contiguous file and read back in parallel (load.py). On 
   blocks start 4096-aligned, and every chunk after a block's head starts aligned for O_DIRECT;
   a chunk the page cache holds is read through it and one it does not hold is not, each decided apart;
   a torch checkpoint and a safetensors one are read with their names and packed;
-  a torch checkpoint is refused on a torch older than 2.6.0, which a crafted file can run code on (CVE-2025-32434).
+  a torch checkpoint is refused on a torch older than 2.6.0, which a crafted file can run code on (CVE-2025-32434);
+  from there to 2.9 it is read, and one warning a process says what a file somebody else made can do (CVE-2026-24747).
 
     python -m pytest -q tests/engine/test_load.py
 """
 from __future__ import annotations
+
+import threading
+import warnings
 
 import pytest
 
@@ -142,23 +146,54 @@ def test_a_torch_file_is_refused_on_a_torch_a_crafted_file_can_run_code_on(tmp_p
     assert opened == [] and not (tmp_path / "model.load").exists()
 
 
-@pytest.mark.parametrize("version", ["2.6.0", "2.6.0+cu124", "2.10.0"])
-def test_a_torch_file_is_read_on_a_torch_that_holds_to_weights_only(tmp_path, monkeypatch, version):
-    """From 2.6.0 on - a build's local label included, and 2.10 read as the version it is, not as text - a torch file
-    is read as before."""
+@pytest.fixture
+def heard(monkeypatch):
+    """What load warns of, as a process that has read no torch file yet is told it."""
+    monkeypatch.setattr(load, "_warned", threading.Event())
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        yield said
+
+
+@pytest.mark.parametrize("version", ["2.6.0", "2.6.0+cu124", "2.9.1+cu128", "2.10.0rc1"])
+def test_a_torch_file_is_read_and_warned_of_once_on_a_torch_it_can_corrupt(tmp_path, monkeypatch, heard, version):
+    """From 2.6.0 to 2.9, and on a 2.10.0 release candidate, a torch file is read: a policy on such a torch comes up as
+    before. The first one says what a file somebody else made can do there and what to do; those after it, nothing."""
+    state = _state()
+    for name in ("model.pth", "other.pt"):
+        torch.save(state, tmp_path / name)
+    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion(version))
+    assert _same(load.read_checkpoint(tmp_path / "model.pth")["steps"], state["steps"])
+    assert _same(load.read_checkpoint(tmp_path / "other.pt")["steps"], state["steps"])
+    load.pack_from(tmp_path / "other.pt", tmp_path / "model.load")
+    assert [(one.category, one.filename) for one in heard] == [(UserWarning, __file__)]
+    said = str(heard[0].message)
+    assert said.startswith(f"{tmp_path / 'model.pth'} is read with torch {version}, ") and "CVE-2026-24747" in said
+    assert "Only read checkpoints you trust on this version" in said
+    assert "torch 2.10.0 or later" in said and "Python 3.10" in said and "safetensors copy" in said
+
+
+@pytest.mark.parametrize("version", ["2.10.0", "2.10.0+cu128", "2.16.0"])
+def test_a_torch_file_is_read_without_a_word_on_a_torch_it_cannot_corrupt(tmp_path, monkeypatch, heard, version):
+    """From 2.10.0 on, a build's label included and read as the version it is, not as text."""
     state = _state()
     torch.save(state, tmp_path / "model.pth")
     monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion(version))
     assert _same(load.read_checkpoint(tmp_path / "model.pth")["steps"], state["steps"])
+    assert heard == []
 
 
-def test_safetensors_are_read_on_any_torch(tmp_path, monkeypatch):
-    """safetensors runs no code of the file's, so an older torch reads it as before."""
+@pytest.mark.parametrize("version", ["2.5.1", "2.9.0"])
+def test_safetensors_and_a_packed_file_are_read_on_any_torch_without_a_word(tmp_path, monkeypatch, heard, version):
+    """Neither runs code of the file's, so an older torch reads them as before."""
     safetensors = pytest.importorskip("safetensors.torch")
     state = _state()
     safetensors.save_file({"a": state["encoder.weight"]}, str(tmp_path / "model.safetensors"))
-    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion("2.5.1"))
+    monkeypatch.setattr(torch, "__version__", torch.torch_version.TorchVersion(version))
     assert _same(load.read_checkpoint(tmp_path / "model.safetensors")["a"], state["encoder.weight"])
+    load.pack_from(tmp_path / "model.safetensors", tmp_path / "model.load")
+    assert _same(load.load(tmp_path / "model.load", device="cpu")["a"], state["encoder.weight"])
+    assert heard == []
 
 
 def test_a_file_that_is_not_packed_is_refused(tmp_path):

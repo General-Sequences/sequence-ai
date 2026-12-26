@@ -34,7 +34,7 @@ from ..errors import InvalidRequest
 from .check import _raised
 from .robot import RobotArm
 
-__all__ = ["Taken", "Unfit", "frame_said", "one_answer"]
+__all__ = ["Taken", "Unfit", "frame_said", "one_answer", "steps_of"]
 
 _TRIES = 40             # how many times an answer is moved towards the one a step was made of
 _ROUNDING = 2e-6        # of a number: what 32 bits round off it, on its way there and back
@@ -62,6 +62,12 @@ def one_answer(native: Any, said: str) -> np.ndarray:
         raise Unfit(f"{said} holds {count or 'no'} steps: it is the policy's answer of the one step the frame holds, "
                     "{\"actions\": [[...]]}")
     return np.asarray(steps[0])
+
+
+def steps_of(made: Any) -> list:
+    """The steps an arm's action() returned: a list of them, an array of them, or one alone."""
+    several = np.ndim(made) > 1 if not isinstance(made, (list, tuple)) else not all(map(_number, made))
+    return list(made) if several else [made]
 
 
 def frame_said(data: Episodes, i: int) -> str:
@@ -222,10 +228,8 @@ class Taken:
         """The steps action() makes of `answers`, asked for at frame i: a row each, of the numbers `took` has."""
         rows = answers.astype(np.float32)
         made = self._ask("action", i, rows if self._bare else {"actions": rows}, self.raw(i, self._black))
-        # a list of steps, an array of them, or one alone
-        several = np.ndim(made) > 1 if not isinstance(made, (list, tuple)) else not all(map(_number, made))
         sent = []
-        for step in made if several else [made]:
+        for step in steps_of(made):
             numbers = _numbers_in(step)
             keys = self.keys or list(numbers)
             if isinstance(step, Mapping) != bool(self.keys) or set(keys) != set(numbers) or (

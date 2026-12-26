@@ -81,6 +81,7 @@ from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, _RobotsWaits, _StartWai
 from .chained import _Chained, _Overdue
 from .episodes import _NAMES_KEPT, _Episodes
 from .gate import _Moving
+from .oldest import _Oldest
 from .ready import _Ready, _default_warming_notice, _stage_words
 from .._core.latency_stats import LatencyStats, now_us
 from ..errors import NOT_THE_PLATFORM, InvalidRequest, SequencesError, Unavailable
@@ -178,7 +179,12 @@ _seat.on_ending(_end_reports)
 atexit.register(_end_reports, "exit")
 
 
-class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
+def _as_it_is(wait: Callable[..., None], *args: Any) -> None:
+    """One of an act's waits for its worker, ended by its own bound alone (oldest._Age.waits ends it sooner)."""
+    wait(*args)
+
+
+class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
     """
     A handle on one model, holding one live connection.
 
@@ -474,7 +480,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                     self._raw.popitem(last=False)
         self._t.check(inputs, episode)
         first = getattr(self._t, "contract", None) is None
-        waited_s, more = 0.0, {}
+
+        waited_s, more = 0.0, {} if self._oldest_s is None else {"handed": handed}
         if first and (self._startup_timeout_s is None or self._startup_timeout_s > 0):
 
 
@@ -839,7 +846,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
         connection made anew, or its answer late: it is not answered from an observation more than 5 s old, the one it
         was asked with, but raises `Unavailable` (details.reason "waited", in words that say no answer came), and so
         does every act of the episode until its next observation. A policy that is slow by itself is answered as ever:
-        its own time on an act is not counted. Nor is a robot's: its loop may take as long as it likes to act.
+        its own time on an act is not counted. Nor is a robot's: its loop may take as long as it likes to act. Both are
+        with connect(max_observation_age_s=), past which no act is answered, whatever took the time.
         """
 
 
@@ -1212,6 +1220,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
         waits_until = wait_for.deadline if getattr(self, "_served_once", False) else None
+
+        age = self._age_of_act(payload.get("episode_id"))
         while True:
 
 
@@ -1231,6 +1241,10 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
                     more["give_up"] = lambda again=recaptured: self._overdue(again)
+                if age is not None:
+                    age.trying(metrics)
+                    overdue = more.get("give_up", lambda: None)
+                    more["give_up"] = lambda overdue=overdue: age.over() or overdue()
                 body = self._post_interruptible(dict(payload), rid, metrics, **more)
                 answered = time.monotonic()
                 metrics.total_ms = (answered - t0) * 1000.0
@@ -1279,7 +1293,7 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
 
 
                 self._report_failed(metrics, late.error)
-                raise late.error from None
+                raise late.taken() from None
             except Unavailable as exc:
                 self._report_failed(metrics, exc)
                 reason = exc.details.get("reason") if isinstance(exc.details, dict) else None
@@ -1288,26 +1302,29 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                     self._robots_waits.begin(wait_for.began, payload.get("episode_id"))
                 if capture is not None and held and self._no_room() is not None:
                     raise
+
+                within = wait_for if age is None or waits_until is None else age.bounds(wait_for)
+                wait = _as_it_is if within is wait_for else age.waits
                 if capture is not None and not recaptured:
 
 
                     if not held:
-                        self._wait_out(exc, wait_for, wait_for.began)
+                        wait(self._wait_out, exc, within, wait_for.began)
 
 
 
 
-                    self._until_up(wait_for)
+                    wait(self._until_up, within)
                     recaptured = True
                     payload["observed"] = self._read_robot(payload["episode_id"])
                     continue
                 if capture is not None and held:
                     raise self._read_once(exc)
                 try:
-                    self._wait_out(exc, wait_for, wait_for.began)
+                    wait(self._wait_out, exc, within, wait_for.began)
 
 
-                    self._fresh_after_wait(payload.get("episode_id"), wait_for)
+                    wait(self._fresh_after_wait, payload.get("episode_id"), within)
                 except Unavailable as raised:
                     waited_out = isinstance(raised.details, dict) and raised.details.get("reason") == "waited"
                     if capture is not None and waited_out:
@@ -1320,6 +1337,8 @@ class Policy(_Waits, _Chained, _Moving, _Episodes, _Ready):
                     raise _episode_ended() from None
                 self._report_failed(metrics, exc)
                 raise
+        if age is not None:
+            age.after(body.get("perf") if isinstance(body, dict) else None)
         if capture is not None:
 
             self._old_answer(recaptured, body.get("perf") if isinstance(body, dict) else None)

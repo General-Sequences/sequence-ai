@@ -28,12 +28,14 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     """What a LeRobot dataset holds, as `sequence data show` prints it: how many `episodes`, `frames` and `seconds` at
     what `fps`, the `cameras` ({name: [height, width]}) and the `numbers` of a frame ({name: shape}, but for those that
     observation.state holds too), what of a frame no policy is handed (`unread`, {name: why}), how many episodes
-    `succeeded`, `failed` or are `unlabelled`, and how many are of each of the `tasks`.
+    `succeeded`, `failed` or are `unlabelled`, how many are of each of the `tasks`, and how many begin with the robot
+    standing still for half a second or more (`idle_start`: how many `episodes`, and for how many `seconds` the middle
+    one of them).
 
     `wrong` and `suspicious` list [{"episode", "file", "why"}]: the episodes that cannot be trained on, which
     `sequence train` leaves out, and those worth a look, which it does not. An "episode" of None is all of them.
     `folder`: a folder here, or hf://org/name, which is downloaded."""
-    from sequence_ai.engine.lerobot_check import check
+    from sequence_ai.engine.lerobot_check import action_of, check, observed
 
     here = dataset_dir(folder, say=say)
     with called(folder, here):
@@ -41,8 +43,9 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     labels = list(found.success.values())
     frames, features = sum(found.frames.values()), found.info["features"]
     parts = [str(name) for name in features.get("observation.state", {}).get("names") or ()]
-    held = {k: f for k, f in features.items() if k == "action" or k.startswith("observation.") and
-            k not in found.unread and not any(f"{name}.".startswith(k[len("observation."):] + ".") for name in parts)}
+    action, seen = action_of(features), observed(features)
+    held = {k: f for k, f in features.items() if k == action or k in seen and k not in found.unread and
+            not any(f"{name}.".startswith(k.removeprefix("observation.") + ".") for name in parts)}
     pictures = [k for k, f in held.items() if f["dtype"] in ("video", "image")]
     of_task = [found.tasks.get(t, f"task {t}") for own in found.episode_tasks.values() for t in own]
     return {"folder": os.fspath(folder), "version": found.info["codebase_version"], "episodes": len(found.frames),
@@ -51,6 +54,7 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
             "numbers": {k: list(f["shape"]) for k, f in held.items() if k not in pictures}, "unread": found.unread,
             "succeeded": labels.count(True), "failed": labels.count(False), "unlabelled": labels.count(None),
             "tasks": {t: of_task.count(t) for t in dict.fromkeys(of_task)},
+            "idle_start": found.idle_start(),
             "wrong": found.wrong, "suspicious": found.suspicious}
 
 
@@ -102,7 +106,9 @@ def episodes_named(words: Sequence[str]) -> Iterable[int]:
 def shown_lines(shown: Mapping) -> list:
     """What data_show returns, in the lines `sequence data show` prints."""
     from sequence_ai.act.waits import _span
+    from sequence_ai.engine.lerobot_check import idle_said
 
+    start = idle_said(shown["idle_start"], shown["episodes"])
     numbers = {k: "x".join(map(str, shape)) for k, shape in shown["numbers"].items()}
     counts = (("succeeded", "succeeded"), ("failed", "failed"), ("unlabelled", "not labelled"))
     tasks = [f"{task} ({n:,})" for task, n in sorted(shown["tasks"].items(), key=lambda t: -t[1])]
@@ -112,6 +118,7 @@ def shown_lines(shown: Mapping) -> list:
              "  numbers: " + (", ".join(f"{k} {n}" for k, n in numbers.items()) or "none"),
              *(f"  not read: {k} ({why})" for k, why in shown["unread"].items()),
              "  labels: " + ", ".join(f"{shown[k]:,} {said}" for k, said in counts if shown[k]),
+             *[f"  start: {start}"] * bool(start),
              "  tasks: " + ", ".join(tasks[:_LINES])
              + (f", and {len(tasks) - _LINES:,} more" if len(tasks) > _LINES else "")]
     more = "sequence --json data show says why of each"
@@ -120,6 +127,23 @@ def shown_lines(shown: Mapping) -> list:
             lines += [head, *_listed([(each["episode"], f"{each['why']} ({each['file']})" if each["file"] else
                                        each["why"]) for each in shown[key]], more)]
     return lines
+
+
+def column_lines(dataset: Any, data: Any, *, arm: bool = False) -> list:
+    """What `sequence train` says of the columns of `dataset`, which `data` (engine.lerobot.Episodes) read: each that is
+    not read, and, where none is named observation., what is taken for what its robot saw. An `arm` is handed every
+    column by its name, whatever it is taken for."""
+    from sequence_ai.engine.lerobot_check import passed_by
+
+    features = data.info["features"]
+    others, seen = passed_by(features), [*data.cameras, *data.numbers, *data.maps]
+    lines = [f"{dataset}: {column} is not read: {why}" for column, why in data.unread.items()
+             if not (arm and column in others)]
+    if arm or not seen or any(k.startswith("observation.") for k in features):
+        return lines
+    more = [f"{len(seen) - _LINES:,} more"] * (len(seen) > _LINES)
+    return [f"{dataset} names no column observation.: what its robot saw is taken to be "
+            f"{', '.join([*seen[:_LINES], *more])}", *lines]
 
 
 def left_out_lines(dataset: Any, data: Any) -> list:

@@ -256,19 +256,17 @@ def test_a_dataset_with_no_action_names_the_columns_it_has(tmp_path, version):
         return why["why"]
 
     kept = {k: f for k, f in info["features"].items() if k != "action"}
-    assert says(**kept) == f"it has no column named action to train on, only {_TOP} and observation.state"
-    assert says(**kept, actions=info["features"]["action"]) == (
-        f"it has no column named action to train on, only {_TOP}, observation.state and actions")
+    none = "it has no column named action or actions to train on, only "
+    assert says(**kept) == f"{none}{_TOP} and observation.state"
+    assert says(**kept, commands=info["features"]["action"]) == f"{none}{_TOP}, observation.state and commands"
     many = {f"observation.touch.{n}": {"dtype": "float32", "shape": [1]} for n in range(13)}
-    assert says(**many) == "it has no column named action to train on, only " + ", ".join(
-        f"observation.touch.{n}" for n in range(10)) + " and 3 more"
+    assert says(**many) == none + ", ".join(f"observation.touch.{n}" for n in range(10)) + " and 3 more"
     words = dict(info["features"], action={"dtype": "string", "shape": [1]})
     (folder / "meta/info.json").write_text(json.dumps({**info, "features": words}))
     assert {"episode": None, "file": "meta/info.json", "why": "its column action holds no numbers"} in \
         check(folder).wrong
     counts = {k: f for k, f in kept.items() if not k.startswith("observation.")}
-    assert says(**counts) == ("it has no column named action to train on, only timestamp, frame_index, episode_index, "
-                              "index and task_index")
+    assert says(**counts) == f"{none}timestamp, frame_index, episode_index, index and task_index"
 
 
 def test_of_many_episodes_that_all_are_broken_the_first_are_named(tmp_path):

@@ -221,10 +221,21 @@ def _engine_key(module: Any, args: tuple, kwargs: dict, precision: str, version:
         t = tensor.detach()
         if t.is_floating_point():
             h.update(f"|{name}|{tuple(t.shape)}|{t.dtype}|{float(t.float().sum())!r}|"
-                     f"{float(t.float().abs().amax()) if t.numel() else 0.0!r}".encode())
+                     f"{float(largest(t)) if t.numel() else 0.0!r}".encode())
         else:
             h.update(f"|{name}|{tuple(t.shape)}|{t.dtype}".encode())
     return h.hexdigest()[:32]
+
+
+def largest(weight: Any) -> Any:
+    """The largest magnitude in `weight`, in float32: of its least number and its largest, where weight.abs() is a copy
+    of it all, which a GPU the model almost fills has no room for."""
+    import torch
+
+    # Float8 weights support conversion to float32 for reductions. Keep their float32 extrema in the cache key.
+    if weight.is_floating_point() and weight.element_size() == 1:
+        weight = weight.float()
+    return torch.stack(weight.aminmax()).float().abs().amax()
 
 
 def dtype_copy(module: Any, dtype: Any) -> Any:

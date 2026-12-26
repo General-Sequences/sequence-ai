@@ -27,7 +27,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
 | Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@sequence_ai.sample` |
-| Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks neither again ([what it keeps](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
+| Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB), what any policy put in `$SEQ_COMPILED_DIR` (`~/.cache/sequence-ai/compiled`) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks none of it again ([what it keeps](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
 | One write | Each response leaves the server in one write | always on |
@@ -46,6 +46,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 for every size ([how](#why-each-part-is-on)) | `pictures="auto"` uses the same crf 23 for a marked Video |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as it is: the policy is handed the very bytes `observe()` was, compressed losslessly on the way (zstd level 1), as the differences between its pixels where the server reads those and that saves time. Nothing compresses it harder: where the connection cannot carry it, you are told once ([how](#why-each-part-is-on)) | `pictures="auto"`: as they are where the connection carries them, else a video keyframe of its own at QP 17, 23 or 28, never coarser. `pictures="keyframes"`: a video keyframe of its own, lossy, at the QP its size sets, whatever the connection |
 | A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@sequence_ai.observe` is sent every one, none left out: where what waits would take over 5 s to go up, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
+| How old the picture an act goes on may be | With `observe=`, 5 s, the policy's own time counted in. Without it only the waits for your policy are bounded, at 5 s: an act may be answered from an older picture where the policy or the connection takes longer | `max_observation_age_s=2.0`: no act is answered from an observation older than that, whatever took the time. Write it for a robot that can hurt someone or break something by moving on an old picture ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
 | Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
@@ -59,7 +60,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=`, `timeout_s=`, `observe=`, `move=`, `limits=`, `record=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
+`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `move=`, `limits=`, `record=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
 
 ## Check what is on
 
@@ -73,7 +74,7 @@ Against the [Quickstart](quickstart.md)'s server on a Mac, it printed:
 sequence-ai check: http://127.0.0.1:8000
 
   ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
-  ok  round trip          10 pings answered on a kept connection, and a TCP connect
+  ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
@@ -82,10 +83,12 @@ sequence-ai check: http://127.0.0.1:8000
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
   ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
+  ok  answers in time     3 of 3 acts were answered within the 3 steps at 15 Hz this policy leaves for one: the arm keeps moving
 ```
 
-A `no` line says what is off and why. It sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes
-`--observation FILE` for a server that hands out no example. It exits 0 when no line says `no`.
+A `no` line says what is off and why, and a `slow` one that answers take longer than your policy leaves for them, and
+what to do. The check sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes `--observation FILE` for a server
+that hands out no example. It exits 0 when no line says `no`.
 
 ## Why each part is on
 

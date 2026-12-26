@@ -68,7 +68,7 @@ that changes the outputs is checked at every start. [What it keeps for the next
 start](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start) says when the checks run again, and
 how to clear the folder.
 
-A graph sees what its call is given, and no change you make to the model itself between acts: a number or a LoRA adapter
+A graph sees what its call is given, and no change you make to the model itself between acts: a number or a LoRA
 set on it, a picture encoded and kept on it. Hand such a thing to the call as an argument. A tensor is read again on each
 act, and each other value gets a graph of its own.
 

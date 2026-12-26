@@ -4,6 +4,7 @@
 answers as it does, whatever the policy is made of, and told from a folder that is anybody else's."""
 import copy
 import json
+import math
 import warnings
 
 import numpy as np
@@ -15,6 +16,7 @@ pytest.importorskip("sequence_ai.base")         # how the loss is handed its obs
 
 from sequence_ai.engine import trained  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
+from tests.engine._memory import most_beside  # noqa: E402
 from tests.engine.test_train import Data, Plain, Policy, ends_as, run, stopped, tensors  # noqa: E402
 
 LORA = {"rank": 2, "alpha": 4.0, "on": None, "whole": None}
@@ -293,6 +295,59 @@ def test_the_statistics_of_a_normalization_go_with_its_weights(tmp_path, lora, f
         assert not torch.equal(kept, getattr(Batches().model[1], key))
 
 
+class Worded(Plain):
+    """Has a weight far larger than those trained, as a language model's embedding is."""
+
+    def __init__(self):
+        super().__init__()
+        self.words = torch.nn.Embedding(4000, 64, dtype=torch.bfloat16)
+
+
+def test_a_large_weight_that_is_not_trained_takes_no_room_as_a_run_begins_and_as_it_saves(tmp_path, monkeypatch):
+    """A GPU the policy almost fills runs out of memory there, and the last save comes after every step."""
+    monkeypatch.setattr(trained, "PIECE", 1000, raising=False)
+    policy, weights = Worded(), []
+    whole = policy.words.weight.nbytes
+    assert most_beside(lambda: weights.append(trained.trainable(policy, lora=LORA))) < whole / 4
+    assert most_beside(lambda: trained.save(policy, *weights, tmp_path)) < whole / 4
+
+
+def test_a_number_that_moved_is_told_wherever_it_is_in_a_large_weight(monkeypatch):
+    monkeypatch.setattr(trained, "PIECE", 1000, raising=False)
+    policy = Worded()
+    weights, numbers = trained.trainable(policy, lora=LORA), policy.words.weight.detach().reshape(-1)
+    for at in (0, 999, 1000, len(numbers) - 1):
+        was = numbers[at].clone()
+        numbers[at] = was + 1
+        assert "words.weight" in trained.changed(policy, weights), at
+        numbers[at] = was
+    assert "words.weight" not in trained.changed(policy, weights)
+
+
+def test_a_strided_weight_is_summed_without_making_a_full_contiguous_copy(monkeypatch):
+    """Bound the workspace of a sliced weight while retaining its original integer sum."""
+    monkeypatch.setattr(trained, "PIECE", 1000, raising=False)
+    weight = torch.randn(512, 256, dtype=torch.bfloat16)[:, ::2].T
+    want = int(weight.contiguous().reshape(-1).view(torch.int16).sum())
+    answers = []
+    assert most_beside(lambda: answers.append(trained._bits({"weight": weight}))) < weight.nbytes / 4
+    assert answers == [{"weight": want}]
+
+
+@pytest.mark.parametrize("dtype", [torch.int8, torch.bfloat16, torch.float16, torch.float32, torch.float64,
+                                   torch.complex64, torch.complex128], ids=str)
+def test_a_weights_bits_add_up_to_what_they_did_in_pieces_too(monkeypatch, dtype):
+    monkeypatch.setattr(trained, "PIECE", 1000, raising=False)
+    size = torch.empty(0, dtype=dtype).element_size()
+    for shape in ((), (0, 4), (1,), (999,), (1000,), (1001,), (70, 90)):
+        raw = torch.randint(-128, 128, (math.prod(shape) * size,), dtype=torch.int8)
+        # Construct an empty tensor directly. Some torch builds give a zero-length random buffer a zero stride.
+        weight = raw.view(dtype).reshape(shape) if raw.numel() else torch.empty(shape, dtype=dtype)
+        turned = weight.T.contiguous().T if len(shape) == 2 else weight            # its axes the other way in memory
+        want = int(raw.numpy().view(f"<i{min(8, size)}").sum(dtype=np.int64))
+        assert trained._bits({"a": weight, "b": turned}) == {"a": want, "b": want}, shape
+
+
 # --- the weights a run is of -----------------------------------------------------------------------------------------
 HALVES = [torch.float32, torch.bfloat16, torch.float16]
 
@@ -439,16 +494,14 @@ def test_a_weight_comes_back_as_it_was_handed(tmp_path, kind):
         assert np.array_equal(np.asarray(was), np.asarray(held[name.replace(".", "/")]))
 
 
-def test_a_weight_is_the_policys_own_and_not_the_files(tmp_path):
+def test_a_weight_is_the_policys_own_and_not_the_files(tmp_path, monkeypatch):
     """Its folder may be written over, or go, while the policy serves."""
     learned(tmp_path)
-    served, path = Numbers(), tmp_path / trained.FILE
+    served, held, read = Numbers(), {}, trained.read
+    monkeypatch.setattr(trained, "read", lambda folder: held.update(read(folder)) or held)
     trained.lay(tmp_path, served)
-    with open(path, "r+b") as f:
-        start = 8 + int.from_bytes(f.read(8), "little")
-        f.seek(start)
-        f.write(bytes(path.stat().st_size - start))
-    assert all(array.any() for array in served.arrays.values())
+    assert len(held) == 6 and not [name for name, tensor in held.items() if np.shares_memory(
+        tensor.numpy(), served.arrays[name.removeprefix("model.").replace(".", "/")])]
 
 
 @pytest.mark.parametrize("lora", [None, LORA], ids=["every weight", "lora"])

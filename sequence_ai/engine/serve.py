@@ -209,8 +209,7 @@ _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/
             "/act/episode_end": "POST", "/example": "GET"}
 _OUTSIDE, _LEFT = (name.lower().encode() for name in (OUTSIDE_HEADER, LEFT_HEADER))
 SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a longer one names no robot
-NOT_SEATED = 503           # the status of an act whose robot has no seat, with why in its body
-NOT_SEATED_REASON = "not_seated"   # and the reason the platform's refusal (ErrorBody) names
+NOT_SEATED_REASON = "not_seated"   # why a robot with no seat is refused, as the platform's refusal (ErrorBody) names it
 # A count of seats runs on a thread of its own, and the interpreter passes from it to the event loop every
 # COUNT_SWITCH_S while it runs (_count), where Python's own switch interval (5 ms) is set.
 # WHY: a count takes from about 5 ms for 2 robots to seconds for 16 and more (engine/slack.py, in_time). In the serving

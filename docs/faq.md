@@ -64,9 +64,19 @@ The first line is what `frames.resize_image` raises, the second what `frames.enc
 
 Python 3.9 or later on the robot; 3.10 or later for `sequence serve` and for video.
 
-On Linux with 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer: Ubuntu 20.04 and Debian 10 have that, Ubuntu
-18.04 and JetPack 4 do not. There pip installs `sequence-ai` 0.64.1, an old release, without a word: use Python 3.9,
-which gets the newest one and connects to a server of your own.
+On Linux with 3.10 or later, it needs glibc 2.17 or musl 1.2, or newer. Where glibc is older than 2.28, as on Ubuntu
+18.04 and JetPack 4, install it with pip, not uv: pip builds `sequence-cloud` out of its compiled files, no compiler is
+needed, and video goes through PyAV 14.2.0, the last with a wheel there. On Python 3.14 there is none, and pictures go as
+they are. Where glibc is older than 2.27, as on Ubuntu 16.04 and CentOS 7, name numpy too, `pip install sequence-ai
+"numpy<2.3"`, on Python 3.10 to 3.13: numpy's later releases have no wheel there.
+
+### `sequence-ai ... does not install on this computer`
+
+The line after it says what the computer lacks. `It needs a Python with the GIL: python3.14, not python3.14t.` is the
+free-threaded Python; `It needs glibc 2.17 or later.` a Linux older than CentOS 7.
+
+`uv does not install sequence-ai ... on this computer` comes where glibc is older than 2.28: uv asks for the newest PyAV,
+which has no wheel there. pip installs the one that has: `uv pip install pip`, then `python -m pip install sequence-ai`.
 
 ## Connecting
 
@@ -169,9 +179,9 @@ Until one is let through, `connect()` and `wait_until_ready()` warn with what to
 meets the same. Where your network lets connections out directly, `NO_PROXY=*` in the robot's process makes them
 directly.
 
-`sequence policy shell` and `sequence connect` reach a worker at port 8080 alone, as does `sequence-ai` 0.76.0 and
-earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone comes from one
-of those: ask for that port, or run the robot on a network that lets it out.
+`sequence policy shell` reaches a worker at port 8080 alone, as do `sequence connect` before 0.81.0 and `sequence-ai`
+0.76.0 and earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone
+comes from one of those: ask for that port, or run the robot on a network that lets it out.
 
 ```text
 sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080 or port 443, for 6 s (worker unreachable after 4 reconnect attempts: the stream to the worker did not open: on port 8080 and port 443, the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT (403 Forbidden) - where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 or port 443 (hint: a firewall or a proxy may stop this machine's connections to port 8080 or port 443: ask your network admin to let WebSocket (wss) connections out to *.w.gpu.generalsequences.com on port 443, with no TLS inspection, or to port 8080, or run the robot on a network that reaches it)
@@ -281,7 +291,8 @@ sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - 
 depends on why that observation did not reach the policy:
 
 - **`observe()` refused it**: `observe()` the next one, or call `end_episode()`.
-- **The connection was down when you called `observe()`** (`was not sent`, an `Unavailable`): call `observe()` again.
+- **The connection was down when you called `observe()`** (`was not sent`, an `Unavailable`): call `observe()` again, as
+  the loop in the next entry does. `details["reason"]` is `"network"`.
 - **The server refused it**, such as one it could not read, or one larger than a smaller `limit=` you gave `serve()`:
   call `end_episode()`. No later act of that episode is answered.
 
@@ -326,6 +337,28 @@ worker's port.
 The same is raised where your own code waited: `act()` after `wait_until_ready()`, or after a pause that followed an
 `act()` that raised, with no `observe()` in between. The message then says how long your robot waited for its policy.
 Read the robot after the wait.
+
+### `Unavailable: the observation this act goes on is ... s old and no answer has come back, past the ... s max_observation_age_s allows ...`
+
+Your robot connects with `max_observation_age_s=`, and the observation reached that age before its act was answered.
+`act()` waits no longer, and an answer that comes after is handed to no act. Hold the arm, read the robot again and act,
+as in the entry above: the loop there handles this error too. The error says what took the time, and so does
+`details["held_by"]`:
+
+- `"network"`: the observation was on its way up. Send smaller pictures, or connect with `pictures="auto"`. Once it is
+  known what your connection carries, the error begins with that.
+- `"policy"`: its server had it, or was still at the act before it, and your policy had not answered. Make the policy
+  [faster](how-do-i-make-a-policy-faster-without-changing-its-outputs.md), or name a larger number if the robot may move
+  by a picture that old.
+- `"worker"`: its server was starting, gone, or had no room for it.
+- `"robot"`: your loop took that time between `observe()` and `act()`, or called `act()` again with no `observe()`
+  since, or the function you gave `observe=` took it to read the robot.
+- `"previous_call"`: with `observe=`, the act before it, given up on, had no answer back yet. The robot was not read.
+
+To choose the number, time `observe()` and `act()` together on your robot, and stay above that: below it, no act is
+answered. Where your policy reads every observation (`@sequence_ai.observe`) and your connection carries fewer than your
+cameras make, each act waits for all those not up yet, several seconds of them, and is refused past your number. Send
+smaller pictures, or fewer, so that your connection keeps up.
 
 ### `Conflict: observation ... of episode ... was not taken ...`
 
@@ -488,9 +521,9 @@ you chose even on a slow connection.
 ### `Unavailable: this robot's connection carries about ... a second, and an observation, ... takes about ... s to go up`
 
 One observation takes longer to go up than the 5 s a picture may be old. With `connect(observe=)` no act is answered.
-Where your loop calls `observe()` itself, the first two acts on a worker raise this, and each after them is answered,
-from a picture as old as an observation takes to go up. The error says what your connection carries a second, how long
-one observation takes and what would keep up, from the first act on, and a warning says it once.
+Where your loop calls `observe()` itself, the first two or three acts on a worker raise this, and each after them is
+answered, from a picture as old as an observation takes to go up. The error says what your connection carries a second,
+how long one observation takes and what would keep up, from the first act on, and a warning says it once.
 `connect(..., pictures="auto")` sends the next picture at the quality your connection carries, and your acts are answered
 from then on. Smaller pictures or fewer cameras keep up too; fewer observations a second do not, as each one alone takes
 too long.

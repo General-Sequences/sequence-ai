@@ -55,8 +55,10 @@ class Data:
 
     horizon = 2
 
-    def learned(self):
-        frames = np.flatnonzero(self.success)
+    idle, waits_s = np.zeros(50, bool), np.zeros(50)
+
+    def learned(self, skip_idle=False):
+        frames = np.flatnonzero(self.success & ~(self.idle & skip_idle))
         return lerobot.Learned(frames, len(frames), 0, 0, 0, int((~self.success).sum()))
 
     def acted(self, among):
@@ -563,7 +565,7 @@ class Driven(Data):
     def __getitem__(self, i):
         return {**super().__getitem__(i), "intervention": np.array([i in (4, 5), i + 1 in (4, 5)])}
 
-    def learned(self):
+    def learned(self, skip_idle=False):
         return lerobot.Learned(np.arange(0, 46, 2), 18, 7, 5, 2, 25)
 
 
@@ -625,7 +627,7 @@ def test_a_loss_that_says_itself_what_it_learns_is_handed_every_step(tmp_path, l
                        "them too")])
 def test_a_run_says_first_which_steps_it_learns(tmp_path, how, says):
     class Of(Driven):
-        def learned(self):
+        def learned(self, skip_idle=False):
             return lerobot.Learned(np.arange(0, 46, 2), *how)
 
     assert run(Plain(), tmp_path, Of())[1][1] == says
@@ -640,7 +642,7 @@ def test_a_run_says_first_which_steps_it_learns(tmp_path, how, says):
 ])
 def test_a_run_with_nothing_to_learn_says_why(tmp_path, how, says):
     class Nothing(Driven):
-        def learned(self):
+        def learned(self, skip_idle=False):
             return lerobot.Learned(np.arange(0), *how)
 
     with pytest.raises(InvalidRequest, match=says):
@@ -651,6 +653,87 @@ def test_a_run_is_not_gone_on_with_on_other_steps_of_its_dataset(tmp_path):
     stopped(Plain(), tmp_path)
     assert refused(Plain(), tmp_path, Driven()) == ("the steps it learns ('successes' there, 'successes, and where a "
                                                     "person took over what they drove' here)")
+
+
+class Stands(Data):
+    """Every fifth frame is one before its episode's robot moves; `waits` of the 50 episodes stand for 1.2 s."""
+
+    def __init__(self, waits=5, idle=5):
+        super().__init__()
+        self.idle, self.waits_s = np.arange(50) % idle == 0, np.where(np.arange(50) < waits, 1.2, 0.1)
+
+
+@pytest.mark.parametrize("loss, learns", [("loss", range(0, 50, 2)), ("by_success", range(50))])
+def test_what_comes_before_the_robot_moves_is_learned_unless_it_is_asked_not_to_be(tmp_path, loss, learns):
+    drawn = []
+
+    class Seen(Stands):
+        def __getitem__(self, i):
+            drawn.append(int(i))
+            return super().__getitem__(i)
+
+    _, said = run(Weighs(), tmp_path / "every", Seen(), loss=loss)
+    assert set(drawn) == set(learns)
+    assert ("5 of 50 episodes begin with the robot standing still, for 1.2 s in the middle one: from those steps a "
+            "policy can learn to stand still. @loss(skip_idle_start=True) leaves them out") in said
+    drawn.clear()
+    _, said = run(Weighs(), tmp_path / "skips", Seen(), loss=loss, skip_idle=True)
+    assert set(drawn) == {i for i in learns if i % 5}
+    assert "left out: 10 steps before the robot moves, at the start of 50 of 50 episodes" in said
+    assert not any("standing still" in s for s in said)
+    assert any("labelled a failure" in s for s in said) is (loss == "loss")
+
+
+def test_a_few_robots_that_stand_are_not_worth_a_word(tmp_path):
+    assert not any("standing still" in s for s in run(Plain(), tmp_path, Stands(waits=4))[1])
+
+
+def test_a_run_goes_on_with_the_steps_it_began_with(tmp_path):
+    stopped(Plain(), tmp_path)
+    assert refused(Plain(), tmp_path, Stands(), skip_idle=True) == "skip_idle_start= (none there, True here)"
+
+
+def test_a_run_of_robots_that_never_move_has_nothing_to_learn(tmp_path):
+    for loss in ("loss", "by_success"):
+        with pytest.raises(InvalidRequest, match=r"^the robot moves in no episode that is learned: there is nothing to "
+                                                 r"learn from with @loss\(skip_idle_start=True\)$"):
+            run(Weighs(), tmp_path, Stands(idle=1), loss=loss, skip_idle=True)
+
+    class Failures(Stands):
+        success = np.zeros(50, bool)
+
+    with pytest.raises(InvalidRequest, match="every episode is labelled a failure"):
+        run(Plain(), tmp_path, Failures(), skip_idle=True)
+
+
+class Numbered(Data):
+    """Each frame an episode, which its dataset has by a number of its own."""
+
+    episode, episodes, _own_index = np.arange(50), 50, np.arange(50) + 100
+
+
+@pytest.mark.parametrize("loss, learns", [("loss", range(0, 50, 2)), ("by_success", range(50))])
+def test_nothing_is_learned_of_an_episode_held_out(tmp_path, loss, learns):
+    """By a loss that says itself what it learns, and is handed every step there is, too."""
+    drawn = []
+
+    class Seen(Numbered):
+        def __getitem__(self, i):
+            drawn.append(int(i))
+            return super().__getitem__(i)
+
+    _, said = run(Weighs(), tmp_path, Seen(), loss=loss, hold_out=[4, 7, 20])
+    assert set(drawn) == set(learns) - {4, 7, 20}
+    assert "holding out 3 of 50 episodes, which it does not learn from: 104, 107, 120" in said
+    assert trained.about(tmp_path)["held_out"] == [[104, 107, 120]]
+
+
+def test_a_run_goes_on_with_the_episodes_it_held_out(tmp_path):
+    stopped(Plain(), tmp_path, hold_out=())
+    recipe = train._load(tmp_path / train.CHECKPOINT)["recipe"]
+    assert set(recipe) == {"batch_size", "begin", "clip_norm", "dataset", "episodes", "lora", "loss", "model",
+                           "optimizer", "seed", "steps"}       # as one that knew of none to hold out
+    assert refused(Plain(), tmp_path, Numbered(), hold_out=[4, 20]) == "--hold-out (none there, 2 here)"
 
 
 def test_a_failure_is_learned_from_only_by_a_loss_that_asks(tmp_path):
@@ -1012,7 +1095,7 @@ def test_a_run_waits_for_a_batch_that_is_late_from_when_the_gpu_has_no_more_to_c
 
 
 def test_a_batch_that_cannot_be_read_ends_the_run_and_no_thread_is_left():
-    before = threading.active_count()
+    before = set(threading.enumerate())         # the threads themselves: one of the test before may end meanwhile
 
     def read():
         yield 0
@@ -1023,7 +1106,7 @@ def test_a_batch_that_cannot_be_read_ends_the_run_and_no_thread_is_left():
             pass
     for _ in train._ahead(range(9), Bench(), Heard()):
         break                                               # as a run that is told to stop
-    comes(lambda: threading.active_count() == before)
+    comes(lambda: set(threading.enumerate()) <= before)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="copies to a GPU")

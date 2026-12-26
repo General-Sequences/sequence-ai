@@ -11,7 +11,8 @@ What is on, and what is not, between this machine and a policy server: run it on
 
 It reaches the server as a robot does - sequence_ai.connect(url, token=...), then wait_until_ready() - and each line is
 one thing that changes how long the robot waits for its answers, marked `ok` (on), `no` (off: the line says how to turn
-it on) or `--` (not something this machine or this server has, or nothing to measure it with):
+it on), `slow` (it works, and takes longer than the policy leaves for an answer: the line says what to do) or `--` (not
+something this machine or this server has, or nothing to measure it with):
 
     server              the server answers its ping with 200; what it says it is (its ping's JSON: version, process
                         id, how long it has run, policy, the speed-ups it kept) - a server that says nothing of it
@@ -19,8 +20,9 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
                         (x-seq-stream/3 in X-Seq-Act-Formats), which connect() sends observations and acts on
     ports               a deployment alone, its worker reached on two ports, or on none: which of them this machine's
                         network lets through, which the robot's stream goes by, and what to ask for where it stops them
-    round trip          pings on a kept connection, and a TCP connect, timed: the network's own part, which the
-                        pings in inference are held to
+    network             pings on a kept connection, and a TCP connect, timed: the network's own part, which the
+                        pings in inference are held to; slow where a ping alone takes longer than the steps the policy
+                        leaves for an answer
     send window         whether the robot's connection keeps its send window through its pauses between acts, so an
                         observation after a pause goes up as fast as one right after the last: macOS keeps it; on Linux
                         connect()'s pings do (pings when idle) for 60 s after the robot's last observation or act, and
@@ -37,12 +39,16 @@ it on) or `--` (not something this machine or this server has, or nothing to mea
     server time         whether the server says how long it took (handler_ms in each act's answer) of an act, the
                         rest of which was outside it: the network, and this machine
     first act           how long the first act took, against the next ones: a model compiled on its first inference
-    act                 in place of those three where an act failed: why, and the policy's traceback where it raised
+    answers in time     whether the acts after the first came back within the steps the policy leaves for one, as its
+                        hz, action_chunk_valid_len and action_chunk_replan_at declare them, so the arm keeps moving;
+                        where they did not, whether the network or the policy took the most of it
+    act                 in place of those four where an act failed: why, and the policy's traceback where it raised
 
-The lines that send an act - pings in inference, server time, first act - send it as a robot does, on its stream: the
-observation handed over (policy.observe), then the act (policy.act). They need an observation - `--observation` (a file
-of msgpack as msgpack_io.pack writes it, a .npz of arrays, or .json), else the one the server hands out at GET /example
-(serve(example=...) does) - and a server that takes the robot's stream. Without either they say so.
+The lines that send an act - pings in inference, server time, first act, answers in time - send it as a robot does, on
+its stream: the observation handed over (policy.observe), then the act (policy.act). They need an observation -
+`--observation` (a file of msgpack as msgpack_io.pack writes it, a .npz of arrays, or .json), else the one the server
+hands out at GET /example (serve(example=...) does) - and a server that takes the robot's stream. Without either they
+say so.
 
 A deployment on GS's platform is checked by its name, as connect("my_policy_user") reaches it - sequence-cloud's, with
 the platform's key (--api-key, else $SEQUENCES_API_KEY) - on the worker the platform seats the robot on. That worker's
@@ -50,7 +56,7 @@ address is never said: the lines name the deployment, and an act's time is said 
 part of it in no number. Its acts' observation is --observation's: a deployment's worker hands out none.
 
 Exit status: 0 when no line is `no`, 1 when one is, 2 when the server cannot be reached, is not ready within --wait, or
-refuses this machine.
+refuses this machine. A line that is `slow` leaves it 0: a script that starts a robot after its check starts it.
 """
 from __future__ import annotations
 
@@ -167,8 +173,8 @@ def _window_rows() -> List[Row]:
     else:
         rows = [Row("ok", "send window", "kept through the robot's pauses by connect()'s pings, for 60 s after its "
                                          "last observation or act; after a longer pause Linux restarts it "
-                                         "(net.ipv4.tcp_slow_start_after_idle is 1) and the next observation pays one "
-                                         "or more extra round trips, which `sudo sysctl -w "
+                                         "(net.ipv4.tcp_slow_start_after_idle is 1) and the next observation takes "
+                                         "longer to go up, which `sudo sysctl -w "
                                          "net.ipv4.tcp_slow_start_after_idle=0` saves")]
     if bbr:
         rows.append(Row("ok", "BBR", "on this machine's connections"))
@@ -195,17 +201,82 @@ def _wifi_row() -> Row:
         Row("ok", "Wi-Fi power saving", f"off for {iface}")
 
 
+def _room(policy: Any) -> "tuple[Optional[int], str]":
+    """The steps an answer may take with the arm still moving, and how a line names them: those from the step the policy
+    asks at to its last valid one, and no more than half of an answer's, as a robot has one act on its way at a time and
+    plays the answer before meanwhile. (None, why) where what it declares holds its answers to no time."""
+    from ._core.late import wait_steps
+
+    hz, valid = policy.hz, policy.action_chunk_valid_len
+    after_asking = wait_steps(valid, policy.action_chunk_replan_at)
+    if not hz or after_asking is None:
+        return None, ("this policy does not declare both hz and action_chunk_valid_len, which say how long an answer "
+                      "may take")
+    room = min(after_asking, (valid - 1) // 2)
+    if not room:
+        return None, "this policy asks at its last valid step, so its robot waits for every answer"
+    return room, f"the {room} step{'s' if room > 1 else ''} at {hz:g} Hz this policy leaves for"
+
+
+def _more_steps(policy: Any) -> str:
+    """What leaves an answer of the policy's more steps than _room() counts."""
+    from ._core.late import wait_steps
+
+    valid = policy.action_chunk_valid_len
+    earlier = wait_steps(valid, policy.action_chunk_replan_at) < (valid - 1) // 2
+    return ("a longer action_chunk_valid_len" + (" or a lower action_chunk_replan_at" if earlier else "")
+            + " leaves more steps")
+
+
+def _network_row(policy: Any, pings: int, idle_s: float, connected: bool) -> Row:
+    """The network's own part, its pings' middle time `idle_s` held to the steps the policy leaves for an answer: said
+    with no number of its own."""
+    from ._core.late import steps
+
+    room, said = _room(policy)
+    if room is not None and steps(idle_s * 1000.0, policy.hz) > room:
+        return Row("slow", "network", f"a ping alone takes longer than {said} an answer, so the arm stands still at "
+                                      "each one, however fast the policy is. Wire the robot in place of Wi-Fi, and "
+                                      f"have nothing else send on its connection; {_more_steps(policy)}")
+    return Row("ok", "network", f"{pings} pings answered on a kept connection"
+                                + (f", the middle one within {said} an answer" if room is not None else "")
+                                + (", and a TCP connect" if connected else ""))
+
+
+def _in_time_row(policy: Any, totals: list, whose: str = "its worker") -> Row:
+    """Whether the acts of `totals` - each act's time and its worker's, in seconds (None: not said) - came back within
+    the steps the policy leaves for an answer; where most did not, whose time the most of it was, with no number."""
+    from ._core.late import steps
+
+    room, said = _room(policy)
+    if room is None:
+        return Row("--", "answers in time", said)
+    late = sorted((act for act in totals if steps(act[0] * 1000.0, policy.hz) > room), key=lambda act: act[0])
+    if 2 * len(late) <= len(totals):
+        return Row("ok", "answers in time", f"{len(totals) - len(late)} of {len(totals)} acts were answered within "
+                                            f"{said} one: the arm keeps moving")
+    took, own = late[len(late) // 2]
+    if own is None:
+        because = "; "
+    elif 2 * own >= took:
+        because = f"; most of their time was in {whose}. A faster GPU or model shortens it; "
+    else:
+        because = (f"; most of their time was outside {whose}, on the network or in this machine. A wire in place of "
+                   "Wi-Fi, nothing else sending on the connection and pictures no larger than the policy reads shorten "
+                   "it; ")
+    return Row("slow", "answers in time", f"{len(late)} of {len(totals)} acts took longer than {said} an answer, so "
+                                          f"the arm stands still between them{because}{_more_steps(policy)}")
+
+
 def _pings_in_inference(url: str, headers: dict, ping_path: str, act: Any, idle_s: float,
-                        acts: int = 3, every_s: float = 0.01, verify: Any = True,
-                        totals_said: bool = True) -> "tuple[Row, list]":
+                        acts: int = 3, every_s: float = 0.01, verify: Any = True) -> "tuple[Row, list]":
     """Pings on a connection of their own while acts run on the robot's. A server that answers none while its model runs
     holds one of them for most of the inference: an act whose slowest ping took half of what the act took past the idle
     round trip (and 20 ms more than that round trip) had its pings held, and the server holds them when most acts did.
     A ping answered before the act's request reached the server says nothing either way, so the median would not do.
     `act()` returns the time its server says it took (None where it says none); one ping each `every_s` at most, so a
     server on this machine is not kept busy answering them. Returns the row and each act's (time, server's time).
-    `verify`: how the server's certificate is checked (a deployment's worker: the fingerprint the platform pinned);
-    `totals_said`: False for a deployment, whose act's whole time holds the network's and is said in no number."""
+    `verify`: how the server's certificate is checked (a deployment's worker: the fingerprint the platform pinned)."""
     from ._core import proxy
 
     slowest, held, during, totals = [], 0, [], []
@@ -245,8 +316,8 @@ def _pings_in_inference(url: str, headers: dict, ping_path: str, act: Any, idle_
                 slowest.append(max(these))
                 held += max(these) >= max(idle_s + 0.02, 0.5 * (total - idle_s))
     if not slowest:
-        took = f"took {_ms(statistics.median(t for t, _ in totals))}, too" if totals_said else "was too"
-        return Row("--", "pings in inference", f"each act {took} short to tell"), totals
+        return Row("--", "pings in inference", "each act was answered before a ping sent during it could be, so none "
+                                               "says whether the server holds them"), totals
     if 2 * held <= len(slowest):
         return Row("ok", "pings in inference", f"answered while the model ran ({len(during)} pings in "
                                                f"{len(slowest)} acts)"), totals
@@ -453,8 +524,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                                             "named in its JSON): if serve() was started there, another program answers "
                                             f"at this address; it {stream}"))
         tcp = _tcp_connect_s(url)
-        rows.append(Row("ok", "round trip", f"{len(answered)} pings answered on a kept connection"
-                                            + (", and a TCP connect" if tcp is not None else "")))
+        rows.append(_network_row(policy, len(answered), idle, tcp is not None))
 
 
         rows.append(Row("ok", "route", f"the robot's stream goes {_unsaid(proxy.route(url), url)}"))
@@ -482,7 +552,8 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
             needs = ("--observation FILE (a deployment's worker hands out none)" if name is not None else
                      "--observation FILE, or a server that hands one out at GET /example")
             why = f"needs an observation: {needs}" if observation is None else _NO_STREAM
-            rows += [Row("--", "pings in inference", why), Row("--", "server time", why), Row("--", "first act", why)]
+            rows += [Row("--", line, why) for line in ("pings in inference", "server time", "first act",
+                                                       "answers in time")]
         else:
             def act() -> float | None:
                 """One act, and the seconds its worker says it took - stats()'s worker_us: its answer's handler_ms, from
@@ -497,8 +568,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                 began = time.perf_counter()
                 first_server = act()
                 first = time.perf_counter() - began
-                row, totals = _pings_in_inference(url, headers, PING, act, idle, verify=verify,
-                                                  totals_said=name is None)
+                row, totals = _pings_in_inference(url, headers, PING, act, idle, verify=verify)
             except Exception as e:
 
 
@@ -532,6 +602,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
             else:
                 rows.append(Row("--", "first act", "its worker says nothing of its time, and an act's whole time "
                                                    "holds the network's"))
+            rows.append(_in_time_row(policy, totals, "its worker" if name is not None else "the server"))
     except httpx.HTTPError as e:
         rows.append(Row("no", "server", _unsaid(f"{type(e).__name__}: {error_text(e)}",
                                                 url if name is not None else None)))
@@ -568,11 +639,11 @@ def report(args: argparse.Namespace) -> int:
     observation = _observation_from(args.observation) if args.observation else None
     rows, status = run(args.target, token=args.token, api_key=args.api_key, observation=observation, wait_s=args.wait,
                        fingerprint=args.fingerprint)
-    width = max(len(row.name) for row in rows)
+    width, mark = max(len(row.name) for row in rows), max(3, *(len(row.status) for row in rows))
     print(f"sequence-ai check: {args.target}\n")
     for row in rows:
 
-        print(printable(f"  {row.status:<3} {row.name:<{width}}  {row.detail}"))
+        print(printable(f"  {row.status:<{mark}} {row.name:<{width}}  {row.detail}"))
     return status
 
 

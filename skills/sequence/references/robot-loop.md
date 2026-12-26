@@ -38,7 +38,9 @@ with sequence_ai.connect("<name>", observe=read_obs_user) as policy_user:
   the system's: https://generalsequences.com/docs/python/#ros2.
 - `SEQUENCES_API_KEY` in its environment.
 - Its worker starts on a GPU near the robot, not near you.
-- `sequence check <name>` says how good its link to the policy is. It connects, so it is billed as a robot is.
+- `sequence check <name> --observation <file>` says whether the policy's answers come in time on this robot's network,
+  and what to do where they do not. The file is one of its observations, a `.npz`. It connects, so it is billed as a
+  robot is.
 
 ## Without an account: a GPU of the user's own
 

@@ -65,8 +65,14 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 `sequence_ai.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
 model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
-On Linux with Python 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer. On an older one, Ubuntu 18.04 say,
-connect from Python 3.9: on 3.10 or later pip installs an old release there, 0.64.1, without a word.
+On Linux with Python 3.10 or later, it needs glibc 2.17 or musl 1.2, or newer. Where glibc is older than 2.28, as on
+Ubuntu 18.04 and JetPack 4, install it with pip, not uv: pip builds `sequence-cloud` out of its compiled files, no
+compiler is needed, and video goes through PyAV 14.2.0. Where it is older than 2.27, as on Ubuntu 16.04, name numpy too:
+`pip install sequence-ai "numpy<2.3"`.
+
+It needs the standard build of Python, not a free-threaded one (`python3.14t`): there the install stops and says so.
+In a policy's own image built on one, `models()`, `decide()`, `chat()` with a model of the platform's and `connect()` by
+a deployment's name do not work.
 
 In one environment with `lerobot[dataset]`, `sequence-ai` has to be 0.79 or later: where `pip show sequence-ai` says an
 older one, run `pip install -U sequence-ai "lerobot[dataset]"`.
@@ -76,9 +82,8 @@ Humble and Jazzy ship (1.21.5 or later) as it is
 ([with ROS 2](https://generalsequences.com/docs/python/#ros2)).
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
-General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
-3.10 or later on macOS, Linux x86_64 and aarch64 with glibc 2.28 or musl 1.2 or newer, Windows AMD64): only the platform
-needs it
+General Sequences' platform, under a proprietary license, on every machine it runs on (CPython 3.10 or
+later on macOS, Linux x86_64 and aarch64 with glibc 2.17 or musl 1.2 or newer, Windows AMD64): only the platform needs it
 ([what is open source, and what is hosted](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)).
 
 ## Quick start

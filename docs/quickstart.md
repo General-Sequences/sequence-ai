@@ -241,7 +241,7 @@ It prints:
 sequence-ai check: http://127.0.0.1:8000
 
   ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
-  ok  round trip          10 pings answered on a kept connection, and a TCP connect
+  ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
@@ -250,10 +250,11 @@ sequence-ai check: http://127.0.0.1:8000
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
   ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
+  ok  answers in time     3 of 3 acts were answered within the 3 steps at 15 Hz this policy leaves for one: the arm keeps moving
 ```
 
 Each `ok` is a part that is on; `--` is one this machine does without, or one this run could not tell; `no` would say
-what is off and why.
+what is off and why, and `slow` that answers take longer than your policy leaves for them, and what to do.
 [What is on by default, and how do I turn each part off?](what-is-on-by-default.md) has each part.
 
 ## What just ran
@@ -316,7 +317,7 @@ when a graph can capture it. Write your model so that one can:
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
   Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
@@ -327,8 +328,10 @@ Where a capture fails, its optimize line says which line of your code read a val
 optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
 ```
 
-On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
-`sequence policy status` after `CUDA graphs: off -`.
+On General Sequences' platform, a deployment's build check tries CUDA graphs for an official template's code as
+published. For your own code it tries them when you ask, with `sequence deploy --speedups trial`, and at each deploy
+after that while the version that serves has them on. Where a capture failed, its build log says the same after
+`speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
 
 ## Where to go next
 

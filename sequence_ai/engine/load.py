@@ -78,11 +78,13 @@ RESIDENT = 0.9                # a chunk this much in the page cache is in it
 SPARE = 1 << 30               # memory left over once the cache holds what a file lacks there
 SAMPLE_BYTES = 16 << 20       # each sampled read, when the kernel says nothing is cached
 HOT_GBPS = 5.0                # a sampled read faster than this is from memory
-# The first torch whose torch.load(weights_only=True) runs no code a crafted file holds: through 2.5.1 a file in the
-# legacy .tar format was still read with the full unpickler (CVE-2025-32434, GHSA-53q9-r3pm-6pq6, fixed in 2.6.0 by
-# pytorch/pytorch#145020). A checkpoint read here is often someone else's - downloaded, shared - so an older torch
-# refuses it before it is opened.
-SAFE_TORCH = "2.6.0"
+# What a crafted file does to torch.load(weights_only=True): through 2.5.1 it runs the file's code (CVE-2025-32434, the
+# legacy .tar format); through 2.9 it can corrupt memory and may run code (CVE-2026-24747). A checkpoint read here is
+# often someone else's. A torch older than OLDEST_TORCH refuses it before it is opened; one older than SAFE_TORCH reads
+# it and warns once a process (_warned), as refusing would stop the policies that run on it today.
+OLDEST_TORCH, SAFE_TORCH = "2.6.0", "2.10.0"
+_warned = threading.Event()
+_warn_lock = threading.Lock()
 
 # a dtype's name in the header: its element's bytes and numpy's name for it, where it has one
 _DTYPES = {
@@ -144,7 +146,8 @@ def read_checkpoint(source: str | os.PathLike) -> dict:
     """A checkpoint's tensors by name, as its own format reads them: safetensors (a file, or each in a folder), a
     torch file (.pth, .pt, .bin, .ckpt; its state_dict, its nested dicts' names joined by "."), or orbax (a folder
     holding _METADATA or a checkpoint; its names joined by "/"). ValueError for anything else, and for a torch file on
-    a torch older than SAFE_TORCH, which a crafted file can run code on."""
+    a torch older than OLDEST_TORCH, which a crafted file can run code on; a warning, once, on one older than
+    SAFE_TORCH, whose memory it can corrupt."""
     source = Path(source)
     if source.is_dir():
         shards = sorted(source.glob("*.safetensors"))
@@ -172,23 +175,39 @@ def _safetensors(path: Path) -> dict:
 
 
 def _torch_file(path: Path) -> dict:
-    """A torch file's tensors, read with weights_only=True on a torch that holds to it (SAFE_TORCH); ValueError on an
-    older one, before the file is opened."""
+    """A torch file's tensors, read with weights_only=True; ValueError on a torch older than OLDEST_TORCH, before the
+    file is opened."""
     import torch
 
-    # torch.__version__ compares as a version (PEP 440): 2.6.0's release candidates and nightlies, some built before
-    # the fix, count as older than 2.6.0, and a build's local label (2.6.0+cu124) does not
-    if torch.__version__ < SAFE_TORCH:
+    # torch.__version__ compares as a version (PEP 440): a release's candidates and nightlies, some built before the
+    # fix, count as older than it, and a build's local label (2.6.0+cu124) does not
+    if torch.__version__ < OLDEST_TORCH:
         raise ValueError(f"{path}: torch {torch.__version__} can run code a crafted .pth, .pt, .bin or .ckpt file "
                          f"holds, even with weights_only=True (CVE-2025-32434), so the file is not read: upgrade "
-                         f"torch to {SAFE_TORCH} or later (pip install -U torch), or use a safetensors copy of the "
+                         f"torch to {OLDEST_TORCH} or later (pip install -U torch), or use a safetensors copy of the "
                          "checkpoint")
+    if torch.__version__ < SAFE_TORCH:
+        _warn_old_torch(path, torch.__version__)
     state = torch.load(str(path), map_location="cpu", weights_only=True)
     for key in ("state_dict", "model", "module"):
         if isinstance(state, dict) and isinstance(state.get(key), dict) and len(state) <= 4:
             state = state[key]
             break
     return dict(_flat(state, "."))
+
+
+def _warn_old_torch(path: Path, version: str) -> None:
+    # Claim the warning before importing or calling warn: policies can read their first files in different threads.
+    with _warn_lock:
+        if _warned.is_set():
+            return
+        _warned.set()
+    from .._core.warn import warn
+
+    warn(f"{path} is read with torch {version}, where a crafted .pth, .pt, .bin or .ckpt file can corrupt memory "
+         f"and may run code, even with weights_only=True (CVE-2026-24747). Only read checkpoints you trust on this "
+         f"version. Install torch {SAFE_TORCH} or later (pip install -U torch, on Python 3.10 or later), or use a "
+         "safetensors copy of the checkpoint")
 
 
 def _orbax(path: Path) -> dict:

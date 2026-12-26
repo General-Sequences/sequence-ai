@@ -755,8 +755,9 @@ def test_a_server_started_again_has_the_larger_batches_ready_before_they_are_nee
            "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES": "0"}
 
     def start(*calls):
+        # a bound on a hung server, not a measure: JAX on a 4-core x86 runner takes over 240 s to start it twice
         ran = subprocess.run([sys.executable, str(EXAMPLES.parent / "tests" / "engine" / "_openpi_read_ahead.py"),
-                              *map(str, calls)], env=env, capture_output=True, text=True, timeout=240)
+                              *map(str, calls)], env=env, capture_output=True, text=True, timeout=900)
         assert ran.returncode == 0, ran.stderr[-3000:]
         return json.loads(ran.stdout.splitlines()[-1])
 

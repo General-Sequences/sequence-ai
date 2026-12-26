@@ -298,6 +298,7 @@ def connect(
     arm: str | os.PathLike[str] | None = None,
     language_model: str | None = None,
     observe: Callable[[], Any] | None = None,
+    max_observation_age_s: float | None = None,
     move: Callable[[Any], Any] | None = None,
     limits: dict[str, Any] | None = None,
     record: str | os.PathLike[str] | None = None,
@@ -398,6 +399,19 @@ def connect(
                 its control back: an answer that comes after is handed to no act. What it raises is raised as it is. A loop may still observe()
                 between acts, for a policy that reads every step. None: act() goes on what observe() handed over, as
                 ever
+    max_observation_age_s
+                the oldest observation an act may be answered from, in seconds: 2.0, say. For a robot that moving by an
+                old picture could harm - one that moves fast, next to people or to what breaks. Its age counts from
+                observe() called, or act() begun to read the robot, to when act() hands the answer back, whatever takes
+                the time: the connection, the policy, your own loop. A frame your code kept before that is older by as
+                long, and so is each step of an answer by when your loop plays it. At that age act() waits no longer:
+                it raises Unavailable, details.reason "waited", which says how old the observation is, what took the
+                time and what to do, and an answer that comes after is handed to no act. Where the policy reads every
+                observation and the connection carries fewer than the cameras make, each act waits for all those not up
+                yet, several seconds of them, and raises past this number: send smaller pictures, or fewer. It only ever
+                stops an act sooner: with observe=, 5 s stops it still. None, the default: a loop that calls observe()
+                itself is answered however long its policy takes, and, on a connection that takes seconds to carry each
+                observation, from one that is seconds old, after its first two or three acts
     move        the function that writes one step to your motors - arm_user.move_to - which policy.move(step) calls,
                 once, on the thread that called it, with the step as it was handed, after checking it: every number
                 finite, and what limits= declares. A step that fails is not written: move() raises StepRefused saying
@@ -455,6 +469,9 @@ def connect(
 
         raise InvalidRequest(f"observe= is the function act() reads the robot with - one that returns the observation, "
                              f"as observe() takes it - not {type(observe).__name__}")
+    from .act.oldest import oldest_of
+
+    oldest_s = oldest_of(max_observation_age_s)
     gate = None
     if move is not None or limits is not None:
         from .act.gate import gate_of
@@ -503,7 +520,7 @@ def connect(
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                                   on_stale=on_stale, on_resume=on_resume,
                                   arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
-                      observe, wait, gate, unlimited, recording)
+                      observe, wait, gate, unlimited, recording, oldest_s)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -522,18 +539,19 @@ def connect(
 
 
                               **({"language_model": language_model} if language_model is not None else {})),
-                  observe, wait, gate, unlimited, recording)
+                  observe, wait, gate, unlimited, recording, oldest_s)
 
 
 def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
-           unlimited: tuple | None = None, recording: Any = None) -> Any:
+           unlimited: tuple | None = None, recording: Any = None, oldest_s: float | None = None) -> Any:
     """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
     takes none of these): act() reading the robot with `observe`; move() writing through `gate` - the one gate of each
     handle one connect() made, as they drive one robot's motors; `unlimited`, (arm=, the policies, whether move= was
     given) as the robot wrote them where it gave no limits=: told where nothing checks that arm's steps (arms.unlimited);
-    `recording`, connect(record=)'s, where the steps move() writes go; and, `wait`, the policy waited for until it is
-    ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
-    then is raised: nothing is left open for a handle the robot never got."""
+    `recording`, connect(record=)'s, where the steps move() writes go; `oldest_s`, connect(max_observation_age_s=)'s,
+    which each handle holds its acts to; and, `wait`, the policy waited for until it is ready (Policy._connect_wait).
+    Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first, then is raised: nothing is left
+    open for a handle the robot never got."""
     handles = policy if isinstance(policy, tuple) else (policy,)
     try:
         if observe is not None:
@@ -542,6 +560,13 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
                 raise InvalidRequest(f"observe= is act()'s, and this connection's handle ({type(policy).__name__}) "
                                      "has no act() that reads the robot")
             chain(observe)
+        if oldest_s is not None:
+            for handle in handles:
+                holds = getattr(handle, "_no_older_than", None)
+                if holds is None:
+                    raise InvalidRequest(f"max_observation_age_s= is act()'s, and this connection's handle "
+                                         f"({type(handle).__name__}) has no act() that holds to it")
+                holds(oldest_s)
         if gate is not None:
             for handle in handles:
                 through = getattr(handle, "_move_through", None)

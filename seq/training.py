@@ -87,6 +87,7 @@ class Recipe:
     optimizer: str
     clip_norm: float | None
     lora: Lora | None
+    skip_idle_start: bool = False
 
 
 def _written_as(attr: str) -> Callable[[Any], Any]:
@@ -109,7 +110,7 @@ def _written_as(attr: str) -> Callable[[Any], Any]:
 
 @_written_as(_LOSS)
 def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
-         action_chunk_len: Any = None) -> Callable[[Any], Any]:
+         action_chunk_len: Any = None, skip_idle_start: Any = False) -> Callable[[Any], Any]:
     """`@sequence_ai.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs,
     actions).
 
@@ -120,13 +121,17 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
     it may also take `mask`, (batch_size, steps), False past an episode's end, where the episode's last action is
     repeated; `success`, (batch_size,), whether each comes from an episode labelled a success; and `intervention`,
     (batch_size, steps), whether a person drove each step. A loss that takes either of these two is handed every step
-    there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole."""
+    there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole.
+    `skip_idle_start=True`: no step of an episode before its robot moves, for a policy that learned to stand still from
+    the seconds a person took to begin."""
     if fn is not None or steps is None or batch_size is None:
         raise PolicyDefinitionError(f"@loss needs its steps and batch size: write {HOW_LOSS}")
     said = {"steps": _whole("@loss(steps=...)", steps),
             "batch_size": _whole("@loss(batch_size=...)", batch_size),
             "action_chunk_len": None if action_chunk_len is None else
-            _whole("@loss(action_chunk_len=...)", action_chunk_len)}
+            _whole("@loss(action_chunk_len=...)", action_chunk_len), "skip_idle_start": skip_idle_start}
+    if not isinstance(skip_idle_start, bool):
+        raise PolicyDefinitionError(f"@loss(skip_idle_start=...) is True or False, got {skip_idle_start!r}")
     return _mark(_LOSS, said)
 
 

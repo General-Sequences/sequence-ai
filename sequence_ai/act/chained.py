@@ -78,12 +78,6 @@ def _digest(pictures: list) -> bytes | None:
     return h.digest()
 
 
-def _policy_s(perf: Any) -> float | None:
-    """The seconds its worker says the policy's call took (perf.inference_ms): None where it says none."""
-    took = perf.get("inference_ms") if isinstance(perf, dict) else None
-    return took / 1000.0 if isinstance(took, (int, float)) and not isinstance(took, bool) and took >= 0 else None
-
-
 def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavailable:
     """What act() raises where the answer came back more than FRESH_S after the picture it was asked with was read: not
     handed back, so the robot is not moved by a scene that is gone - and nothing tried again. Unavailable, details.reason
@@ -97,7 +91,7 @@ def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavaila
 
 """
     again = " (read again once already, after a wait)" if recaptured else ""
-    policy_s = _policy_s(perf)
+    policy_s = _waits.policy_s(perf)
     split = ("" if policy_s is None else
              f" - the policy's call took {policy_s:.1f} s of them, the other {max(0.0, age_s - policy_s):.1f} s")
     return Unavailable(
@@ -112,7 +106,8 @@ def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavaila
         hint="hold the arm still and act() again: it reads the robot anew")
 
 
-def previous_not_done(waited_s: float, server: str | None = None, up: tuple | None = None) -> Unavailable:
+def previous_not_done(waited_s: float, server: str | None = None, up: tuple | None = None,
+                      most_s: float | None = None) -> Unavailable:
     """What act() raises where, under connect(observe=), the call before it - one given up on, its seat and the act's
     one thread still held - has had no answer FRESH_S after the act began: the robot is not read and nothing is asked,
     so no picture ages waiting behind it and nothing another thread hands over meanwhile is what an act is answered
@@ -137,9 +132,12 @@ def previous_not_done(waited_s: float, server: str | None = None, up: tuple | No
     why = "," if up is not None else f" - its server may still be computing it, or {other} -"
     return _waits.told_of_line(Unavailable(
         f"this act waited {waited_s:.1f} s for the call before it, given up on with no answer back{why} past the "
-        f"{_waits.FRESH_S:.0f} s an act waits in all: the robot was not read and nothing was asked",
+        + (f"{_waits.FRESH_S:.0f} s an act waits in all" if most_s is None else
+           f"{most_s:g} s max_observation_age_s gives an act to wait")
+        + ": the robot was not read and nothing was asked",
         retryable=True,
         details={"reason": "waited", "held_by": "previous_call", "waited_s": round(waited_s, 1),
+                 **({} if most_s is None else {"max_observation_age_s": most_s}),
                  "words": "the call before it had no answer back as the act's time ran out"},
         hint="hold the arm still and act() again: it waits for that call again, then reads the robot; where this "
              f"repeats, {check}"), up)
@@ -187,7 +185,13 @@ class _Overdue(Exception):
 
     def __init__(self, error: Unavailable) -> None:
         super().__init__(str(error))
-        self.error = error
+        self.error: Unavailable | None = error
+
+    def taken(self) -> Unavailable:
+        """`error`, held here no more: raised as this one is handled it holds this one, and each would keep the other,
+        with the act's frames, till the garbage collector came by."""
+        error, self.error = self.error, None
+        return error
 
 
 class _Chained:
@@ -312,11 +316,13 @@ class _Chained:
             if self._interrupt.is_set():
                 raise self._stopped()
             self._look_at_line(self._act_began)
-            waited = time.monotonic() - self._act_began
-            if waited > _waits.FRESH_S:
+            waited, most_s = time.monotonic() - self._act_began, self._oldest_s
+            if most_s is not None and most_s >= _waits.FRESH_S:
+                most_s = None
+            if waited > (most_s or _waits.FRESH_S):
                 gateway = getattr(self._t, "_gateway", None)
                 raise previous_not_done(waited, gateway.base_url if getattr(gateway, "own", False) else None,
-                                        _marked.up(self._t, self._act_began))
+                                        _marked.up(self._t, self._act_began, most_s), most_s)
             _wait_futures([before], timeout=0.02)
         self._waited_before = time.monotonic() - self._act_began
 

@@ -83,9 +83,6 @@ from .same_worker import UNHEARD_MOST_S, _Ask, _SameWorker
 
 
 
-_NO_PLACE = "no_place"
-
-
 _LEFT_OUT = "observation_left_out"
 
 
@@ -306,6 +303,10 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
         self._act_out: Optional[tuple[float, Optional[float], str]] = None
 
 
+        self._acting: Any = None
+        self.oldest_s: Optional[float] = None
+
+
 
         self.contract: Optional[dict] = None
 
@@ -380,7 +381,8 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
         self._names_none = False
 
 
-        self._left: Optional[tuple[_WorkerTransport, dict]] = None
+
+        self._left: Optional[tuple[_WorkerTransport, dict, list]] = None
         self._standby_seen = 0.0
         self._standby_ask_at: Optional[float] = None
         self._standby_ask_s = 0.0
@@ -470,7 +472,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
 
 
         self._unread: dict[str, tuple[int, int, str]] = {}
-        self._unsent: dict[str, tuple[int, str, bool, Optional[tuple]]] = {}
+        self._unsent: dict[str, tuple[int, str, str, Optional[tuple]]] = {}
         self._stream: Optional[_observe.ObserveStream] = None
         self._stream_to: Optional[_WorkerTransport] = None
 
@@ -518,6 +520,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
             raise SequencesError(f"DirectConnection does not route POST {path}")
         self._waits_until, self._posting_at = waits_until, time.monotonic()
         self._assert_open()
+        self._acting = metrics
         self._raise_refused(payload.get("episode_id"))
         self._raise_unsent(payload.get("episode_id"), connected=False)
 
@@ -568,6 +571,8 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
 
         seen, kept = self._seen_of() if own is not None else (None, False)
         numbered = self._numbered_seen if own is not None else None
+        if metrics is not None:
+            metrics.seen = numbered
         held_s, lost_since, lost_to, reached = 0.0, first_wait, None, False
         lost_on: Optional[_WorkerTransport] = None
         held_by = ("platform" if renewed else "worker") if first_wait is not None else None
@@ -598,6 +603,8 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
                 own, resets = self._own_anew(asked, fresh_at=fresh_at), self.episode_resets
                 seen = self._seen_of()[0]
                 numbered = self._numbered_seen
+                if metrics is not None:
+                    metrics.seen = numbered
                 if again and rid is not None:
 
 
@@ -872,7 +879,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
 
 
 
-                if exc.status == 429 and exc.details.get("reason") == _NO_PLACE:
+                if exc.status == 429 and exc.details.get("reason") == _observe.NO_PLACE:
                     attempts += 1
                     spent = self._window_full()
                     if (attempts > self._max_reconnects or self._past(deadline) or self._past(waits_until)
@@ -953,6 +960,10 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
             tries: list[tuple[concurrent.futures.Future, Any]] = []
             went: list[float] = []
 
+            def fills(mine: Any) -> None:
+
+                metrics.__dict__.update({k: v for k, v in mine.__dict__.items() if k != "let_go"})
+
             def go() -> None:
                 mine = copy.copy(metrics) if metrics is not None else None
                 fut: concurrent.futures.Future = concurrent.futures.Future()
@@ -984,7 +995,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
 
                         if fut.done() and not isinstance(fut.exception(), _WorkerGone):
                             if mine is not None:
-                                metrics.__dict__.update(mine.__dict__)
+                                fills(mine)
                                 if metrics.net_s is not None:
 
 
@@ -993,7 +1004,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
                     if all(f.done() for f, _ in tries):
                         fut, mine = tries[0]
                         if mine is not None:
-                            metrics.__dict__.update(mine.__dict__)
+                            fills(mine)
                         return fut.result()
                     if wait_s is None or time.monotonic() < asked + wait_s:
                         continue
@@ -1052,7 +1063,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         placing = path.startswith("/v1/act/ready") and f"session={self._session}" in path
         if placing:
 
-            self._hold.sent = True
+            self._hold.asks()
             _seat._guard_signals()
         try:
             body = self._gateway.get(path, timeout_s=self._timeout_s)
@@ -1515,7 +1526,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                    **({"outside_ms": outside_ms} if outside_ms is not None else {}),
                    **({"measures": True} if measures and outside_ms is None and not self._timing_failed else {})}
 
-        self._hold.sent = True
+        self._hold.asks()
         self._asked_n += 1
         _seat._guard_signals()
         return request
@@ -1565,7 +1576,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         self._take_contract(body)
 
         back = made is not None and self._left is not None and made is self._left[0]
-        was = self._left[1] if back else self._rotate
+        was, told = self._left[1:] if back else (self._rotate, [])
         self._rotate = body.get("rotate") if isinstance(body, dict) else None
         if isinstance(self._rotate, dict) and not was:
             self._say_moving(self._rotate)
@@ -1628,6 +1639,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
 
 
         carries_on = old is not None and not kept and self._carries_on(old, new_worker, lost)
+        self._ended_first(told)
         if self._closing() or self._worker is not old:
             new_worker.close()
             if self._closing():
@@ -1636,6 +1648,10 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         self._worker, self._dialable = new_worker, None
         new_worker.unanswered = kept and old.unanswered
         new_worker.read_each = old is not None and old.reads_each
+        if kept and self._resumed is not None and self._resumed[1] is old:
+
+
+            new_worker.switched, self._resumed = old.switched, (self._resumed[0], new_worker)
         self._epoch = epoch
         self._set_lease(ttl_s)
         if not kept:
@@ -1645,12 +1661,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
             if carries_on:
                 self._resume_episode(new_worker, lost, onto=_ONTO_ANOTHER)
             elif not kept:
-                over = self._rotate_episode(was if isinstance(was, dict) and not back else None,
-                                            reached=bool(old._opened_at))
-                if back and over:
-
-
-                    old.end_episode_behind(over)
+                there = self._open_episodes()
+                self._rotate_episode(was if isinstance(was, dict) and not back else None, reached=bool(old._opened_at))
+                self._over_there(old, there)
             try:
                 old.close()
             except Exception:
@@ -2479,6 +2492,24 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         if stopped == "tls" and len(worker._addresses) > 1:
             return ended
         return stopped == "tcp" and (ended or waited_s >= _TCP_UNANSWERED_S)
+
+    def act_there_s(self, made: Optional[float] = None) -> Optional[float]:
+        """How long the act that waits for its answer has been with its worker, and the observation it goes on - or the
+        one `made` then - (WorkerStream.act_there_s); None while no stream to one is open."""
+        stream, seen = getattr(self._worker, "_stream", None), getattr(self._acting, "seen", None)
+        if stream is None or not stream.alive:
+            return None
+        if made is None and seen:
+            made = seen[1]
+        return 0.0 if made is None else stream.act_there_s(made)
+
+    def ask_there(self) -> None:
+        """Its worker asked, never waiting, how far it has read: its pong says whether the act that waits is there
+        (act_there_s). The stream's own pings go only while its robot sends nothing (worker_transport._keep_warm), as
+        one whose camera observes on a thread of its own never does."""
+        stream = getattr(self._worker, "_stream", None)
+        if stream is not None and stream.alive:
+            stream.ping()
 
     def port_stopped(self) -> Optional[Unavailable]:
         """What an act waiting on the robot's worker raises in place of its picture's age (chained._Chained._overdue)

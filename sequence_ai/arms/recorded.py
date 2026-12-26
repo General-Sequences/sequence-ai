@@ -47,7 +47,7 @@ from ..markers import _Marked
 from .check import _raised
 from .robot import RobotArm
 from .robot import load as load_arm
-from .taken import Taken, Unfit, frame_said, one_answer
+from .taken import Taken, Unfit, frame_said, one_answer, steps_of
 
 __all__ = ["Numbers", "Recorded", "Row", "Unfit", "apart", "load", "needs_recorded", "one_step"]
 
@@ -174,7 +174,7 @@ class Recorded(Episodes):
         features = self.info["features"]
         self._names = {c: _names(f) for c, f in features.items() if f["dtype"] not in _VISUAL or c in self.cameras}
         self._wide = {c for c in self._names if c not in self.cameras and _wide(features[c])}
-        self._read_so_far = {"action": data.action, **data.numbers}         # {column: a frame a row}
+        self._read_so_far = {data.action_column: data.action, **data.numbers}      # {column: a frame a row}
         capture = self.folder / "meta" / "capture.json"
         capture = json.loads(capture.read_text()) if capture.is_file() else {}
         self._taken = Taken(data, arm, capture.get("action", ())) if capture.get("arm") else None
@@ -204,6 +204,18 @@ class Recorded(Episodes):
         own = super().fingerprint(hz=hz, horizon=horizon)
         return hashlib.sha256(f"{own} {self.arm.sha256}".encode()).hexdigest()[:32]
 
+    def sent(self, i: int, answer: Any) -> list:
+        """The steps the robot is sent for `answer`, its policy's at frame i: what the arm's action() makes of it."""
+        arm, method = type(self.arm.instance)(), self._way_back
+        try:
+            raw = one_step(arm.recorded(self._row(i, None)))[0] if self._taken is None else self._taken.raw(i)
+            method = "observation(raw)"
+            arm.observation(raw)                    # as on the robot: action() may need what it kept
+            method = "action(native, raw)"
+            return steps_of(arm.action(answer, raw))
+        except Exception as exc:
+            raise self._raises(i, method, exc) from exc
+
     def _observation(self, i: int) -> Any:
         return self._turned(i)[0]
 
@@ -223,8 +235,12 @@ class Recorded(Episodes):
         except Unfit as exc:
             raise InvalidRequest(f"{frame_said(self, i)}: {self.arm.name}'s {exc}") from None
         except Exception as exc:
-            raise InvalidRequest(f"{frame_said(self, i)}: {self.arm.name}'s {method} raised "
-                                 f"{_raised(exc, Path(self.arm.module.__file__).parent)}") from exc
+            raise self._raises(i, method, exc) from exc
+
+    def _raises(self, i: int, method: str, exc: Exception) -> InvalidRequest:
+        """What the arm's `method` raised of frame i."""
+        return InvalidRequest(f"{frame_said(self, i)}: {self.arm.name}'s {method} raised "
+                              f"{_raised(exc, Path(self.arm.module.__file__).parent)}")
 
     @property
     def _way_back(self) -> str:

@@ -3,6 +3,127 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.81.0 — 2026-12-24
+
+`sequence check` says whether your policy answers in time, a training can be tested on episodes held out of it, and `sequence deploy --dry-run` checks your project's requirements.
+
+### Added
+
+- `sequence train --hold-out 5` on your own GPU tests what it trained on 5 episodes it did not learn from, and `@loss(skip_idle_start=True)` leaves out the steps before your robot moves.
+- `connect(max_observation_age_s=2.0)` names the oldest observation your robot may act on, and past it `act()` raises.
+- `sequence deploy --dry-run` says, before anything is built, what the platform could not install of your `requirements.txt`, `pyproject.toml` or `poetry.lock`.
+
+### Upgrading
+
+A robot whose machine cannot take it connects again at its next `act()`, which is answered. Since 0.79 it could stand
+still for 5 s at each `act()`, raise that its picture was too old, and stay on that machine.
+
+A robot that could hurt someone by moving on an old picture can name the oldest it may act on,
+`connect(max_observation_age_s=2.0)`. At that age `act()` raises `Unavailable`, and an answer that comes after is handed
+to no act.
+
+When the machine under your robot is gone and another takes over, a policy that reads every observation begins there from
+the newest one, and your robot acts within seconds. 0.80.0 first sent what your robot had made meanwhile, for 10 s or
+more on a connection its pictures half fill. A warning still says how many are left out, and now which.
+
+After a network that was out for half a minute or more, a robot's loop written as the FAQ shows holds the arm and goes
+on, as it did in 0.79.0. In 0.80.0, where a thread of your own reads the camera, `act()` could give the reason
+`"observation"` for a picture that was only not sent, and that loop ended: it gives `"network"` now.
+
+A robot whose policy reads every observation goes on by itself where the platform gave it another worker while no
+`act()` was called: a person drove it, or your loop skips `act()` after `observe()` raised. `observe()` refused each
+observation from then on, until your program called `act()`.
+
+On Linux and macOS, a robot's program that was killed or crashed, and is started again on the same machine, no longer
+takes a second slot, or starts one more GPU where yours is full: the slot it left is given back as it connects, not 60 s
+later. In a container made anew each time, or after the computer itself restarted, it is 60 s, as before. For that,
+sequence-ai keeps a small file in `~/.local/state/sequence-ai/seats` while a program holds a slot, with no key in it.
+
+When a robot moves to another worker between two episodes with its camera still on, the place it leaves is free at once
+instead of after 5 minutes, except with `buffer_workers` or `connect(lines=)`.
+
+On a robot's computer that is always busy, each large picture sent as it is takes less CPU than in 0.80.0.
+
+`sequence check` says `slow` where answers come later than the steps your policy leaves for them, whether the network or
+the policy is, and what to do. Nothing changes for a script that runs it: it ends with 0 where your answers are only
+slow, as it did. Its `round trip` line is named `network`.
+
+`sequence deploy --dry-run` now exits 2 where the platform's Linux and Python cannot install what your project's own
+files ask for, and says why in the words the build would end on. It let such a project through before, and the build
+failed minutes into the deploy. A package with no wheel for them, which the build makes from its source, is named. What
+it cannot check, such as a `uv.lock` or a `setup.py`, it says, and lets through. It needs `uv` on your machine, and
+takes up to half a minute the first time.
+
+`sequence deploy` of a name you have deployed already ends with what its check found of the speed-ups where it tried
+them, `CUDA graphs: on (acts 8.24× faster)` or off and why. Where it did not, as for code of your own, it says how to
+ask for them.
+
+An `Image`'s `env()`, `apt_install()` and `run_commands()` refuse, as you declare them, what an image's build cannot
+take: a variable's name with a space or a quote in it, a value or a package with a line break, and two commands written
+as one. Such a build failed after your deploy had sent everything, or took the next line for a step of its own. Write
+the value on one line, or ship it with `add_local_file()`. End each line of a longer command but the last with a
+backslash, or give each command as an argument of its own. `sequence serve` and `sequence train` refuse such a file too.
+
+With `sequence serve`, what your policy compiles itself, such as a TensorRT engine, need not be compiled at each start:
+put it in the folder the environment variable `SEQ_COMPILED_DIR` names, and build it where that folder has none. It is
+kept for the next start until your code, your weights, an installed package or the GPU changes. Read the variable in
+`__init__`.
+
+With `sequence train --hold-out 5` on your own GPU, once the training is done, the policy and the one it began from are
+each asked what to do at up to 100 frames of the 5 episodes kept out: a few minutes more. The run then ends with a line
+for each number of an action, how far the policy is from what was done, before the training and after it. That shows a
+training that went wrong. It does not say how often your robot will finish the task. Without `--hold-out` nothing
+changes: it learns from the episodes it did.
+
+A training learns from the same steps as before unless your `@loss` says `skip_idle_start=True`. A person often takes a
+second or two to begin, and a policy that learned from those steps can stand still on your robot. `sequence data show`,
+`sequence volume put` and a training say so where a tenth of a dataset's episodes or more do, for half a second or more.
+
+`sequence train` saves a policy that almost fills the GPU. As it began, at each checkpoint and after its last step it
+took several GB more for a moment, and could end there with `CUDA out of memory`. It takes 0.1 GB now.
+
+`sequence train` reads a dataset that openpi's own scripts wrote, by the names it has: `actions`, `joint_position` and
+`exterior_image_1_left` among them. It was refused for having no column named `action`. One you put on the platform
+before trains as it is.
+
+`load.pack_from()` and `load.read_checkpoint()` of `sequence_ai.engine` warn once where they read a `.pth`, `.pt`,
+`.bin` or `.ckpt` file on torch 2.6 to 2.9, and read it as they did. A crafted file can corrupt memory there and may run
+code (CVE-2026-24747). Only read checkpoints you trust on these torch versions. Upgrade torch to 2.10 or later, on
+Python 3.10 or later, or use a safetensors copy.
+
+`sequence gpu add --place` reads a city's name the same way in every country, where it took the US city of that name
+first: `Paris`, `Melbourne` and `Vienna` are now the ones in France, Australia and Austria. A name of several cities is
+the largest of them where it has ten times the people of each other one. Any other is refused, with the cities it could
+be and nothing added: `San Jose`, `Santa Clara` and `Cambridge` are, and so is a misspelled one, `Seatle`. Where a
+script names a city alone, add its state or its country, `"San Jose, CA"`. `larger_city` is no longer in what
+`sequence_ai.gpu.add()` returns. Older releases, and requests of your own to the API, read names as they did.
+
+A policy whose worker failed to start says so after the first time, where it said that no worker ran until a second one
+had failed: `sequence policy ls` and `sequence policy status` say when, and the error your policy raised, and so do the
+console's list and the policy's page.
+
+`sequence gpu ssh`, `logs`, `save`, `allow` and `rm` take the name you gave a GPU with `--name`, in place of its id.
+While two of your GPUs go by one name, from when you add the second until it runs, they ask which by its id.
+
+On a network that lets out port 443 alone, `sequence connect` reaches a container policy by that port, as a robot
+already reaches a policy.
+
+A client that sends a container policy more than about 1 MB at a time through `sequence connect` has all of it sent now.
+Every release since 0.71.0 could leave the end of such a request behind now and then: the client waited for its answer
+for ever, with no error, until it connected again.
+
+`sequence usage --policy` of a policy or a robot-use agent the platform serves, `system-pi05-droid` for one, says how
+long you used it and what that cost, as your bill counts it, where it said `$0.00 for 0.000 card-hours`.
+
+`sequence usage --policy` with a name you have since changed says what the policy is called now, and since when, where
+it showed `$0.00` alone.
+
+On a Linux with glibc older than 2.28, as Ubuntu 18.04 and JetPack 4 have, `pip install sequence-ai` installs this
+release, where it stopped at `Failed to build 'av'`. Where glibc is older than 2.27, as on Ubuntu 16.04 and CentOS 7,
+name numpy too: `pip install sequence-ai "numpy<2.3"`. uv, which cannot install it there, says to use pip. On a computer
+it does not run on, a free-threaded Python (3.14t) among them, the install stops and says what it needs, where it
+installed an old release.
+
 ## 0.80.0 — 2026-12-24
 
 Camera pictures reach your policy sooner on a slow upload, every pixel the same, a training waits less for its data, and a GPU that failed comes back with your files.

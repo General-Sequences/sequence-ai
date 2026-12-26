@@ -42,6 +42,7 @@ answer_user = policy_user.act()
 | Folder | What it keeps | At most |
 |---|---|---|
 | `~/.cache/sequence-ai/jax` | The programs a JAX policy compiled. | 4 GiB |
+| `~/.cache/sequence-ai/compiled` | What a policy compiled itself, such as a TensorRT engine, and put in the folder `$SEQ_COMPILED_DIR` names. | 4 GiB of each policy's older ones |
 | `~/.cache/sequence-ai/optimize` | Which speed-ups a PyTorch policy's checks turned on: `cuda_graphs` and `whole_graph`. | 8 MiB |
 
 - **It is worked out again when something changes.** JAX compiles again when the computation, the GPU or its own version
@@ -54,6 +55,9 @@ answer_user = policy_user.act()
 - **To clear it, delete the folder.** As a server starts, files past the limit go, what was unused longest first.
 - **Your own folder for JAX.** Set `JAX_COMPILATION_CACHE_DIR` and JAX keeps its programs there, with no limit of ours.
   Set it to nothing, and JAX keeps none.
+- **What your policy compiles itself.** `$SEQ_COMPILED_DIR` is an empty folder at first, and again when a file of your
+  policy or its weights, an installed package or the GPU changes. Read it in `__init__`: what your file reads as it is
+  imported is a folder of that start alone. Set it to a folder of your own to keep one whatever changes.
 
 The CUDA graphs themselves are captured again at each start. `--torch-compile`, `--tensorrt` and `--precision fp8` keep
 what they build in `compile`, `tensorrt` and `fp8` beside those folders, and are checked at every start, because they

@@ -39,8 +39,14 @@ The same package goes on the GPU and on the robot: Python 3.10 or later, on Linu
 `sequence_ai.Image.debian_slim(python="3.10")` - or the one its base image has, `python="image"`. The speed-ups use your
 model's own torch (2.4 or later) or JAX (0.4.30 or later).
 
-On Linux with Python 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer. On an older one, Ubuntu 18.04 say,
-connect from Python 3.9: on 3.10 or later pip installs an old release there, 0.64.1, without a word.
+On Linux with Python 3.10 or later, it needs glibc 2.17 or musl 1.2, or newer. Where glibc is older than 2.28, as on
+Ubuntu 18.04 and JetPack 4, install it with pip, not uv: pip builds `sequence-cloud` out of its compiled files, no
+compiler is needed, and video goes through PyAV 14.2.0. Where it is older than 2.27, as on Ubuntu 16.04, name numpy too:
+`pip install sequence-ai "numpy<2.3"`.
+
+It needs the standard build of Python, not a free-threaded one (`python3.14t`): there the install stops and says so.
+In a policy's own image built on one, `models()`, `decide()`, `chat()` with a model of the platform's and `connect()` by
+a deployment's name do not work.
 
 In one environment with `lerobot[dataset]`, `sequence-ai` has to be 0.79 or later: where `pip show sequence-ai` says an
 older one, run `pip install -U sequence-ai "lerobot[dataset]"`.
@@ -50,9 +56,8 @@ Humble and Jazzy ship (1.21.5 or later) as it is
 ([with ROS 2](https://generalsequences.com/docs/python/#ros2)).
 
 `sequence-ai`, the open-source framework, is Apache-2.0. The install brings `sequence-cloud` with it, the client of
-General Sequences' platform, under a proprietary license, on every machine one of its wheels installs on (CPython
-3.10 or later on macOS, Linux x86_64 and aarch64 with glibc 2.28 or musl 1.2 or newer, Windows AMD64): only the platform
-needs it
+General Sequences' platform, under a proprietary license, on every machine it runs on (CPython 3.10 or
+later on macOS, Linux x86_64 and aarch64 with glibc 2.17 or musl 1.2 or newer, Windows AMD64): only the platform needs it
 ([what is open source, and what is hosted](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-open-source-and-what-is-hosted.md)).
 
 ## Quick start
@@ -654,7 +659,7 @@ It prints:
 sequence-ai check: http://127.0.0.1:8000
 
   ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
-  ok  round trip          10 pings answered on a kept connection, and a TCP connect
+  ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
@@ -663,10 +668,11 @@ sequence-ai check: http://127.0.0.1:8000
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
   ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
+  ok  answers in time     3 of 3 acts were answered within the 3 steps at 15 Hz this policy leaves for one: the arm keeps moving
 ```
 
 Each `ok` is a part that is on; `--` is one this machine does without, or one this run could not tell; `no` would say
-what is off and why.
+what is off and why, and `slow` that answers take longer than your policy leaves for them, and what to do.
 [What is on by default, and how do I turn each part off?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md) has each part.
 
 ## What just ran
@@ -729,7 +735,7 @@ when a graph can capture it. Write your model so that one can:
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
   Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
@@ -740,8 +746,10 @@ Where a capture fails, its optimize line says which line of your code read a val
 optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
 ```
 
-On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
-`sequence policy status` after `CUDA graphs: off -`.
+On General Sequences' platform, a deployment's build check tries CUDA graphs for an official template's code as
+published. For your own code it tries them when you ask, with `sequence deploy --speedups trial`, and at each deploy
+after that while the version that serves has them on. Where a capture failed, its build log says the same after
+`speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
 
 ## Where to go next
 
@@ -1195,9 +1203,19 @@ The first line is what `frames.resize_image` raises, the second what `frames.enc
 
 Python 3.9 or later on the robot; 3.10 or later for `sequence serve` and for video.
 
-On Linux with 3.10 or later, it needs glibc 2.28 or musl 1.2, or newer: Ubuntu 20.04 and Debian 10 have that, Ubuntu
-18.04 and JetPack 4 do not. There pip installs `sequence-ai` 0.64.1, an old release, without a word: use Python 3.9,
-which gets the newest one and connects to a server of your own.
+On Linux with 3.10 or later, it needs glibc 2.17 or musl 1.2, or newer. Where glibc is older than 2.28, as on Ubuntu
+18.04 and JetPack 4, install it with pip, not uv: pip builds `sequence-cloud` out of its compiled files, no compiler is
+needed, and video goes through PyAV 14.2.0, the last with a wheel there. On Python 3.14 there is none, and pictures go as
+they are. Where glibc is older than 2.27, as on Ubuntu 16.04 and CentOS 7, name numpy too, `pip install sequence-ai
+"numpy<2.3"`, on Python 3.10 to 3.13: numpy's later releases have no wheel there.
+
+### `sequence-ai ... does not install on this computer`
+
+The line after it says what the computer lacks. `It needs a Python with the GIL: python3.14, not python3.14t.` is the
+free-threaded Python; `It needs glibc 2.17 or later.` a Linux older than CentOS 7.
+
+`uv does not install sequence-ai ... on this computer` comes where glibc is older than 2.28: uv asks for the newest PyAV,
+which has no wheel there. pip installs the one that has: `uv pip install pip`, then `python -m pip install sequence-ai`.
 
 ## Connecting
 
@@ -1300,9 +1318,9 @@ Until one is let through, `connect()` and `wait_until_ready()` warn with what to
 meets the same. Where your network lets connections out directly, `NO_PROXY=*` in the robot's process makes them
 directly.
 
-`sequence policy shell` and `sequence connect` reach a worker at port 8080 alone, as does `sequence-ai` 0.76.0 and
-earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone comes from one
-of those: ask for that port, or run the robot on a network that lets it out.
+`sequence policy shell` reaches a worker at port 8080 alone, as do `sequence connect` before 0.81.0 and `sequence-ai`
+0.76.0 and earlier, and a few workers have no name to be reached at on port 443. An error that names port 8080 alone
+comes from one of those: ask for that port, or run the robot on a network that lets it out.
 
 ```text
 sequence_ai.errors.Unavailable: the platform answered, but this machine's network did not let it reach its worker, on port 8080 or port 443, for 6 s (worker unreachable after 4 reconnect attempts: the stream to the worker did not open: on port 8080 and port 443, the proxy http://proxy.example:3128 (HTTPS_PROXY) refused CONNECT (403 Forbidden) - where this network lets it out directly, set NO_PROXY=* for this robot's process to make its connections directly (1 try in 0.0 s, the last in its TCP connect)): hold the arm still - on this network every act meets the same until it lets this machine's connections out to port 8080 or port 443 (hint: a firewall or a proxy may stop this machine's connections to port 8080 or port 443: ask your network admin to let WebSocket (wss) connections out to *.w.gpu.generalsequences.com on port 443, with no TLS inspection, or to port 8080, or run the robot on a network that reaches it)
@@ -1412,7 +1430,8 @@ sequence_ai.errors.InvalidRequest: observe(): this observation cannot be sent - 
 depends on why that observation did not reach the policy:
 
 - **`observe()` refused it**: `observe()` the next one, or call `end_episode()`.
-- **The connection was down when you called `observe()`** (`was not sent`, an `Unavailable`): call `observe()` again.
+- **The connection was down when you called `observe()`** (`was not sent`, an `Unavailable`): call `observe()` again, as
+  the loop in the next entry does. `details["reason"]` is `"network"`.
 - **The server refused it**, such as one it could not read, or one larger than a smaller `limit=` you gave `serve()`:
   call `end_episode()`. No later act of that episode is answered.
 
@@ -1457,6 +1476,28 @@ worker's port.
 The same is raised where your own code waited: `act()` after `wait_until_ready()`, or after a pause that followed an
 `act()` that raised, with no `observe()` in between. The message then says how long your robot waited for its policy.
 Read the robot after the wait.
+
+### `Unavailable: the observation this act goes on is ... s old and no answer has come back, past the ... s max_observation_age_s allows ...`
+
+Your robot connects with `max_observation_age_s=`, and the observation reached that age before its act was answered.
+`act()` waits no longer, and an answer that comes after is handed to no act. Hold the arm, read the robot again and act,
+as in the entry above: the loop there handles this error too. The error says what took the time, and so does
+`details["held_by"]`:
+
+- `"network"`: the observation was on its way up. Send smaller pictures, or connect with `pictures="auto"`. Once it is
+  known what your connection carries, the error begins with that.
+- `"policy"`: its server had it, or was still at the act before it, and your policy had not answered. Make the policy
+  [faster](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-make-a-policy-faster-without-changing-its-outputs.md), or name a larger number if the robot may move
+  by a picture that old.
+- `"worker"`: its server was starting, gone, or had no room for it.
+- `"robot"`: your loop took that time between `observe()` and `act()`, or called `act()` again with no `observe()`
+  since, or the function you gave `observe=` took it to read the robot.
+- `"previous_call"`: with `observe=`, the act before it, given up on, had no answer back yet. The robot was not read.
+
+To choose the number, time `observe()` and `act()` together on your robot, and stay above that: below it, no act is
+answered. Where your policy reads every observation (`@sequence_ai.observe`) and your connection carries fewer than your
+cameras make, each act waits for all those not up yet, several seconds of them, and is refused past your number. Send
+smaller pictures, or fewer, so that your connection keeps up.
 
 ### `Conflict: observation ... of episode ... was not taken ...`
 
@@ -1619,9 +1660,9 @@ you chose even on a slow connection.
 ### `Unavailable: this robot's connection carries about ... a second, and an observation, ... takes about ... s to go up`
 
 One observation takes longer to go up than the 5 s a picture may be old. With `connect(observe=)` no act is answered.
-Where your loop calls `observe()` itself, the first two acts on a worker raise this, and each after them is answered,
-from a picture as old as an observation takes to go up. The error says what your connection carries a second, how long
-one observation takes and what would keep up, from the first act on, and a warning says it once.
+Where your loop calls `observe()` itself, the first two or three acts on a worker raise this, and each after them is
+answered, from a picture as old as an observation takes to go up. The error says what your connection carries a second,
+how long one observation takes and what would keep up, from the first act on, and a warning says it once.
 `connect(..., pictures="auto")` sends the next picture at the quality your connection carries, and your acts are answered
 from then on. Smaller pictures or fewer cameras keep up too; fewer observations a second do not, as each one alone takes
 too long.
@@ -2174,7 +2215,10 @@ that runs in bfloat16 is half the bytes to read.
 
 A `.pth`, `.pt`, `.bin` or `.ckpt` checkpoint is read with torch 2.6 or later: an older torch can run code a crafted
 file holds even with `weights_only=True` ([CVE-2025-32434](https://nvd.nist.gov/vuln/detail/CVE-2025-32434)), so
-`pack_from` refuses one there. Safetensors and orbax checkpoints are read with any version.
+`pack_from` refuses one there. With torch 2.6 to 2.9 it is read, and a warning says once that a crafted file can corrupt
+memory there, which may run code too ([CVE-2026-24747](https://nvd.nist.gov/vuln/detail/CVE-2026-24747)). Only read
+checkpoints you trust on these torch versions. Upgrade torch to 2.10 or later, which needs Python 3.10 or later, or use
+a safetensors copy: safetensors and orbax checkpoints are read with any version.
 
 ## What it saves
 
@@ -2294,7 +2338,7 @@ that changes the outputs is checked at every start. [What it keeps for the next
 start](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start) says when the checks run again, and
 how to clear the folder.
 
-A graph sees what its call is given, and no change you make to the model itself between acts: a number or a LoRA adapter
+A graph sees what its call is given, and no change you make to the model itself between acts: a number or a LoRA
 set on it, a picture encoded and kept on it. Hand such a thing to the call as an argument. A tensor is read again on each
 act, and each other value gets a graph of its own.
 
@@ -2429,7 +2473,7 @@ A module is graphed only when a graph can capture it. Write your model so that o
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
   Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
@@ -2440,8 +2484,10 @@ Where a capture fails, its optimize line says which line of your code read a val
 optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
 ```
 
-On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
-`sequence policy status` after `CUDA graphs: off -`.
+On General Sequences' platform, a deployment's build check tries CUDA graphs for an official template's code as
+published. For your own code it tries them when you ask, with `sequence deploy --speedups trial`, and at each deploy
+after that while the version that serves has them on. Where a capture failed, its build log says the same after
+`speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
 
 ## Check it on your GPU
 
@@ -2663,6 +2709,7 @@ answer_user = policy_user.act()
 | Folder | What it keeps | At most |
 |---|---|---|
 | `~/.cache/sequence-ai/jax` | The programs a JAX policy compiled. | 4 GiB |
+| `~/.cache/sequence-ai/compiled` | What a policy compiled itself, such as a TensorRT engine, and put in the folder `$SEQ_COMPILED_DIR` names. | 4 GiB of each policy's older ones |
 | `~/.cache/sequence-ai/optimize` | Which speed-ups a PyTorch policy's checks turned on: `cuda_graphs` and `whole_graph`. | 8 MiB |
 
 - **It is worked out again when something changes.** JAX compiles again when the computation, the GPU or its own version
@@ -2675,6 +2722,9 @@ answer_user = policy_user.act()
 - **To clear it, delete the folder.** As a server starts, files past the limit go, what was unused longest first.
 - **Your own folder for JAX.** Set `JAX_COMPILATION_CACHE_DIR` and JAX keeps its programs there, with no limit of ours.
   Set it to nothing, and JAX keeps none.
+- **What your policy compiles itself.** `$SEQ_COMPILED_DIR` is an empty folder at first, and again when a file of your
+  policy or its weights, an installed package or the GPU changes. Read it in `__init__`: what your file reads as it is
+  imported is a folder of that start alone. Set it to a folder of your own to keep one whatever changes.
 
 The CUDA graphs themselves are captured again at each start. `--torch-compile`, `--tensorrt` and `--precision fp8` keep
 what they build in `compile`, `tensorrt` and `fp8` beside those folders, and are checked at every start, because they
@@ -3158,7 +3208,8 @@ shows how to get the same numbers for your own link.
   before the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its
   answer unless `connect(timeout_s=...)` says longer. With `connect(observe=)`, as the
   [Quickstart's loop](https://github.com/General-Sequences/sequence-ai/blob/main/docs/quickstart.md#5-run-the-robots-loop) connects, it is 5 s and `timeout_s` does not lengthen it: no
-  arm moves on an older picture.
+  arm moves on an older picture. For a robot that can hurt someone, `connect(max_observation_age_s=...)` makes it
+  shorter.
 - **Several robots on one GPU.** `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])`, above. One replica of a model per GPU:
   [How many robots can one GPU serve?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-many-robots-can-one-gpu-serve.md)
 - **No GPU near the robot.** [How do I get a GPU near my robot?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-get-a-gpu-near-my-robot.md)
@@ -3350,7 +3401,8 @@ trained: `sequence serve pusht --weights pusht-trained` serves it
 ```
 
 Trained on 191 of the demonstrations, its answers to 152 frames of the other 15 were off by 32.5 on average, on a
-table 512 wide; a hand that never moves is off by 50.
+table 512 wide; a hand that never moves is off by 50. [`--hold-out`](#test-it-on-episodes-it-did-not-learn-from) says
+how far yours is.
 
 On a GPU you added with `sequence gpu add`, copy `pusht-trained` off it and remove it once training ends: it is billed
 until you do.
@@ -3543,6 +3595,10 @@ its revisions.
 - **Names.** An observation holds what the dataset does, by the same names: `observation.state`, an array;
   `observation.images.top`, `(height, width, 3)` uint8 RGB; and `task`, the episode's instruction. Depth saved as
   16-bit or float images comes as it was saved, `(height, width)`.
+- **A dataset openpi's scripts wrote** is read as it is, by the names it has: `image`, `wrist_image`, `state`, and
+  `actions` in the place of `action`. So is any other with no name that begins `observation.`: its pictures and its
+  floats, and no reward, no counter and no other form of the action, which your robot does not send. The run says which
+  columns it takes for what the robot saw, and which it does not read.
 - **Rate.** Its frames a second are a whole multiple of the policy's `hz`: 30 train a policy at 30, 15 or 10.
 - **Memory.** The pictures a run has decoded stay in memory until it ends, in up to a quarter of the machine's, and its
   next pass over the dataset does not decode them again.
@@ -3686,6 +3742,25 @@ robot is connected, `policy_user.version` reads the same:
 - **An episode a person drove whole** has the policy's name alone.
 - **`sequence data export`** writes the same six with each episode of a recording.
 
+## Before the robot moves
+
+A person often takes a second or two to begin, and the dataset holds them: a policy can learn from those steps to stand
+still, and then never sets off on your robot. `sequence data show` and a training say how many episodes begin with the
+robot standing for half a second or more, and for how long. This leaves out the steps before each episode's robot moves:
+
+```python
+import sequence_ai
+
+
+class Towels_user:
+    @sequence_ai.loss(steps=20_000, batch_size=64, skip_idle_start=True)
+    def loss_user(self, observations_user, actions):
+        ...
+```
+
+It moves once a number of its action or of its `observation.state`, or any number read of a dataset openpi's scripts
+wrote, is 3% as far from where it began as it goes in that episode. A robot that goes as slowly all along is not standing.
+
 ## Failures
 
 An episode is a failure where the dataset says so: in its `meta/episodes`, `success` is false or `episode_success` is
@@ -3739,6 +3814,41 @@ that holds a finished run, or one of another recipe, dataset or weights, is refu
 A number kept as a plain attribute, such as how many updates an average of the weights has had, begins again at what
 the constructor gave it: keep it in a buffer.
 
+## Test it on episodes it did not learn from
+
+`--hold-out 15` keeps 15 episodes out of the training, evenly spaced over the dataset. Once it is trained, the policy is
+built as `sequence serve` builds it and asked what to do at frames of those, 100 at the most, and so is the one it
+began from:
+
+```bash
+sequence train pusht --dataset hf://lerobot/pusht --hold-out 15
+```
+
+```text
+training 413K numbers in 12 weights on 23,723 frames, 1,000 steps of 64
+holding out 15 of 206 episodes, which it does not learn from: 6, 20, 34, 48, 61, 75, 89, 103, 116, 130, 144, 157, 171, 185, 199
+...
+testing it on the 15 episodes held out: 100 answers, after the training and as it was before
+off from what was done, on average     before    trained
+  motor_0                                35.6       27.7
+  motor_1                                34.5       28.4
+```
+
+Each line is a number of an action: how far the policy's is from what was done there, on average over the steps a robot
+plays of each answer. Untrained, this one has the hand stay about where it is. With `--arm` they are the numbers your
+robot is sent, by its own names and in its own units.
+
+This shows a training that went wrong: a number no nearer than before, or one far behind the others. It does not say how
+often your robot will finish the task. It takes a few minutes more, on a GPU that is billed too. Without `--hold-out`
+the policy learns from every episode, and nothing is tested.
+
+- The episodes are of those it learns from end to end: none labelled a failure, none a person took over, and none your
+  data holds twice, whose copy it would learn from.
+- With `skip_idle_start=True` it is asked from where the robot moves.
+- A run that was stopped is tested once it is done, and goes on only with the same `--hold-out`.
+- Where `--weights` names an earlier training, `before` is that one, and the run says so where it may have learned from
+  the episodes held out of this one.
+
 ## What it writes
 
 The folder is `./<the policy's name>-trained`, or the one `--out` names:
@@ -3746,7 +3856,8 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
 - `trained.safetensors`: the weights training changed, and what `@sequence_ai.stats` was handed. The policy above has every
   weight in it, 1.7 MB; with a LoRA it holds the LoRA's matrices and what `whole=` names.
 - `log.jsonl`: `step` and `of` how many, `loss`, what else your loss returned, `lr`, `steps_s`, the time `at`, and in
-  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run.
+  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run. With `--hold-out`, one more:
+  `held_out`, how many `answers` were asked for, and how far each number was `before` and once `trained`.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 
@@ -4862,19 +4973,22 @@ a test named after each line holds it.
 | With `connect(move=)`, `move(step)` checks each step before your function writes it | Every number finite; with `limits=`, one number at each cell it declares (a key that holds no number, such as a robot-use agent's `"thinking"`, goes as it is), each within its `low` and `high`, and within `max_step` of the step written before it, the first measured from `reset(at)` | `StepRefused`, saying which number is off and by how much: nothing written, and every `move()` after it refused until `reset(at)` |
 | With `connect(record=)`, `move(step)` reads the robot before it checks the step, and a thread writes what the robot saw and the step it took to your disk. An episode begins with its first `act()` or `observe()`, or with the first step moved with `intervention=True`: a step before it, as one that brings the arm home, is moved and not recorded | One read more a step. What waits for the disk: 2 s of steps, or 30 s while the disk still takes the episode before them, and 256 MB | A warning says why, and that episode is not kept: the robot goes on, and its next episode is recorded. So it does where the robot cannot be read before a step: the step is written all the same. `close()` waits 30 s at most for the last one, and says that it does |
 | With `connect(observe=)`, `act()` waits for its answer | Until 5 s after the act began, its wait for the call before it counted in; or after its last read, where it read the robot again after a wait | `Unavailable` (details.reason `"waited"`), saying the answer has not come back; one that comes after goes to no act |
+| With `connect(max_observation_age_s=2.0)`, your own number of seconds, `act()` waits for its answer, however your loop reads the robot | Until the observation it goes on is that old, counted from `observe()`, or from when `act()` began to read the robot: the connection, the policy's own time and your loop's all count. It only ever stops an act sooner than the other lines here say | `Unavailable` (details.reason `"waited"`), saying how old the observation is, what took the time (details.held_by) and what to do; an answer that comes after goes to no act |
 | Once the robot runs, an act waits for its worker: one starting in place of the last, a place in line, its connection made again, room on it | 30 s an act, or `startup_timeout_s` if you set it lower; for a connection that is still opening, until the picture you gave `observe()` is 5 s old; the policy's own time on an answer is not cut | `Unavailable`, naming the time limit when it ends the wait |
 | A server that holds as much from its robots as it has room for turns more observations away, and they are sent again until it takes them | Until the picture the act goes on is 5 s old | `Unavailable` (details.reason `"waited"`), saying there was no room; the next `act()` tries again |
 | With `pictures="auto"`, only pictures sent without a `Video` wrapper go as video keyframes while the connection cannot carry them as they are. Cameras wrapped in `Video` keep the quality you chose even on a slow connection. | No coarser than QP 28; back to pictures as they are only as an episode begins | At QP 28, where an observation still takes over 0.15 s to go up, you are told once that smaller pictures, or fewer a second, would keep up, and the least a connection has to carry |
-| Your connection takes over 5 s to carry one observation | Seen while an act waits, from the first observation on | With `connect(observe=)` each act raises `Unavailable` (details.reason `"waited"`, details.upload_s how long one observation takes), saying first what the connection carries and what would keep up: `pictures="auto"` where it does. Where your loop calls `observe()` itself, the first two acts on a worker raise it, and each after them is answered from a picture that old |
+| Your connection takes over 5 s to carry one observation | Seen while an act waits, from the first observation on | With `connect(observe=)` each act raises `Unavailable` (details.reason `"waited"`, details.upload_s how long one observation takes), saying first what the connection carries and what would keep up: `pictures="auto"` where it does. Where your loop calls `observe()` itself, the first two or three acts on a worker raise it, and each after them is answered from a picture that old |
 | A policy that reads each act's newest observation, on a connection that cannot carry them all | One observation on its way at a time, the newest waiting | Those between are left out, never queued behind |
-| A policy with `@sequence_ai.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried, or the first of it not answered for in 5 s; and on any connection, one that is out too, what its server keeps of an episode, 960 observations or 60 MB, once the first of it has waited 5 s | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried, or how many wait and for how long none has reached it; nothing is queued behind it, nothing left out, and the episode goes on once the network is back and what waited has gone up. Where the platform has put the robot on another worker by then, one that cannot go on with the episode begins a new one from the last 5 s of what waited, and a warning says how many are left out |
+| A policy with `@sequence_ai.observe`, which is sent every observation, on a connection that cannot carry them all | What waits to go up: 5 s of it, at what the connection carried, or the first of it not answered for in 5 s; and on any connection, one that is out too, what its server keeps of an episode, 960 observations or 60 MB, once the first of it has waited 5 s | `observe()` raises `Unavailable` (details.reason `"backlog"`), saying what your cameras make and what the connection carried, or how many wait and for how long none has reached it; nothing is queued behind it, nothing left out, and the episode goes on once the network is back and what waited has gone up. Where the platform has put the robot on another worker by then, one that cannot go on with the episode begins a new one with your robot's newest observation, so that its next act waits for none of those before it, and a warning says how many are left out, and which |
 | An act reconnects after a failed try, a lost connection, or its worker stopping for good | 10 reconnects in any 60 s for this connection, including switches to standby | The error gives the limit, the counts for standby switches and gateway reconnects, and how long to wait before calling `act()` again, rounded up to a whole second. When most were standby switches, it names the deployment in `sequence policy status <name>` so you can see why its worker stopped. `wait_until_ready()` still works when your code asks for it |
 | When its worker is gone and the platform has no other - the deployment is stopped, or the platform does not answer - an act asks the platform again | At most 10 times in any 60 s: at once, then 1 s after it last asked, 2 s, 4 s, 8 s, and every 10 s. While a worker starts, or the robot is in line, as often as the platform says; while its own worker is silent and still tried (the next line), every 2 s | An act in between raises what the platform last answered. Once there is a worker, the next act that asks goes on there |
+| `observe()` that refuses an observation, as none has reached its policy, asks the platform which worker your robot is on now, and your robot goes there: with that observation refused, no `act()` would | Once every 6 s while it refuses | `observe()` goes on raising `Unavailable` (details.reason `"backlog"`), with what the platform last said. Once your robot reaches a worker, `observe()` takes the next observation |
 | An act its worker leaves unanswered goes back to that worker the moment the network lets it through again, while the platform is asked where the robot's place is. With a standby, it goes there at once instead | About 6 s an act, or 30 s while the platform has not answered; and 3 times in a row with no act answered there | What the platform answered is raised, or that the worker was not reached. The next `act()` tries again |
 | While an act waits for the platform to say which worker its robot goes to, a connection to the platform that went with the network is left for a new one | A new one tried once a second. The platform is asked again only where it did not get the question, or the network went before its answer came | After 30 s, `Unavailable`; the next `act()` asks again |
 | A connection that went silent - the network dropped without a word - is left for a new one to the same worker, whether your robot acts or only observes. One whose worker is only busy, or whose network is only slow, is kept | Looked for once nothing has come of the worker for 4 s, on a slow network 3 s after what is on its way had time to arrive: a new connection tried once a second, and every 5 s after a minute, while your robot observes or acts | Your robot goes on on the new one, in the same episode, and an act that was on its way is run once. While none opens, `act()` raises as the lines above say |
 | A robot that only observes keeps the observations it sent, to send again should its worker need them | 960 of them, 60 MB of them, or the last 5 s, whichever is more | The oldest are let go. Only a server of your own that is started again before the episode's first act would have needed them: the policy begins a new episode there |
 | `close()`, and the end of a `with`, gives the robot's seat back, waits for an act still on its way, sends the last reports and ends the episode | 5 s for all of it, on a network that is gone too; what `connect(record=)` still has to write to your disk is waited for besides, 30 s at most | The act is let go of: `act()` raises `Interrupted`, saying the policy was closed, on the thread that waits in it, and a line on stderr says no answer came. A second Ctrl+C ends the program without the wait for the network |
+| `connect()` gives back the seat of a robot's program that died on the same machine, killed or crashed, before it asks for its own. For that, a file in `~/.local/state/sequence-ai/seats` names the seat each program holds, with no key in it, written as the robot connects and removed as it closes | 3 s for all of them, on Linux and macOS. A program still running keeps its seat, and so does one on another machine that shares your home folder | The seat runs out on its own, 60 s after its program's last word, as that of a container made anew does |
 | A robot goes on acting on its worker while the platform is slow or cannot be reached, and asks the platform again behind its acts | 1 hour with no answer from the platform at all | `Unavailable` (details.reason `"platform_unheard"`), saying for how long. The same policy goes on once the platform answers |
 | On a network that lets out port 443 alone, a robot goes by that port, and tries the port it could not reach again, beside what it does | 10 s later, then twice as long after each time, once an hour at most, while the robot is connected | It goes on once an hour: one connection, which no act waits for. Once that port answers, the robot goes to any port again |
 
@@ -4890,16 +5004,21 @@ Ctrl-C does not reach, connects with `wait=False` and calls `wait_until_ready()`
 - **It never hands back an answer to a picture more than 5 s old.** With `connect(observe=)`, the age is counted from
   the moment `act()` read the robot, on the robot's own clock, and `act()` gives your loop back its control at most
   about 5 s after it began, a wait for the call before it counted in: it waits no longer for the answer, and one that
-  comes after is handed to no act. Without `observe=`, sequence-ai bounds only the waits for your policy: a picture that
+  comes after is handed to no act. For a robot that can hurt someone or break something by moving on an old picture -
+  one that moves fast, or next to people - write how old is too old for it, `connect(..., max_observation_age_s=2.0)`:
+  no act is answered from an observation older than that, with `observe=` or without, whatever took the time. A frame
+  your own code kept before it handed it over is older by as long: check that there, as `newest_frame_user()` below
+  does. And the picture goes on ageing while your robot plays the answer: play fewer steps of each where that matters.
+  Without `observe=` and that number, sequence-ai bounds only the waits for your policy: a picture that
   a wait (a start, a line, a dropped network, a server with no room for more pictures) left more than 5 s old is never
   answered from, whether `act()` waited or your code did: in `wait_until_ready()`, by polling `ready()`, or by pausing
   after an `act()` that raised. So call `observe()` after the wait. The time your policy takes to answer is not in the 5
   s, so leaving `observe=` out is no faster way to be safe, and neither is the time your own loop takes between
   `observe()` and `act()`. Either way `act()` raises `Unavailable`, details.reason `"waited"` - or `"network"` where it
   waited for a worker whose port this machine's network does not let it reach, said with the port and what to let
-  through. Where your connection takes over 5 s to carry every observation, only the first two acts on a worker raise so
-  if you leave `observe=` out: each after them is answered, from a picture as old as an observation takes to go up, and
-  a warning says how long that is.
+  through. Where your connection takes over 5 s to carry every observation, only the first two or three acts on a worker
+  raise so if you leave `observe=` out: each after them is answered, from a picture as old as an observation takes to go
+  up, and a warning says how long that is.
 - **It never calls the function you give `connect(observe=)` on a thread of its own.** Only the thread that calls
   `act()` calls it, and with `connect(record=)` the one that calls `move()` too, one call at a time, so a camera or a
   motor bus that is not safe from two threads needs nothing more. A `move()` that records reads the robot itself: hold
@@ -5012,6 +5131,10 @@ sequence-ai's own tests, each named after what it holds:
   `test_a_worker_change_checks_the_pictures_age_before_replaying_the_act`,
   `test_observe_reads_again_even_after_a_short_worker_change`,
   `test_observe_waits_for_a_cold_worker_before_it_reads_the_robot`
+- An answer to a picture older than your robot allows:
+  `test_page_no_act_is_answered_from_an_observation_older_than_the_robot_allows`,
+  `test_a_policy_that_takes_longer_is_said_to`, `test_an_answer_that_comes_in_the_moment_between_is_held_to_it_too`,
+  `test_it_only_ever_stops_sooner`
 - A step not handed back: `test_page_an_answer_not_handed_back_was_computed_all_the_same`
 - Your robot is yours to stop:
   `test_page_at_its_limit_act_hands_back_nothing_and_an_arm_on_velocities_keeps_its_last_command_till_your_except`
@@ -5036,6 +5159,11 @@ sequence-ai's own tests, each named after what it holds:
   `test_red_a_line_silent_for_longer_than_an_act_waits_is_gone_back_to_by_the_next`,
   `test_red_a_worker_that_opens_and_answers_nothing_is_left_to_the_platform`,
   `test_with_a_standby_the_act_goes_there_at_once_and_its_worker_is_not_dialed`
+- The platform asked as `observe()` refuses:
+  `test_red_a_loop_that_acts_on_no_refused_observation_is_connected_again`,
+  `test_red_acts_that_raise_with_each_refusal_keep_no_robot_from_the_worker_that_started_meanwhile`,
+  `test_a_robot_that_makes_no_act_stays_on_its_worker_till_the_platform_names_another`,
+  `test_a_robot_refused_while_nothing_is_reached_connects_no_oftener_for_it`
 - Asking the platform through an outage: `test_red_asked_while_the_network_is_out_it_is_answered_soon_after`,
   `test_red_an_answer_lost_with_the_network_is_asked_for_again`,
   `test_with_the_network_there_it_is_asked_once_at_once_on_the_connection_kept_open`
@@ -5063,7 +5191,8 @@ sequence-ai's own tests, each named after what it holds:
 - A port its network stopped: `test_red_a_port_stopped_is_tried_again_ever_less_often_and_one_try_at_a_time`,
   `test_red_a_network_of_443_alone_stays_one_and_no_act_waits_for_a_try`
 - An act behind its observations: `test_red_an_act_waits_till_the_observation_it_follows_is_written_whole`,
-  `test_red_on_a_slow_line_the_acts_first_piece_comes_after_the_last_of_its_observation`
+  `test_red_on_a_slow_line_the_acts_first_piece_comes_after_the_last_of_its_observation`,
+  `test_an_act_goes_behind_the_observation_its_connection_is_making_ready_to_go`
 - Pictures: `test_never_lowers_picture_quality_without_auto`,
   `test_never_lowers_picture_quality_without_auto_keyframes_neither`, `test_auto_floor_is_qp_28_and_said_there`,
   `test_auto_back_to_pictures_as_they_are_only_as_an_episode_begins`, `test_upload_keeps_only_the_newest_frame_waiting`
@@ -5075,6 +5204,10 @@ sequence-ai's own tests, each named after what it holds:
   `test_an_every_frame_policys_burst_is_never_refused_while_nothing_of_the_line_is_measured`,
   `test_a_policy_that_reads_each_acts_newest_alone_is_never_refused_for_what_waits_on_the_same_line`
 - `on_stale` uses the policy’s timing: `test_on_stale_is_called_by_the_watchers_own_thread_with_no_act_or_check`
+- The seat of a program that died: `test_red_the_seat_of_a_program_that_died_goes_back_before_the_next_one_asks`,
+  `test_two_programs_at_once_each_keep_their_own_seat_and_give_back_their_own`, `test_a_file_of_another_machines_asks_nothing`,
+  `test_red_a_copy_of_the_file_of_a_program_still_at_work_gives_nothing_back`,
+  `test_a_platform_that_does_not_answer_holds_the_next_program_up_for_a_bounded_time`
 - What you are told: `test_page_a_camera_that_hands_the_same_picture_twice_and_a_loop_that_observes_before_each_act_too_are_each_said_once`,
   `test_slow_upload_warning_reports_the_measured_median_observation_age`,
   `test_warning_said_once_with_its_numbers`, `test_warning_not_said_for_a_stall`,
@@ -5118,7 +5251,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
 | Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@sequence_ai.sample` |
-| Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks neither again ([what it keeps](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
+| Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB), what any policy put in `$SEQ_COMPILED_DIR` (`~/.cache/sequence-ai/compiled`) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks none of it again ([what it keeps](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
 | One write | Each response leaves the server in one write | always on |
@@ -5137,6 +5270,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 for every size ([how](#why-each-part-is-on)) | `pictures="auto"` uses the same crf 23 for a marked Video |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as it is: the policy is handed the very bytes `observe()` was, compressed losslessly on the way (zstd level 1), as the differences between its pixels where the server reads those and that saves time. Nothing compresses it harder: where the connection cannot carry it, you are told once ([how](#why-each-part-is-on)) | `pictures="auto"`: as they are where the connection carries them, else a video keyframe of its own at QP 17, 23 or 28, never coarser. `pictures="keyframes"`: a video keyframe of its own, lossy, at the QP its size sets, whatever the connection |
 | A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@sequence_ai.observe` is sent every one, none left out: where what waits would take over 5 s to go up, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
+| How old the picture an act goes on may be | With `observe=`, 5 s, the policy's own time counted in. Without it only the waits for your policy are bounded, at 5 s: an act may be answered from an older picture where the policy or the connection takes longer | `max_observation_age_s=2.0`: no act is answered from an observation older than that, whatever took the time. Write it for a robot that can hurt someone or break something by moving on an old picture ([what it does](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-does-sequence-ai-do-on-its-own.md)) |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
 | Lost and refused | An observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | always on |
@@ -5150,7 +5284,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=`, `timeout_s=`, `observe=`, `move=`, `limits=`, `record=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
+`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `move=`, `limits=`, `record=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
 
 ## Check what is on
 
@@ -5164,7 +5298,7 @@ Against the [Quickstart](https://github.com/General-Sequences/sequence-ai/blob/m
 sequence-ai check: http://127.0.0.1:8000
 
   ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
-  ok  round trip          10 pings answered on a kept connection, and a TCP connect
+  ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses
   --  BBR                 macOS has no BBR, and needs none for the window
@@ -5173,10 +5307,12 @@ sequence-ai check: http://127.0.0.1:8000
   ok  pings in inference  answered while the model ran (3 pings in 3 acts)
   ok  server time         the server says it took 0.3 ms of a 1.8 ms act; the rest was outside it, on the network and in this machine
   ok  first act           4.7 ms, the next ones 1.8 ms (observation from GET /example)
+  ok  answers in time     3 of 3 acts were answered within the 3 steps at 15 Hz this policy leaves for one: the arm keeps moving
 ```
 
-A `no` line says what is off and why. It sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes
-`--observation FILE` for a server that hands out no example. It exits 0 when no line says `no`.
+A `no` line says what is off and why, and a `slow` one that answers take longer than your policy leaves for them, and
+what to do. The check sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes `--observation FILE` for a server
+that hands out no example. It exits 0 when no line says `no`.
 
 ## Why each part is on
 
@@ -5287,10 +5423,10 @@ The service's client, `sequence-cloud`, is not in this package: it has the secti
 `sequence-cloud` is General Sequences' client for its hosted service. It is not open source: it is published on PyPI
 under a proprietary license, the LICENSE it carries, and is not in this repository.
 
-`pip install sequence-ai` installs it with sequence-ai on every machine one of its wheels is built for: CPython 3.10
-or later on macOS, Linux x86_64 and aarch64 with glibc 2.28 or musl 1.2 or newer, and Windows AMD64. Elsewhere
-sequence-ai is installed alone, and `sequence doctor` says which this machine is, except on an older Linux, where Python
-3.10 or later gets an old release of it ([what do I install](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md#what-do-i-install)).
+`pip install sequence-ai` installs it with sequence-ai on every machine it runs on: CPython 3.10 or later on macOS,
+Linux x86_64 and aarch64 with glibc 2.17 or musl 1.2 or newer, and Windows AMD64. Elsewhere sequence-ai is installed
+alone, and `sequence doctor` says which this machine is; an older Linux and a Python without the GIL are refused as you
+install, in words ([what do I install](https://github.com/General-Sequences/sequence-ai/blob/main/docs/faq.md#what-do-i-install)).
 
 It adds what is called by a name on the platform:
 

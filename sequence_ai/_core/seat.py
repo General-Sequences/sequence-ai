@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from ..errors import SequencesError
+from . import seat_left as _seat_left
 from . import worker_addresses as _addresses
 
 if TYPE_CHECKING:
@@ -43,7 +44,7 @@ class _SeatHold:
     back when the connection is collected, or when the process exits, must hold no reference to the connection itself
     (one would keep it alive for ever)."""
 
-    __slots__ = ("gateway", "model", "session", "pid", "sent", "until")
+    __slots__ = ("gateway", "model", "session", "pid", "sent", "until", "kept", "over")
 
     def __init__(self, gateway: Transport, model: str, session: str) -> None:
         self.gateway, self.model, self.session = gateway, model, session
@@ -52,6 +53,28 @@ class _SeatHold:
 
         self.sent = False
         self.until = math.inf
+        self.kept: Optional[_seat_left.Kept] = None
+        self.over: Optional[bool] = None
+
+    def asks(self) -> None:
+        """This session is about to ask the platform for a place, or whether it has one: it may hold one from here on. The
+        first time, the seats of programs that died on this machine go back before it asks (seat_left): its disk is read
+        and written then and as it ends, never while its robot moves."""
+        if self.sent:
+            return
+        self.sent = True
+        if not getattr(self.gateway, "own", False):
+            aside(self._look, _seat_left.WITHIN_S)
+
+    def _look(self) -> None:
+        _seat_left.give_back(self.gateway)
+        self.kept = _seat_left.keep(self.gateway.base_url, self.model, self.session)
+        self._put_away()
+
+    def _put_away(self) -> None:
+        """Its file gone with its seat, or left to the next program where its seat was not given back: once it ended."""
+        if self.over is not None and self.kept is not None:
+            (self.kept.gone if self.over else self.kept.let_go)()
 
 
 
@@ -65,49 +88,54 @@ RELEASE_TRY_S = 3.0
 _RELEASE_AGAIN_S = (0.2, 0.5, 1.0, 1.5, 2.0)
 
 
-def _give_back(hold: _SeatHold, within_s: float = RELEASE_S) -> None:
+def _give_back(hold: _SeatHold, within_s: float = RELEASE_S) -> bool:
     """Give `hold`'s seat back now (POST /v1/act/release) - or its place in line - instead of when it runs out, so the
     next robot in line starts at once. Called by close() and the end of a `with`, and - through weakref.finalize -
     when the connection is collected or the process exits without either: a robot whose program ends, or raises out,
     without close() does not hold its seat until it runs out. Once at most (the finalizer runs once); never in a
     process forked from the one that connected; best effort, never raises. One the platform did not answer just now is
     asked again, within `within_s` of the first ask (RELEASE_S; an act's own, as it reseats, one try's: _reseat); past it
-    the seat runs out on its own."""
+    the seat runs out on its own. Whether the platform answered: it holds none of this session's then."""
     if not hold.sent or os.getpid() != hold.pid:
-        return
+        return False
     from ..errors import Unavailable
 
     deadline = time.monotonic() + within_s
     for again in (*_RELEASE_AGAIN_S, None):
         left = deadline - time.monotonic()
         if left <= 0.05:
-            return
+            return False
         try:
             hold.gateway.post("/v1/act/release", {"model": hold.model, "session": hold.session},
                               timeout_s=min(RELEASE_TRY_S, left))
-            return
+            return True
         except Unavailable as exc:
 
 
             if again is None:
-                return
+                return False
             pause = max(again, exc.retry_after_s or 0.0)
             time.sleep(max(0.0, min(pause, deadline - time.monotonic() - 0.05)))
         except Exception:
-            return
+            return False
+    return False
 
 
 def _finally(hold: _SeatHold) -> None:
     """A connection's finalizer: its seat given back within what close(), or the process's exit, has for it
     (hold.until) - a round trip however late it runs. A seat that a connect brings after it has the whole of RELEASE_S
     (DirectConnection._no_seat_left)."""
-    _give_back(hold, within_s=min(RELEASE_S, max(_END_OPEN_S, hold.until - time.monotonic())))
+    given = _give_back(hold, within_s=min(RELEASE_S, max(_END_OPEN_S, hold.until - time.monotonic())))
+    if os.getpid() == hold.pid:
+        hold.over = given
+        if hold.kept is not None:
+            aside(hold._put_away, _END_OPEN_S)
 
 
 def aside(call: Callable[[], Any], within_s: float) -> None:
     """`call()` on a daemon thread of its own, waited for `within_s` at most: giving a seat back may look the platform's
-    name up, which no timeout of a request's bounds, and which on a network that is gone takes as long as the machine's
-    resolver tries. Here where the process makes no more threads, as it ends (Python 3.12 on)."""
+    name up, or read a disk across a network, which no timeout of a request's bounds, and which on a network that is gone
+    takes as long as the machine tries. Here where the process makes no more threads, as it ends (Python 3.12 on)."""
     thread = threading.Thread(target=call, daemon=True, name="seq-give-back")
     try:
         thread.start()

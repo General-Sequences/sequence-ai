@@ -37,7 +37,7 @@ import signal
 import threading
 import time
 from collections import Counter, OrderedDict, deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 from pathlib import Path
@@ -46,7 +46,7 @@ from typing import Any, NamedTuple, Optional
 from ..errors import InvalidRequest, MissingPackage
 from . import convert, lerobot, stack, trained
 from .cuda_graphs import modules_of
-from .lerobot_check import _and, with_numpy
+from .lerobot_check import IDLE_HOW, _and, idle_said, idle_start, with_numpy
 
 __all__ = ["Batches", "Stopped", "interval", "needs", "not_finished", "run"]
 
@@ -259,6 +259,15 @@ def _what(learned: Any, horizon: int) -> str:
             + ". A loss that takes `success` or `intervention` is handed every step")
 
 
+def _held_out(numbers: list, named: Sequence, episodes: int) -> str:
+    """Which of a run's `episodes` are held out of it, by the `numbers` each dataset has them by (lerobot.numbered), in
+    a sentence. `named`: what its user calls each."""
+    several = len(numbers) > 1
+    each = [", ".join(map(str, some)) + f" of {name}" * several for some, name in zip(numbers, named) if some]
+    return (f"holding out {sum(map(len, numbers)):,} of {_many_of(episodes, 'episode')}, which it does not learn from: "
+            f"{_and(each)}")
+
+
 def _nothing(learned: Any, horizon: int) -> str:
     """Why a run has nothing to learn from."""
     if not learned.taken:
@@ -323,9 +332,9 @@ def _not_ours(path: Path) -> InvalidRequest:
 
 
 def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_size: int,
-        lora: Optional[Mapping] = None, clip_norm: Optional[float] = None, out: str | os.PathLike,
-        begin: Optional[str | os.PathLike] = None, seed: int = 0, threads: Optional[int] = None,
-        about: Optional[Mapping] = None, say: Callable[[str], Any] = print) -> Path:
+        lora: Optional[Mapping] = None, clip_norm: Optional[float] = None, skip_idle: bool = False,
+        hold_out: Sequence[int] = (), out: str | os.PathLike, begin: Optional[str | os.PathLike] = None, seed: int = 0,
+        threads: Optional[int] = None, about: Optional[Mapping] = None, say: Callable[[str], Any] = print) -> Path:
     """
     Train `policy`, an instance, on `data` (engine.lerobot's Episodes, or Together), and return the file of what
     changed, in `out`. An episode labelled a failure is left out, and what the policy did in one a person took over
@@ -336,7 +345,8 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     (it, {name: number}); optimizer(weights) returns a torch optimizer, or several and their learning rate schedulers,
     a tuple. `lora`: {"rank", "alpha", "on", "whole"} (engine.trained). `clip_norm`: the most the gradients' norm may be
     (None: any). `begin`: the folder an earlier run wrote, to train on from there, with the statistics that one had.
-    `threads`: how many read the data (None: one a processor).
+    `skip_idle`: nothing is learned of an episode before its robot moves. `hold_out`: the episodes nothing is learned
+    of, by their places in `data` (lerobot.held_out). `threads`: how many read the data (None: one a processor).
 
     A run that was stopped goes on where its last checkpoint in `out` was written. InvalidRequest for one of another
     recipe or dataset; Stopped as the machine is told to stop (SIGTERM, Ctrl-C), once a checkpoint is written and then
@@ -344,16 +354,26 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     comes in, and the run goes on.
     """
     needs("torch", "safetensors")
+    import numpy as np
     import torch
 
     out = Path(out)
     not_finished(out)
     out.mkdir(parents=True, exist_ok=True)
     asks = _WEIGHS & set(inspect.signature(getattr(policy, loss)).parameters)
-    learned = None if asks else data.learned()
-    among = None if learned is None or len(learned.frames) == len(data) else learned.frames
+    learned, waited = None if asks else data.learned(skip_idle), int(data.idle.sum()) if skip_idle else 0
+    frames = (~data.idle).nonzero()[0] if asks and skip_idle else None if learned is None else learned.frames
+    kept = {}                                       # said of the run only where any are: another run's is as it was
+    if len(hold_out):
+        frames = np.arange(len(data)) if frames is None else frames
+        frames = frames[~np.isin(data.episode[frames], hold_out)]
+        kept = {"held_out": lerobot.numbered(data, hold_out)}
+    among = None if frames is None or len(frames) == len(data) else frames
     if among is not None and not len(among):
-        raise InvalidRequest(_nothing(learned, data.horizon))
+        raise InvalidRequest("the robot moves in no episode that is learned: there is nothing to learn from with "
+                             "@loss(skip_idle_start=True)" if skip_idle and (asks or len(data.learned().frames)) else
+                             _nothing(learned, data.horizon))
+    every = learned is None or not (learned.failures or learned.taken)      # none left out by what its labels say
     _seed(seed)
     stats = (trained.stats_of(begin) if begin is not None else None) or lerobot.stats(data, among)
     handed = trained.hand_stats(policy, stats)
@@ -364,8 +384,9 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     recipe = {**{k: v for k, v in (about or {}).items() if k != "datasets"},    # a dataset is told by what is in it
               "steps": steps, "batch_size": batch_size, "seed": seed, "lora": dict(lora) if lora else None,
               "clip_norm": clip_norm, "dataset": data.fingerprint(),
-              "episodes": "all" if among is None else "successes" if not learned.taken else
+              "episodes": "all" if every else "successes" if not learned.taken else
               "successes, and where a person took over what they drove",
+              **({"skip_idle_start": True} if skip_idle else {}), **kept,
               "model": {n: list(t.shape) for n, t in weights.items()},
               "begin": None if begin is None else trained.prints(weights),
               "loss": _source(policy, loss),
@@ -386,12 +407,20 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, steps: int, batch_
     say(f"training {_many(count)} numbers in {len(weights)} weights"
         + (f" (LoRA of rank {lora['rank']} on {pairs} layers)" if lora else "")
         + f" on {len(data) if among is None else len(among):,} frames, {steps:,} steps of {batch_size}")
-    if among is not None:
+    if not every:
         say(_what(learned, data.horizon))
+    if waited:
+        say(f"left out: {_many_of(waited, 'step')} before the robot moves, at the start of "
+            f"{int((data.waits_s > 0).sum()):,} of {_many_of(len(data.waits_s), 'episode')}")
+    elif not skip_idle and (stand := idle_said(idle_start(data.waits_s), len(data.waits_s))):
+        say(f"{stand}: {IDLE_HOW}")
+    if kept:
+        named = (about or {}).get("datasets") or [part.folder for part in getattr(data, "parts", ())] or [""]
+        say(_held_out(kept["held_out"], named, data.episodes))
 
     def leave(**more: Any) -> Path:
-        return trained.save(policy, weights, out, {**(about or {}), "steps": steps, "batch_size": batch_size, **more},
-                            stats if handed else None)
+        return trained.save(policy, weights, out, {**(about or {}), **kept, "steps": steps, "batch_size": batch_size,
+                                                   **more}, stats if handed else None)
 
     roots = list(modules_of(policy).values())
     was = [(m, m.training) for root in roots for m in root.modules()]
@@ -732,9 +761,9 @@ class _Checkpoint:
                 self.path.with_name(STEP).write_text(str(step))     # after it: never a step it has not got to
                 self.next = time.monotonic() + interval(took)
             except Exception as exc:                        # raised where the run is: this may be a thread of its own
-                self.failed = exc if isinstance(exc, OSError) else self._refused(held) or exc
                 with contextlib.suppress(OSError):
-                    self.part.unlink()
+                    self.part.unlink()                      # first: once it is raised, the run has left its folder
+                self.failed = exc if isinstance(exc, OSError) else self._refused(held) or exc
 
         if wait:
             put()
@@ -823,9 +852,12 @@ def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping
         both("action_chunk_len=", was["action_chunk_len"], now["action_chunk_len"])
     elif was["horizon"] != now["horizon"]:
         both("action_chunk_valid_len=", was["horizon"], now["horizon"])
-    for name in ("steps", "batch_size", "clip_norm", "seed"):
+    for name in ("steps", "batch_size", "clip_norm", "seed", "skip_idle_start"):
         if name in other:
             both(f"{name}=", there.get(name), here.get(name))
+    kept, keeps = (sum(map(len, recipe.get("held_out") or ())) or None for recipe in (there, here))
+    if kept != keeps:
+        both("--hold-out", kept, keeps)
     if "lora" in other and there["lora"] and here["lora"]:
         a, b = ({**one, "alpha": None if one.get("alpha") == one["rank"] else one.get("alpha")}
                 for one in (there["lora"], here["lora"]))   # where nobody says one it is the rank
@@ -870,7 +902,7 @@ def _checkpoint(path: Path) -> dict:
 
 
 def _load(path: Path) -> dict:
-    """A checkpoint, its tensors read from the disk as they are used. It runs no code: whoever wrote it."""
+    """A checkpoint of a run's own, its tensors read from the disk as they are used."""
     import torch
 
     return torch.load(path, map_location="cpu", weights_only=True, mmap=True)

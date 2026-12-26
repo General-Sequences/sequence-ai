@@ -204,6 +204,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     from seq.training import trains
     from sequence_ai.engine.adapter import RegisteredAdapter
     from sequence_ai.engine.episodes import PolicyCopy
+    from sequence_ai.engine.kept import compiled_dir
 
     folder = Path(folder)
     _, cls = load_folder(folder, name, verb="serve")
@@ -223,6 +224,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)
     if over is not None:
         say(goes_over(spec, over))
+    compiled_dir(spec.name, _files(folder, dirs, over), say=say)
 
     adapter = RegisteredAdapter(cls, SimpleNamespace(registration=reg, cls=cls))
     adapter.load(dirs, trained=over)
@@ -236,6 +238,22 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     copy.runs = _runs(spec, folder, own, over, dirs)
     return Served(spec.name, copy.call, copy.batch, examples[0] if examples else None, adapter.shutdown, copy,
                   examples, _plays(spec))
+
+
+def _files(folder: Path, dirs: Any, over: str | None) -> list:
+    """What a policy is built from, as what it compiles itself is kept by (engine.kept.compiled_dir): each file of its
+    folder that `sequence deploy` would take, and of its weights, by its place, its size and its date."""
+    from seq import discover
+
+    weights = [str(each) for each in [*(dirs.values() if isinstance(dirs, dict) else [dirs]), over] if each]
+    paths = [folder] if folder.is_file() else [path for path, _ in discover.files_of(folder.resolve())]
+    paths += [Path(top, name) for each in weights for top, _, names in os.walk(each) for name in names]
+    found = []
+    for path in paths:
+        with contextlib.suppress(OSError):
+            is_now = path.stat()
+            found.append([str(path), is_now.st_size, is_now.st_mtime_ns])
+    return [weights, sorted(found)]
 
 
 def _runs(spec: Any, folder: Path, own: dict[str | None, str], over: str | None, dirs: Any) -> dict:

@@ -51,8 +51,13 @@ and its config, and show the user each with file and line:
   answer, `[[...]]`, behind `command`, one step of `action`'s.
 - **Where a person took over**, as `connect(record=)` records it, only the steps from which they drove a whole chunk are
   learned, unless the loss takes `intervention`, `[batch, steps]`, or `success`.
+- **Where `sequence data show <dataset>` says that episodes begin with the robot standing still**, a policy can learn to
+  stand: `skip_idle_start=True` in `@sequence_ai.loss` leaves those steps out.
 - **Failures are left out** where the dataset labels them, unless the loss takes `success`, one a frame. To label them:
   `sequence data label <dataset> 3 7 12-20 --failed`, and the others with `--success`.
+- **To test it on episodes it did not learn from**, `--hold-out 5` keeps 5 out, and the run ends with how far each number
+  of the policy's actions is from what was done in them, before the training and after it. It shows a training that went
+  wrong, not how often the robot finishes the task. It takes the GPU a few minutes more.
 - **To let the user see it**, `sequence volume put <volume> hf://<org>/<repo>`, or a folder in its place, keeps it on
   the platform, its episodes played at https://app.generalsequences.com/datasets/. Storage past 100 GB is billed.
 - **Keep it in the constructor** if only training needs it: `def __init__(self, weights_dir, *, training=False)`.

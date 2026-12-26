@@ -73,7 +73,7 @@ A module is graphed only when a graph can capture it. Write your model so that o
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA adapter, a number set on it or a picture kept on it, and it goes on answering as before the change.
+  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
   Or serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
@@ -84,8 +84,10 @@ Where a capture fails, its optimize line says which line of your code read a val
 optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist
 ```
 
-On General Sequences' platform, a deployment's build log says the same after `speed-ups: off -`, and
-`sequence policy status` after `CUDA graphs: off -`.
+On General Sequences' platform, a deployment's build check tries CUDA graphs for an official template's code as
+published. For your own code it tries them when you ask, with `sequence deploy --speedups trial`, and at each deploy
+after that while the version that serves has them on. Where a capture failed, its build log says the same after
+`speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
 
 ## Check it on your GPU
 

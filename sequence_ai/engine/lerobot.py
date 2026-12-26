@@ -47,7 +47,20 @@ import numpy as np
 from sequence_ai.base.codec.marked import on_one_thread
 
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import _VISUAL, _WIDE, _inside, _reading, check, data_files, no_action, read_info, with_numpy
+from .lerobot_check import (
+    _DRIVEN,
+    _VISUAL,
+    _WIDE,
+    _inside,
+    _reading,
+    action_of,
+    check,
+    data_files,
+    no_action,
+    observed,
+    read_info,
+    with_numpy,
+)
 
 __all__ = ["Episodes", "Learned", "Together", "stats"]
 
@@ -57,8 +70,6 @@ _LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_b
 # how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
 # and megabytes of decoded pictures
 _OPEN_VIDEOS = 64
-# a frame's column that says a person drove it: LeRobot's own name for it, then what other recorders call it
-_DRIVEN = ("intervention", "complementary_info.is_intervention", "is_intervention", "info.is_intervention")
 
 
 class Learned(NamedTuple):
@@ -92,7 +103,8 @@ class Episodes:
                 f"if its robot was to observe {meant:g} a second and ran late, write it again with sequence data "
                 f"export --fps {meant:g}" if self.exported and abs(self.fps - meant) < 0.15 * meant else
                 "train on a dataset whose frame rate is a whole multiple of the policy's hz"))
-        if "action" not in features:
+        self.action_column = action_of(features)
+        if self.action_column is None:
             raise InvalidRequest(f"{folder} has {no_action(features)}")
         with _reading(self.folder):
             self._sent = self._sent_as()
@@ -136,9 +148,10 @@ class Episodes:
         """The frames of its successes, by their numbers."""
         return np.flatnonzero(self.success[self.episode])
 
-    def learned(self) -> Learned:
+    def learned(self, skip_idle: bool = False) -> Learned:
         """What a policy learns of it: of a success, or an episode that has no label, every step; where a person took
-        over in it, only those from which they drove the whole chunk, as the policy's own are what they corrected."""
+        over in it, only those from which they drove the whole chunk, as the policy's own are what they corrected.
+        `skip_idle`: none before the episode's robot moves."""
         hand, last, driven = self.intervention, self.end[self.episode] - 1, np.ones(len(self), bool)
         for step in range(self.horizon if hand.any() else 0):
             at = np.arange(len(self)) + step * self.stride
@@ -146,7 +159,7 @@ class Episodes:
         # one that a person drove from end to end is a demonstration
         took = self.success & np.logical_or.reduceat(hand, self.start) & ~np.logical_and.reduceat(hand, self.start)
         won, taken = self.success[self.episode], took[self.episode]
-        frames = won & (driven | ~taken)
+        frames = won & (driven | ~taken) & ~(self.idle & skip_idle)
         begins = hand & ~np.r_[False, hand[:-1]]
         begins[self.start] = hand[self.start]
         time = np.cumsum(begins & won)                              # which of the times a person drove each frame is of
@@ -196,11 +209,10 @@ class Episodes:
 
         found = check(self.folder)
         self.left_out, self.unread, self._between = found.left_out(), found.unread, found.between
-        self.cameras = [k for k, f in features.items() if k.startswith("observation.") and f["dtype"] in _VISUAL
-                        and k not in self.unread]
+        seen = {k: f for k, f in observed(features).items() if k not in self.unread}
+        self.cameras = [k for k, f in seen.items() if f["dtype"] in _VISUAL]
         self.files = [f for f in data_files(self.folder) if f not in found.unread_files]
-        numbers = [k for k, f in features.items() if k.startswith("observation.") and f["dtype"] not in _VISUAL
-                   and k not in self.unread]
+        numbers = [k for k in seen if k not in self.cameras]
         self.maps = [k for k in numbers if _wide(features[k])]
         numbers = [k for k in numbers if k not in self.maps]
         drove = [k for k in _DRIVEN if k in features][:1]
@@ -209,7 +221,7 @@ class Episodes:
             self.unread = {**self.unread, drove.pop(): "it is not one bool a frame, whether a person drove it"}
         tables, kept = [], []
         for file in self.files:
-            table = pq.read_table(file, columns=["action", "episode_index", "task_index", *numbers, *drove])
+            table = pq.read_table(file, columns=[self.action_column, "episode_index", "task_index", *numbers, *drove])
             kept.append(np.isin(table["episode_index"].to_numpy(), list(self.left_out), invert=True))
             if kept[-1].any():
                 tables.append(table.filter(pa.array(kept[-1])))
@@ -218,7 +230,7 @@ class Episodes:
         # a column that came to hold a wider number is of another type in the files of before
         table = pa.concat_tables(tables, promote_options="permissive")
 
-        self.action = self._column("action", table)
+        self.action = self._column(self.action_column, table)
         self.numbers = {name: self._column(name, table) for name in numbers}
         driven = self._column(*drove, table).reshape(-1) if drove else np.zeros(len(self.action), bool)
         index = table["episode_index"].to_numpy()
@@ -234,6 +246,9 @@ class Episodes:
         self.episode = np.repeat(np.arange(len(self.start)), self.end - self.start)
         self.tasks, self._episodes = found.tasks, found.said
         self._own_index = index[self.start]                                 # each episode's number in the dataset
+        waits = np.array([found.idle[int(e)] for e in self._own_index])
+        self.waits_s = waits / self.fps                                     # how long each one's robot stands at first
+        self.idle = np.arange(len(index)) - self.start[self.episode] < waits[self.episode]     # whether a frame is then
         # a dataset that labels none is one of demonstrations
         self.success = np.array([found.success[int(e)] is not False for e in self._own_index])
 
@@ -382,6 +397,12 @@ class Together:
         return sum(p.episodes for p in self.parts)
 
     @property
+    def episode(self) -> np.ndarray:
+        """The episode each of their frames is of, by its place among all of theirs."""
+        first = np.cumsum([0, *(p.episodes for p in self.parts)])
+        return np.concatenate([p.episode + at for p, at in zip(self.parts, first)])
+
+    @property
     def success(self) -> np.ndarray:
         """Whether each episode is labelled a success, in their order."""
         return np.concatenate([p.success for p in self.parts])
@@ -395,9 +416,19 @@ class Together:
         """The frames of their successes, by their numbers."""
         return np.concatenate([p.successes() + first for p, first in zip(self.parts, [0, *self.ends])])
 
-    def learned(self) -> Learned:
+    @property
+    def idle(self) -> np.ndarray:
+        """Whether each of their frames is before its episode's robot moves."""
+        return np.concatenate([p.idle for p in self.parts])
+
+    @property
+    def waits_s(self) -> np.ndarray:
+        """How long the robot of each episode stands before it moves, in seconds."""
+        return np.concatenate([p.waits_s for p in self.parts])
+
+    def learned(self, skip_idle: bool = False) -> Learned:
         """What a policy learns of each (Episodes.learned)."""
-        each = [p.learned() for p in self.parts]
+        each = [p.learned(skip_idle) for p in self.parts]
         return Learned(np.concatenate([one.frames + first for one, first in zip(each, [0, *self.ends])]),
                        *(sum(counts) for counts in zip(*(one[1:] for one in each))))
 
@@ -410,6 +441,46 @@ class Together:
         """What tells these datasets, in this order, from others (Episodes.fingerprint)."""
         return hashlib.sha256("".join(p.fingerprint(hz=hz, horizon=horizon) for p in self.parts).encode()
                               ).hexdigest()[:32]
+
+
+def held_out(data: Any, count: int, skip_idle: bool = False) -> np.ndarray:
+    """`count` episodes of `data` (Episodes, or Together) to keep out of a training and test what it learned on, by
+    their places among its own: evenly spaced among those that are learned from end to end (`skip_idle`: from where
+    their robot moves) and are there once, so that each part of it has its share of them, and the same at every call.
+    InvalidRequest where that leaves none of those to learn, or for a dataset named twice, which has none there once."""
+    parts = getattr(data, "parts", ())
+    if len({part.fingerprint() for part in parts}) < len(parts):
+        raise InvalidRequest("--hold-out, and one dataset is named twice: an episode held out of the one would be "
+                             "learned from the other. Name it once")
+    moving = ~data.idle if skip_idle else slice(None)
+    learned, whole = (np.bincount(data.episode[frames], minlength=data.episodes)
+                      for frames in (data.learned(skip_idle).frames, moving))
+    once = _there_once(data)
+    these = np.flatnonzero((learned == whole) & (learned > 0) & once)
+    if count >= len(these):
+        raise InvalidRequest(f"--hold-out {count:,} leaves nothing to learn from: {len(these):,} of its "
+                             f"{data.episodes:,} episodes are learned from end to end"
+                             f"{'' if once.all() else ' and there once'}, and it takes from those")
+    return these[(2 * np.arange(count) + 1) * len(these) // (2 * count)]
+
+
+def _there_once(data: Any) -> np.ndarray:
+    """Whether each episode of `data` is there once. One whose numbers another has too, every frame the same - a take
+    copied, or one of a dataset merged into another that is named beside it - is learned from there."""
+    columns, ends = list(data.columns().values()), np.cumsum(np.bincount(data.episode, minlength=data.episodes))
+    told = [hashlib.sha256(b"".join(c[first:end].tobytes() for c in columns)).hexdigest()
+            for first, end in zip([0, *ends], ends)]
+    _, same, times = np.unique(told, return_inverse=True, return_counts=True)
+    return times[same] == 1
+
+
+def numbered(data: Any, episodes: Sequence[int]) -> list:
+    """`episodes` of `data`, by their places among its own, as each of its datasets numbers them: a list a dataset."""
+    out, first = [], 0
+    for part in getattr(data, "parts", [data]):
+        out.append([int(part._own_index[e - first]) for e in episodes if first <= e < first + part.episodes])
+        first += part.episodes
+    return out
 
 
 def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:

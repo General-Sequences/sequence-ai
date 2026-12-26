@@ -190,6 +190,10 @@ def _main(argv: list[str] | None = None) -> int:
         own = args.cmd in _OWN or getattr(args, "open_arm", False)
         if args.cmd == "train" and (getattr(args, "gpu", None), getattr(args, "max_usd", None)) != (None, None):
             own = False
+            if args.hold_out is not None:
+                from seq.train_local import on_the_platform
+
+                on_the_platform(args.hold_out)
         return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
@@ -338,7 +342,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         folder = _served(args.folder, args.base_url, "sequence train")
         try:
             out = train_local.train_folder(folder, args.name, dataset=args.dataset, arm=args.arm, weights=args.weights,
-                                           out=args.out, base_url=args.base_url)
+                                           hold_out=args.hold_out, out=args.out, base_url=args.base_url, prints=True)
         except Stopped as stopped:
             raise Stopped(f"{stopped}\n`{shlex.join(['sequence', *args.typed])}` goes on from there\n"
                           f"`{_serves(args, stopped.out)}` serves it as it is") from None

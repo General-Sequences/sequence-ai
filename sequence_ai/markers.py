@@ -15,8 +15,9 @@ Where the robot's connection cannot carry its cameras, a policy that reads each 
 the newest, those before it left out, and the robot is told once what does not keep up. With connect(pictures="auto"),
 unmarked pictures can move to smaller keyframes while marked Video stays at CRF 23.
 A wrapped item must be the same kind every step, under the same key: each key has an encoder of its own for the
-episode. Wrapping is plain Python; sending one needs Python 3.10 or later (3.11 or later on Windows on ARM), where
-sequence-ai installs the encoders (sequence_ai.base.codec.marked, PyAV, zstandard). Markers go in observe(), never in act().
+episode. Wrapping is plain Python; sending one needs Python 3.10 or later (3.11 or later on Windows on ARM, up to 3.13 on
+a Linux with a glibc older than 2.28), where sequence-ai installs the encoders (sequence_ai.base.codec.marked, PyAV,
+zstandard). Markers go in observe(), never in act().
 """
 from __future__ import annotations
 

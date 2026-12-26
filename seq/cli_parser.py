@@ -377,6 +377,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="a folder holding the weights to start from, read instead of downloading them; PART=DIR for a "
                         "named part (repeat it for each). A folder an earlier sequence train wrote is where this one "
                         "begins, normalizing by that one's data")
+    p.add_argument("--hold-out", type=int, default=None, metavar="N",
+                   help="keep N episodes out of the training, evenly spaced, and say how far the policy's answers are "
+                        "from what was done in them, before the training and after it: a few minutes more. It says "
+                        "whether the training went wrong, not how often the robot will finish the task (default: train "
+                        "on every episode, and test nothing)")
     p.add_argument("-o", "--out", default=None, help="the folder to write (default: ./<the policy's name>-trained)")
 
     wsub = _group(ap, sub, "weights", "An official template's weights on this machine, each file checked by its sha256: "

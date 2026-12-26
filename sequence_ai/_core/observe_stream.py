@@ -80,6 +80,11 @@ FRAMES_MISSING = "frames_missing"
 
 
 _LACKS_BLOCK = "names a block"
+
+
+
+
+NO_PLACE = "no_place"
 PATH = "/observe"
 
 
@@ -871,6 +876,10 @@ class ObserveStream:
             self._closed = True
             self._cv.notify_all()
 
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
     def _read(self, episode: str, which: Callable[[int], bool]) -> None:
         """Its worker keeps the numbers of `episode` that are `which` unread no more (under self._cv): its policy had
         them before a served act, they go again, or the episode went."""
@@ -1481,7 +1490,8 @@ class ObserveStream:
             if ticket is not None and self._opens is not None:
                 self._opens()
             with self._cv:
-                over = episode not in self._flying
+
+                over = self._closed or episode not in self._flying
                 if over:
                     self._busy -= 1
                     self._cv.notify_all()
@@ -1507,7 +1517,11 @@ class ObserveStream:
             self._on_posted(size, took)
         with self._cv:
             weights, now = self._landed(episode, numbers), time.monotonic()
-            framed, busy = [s for s, f in batch if f is not None], getattr(exc, "status", None) == 429
+            framed = [s for s, f in batch if f is not None]
+
+
+            busy = (getattr(exc, "status", None) == 429
+                    and (getattr(exc, "details", None) or {}).get("reason") != NO_PLACE)
             if busy and episode in self._pending:
                 self._turn_away(episode, framed, str(getattr(exc, "message", exc)))
             if exc is None or took is not None:

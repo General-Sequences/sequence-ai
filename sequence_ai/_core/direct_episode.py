@@ -1,9 +1,9 @@
 """
 A DirectConnection's episodes, mixed into it (_Episodes): the caller's episode id mapped to the one its worker sees
 (_apply_episode) - a new one when a reconnect moved the robot or the copy that held it stopped (_rotate_episode,
-_lose_episode) - its end told to the worker, where a move the platform asked for happens (end_episode), and the
-session's parameters taking effect at its boundaries. The connection, its worker and its lock are DirectConnection's
-(direct.py), whose move-notice words these read.
+_lose_episode) - its end told to the worker, where a move the platform asked for happens (end_episode), and to the one
+the robot goes on from (_over_there), and the session's parameters taking effect at its boundaries. The connection, its
+worker and its lock are DirectConnection's (direct.py), whose move-notice words these read.
 """
 from __future__ import annotations
 
@@ -232,12 +232,45 @@ class _Episodes:
             if not answers:
                 self._drop_standby()
                 return False
-            self._left = (self._onto_standby(), self._rotate)
+            there, notice = self._open_episodes(), self._rotate
+            left = self._onto_standby()
             self._caller_episode = self._worker_episode = None
             self._rotate = self._lost_why = None
             _marked.force(self)
+            self._left = (left, notice, self._over_there(left, there))
         threading.Thread(target=self._report_switch, daemon=True, name="seq-moved").start()
         return True
+
+    def _over_there(self, left: _WorkerTransport, episodes: list) -> list:
+        """`left`, the worker the robot has just gone on from, told that `episodes` are over, the robot waiting for
+        nothing of it: what it had open there (_open_episodes, read before it went), the next episode too where a camera
+        that goes on between two sent its first pictures there. None of them is sent there any more, which would begin it
+        there again: what the stream to `left` holds goes to the worker it goes on at - `left` anew, where it is sent
+        back, behind their end (_stream_for). What is set as each end is answered. Not told: a worker not reached now;
+        nor of an episode that goes on under its id where its state is saved, as the platform deletes all that is saved
+        under it, the next worker's too, or where the robot goes by several lines, as each carries the end and the
+        slowest may bring it once the robot is back. Under _lock.
+        WHY: nobody else ends an episode there, and a copy that holds one takes no other robot's until it has had no act
+        for 300 s: every robot seated there meanwhile is answered no_place."""
+        if self._stream is not None and self._stream_to is left:
+            self._stream.close()
+        kept_by_id = True in (left.resumes, self._worker.resumes) or len(self._uplinks()) > 1
+        goes_on = self._open_episodes() if kept_by_id else ()
+        return left.end_episodes([episode for episode in episodes if episode not in goes_on], on_way=True)
+
+    def _ended_first(self, told: list) -> None:
+        """Sent back to the worker it left: until that one answered each end it was `told` (_over_there), waited for as
+        long as an end's answer is (post_episode_end), the lock let go meanwhile (_aside), no act of the robot's goes
+        there. Under _lock.
+        WHY: a worker ends an episode once each act it has is answered, and the act's observations, begun anew there, come
+        behind that end: each would wait for the other, 3 s, until the act is turned away."""
+        until = time.monotonic() + _EPISODE_END_S
+        if all(end.is_set() for end in told):
+            return
+        with self._aside():
+            for end in told:
+                while not (end.wait(0.1) or self._closing() or time.monotonic() >= until):
+                    pass
 
     def _drop_left(self) -> None:
         """The worker the robot moved off by itself is gone back to no more: its connection closed. Under _lock."""
@@ -300,21 +333,25 @@ class _Episodes:
         let_go, made = None, ()
 
 
+
+
         first, last = self._away_from.pop(self._caller_episode, None) or (None, None)
+        if first is None and stopped is None and self._stream is not None and left:
+            first, last = self._stream.waits_from(left), self._numbers.get(self._caller_episode, 0) - 1
         if not getattr(self._worker, "reads_each", False):
             first = None
         if self._stream is not None and left:
             let_go = self._stream.let_go(left)
-            if first is not None and stopped is None:
+            if first is not None and stopped is None and not reached:
                 made = self._stream.made_since(left, first)
             self._stream.end(left)
         if self._caller_episode in self._numbers:
             self._number_anew(self._caller_episode, left or "", made)
 
         out = 0 if first is None else last + 1 - first - max(1, self._numbers.get(self._caller_episode, 0))
-        left_out = (f"; {out} observation{'s' if out > 1 else ''} made while its worker could not be reached"
-                    f"{', too old to begin it,' if stopped is None else ''} {'are' if out > 1 else 'is'} left out"
-                    if out > 0 else "")
+        left_out = (f"; {out} observation{'s' if out > 1 else ''} made while its worker could not be reached "
+                    f"{'are' if out > 1 else 'is'} left out, {first}{f' to {first + out - 1}' if out > 1 else ''} as "
+                    "observe() numbered them" if out > 0 else "")
         if standby is not None:
             warn(f"this robot's act went to {standby}; its episode goes on there as a new one, and what the policy kept "
                  f"of the last one did not carry over{left_out}")

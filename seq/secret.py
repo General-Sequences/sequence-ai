@@ -15,6 +15,7 @@ from seq.errors import PolicyDefinitionError
 
 
 
+
 _MAX_SECRET_NAME_LEN = 64
 _ALLOWED = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
@@ -46,7 +47,7 @@ def _validate_secret_name(name: str) -> str:
     if bad:
         raise PolicyDefinitionError(
             f"secret name {name!r} contains disallowed character(s) {bad}; "
-            "use only letters, digits, '.', '_', '-'"
+            "use only letters, digits, '_', '-'"
         )
 
     if ".." in name:

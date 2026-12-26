@@ -4,6 +4,7 @@
 Linear layers in E4M3 (fp8.py), on the CPU's reference: the same E4M3 values and scales the GPU uses, multiplied in
 float32. Each test pins one guarantee:
   an input is packed with one scale, its largest magnitude / 448, and its values come back within E4M3's precision;
+  a layer's weight is packed as an input is, with one copy of it in float32 at most beside it;
   a layer's fp8 output is close to its own; one whose input holds an outlier is measured as far, and keeps its own;
   the layers kept are written to the cache, and a second start with the same weights and key reads them without
   calibrating; uninstall puts every layer's own forward back;
@@ -20,6 +21,7 @@ if not hasattr(torch, "float8_e4m3fn"):
     pytest.skip("this torch has no float8_e4m3fn", allow_module_level=True)
 
 from sequence_ai.engine import fp8  # noqa: E402
+from tests.engine._memory import most_beside  # noqa: E402
 
 
 def test_an_input_is_packed_with_one_scale_and_comes_back_within_e4m3s_precision():
@@ -29,6 +31,20 @@ def test_an_input_is_packed_with_one_scale_and_comes_back_within_e4m3s_precision
     assert torch.allclose(scale, rows.float().abs().amax().reshape(1) / 448.0)
     back = packed.float() * scale
     assert float(((back - rows.float()).abs() / rows.float().abs().clamp_min(1e-3)).median()) < 0.07
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32], ids=str)
+@pytest.mark.parametrize("transposed", [False, True], ids=["dense", "transposed"])
+def test_a_layers_weight_is_packed_as_an_input_is_with_one_copy_of_it_at_most(dtype, transposed):
+    layer, held = torch.nn.Linear(512, 512, bias=False, dtype=dtype), []
+    if transposed:
+        layer.weight = torch.nn.Parameter(layer.weight.detach().T)
+    was, numbers = layer.weight.detach().clone(), layer.weight.numel()
+    assert most_beside(lambda: held.append(fp8.Packed(layer))) < 5.1 * numbers       # in float32, and packed
+    packed, scale = fp8.pack(was)
+    assert torch.equal(held[0].weight.view(torch.uint8), packed.view(torch.uint8)) and torch.equal(held[0].scale, scale)
+    assert torch.equal(layer.weight, was)
+    assert most_beside(lambda: fp8._fingerprint([("one", layer)], "key", 0.05)) < 4.1 * numbers
 
 
 def test_a_layers_fp8_output_is_close_to_its_own():

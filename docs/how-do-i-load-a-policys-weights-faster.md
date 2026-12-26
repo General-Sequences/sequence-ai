@@ -17,7 +17,10 @@ that runs in bfloat16 is half the bytes to read.
 
 A `.pth`, `.pt`, `.bin` or `.ckpt` checkpoint is read with torch 2.6 or later: an older torch can run code a crafted
 file holds even with `weights_only=True` ([CVE-2025-32434](https://nvd.nist.gov/vuln/detail/CVE-2025-32434)), so
-`pack_from` refuses one there. Safetensors and orbax checkpoints are read with any version.
+`pack_from` refuses one there. With torch 2.6 to 2.9 it is read, and a warning says once that a crafted file can corrupt
+memory there, which may run code too ([CVE-2026-24747](https://nvd.nist.gov/vuln/detail/CVE-2026-24747)). Only read
+checkpoints you trust on these torch versions. Upgrade torch to 2.10 or later, which needs Python 3.10 or later, or use
+a safetensors copy: safetensors and orbax checkpoints are read with any version.
 
 ## What it saves
 

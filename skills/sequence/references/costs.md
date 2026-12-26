@@ -46,15 +46,15 @@ sequence training ls
 sequence usage --since 1d --group deployment
 ```
 
-`policy ls` should say `scaled to zero`, or `stopped`, for what nobody uses; `gpu ls` and `training ls` should have
-nothing going that you did not mean to leave. Never stop or delete what you did not start.
+`policy ls` should say `scaled to zero`, `start failed` or `stopped`, for what nobody uses; `gpu ls` and `training ls`
+should have nothing going that you did not mean to leave. Never stop or delete what you did not start.
 
 ## When money is the error
 
 Billing is prepaid: the user adds credit, from $5, and what they use is taken from their balance by the second. When
 their balance reaches $0, their GPUs shut down and new work is refused; a robot in the middle of an episode finishes it
-first, for at most 15 minutes, and then stops. A GPU starts only when their balance covers an hour of it and of the GPUs
-already running, at their cards' prices, CPU and memory billed on top. Credit they add is not refunded.
+first, for at most 15 minutes, and then stops. A GPU starts, new or reopened, only when their balance covers an hour of it
+and of each machine already running. Credit they add is not refunded.
 
 | It says | The user |
 |---|---|

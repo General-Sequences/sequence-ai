@@ -14,12 +14,14 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import queue
 import re
 import socket
 import subprocess
 import sys
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
@@ -32,7 +34,9 @@ from sequence_ai import check  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
 
 MODEL_S = 0.15
-ACTS = ("pings in inference", "server time", "first act")      # the lines that send an act
+ACTS = ("pings in inference", "server time", "first act", "answers in time")      # the lines that send an act
+# what a policy declares of its rows: 7 steps for an answer, a robot having one act on its way at a time - half of 16
+ROWS = {"action_chunk_valid_len": 16, "action_chunk_replan_at": 8}
 WINDOW_ROWS = check._window_rows        # the real one: this_machine fixes it for every other test here
 
 
@@ -136,10 +140,10 @@ def test_a_linux_robot_that_restarts_its_window_and_has_no_bbr_is_told_its_pings
 
 
 def test_a_server_that_does_it_all_has_every_line_ok_with_its_own_example():
-    with serving_on(serving.App(model, example=observation())) as url:
+    with serving_on(serving.App(model, example=observation(), hz=1, **ROWS)) as url:
         rows, status = check.run(url, pings=5)
     got = by_name(rows)
-    for name in ("server", "round trip", "pings when idle", *ACTS):
+    for name in ("server", "network", "pings when idle", *ACTS):
         assert got[name].status == "ok", got[name]
     server, idle = got["server"].detail, got["pings when idle"].detail
     assert server.startswith(f"sequence-ai {serving._version()}, pid {os.getpid()}, up ")
@@ -150,10 +154,127 @@ def test_a_server_that_does_it_all_has_every_line_ok_with_its_own_example():
     assert "the server says it took" in got["server time"].detail and "GET /example" in got["first act"].detail
     assert not {"pictures as JPEG", "compression"} & set(got) and status == 0
     # the network's own times are said with no number: the server's and an act's own are
-    assert got["round trip"].detail == "5 pings answered on a kept connection, and a TCP connect"
+    assert got["network"].detail == ("5 pings answered on a kept connection, the middle one within the 7 steps at 1 Hz "
+                                     "this policy leaves for an answer, and a TCP connect")
+    assert got["answers in time"].detail == ("3 of 3 acts were answered within the 7 steps at 1 Hz this policy leaves "
+                                             "for one: the arm keeps moving")
     assert got["pings in inference"].detail.startswith("answered while the model ran (")
     assert got["server time"].detail.endswith(" act; the rest was outside it, on the network and in this machine")
-    assert not any(" ms" in got[name].detail for name in ("round trip", "pings in inference"))
+    assert not any(" ms" in got[name].detail for name in ("network", "pings in inference", "answers in time"))
+
+
+def plays(hz=15, action_chunk_valid_len=16, action_chunk_replan_at=8):
+    """A connected policy, as the lines that hold its answers to its rows read it: what it declares of them."""
+    return types.SimpleNamespace(hz=hz, action_chunk_valid_len=action_chunk_valid_len,
+                                 action_chunk_replan_at=action_chunk_replan_at)
+
+
+@pytest.mark.parametrize("acts, says", [
+    # each act's time and its worker's, in s; 7 steps at 15 Hz are 0.467 s
+    ([(0.8, 0.2)] * 3, "most of their time was outside its worker, on the network or in this machine"),
+    ([(0.8, 0.6)] * 3, "most of their time was in its worker. A faster GPU or model"),
+    ([(0.8, 0.2), (0.3, 0.2), (0.7, 0.2)], "2 of 3 acts took longer"),
+])
+def test_answers_that_come_after_the_arm_ran_out_of_rows_are_slow_and_the_line_says_whose_time_it_was(acts, says):
+    """WHY: two robots stood still on a slow network while every line of the check said ok, and what they were told of
+    the network was that its pings were answered."""
+    row = check._in_time_row(plays(), acts)
+    assert row.status == "slow" and says in row.detail and "the 7 steps at 15 Hz this policy leaves" in row.detail, row
+    assert "the arm stands still" in row.detail and "a longer action_chunk_valid_len" in row.detail
+    assert " ms" not in row.detail and "round trip" not in row.detail
+
+
+def test_one_late_answer_of_three_is_no_slow_network():
+    row = check._in_time_row(plays(), [(0.3, 0.2), (0.9, 0.2), (0.3, 0.2)])
+    assert row.status == "ok" and row.detail.startswith("2 of 3 acts were answered within"), row
+
+
+def test_a_worker_that_does_not_say_its_time_has_no_one_blamed():
+    row = check._in_time_row(plays(), [(0.8, None)] * 3)
+    assert row.status == "slow" and "most of their time" not in row.detail, row
+    assert row.detail.endswith("the arm stands still between them; a longer action_chunk_valid_len leaves more steps")
+
+
+@pytest.mark.parametrize("declares, says", [
+    ({"hz": None}, "does not declare both hz and action_chunk_valid_len"),
+    ({"action_chunk_valid_len": None, "action_chunk_replan_at": None}, "does not declare both"),
+    ({"action_chunk_replan_at": None}, "waits for every answer"),
+    ({"action_chunk_replan_at": 16}, "waits for every answer"),
+])
+def test_a_policy_whose_rows_say_no_time_for_an_answer_is_held_to_none(declares, says):
+    policy = plays(**declares)
+    row = check._in_time_row(policy, [(9.0, 0.2)] * 3)
+    assert row.status == "--" and says in row.detail, row
+    assert check._network_row(policy, 10, 9.0, True) == check.Row(
+        "ok", "network", "10 pings answered on a kept connection, and a TCP connect")
+
+
+def test_a_ping_slower_than_an_answer_may_be_is_slow_before_any_act():
+    """A check with no observation to send, as most are run: the network alone can already be too slow."""
+    row = check._network_row(plays(), 10, 0.6, True)
+    assert row.status == "slow" and "a ping alone takes longer than the 7 steps at 15 Hz" in row.detail, row
+    assert " ms" not in row.detail
+
+
+@contextlib.contextmanager
+def far_away(url: str, later_s: float):
+    """The address of `url`'s server as a robot far from it reaches it: what it sends goes on to the robot `later_s`
+    later, in order, as a link of that latency passes it."""
+    here = socket.create_server(("127.0.0.1", 0))
+
+    def carry(read: socket.socket, write: socket.socket, later_s: float) -> None:
+        on_its_way: queue.Queue = queue.Queue()
+        threading.Thread(target=deliver, args=(on_its_way, write), daemon=True).start()
+        data = b"-"
+        while data:
+            try:
+                data = read.recv(65536)
+            except OSError:
+                data = b""
+            on_its_way.put((time.monotonic() + later_s, data))
+
+    def deliver(on_its_way: queue.Queue, write: socket.socket) -> None:
+        while True:
+            due, data = on_its_way.get()
+            time.sleep(max(0.0, due - time.monotonic()))
+            try:
+                if not data:
+                    return write.shutdown(socket.SHUT_WR)
+                write.sendall(data)
+            except OSError:
+                return
+
+    def take() -> None:
+        while True:
+            try:
+                robot, _ = here.accept()
+            except OSError:
+                return                                  # the test is over
+            server = socket.create_connection(("127.0.0.1", int(url.rsplit(":", 1)[1])))
+            for way in ((robot, server, 0.0), (server, robot, later_s)):
+                threading.Thread(target=carry, args=way, daemon=True).start()
+
+    threading.Thread(target=take, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{here.getsockname()[1]}"
+    finally:
+        here.close()
+
+
+def test_a_robot_far_from_its_server_is_told_its_arm_will_stand_still_and_the_check_still_ends_with_0():
+    """The real client and server, MODEL_S an answer and 300 ms more on its way: 7 steps at 50 Hz are 140 ms. WHY 0: a
+    script that starts its robot after `sequence check` starts it on that network as it did."""
+    with serving_on(serving.App(model, example=observation(), hz=50, **ROWS)) as url, far_away(url, 0.3) as there:
+        rows, status = check.run(there, pings=3)
+    got = by_name(rows)
+    assert got["network"].status == got["answers in time"].status == "slow" and status == 0, rows
+    said = got["answers in time"].detail
+    assert "3 of 3 acts took longer than the 7 steps at 50 Hz" in said
+    assert "most of their time was outside the server, on the network or in this machine" in said
+    # each ping took longer than the act it was sent during: no word on the server, and no number for the network
+    assert got["pings in inference"].status == "--", rows
+    assert "answered before a ping sent during it could be" in got["pings in inference"].detail, rows
+    assert not any(" ms" in got[name].detail for name in ("network", "pings in inference", "answers in time")), rows
 
 
 def test_a_server_that_runs_its_model_in_its_event_loop_and_says_nothing_has_those_lines_no():
@@ -247,7 +368,7 @@ def test_a_deployment_is_checked_by_its_name_on_its_worker_whose_address_is_neve
     import sequence_ai
 
     np.savez(tmp_path / "observation.npz", **observation())
-    with serving_on(serving.App(model)) as url:
+    with serving_on(serving.App(model, example=observation(), hz=1, **ROWS)) as url:
         platform = Platform(url)
         monkeypatch.setattr(sequence_ai, "first", lambda group: platform if group == "sequence_ai.api" else None)
         rows, status = check.run("my_policy_user", api_key="seq_inference_xxxxxxxx", observation=observation(), pings=5)
@@ -258,7 +379,7 @@ def test_a_deployment_is_checked_by_its_name_on_its_worker_whose_address_is_neve
     got = by_name(rows)
     assert platform.asked == [("my_policy_user", "seq_inference_xxxxxxxx")] * 2
     assert status == 0 and ended.value.code == 0, (rows, out)
-    for name in ("server", "round trip", "pings when idle", *ACTS):
+    for name in ("server", "network", "pings when idle", *ACTS):
         assert got[name].status == "ok", got[name]
     assert got["server"].detail == ("my_policy_user, a deployment on GS's platform: its worker answers /ping with 200 "
                                     "and takes the robot's stream (x-seq-stream/3)")
@@ -267,7 +388,7 @@ def test_a_deployment_is_checked_by_its_name_on_its_worker_whose_address_is_neve
                         r"this machine", got["server time"].detail), got["server time"]
     assert re.fullmatch(r"its worker took \d+\.\d ms on the first act, \d+\.\d ms on the next ones \(observation from "
                         r"--observation\)", got["first act"].detail), got["first act"]
-    assert not any(" ms" in got[name].detail for name in ("round trip", "pings in inference"))
+    assert not any(" ms" in got[name].detail for name in ("network", "pings in inference", "answers in time"))
     assert out.startswith("sequence-ai check: my_policy_user\n") and "  ok  first act" in out
     where = url.split("://", 1)[1]
     assert where not in out and not any(where in row.detail for row in rows)      # the worker's address, never said
@@ -300,7 +421,7 @@ def test_seq_check_is_python_m_sequence_ai_check_its_arguments_lines_and_exit_st
     from seq import cli
 
     (tmp_path / "observation.json").write_text('{"state": [0.1]}')
-    rows = [check.Row("ok", "server", "it answers"), check.Row("no" if status else "ok", "round trip", "3 pings")]
+    rows = [check.Row("ok", "server", "it answers"), check.Row("no" if status else "ok", "network", "3 pings")]
     for argv in (["http://127.0.0.1:9", "--token", "s3cret", "--wait", "5"],
                  ["my_policy_user", "--api-key", "seq_inference_xxxxxxxx", "--observation",
                   str(tmp_path / "observation.json")]):
@@ -374,7 +495,7 @@ class GripperStuck(Exception):
     pass
 
 
-BEFORE_THE_ACT = ["server", "round trip", "route", "send window", "Wi-Fi power saving", "pings when idle"]
+BEFORE_THE_ACT = ["server", "network", "route", "send window", "Wi-Fi power saving", "pings when idle"]
 
 
 @pytest.mark.parametrize("raised, said", [

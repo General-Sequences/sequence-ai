@@ -354,6 +354,9 @@ class LinesStream:
         line says so."""
         return min((line.stream.unsaid_s() for line in self._open_lines()), default=0.0)
 
+    def act_there_s(self, made: float) -> float:
+        return max((line.stream.act_there_s(made) for line in self._open_lines()), default=0.0)
+
     def unheard_s(self) -> float:
         return min((line.stream.unheard_s() for line in self._open_lines()), default=0.0)
 

@@ -122,12 +122,15 @@ class _SameWorker:
             return False
         return renewal or (exc.details.get("stage") is None and exc.details.get("reason") not in NO_WORKER)
 
-    def _ask_behind(self, trace: Optional[ConnectTrace] = None) -> _Ask:
+    def _ask_behind(self, trace: Optional[ConnectTrace] = None, lost: Optional[str] = None) -> _Ask:
         """The platform asked where the robot's seat is, on a thread of its own: an act's reconnect (`trace`, its
-        connect's), else the lease's renewal. Under _lock."""
+        connect's), else the lease's renewal - `lost`, for a robot whose worker is silent and that makes no act
+        (direct_observe._ask_unacted): it goes to another the platform names at once (_heard), and any other answer, or
+        none, leaves it where it is. Under _lock."""
         renewal = trace is None
-        request = self._connect_request(move=False, again=not renewal and self._connected_once, measures=not renewal)
-        ask = _Ask(self._asked_n, trace, None if renewal else self._lost_why)
+        request = self._connect_request(move=False, again=(lost is not None or not renewal) and self._connected_once,
+                                        measures=not renewal)
+        ask = _Ask(self._asked_n, trace, lost if renewal else self._lost_why)
         self._asks_out += 1
         if renewal:
             self._renewing = True
@@ -142,8 +145,10 @@ class _SameWorker:
                 ask.sent_at = ask.trace.attempt()
                 ask.body, ask.sent_at = self._timed_again("/v1/act/connect", request, ask.sent_at, ask.trace)
             else:
+
+                anew: dict = {"ended": self._closing} if ask.lost is not None else {}
                 ask.body = self._gateway.post("/v1/act/connect", request,
-                                              timeout_s=min(float(self._timeout_s), _RENEW_AHEAD_TIMEOUT_S))
+                                              timeout_s=min(float(self._timeout_s), _RENEW_AHEAD_TIMEOUT_S), **anew)
         except Exception as exc:
             ask.error = exc.with_traceback(None)
         ask.ms = (time.monotonic() - ask.sent_at) * 1000.0
@@ -182,14 +187,16 @@ class _SameWorker:
         connection opened, for the next act to go to (_take_moved) - or the one still open to the worker it moved off
         by itself, where its seat did not follow it; a refusal left for the next act to meet - a
         renewal's asked again before it goes, a reconnect's with no worker till the platform names one. Under _lock."""
-        moved = self._moved
+        moved, unacted = self._moved, ask.renewal and ask.lost is not None
         if ask.n < self._heard_n:
             return
         ask.taken = True
         exc = ask.error
         if exc is not None:
+            if unacted:
+                self._note_unacted(exc)
             if self._unsaid(exc, ask.renewal):
-                if ask.renewal:
+                if ask.renewal and not unacted:
                     self._missed_renewal(exc)
                 return
             self._heard_to(ask.n)
@@ -201,6 +208,8 @@ class _SameWorker:
                 self._worker.gone, self._dialable, self._lost_last = True, None, exc
                 self._worker.replaced = True
             return
+        if unacted:
+            self._no_worker = None
         try:
             if self._names_worker(ask.body):
                 self._heard_to(ask.n)
@@ -216,6 +225,8 @@ class _SameWorker:
                 ask.made = left if back else self._made(ask.body, ask.ms)
                 self._heard_to(ask.n)
                 self._moved = ask
+            if unacted:
+                self._go_unacted()
         except Exception as exc:
             _log.debug("a connect's answer was not taken (%s)", type(exc).__name__)
 

@@ -48,6 +48,8 @@ def whole(found: Found) -> dict:
     seconds, its robot, its cameras, how many numbers an action and a state are, how many episodes are labelled a
     success or a failure, and what of it is not trained on: the whole of it first, where that is so, then each of its
     episodes that is broken. InvalidRequest for one of more than EPISODES_MOST."""
+    from sequence_ai.engine.lerobot_check import action_of
+
     listed, features, fps = _episodes(found), found.info["features"], float(found.info["fps"])
     if len(listed) > EPISODES_MOST:
         raise InvalidRequest(f"it holds {len(listed):,} episodes, and {EPISODES_MOST:,} of a dataset at most are "
@@ -56,7 +58,7 @@ def whole(found: Found) -> dict:
     robot = _cut(found.info.get("robot_type") or "", _NAME)
     sizes = {name: _size(features[key]) for key, name in _cameras(found).items()}
     action, state = (None if k not in features or k in found.unread else math.prod(features[k].get("shape") or [1])
-                     for k in ("action", "observation.state"))
+                     for k in (action_of(features), "observation.state"))
     refused = _refused(found)
     said = [{"episode": None, "what": _cut(refused, _WHOLE)}] * bool(refused) + [
         {"episode": each["episode"], "what": _cut(f"{each['why']} ({each['file']})" if each["file"] else each["why"],
@@ -118,11 +120,12 @@ def _episodes(found: Found) -> list:
 
 def _cameras(found: Found) -> dict:
     """{a column of pictures: its camera's name}: observation.images.front is front."""
+    from sequence_ai.engine.lerobot_check import observed
+
     out: dict = {}
-    for key, feature in found.info["features"].items():
-        if key.startswith("observation.") and feature["dtype"] in ("video", "image") and key not in found.unread:
-            short = key[len("observation."):]
-            short = short[len("images."):] if short.startswith("images.") else short
+    for key, feature in observed(found.info["features"]).items():
+        if feature["dtype"] in ("video", "image") and key not in found.unread:
+            short = key.removeprefix("observation.").removeprefix("images.")
             name = key if short in ("", *out.values()) else short
 
             out[key] = _cut(name if len(name) <= _NAME else f"{name[:_NAME - 10]}…{name[-9:]}", _NAME)

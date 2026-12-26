@@ -6,6 +6,7 @@ numbered by how many went before it. The connection they ride, its worker and it
 """
 from __future__ import annotations
 
+import random
 import threading
 import time
 import weakref
@@ -164,7 +165,7 @@ class _ObservationStream:
             retry = retry or (isinstance(exc, Unavailable)
                               and (getattr(exc, "details", None) or {}).get("reason") == "backlog")
             self._refuse(episode_id, why if retry else f"it cannot be sent: {why}", self._numbers.get(episode_id, 0),
-                         here=True, retry=retry)
+                         here=True, retry="network" if retry else "")
             raise
         with self._lock:
             if episode_id in self._over:
@@ -276,7 +277,8 @@ class _ObservationStream:
         WHY: past that the oldest were left out, for which the server ends the episode of a policy that reads them all -
         what it kept of it, and every picture made since, gone with no word. Refused for what the line would take alone
         (_hand_over), that came first on a slow line, and never on a quick one.
-        Said with what the last connect met, where its worker is gone."""
+        Said with what the last connect met, where its worker is gone, or the platform answered of one that is silent
+        (_ask_unacted)."""
         with self._lock:
             worker, away, last = self._worker, self._away(), self._no_worker
         stream = self._stream_on(worker)
@@ -293,10 +295,13 @@ class _ObservationStream:
                     hint="its server, or this robot's connection, takes them slower than the robot makes them: smaller "
                          "ones, or fewer a second, would keep up",
                     details={"reason": "backlog", "waiting": count, "waiting_bytes": size})
-            why = ""
+            silent, why = getattr(worker, "out", False), ""
             if away:
                 self._connect_behind()
-                why = f" ({getattr(last.met, 'message', last.met)})" if last is not None and last.lost is worker else ""
+            elif silent:
+                self._ask_unacted()
+            if last is not None and last.lost is worker and (away or silent and time.monotonic() - last.until < silent_s):
+                why = f" ({getattr(last.met, 'message', last.met)})"
             raise Unavailable(
                 f"observe(): this observation is not sent - its policy reads every observation, none has reached it for "
                 f"{silent_s:.0f} s{why}, and {count} wait here already, {_act_size.size_words(size)}: its server "
@@ -315,6 +320,42 @@ class _ObservationStream:
                 return
             self._behind_at = now
         self.connect_ahead()
+
+    def _ask_unacted(self) -> None:
+        """The platform asked whether it has the robot on another worker by now, as observe() refuses what it makes and
+        its own is silent: no act finds that one gone, each raised for the observation refused before it goes there
+        (_raise_unsent). Its worker is kept till another is named (_go_unacted) - where the robot's own network is out,
+        it goes on there with the episode."""
+        from .direct import _UNREACHED
+
+        with self._lock:
+            now = time.monotonic()
+            if self._closed or self._connecting or self._renewing or now - self._behind_at < _BEHIND_S:
+                return
+
+            self._behind_at = now + random.uniform(0.0, 0.2) * _BEHIND_S
+            self._ask_behind(lost=_UNREACHED)
+
+    def _go_unacted(self) -> None:
+        """The robot on the worker the platform named, if it did (_moved), and no act's reconnect goes there itself. What
+        waits for the one it leaves was made while that was gone, for the episode that begins there (_rotate_episode),
+        and stays whole while the other is asked whether it reads this one back (_carries_on). Under _lock."""
+        if self._moved is None or self._connecting:
+            return
+        episode = self._caller_episode
+        first = (self._stream.waits_from(_marked._worker_side(self, episode))
+                 if episode is not None and self._stream is not None else None)
+        if first is not None:
+            self._away_from.setdefault(episode, (first, self._numbers.get(episode, 0) - 1))
+        self._worker.unanswered = True
+        self._take_moved()
+
+    def _note_unacted(self, met: Exception) -> None:
+        """What the platform said to _ask_unacted, for the refusals till its next answer; no act waits for it. Under
+        _lock."""
+        from .direct import _NoWorker
+
+        self._no_worker = _NoWorker(self._worker, met, 0.0, time.monotonic())
 
     def _stream_on(self, worker: Any) -> Any:
         """The robot's stream to `worker`, where it has one."""
@@ -426,11 +467,13 @@ class _ObservationStream:
         if sending is not None and not sending.locked():
             del self._sending[episode_id]
 
-    def _send_kept(self, episode_id: str) -> None:
+    def _send_kept(self, episode_id: str, waits: bool = False) -> None:
         """The observation of `episode_id` kept back, sent now - where there is one, and a worker to send it to. What
-        its encoder or msgpack then refuses, its episode's acts say, as of one not sent (_refuse)."""
+        its encoder or msgpack then refuses, its episode's acts say, as of one not sent (_refuse). `waits`: none is
+        sent, and the one that goes just now, from another thread, waited for."""
         with self._sending_of(episode_id):
-            self._send_kept_in_turn(episode_id)
+            if not waits:
+                self._send_kept_in_turn(episode_id)
         with self._lock:
             if episode_id in self._over:
                 self._ended_turn(episode_id)
@@ -454,11 +497,13 @@ class _ObservationStream:
 
     def _kept_first(self, worker_episode: Optional[str]) -> None:
         """An act of `worker_episode` (its id as sent) goes: the observation of it kept back goes first, whatever else
-        is on its way."""
+        is on its way. One that _send_when_clear took to send just now is waited for alone: what is kept back meanwhile
+        came after the act was numbered, and would be one more picture ahead of it."""
         with self._lock:
-            waiting = [e for e in self._kept_back if _marked._worker_side(self, e) == worker_episode]
-        for episode_id in waiting:
-            self._send_kept(episode_id)
+            mine = {e: e not in self._kept_back for e in (*self._kept_back, *self._going)
+                    if _marked._worker_side(self, e) == worker_episode}
+        for episode_id, waits in mine.items():
+            self._send_kept(episode_id, waits)
 
     def _send(self, inputs: Any, episode_id: str, reachable: bool, kept: Optional[_KeptBack] = None) -> int:
         """The observation packed, numbered - one kept back has its number - and handed to the stream to its worker: or,
@@ -564,9 +609,10 @@ class _ObservationStream:
 
     def _open_episodes(self) -> list:
         """Under the lock: the worker-side ids of the episodes open here - the one acted in, and those observed and not
-        ended -, what close() ends with the connection, and a program that ends without it (end_open); none once it is
-        closed. An episode that reached its worker in observations alone - observed, never acted on - would hold its
-        worker's copy from the next robot for up to its 300 s."""
+        ended -, what close() ends with the connection, a program that ends without it (end_open), and a robot that goes
+        on at another worker at the one it leaves (_over_there); none once it is closed. An episode that reached its
+        worker in observations alone - observed, never acted on - would hold its worker's copy from the next robot for up
+        to its 300 s."""
         if self._closed:
             return []
         observed = [self._worker_episode if e == self._caller_episode and self._worker_episode else e
@@ -574,9 +620,10 @@ class _ObservationStream:
         return list(dict.fromkeys(e for e in [self._worker_episode if self._episode_open else None, *observed] if e))
 
     def _stream_for(self, worker: "_WorkerTransport") -> "_observe.ObserveStream":
-        """The stream posting to `worker` - made the first time it is asked for, and anew for another worker, posting
-        again what the one before kept since each episode's last served act. Called under self._lock."""
-        if self._stream is None or self._stream_to is not worker:
+        """The stream posting to `worker` - made the first time it is asked for, and anew for another worker, or for one
+        the robot left and is sent back to (_over_there), posting again what the one before kept since each episode's
+        last served act. Called under self._lock."""
+        if self._stream is None or (not self._closed and (self._stream_to is not worker or self._stream.closed)):
             carried, carried_from, carried_blocks, carried_sizes, carried_handed = {}, {}, {}, {}, {}
             if self._stream is not None:
                 self._note_refusals()
@@ -769,7 +816,7 @@ class _ObservationStream:
             self._assert_open()
             if self._ending:
                 raise _seat.Closed("connection was closed as its act waited for its server to have room")
-            if there or time.monotonic() >= end or (turned and (
+            if there or stream.closed or time.monotonic() >= end or (turned and (
                     time.monotonic() > fresh_till or stream.turned_away(wid, n, 0.0) is None)):
                 return there
 
@@ -790,15 +837,16 @@ class _ObservationStream:
         self._close_by, self._hold.until = until, until - _seat.SPARE_S
 
     def _refuse(self, episode_id: str, why: str, first: int, last: Optional[int] = None, *, here: bool = False,
-                retry: bool = False) -> None:
+                retry: str = "") -> None:
         """Observation `first` of the caller's episode `episode_id` (to `last`) reaches no policy, for `why`: none of the
         episode's acts is answered from then on. The one record of it, whoever says so:
 
         refused for good by its worker, until the robot ends the episode (end_episode) - whatever ids it went on under,
         whatever worker it moved to (_raise_refused). Its first is kept, as its robot was not told as it made it.
         `here`: not sent, observe() itself raising, until the episode's next observation is sent as well, as its robot
-        knows (_raise_unsent; the number is the one it would have had, the newest kept). `retry`: not for what it holds
-        but for the connection, which may be back.
+        knows (_raise_unsent; the number is the one it would have had, the newest kept). `retry`: not for what it holds,
+        so the next one may go, and what the act's error gives as its reason: "network", the connection, which may be
+        back, or "observation", the robot's own arm (arm_raised).
         WHY the act too, and not observe() alone: a robot's loop that catches observe()'s error and goes on to act()
         would be answered from the observation before it, with no error, and move by what it no longer sees."""
         with self._lock:
@@ -816,7 +864,7 @@ class _ObservationStream:
             n = self._numbers.get(episode_id, 0)
             self._numbers[episode_id] = n + 1
             self._held.setdefault(episode_id, []).append((n, None))
-            self._unsent[episode_id] = (n, "waited", True, (waited_s, age_s))
+            self._unsent[episode_id] = (n, "waited", "waited", (waited_s, age_s))
         return n
 
     def refuse_after_wait(self, episode_id: str, waited_s: float, age_s: float, *, held_by: Optional[str] = None,
@@ -834,16 +882,19 @@ class _ObservationStream:
         (DirectConnection.post); "robot", the robot, which waited by its own code before it asked (waits._RobotsWaits) -
         said in its words. `said`: its worker's own answer where it did not take the act, or its observations
         (waits.waited). Held by its worker, or by one coming up, once a copy of the policy had stopped under the robot
-        (_lose_episode), it is told that first: what it waited for."""
+        (_lose_episode), it is told that first: what it waited for. Of an act its robot let go of, nothing is kept: its
+        episode's next act goes on an observation made since."""
         from ..act.waits import waited
 
+        if getattr(self._acting, "let_go", False):
+            return raised if raised is not None else waited(waited_s, age_s, 0, held_by=held_by, said=said)
         with self._lock:
             n = max(0, self._numbers.get(episode_id, 0) - 1)
             held = None if getattr(self._worker, "goes_on", False) else self._held.get(episode_id)
             if held:
                 self._held[episode_id] = [(s, None) for s, _ in held]
             stopped = self._copy_stopped if held_by in (None, "worker") else None
-            self._unsent[episode_id] = (n, "waited", True, (waited_s, age_s, held_by, stopped, said, up))
+            self._unsent[episode_id] = (n, "waited", "waited", (waited_s, age_s, held_by, stopped, said, up))
         if held:
 
             _marked.unsent(self, episode_id)
@@ -855,7 +906,7 @@ class _ObservationStream:
         episode's acts refused (_raise_unsent) until its next observation is sent, as an observation that was not sent
         is - none is answered from the one before it, which the robot no longer sees."""
         why = f"the arm's observation() raised {type(exc).__name__}: {exc}"[:300]
-        self._refuse(episode_id, why, self._numbers.get(episode_id, 0), here=True, retry=True)
+        self._refuse(episode_id, why, self._numbers.get(episode_id, 0), here=True, retry="observation")
 
     def _note_refusals(self) -> None:
         """What its worker refused for good of the robot's observations since this was last asked
@@ -916,7 +967,9 @@ class _ObservationStream:
             raise waited(waited_s, age_s, n, held_by=held_by, stopped=stopped, said=said, up=up)
         said = (f"observation {n} of this episode was {'not sent' if retry else 'refused'} ({why}), so its acts are not "
                 "answered: each would be answered from an older observation")
-        details = {"reason": "observation", "observation": n}
+
+
+        details = {"reason": retry or "observation", "observation": n}
         if retry:
             raise Unavailable(said, code="unavailable", retryable=True, details=details,
                               hint="observe() again, then act()")

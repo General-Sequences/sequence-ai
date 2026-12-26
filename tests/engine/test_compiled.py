@@ -5,7 +5,7 @@ A module's forward compiled, built by TensorRT or run in float16 (compiled.py). 
   a float16 copy runs the module's inputs cast in and its outputs cast back, the module keeping its own weights, and
   the copy takes no forward put in front of a module's own;
   torch.compile is given the module's own forward and the cache it is to keep;
-  an engine's key changes with the weights and the shapes it was built for;
+  an engine's key changes with the weights and the shapes it was built for, and is made with no copy of them;
   TensorRT not installed is said with the torch-tensorrt made for the torch installed here;
   a module of keyword arguments alone is built from its tensors in order, with no precision named beside explicit
   typing, and a call unlike the one it was built for runs the module's own forward;
@@ -24,6 +24,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from sequence_ai.engine import compiled  # noqa: E402
+from tests.engine._memory import most_beside  # noqa: E402
 
 
 def test_a_float16_copy_runs_in_place_of_the_module_and_the_module_keeps_its_weights():
@@ -62,6 +63,29 @@ def test_an_engines_key_changes_with_its_weights_and_shapes():
     with torch.no_grad():
         module.weight.add_(1.0)
     assert key != compiled._engine_key(module, (torch.zeros(2, 4),), {}, "fp32", "1")
+
+
+def test_an_engines_key_is_made_with_no_copy_of_its_weights():
+    module = torch.nn.Linear(512, 512)
+    assert most_beside(lambda: compiled._engine_key(module, (), {}, "fp32", "1")) < module.weight.nbytes / 4
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32, torch.float64], ids=str)
+def test_the_largest_magnitude_is_to_the_bit_what_a_kept_engines_key_was_made_of(dtype):
+    numbers = torch.randn(64, 33, dtype=torch.float64)
+    for one in (numbers, numbers.T, -numbers.abs(), numbers[3:4, 5:6], numbers * 1e-30, torch.zeros(3), -torch.zeros(3),
+                torch.tensor([1.0, float("nan"), 2.0]), torch.tensor([float("-inf"), 2.0])):
+        one = one.to(dtype)
+        assert repr(float(compiled.largest(one))) == repr(float(one.float().abs().amax()))
+
+
+def test_a_float8_buffer_keeps_the_engine_key_it_had(monkeypatch):
+    """A model can keep float8 buffers whose extrema must still contribute to its cached key."""
+    module = torch.nn.Module()
+    module.register_buffer("weight", torch.tensor([-9.0, 2.0]).to(torch.float8_e4m3fn))
+    key = compiled._engine_key(module, (), {}, "fp32", "1")
+    monkeypatch.setattr(compiled, "largest", lambda weight: weight.float().abs().amax())
+    assert compiled._engine_key(module, (), {}, "fp32", "1") == key
 
 
 def test_tensorrt_not_installed_says_the_torch_tensorrt_made_for_the_torch_installed(monkeypatch):

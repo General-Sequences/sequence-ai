@@ -1,22 +1,27 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-What a policy server keeps on disk so that the next one starts sooner: the programs JAX compiled, and which speed-ups
-optimize()'s checks turned on.
+What a policy server keeps on disk so that the next one starts sooner: the programs JAX compiled, what the policy's own
+code compiled, and which speed-ups optimize()'s checks turned on.
 
     from sequence_ai.engine import kept
 
     kept.jax_cache()                                # before jax is imported: JAX keeps what it compiles on disk
+    kept.compiled_dir("towels", [code, weights])    # before the policy is built: SEQ_COMPILED_DIR, for what it compiles
     fast = kept.checked_once(policy, examples)      # optimize(), its checks run once for this policy on this machine
 
-`sequence serve` does both by default, and serve() the second. Everything is under ~/.cache/sequence-ai:
+`sequence serve` does all three by default, and serve() the last. Everything is under ~/.cache/sequence-ai:
 
     jax        the programs JAX compiled for a GPU, in JAX's own format and under its own keys (the computation, the
                GPU, jaxlib): at most 4 GiB, what was unused longest removed first as a server starts. Where
                JAX_COMPILATION_CACHE_DIR is set, JAX keeps them there, and nothing here is touched.
+    compiled   what a policy compiled itself - a TensorRT engine its constructor builds where it finds none - and put in
+               the folder SEQ_COMPILED_DIR names, as on the platform: one for each policy and what it is built from, at
+               most 4 GiB of the ones it had before, what was unused longest removed first. Where SEQ_COMPILED_DIR is
+               set, it is that folder, and nothing here is touched.
     optimize   a small file for each policy checked, with the switches its checks turned on: at most 8 MiB.
 
-Delete either folder to clear it; the next start compiles, or checks, again.
+Delete any of them to clear it; the next start compiles, or checks, again.
 
 In one sentence: JAX_COMPILATION_CACHE_DIR is set to a folder here that can be written, held to its size, before the
 policy's code imports jax → a PyTorch policy's modules, their code, weights, the observations, batch sizes, switches,
@@ -36,24 +41,30 @@ Standard library only at import; torch is imported where it is used, and jax nev
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import functools
 import hashlib
+import importlib.metadata
 import inspect
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, MutableMapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping, MutableMapping, Optional
 
 from .compiled import CACHE
 
-__all__ = ["jax_cache", "jax_on_a_cpu", "checked_once", "trim"]
+__all__ = ["jax_cache", "jax_on_a_cpu", "compiled_dir", "compiled_apart", "checked_once", "trim"]
 
 JAX_MOST = 4 << 30                # the most bytes of JAX's compiled programs kept
+COMPILED_ENV = "SEQ_COMPILED_DIR"
+COMPILED_MOST = 4 << 30           # the most bytes kept of what a policy compiled itself before it changed
 VERDICTS_MOST = 8 << 20           # the most bytes of checks' files kept: thousands of them
 OFF_FOR_S = 7 * 24 * 3600.0       # how long a check that turned nothing on is kept
 FORMAT = 1                        # what a file holds, and how its name is made: a change of either is a new number
@@ -139,6 +150,106 @@ def trim(folder: Path, most: int) -> None:
         except OSError:
             continue
         total -= size
+
+
+# ── what the policy compiles itself ──────────────────────────────────────────────────────────────────────────────────
+_named: Optional[str] = None      # the folder compiled_dir last named in the environment: any other there is yours
+
+
+def compiled_dir(policy: str, built_from: Any = None, environ: Optional[MutableMapping[str, str]] = None,
+                 *, folder: Optional[Path] = None, most: Optional[int] = None,
+                 say: Callable[[str], Any] = print) -> Path:
+    """
+    The folder `policy`'s own code keeps what it compiles in, named by SEQ_COMPILED_DIR in `environ` (this process's)
+    as it is on the platform's workers: call it before the policy is built. Where SEQ_COMPILED_DIR is set, it is the
+    folder you named, and nothing is changed.
+
+    There is one in `folder` (~/.cache/sequence-ai/compiled) for each policy, what it is `built_from` (its code and its
+    weights, as JSON), what is installed here and the GPUs: changed in any of them, it starts with an empty folder, as
+    a deployment does. Those it had before are held to `most` bytes (4 GiB). It is a new folder, gone as this process
+    ends, for a policy no later start may read (`built_from` None: a training's, whose weights change, and one's whose
+    file is only being imported), and where the folder cannot be written, which is said.
+
+    WHY one for each: a policy builds its engine where it finds none, and one built from other weights loads all the
+    same, and acts as they did.
+    """
+    global _named
+    environ = os.environ if environ is None else environ
+    if environ.get(COMPILED_ENV) and environ[COMPILED_ENV] != _named:
+        return Path(environ[COMPILED_ENV])
+    here = None
+    if built_from is not None:
+        of = json.dumps([built_from, _installed(), _gpus()]).encode()
+        each = (CACHE / "compiled" if folder is None else Path(folder)) / policy
+        here = each / hashlib.sha256(of).hexdigest()[:16]
+        try:
+            here.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=here):
+                pass
+            os.utime(here)
+            _hold(each, COMPILED_MOST if most is None else most, but=here)
+        except OSError as exc:
+            say(f"{here} cannot be written ({exc.strerror or exc}): what {policy} compiles itself is not kept for the "
+                f"next start - set {COMPILED_ENV} to a folder that can be")
+            here = None
+    if here is None:
+        here = Path(tempfile.mkdtemp(prefix="sequence-ai-compiled-"))
+        atexit.register(shutil.rmtree, here, ignore_errors=True)
+    _named = environ[COMPILED_ENV] = str(here)
+    return here
+
+
+@contextlib.contextmanager
+def compiled_apart(environ: Optional[MutableMapping[str, str]] = None) -> Iterator[None]:
+    """SEQ_COMPILED_DIR an empty folder until this ends, and then what it was, one you named too: for a policy that one
+    process builds of several weights, one after the other, each of which would act by the engine of the first."""
+    global _named
+    environ = os.environ if environ is None else environ
+    was, named = environ.get(COMPILED_ENV), _named
+    with tempfile.TemporaryDirectory(prefix="sequence-ai-compiled-") as here:
+        _named = environ[COMPILED_ENV] = here
+        try:
+            yield
+        finally:
+            _named = named
+            if was is None:
+                environ.pop(COMPILED_ENV, None)
+            else:
+                environ[COMPILED_ENV] = was
+
+
+def _installed() -> list[str]:
+    """Each package installed here with its version: an engine loads in the version it was built by alone."""
+    return sorted({f"{d.metadata['Name']} {d.version}" for d in importlib.metadata.distributions()})
+
+
+def _gpus() -> list[str]:
+    """The machine's NVIDIA GPUs by name, as the kernel says them, or none where it does not: an engine loads on the
+    generation it was built on alone."""
+    try:
+        return sorted(line.strip() for card in Path("/proc/driver/nvidia/gpus").glob("*/information")
+                      for line in card.read_text().splitlines() if line.startswith("Model"))
+    except OSError:
+        return []
+
+
+def _hold(folder: Path, most: int, *, but: Path) -> None:
+    """`folder`'s folders held to `most` bytes in all, `but` left out: while they are more, the one used longest ago is
+    removed, whole, as half an engine is found by its policy and does not load. An empty one goes a day after it was
+    named, not before: another server may be building what it is to hold."""
+    found = []
+    for old in folder.iterdir():
+        try:
+            if old != but and old.is_dir():
+                size = sum(path.stat().st_size for path in old.rglob("*") if path.is_file())
+                found.append((old.stat().st_mtime, size, old))
+        except OSError:
+            continue                              # removed meanwhile, by another server
+    total = sum(size for _, size, _ in found)
+    for used, size, old in sorted(found):
+        if total > most or (not size and used < _now() - 24 * 3600):
+            shutil.rmtree(old, ignore_errors=True)
+            total -= size
 
 
 # ── what optimize()'s checks turned on ───────────────────────────────────────────────────────────────────────────────

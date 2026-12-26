@@ -113,11 +113,11 @@ class OutOfCredit(SequencesError):
     Billing is prepaid: you add credit, from $5, and what you use is taken from your balance by the second. The
     platform says it as "Your credit is used up - add credit on the Billing page", or, to an account with no credit
     card that gets the free credit, "Your credit is used up - add a credit card on the Billing page to get $5 of free
-    credit every month, or add credit there". A GPU starts only when your balance covers an hour of it and of the GPUs
-    already running, at their cards' prices, CPU and memory billed on top; otherwise it is refused with the same code,
-    saying how much more it needs. The same code says the account's daily cap is reached, which resets at 00:00 UTC, or
-    the key's own credit limit is - the detail says which; `code == "budget_exhausted"`: the deployment's own monthly
-    budget is. A CardRequired, `code == "card_required"`, is an OutOfCredit too.
+    credit every month, or add credit there". A GPU starts, new or reopened, only when your balance covers an hour of it
+    and of each machine already running; otherwise it is refused with the same code, saying how much more it needs. The
+    same code says the account's daily cap is reached, which resets at 00:00 UTC, or the key's own credit limit is - the
+    detail says which; `code == "budget_exhausted"`: the deployment's own monthly budget is. A CardRequired,
+    `code == "card_required"`, is an OutOfCredit too.
 
     Distinct from AuthError because the remedy is different and so is the urgency: the key is
     fine, the account simply cannot pay for the next call. A control loop should stop and

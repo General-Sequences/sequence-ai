@@ -50,10 +50,10 @@ The service's client, `sequence-cloud`, is not in this package: it has the secti
 `sequence-cloud` is General Sequences' client for its hosted service. It is not open source: it is published on PyPI
 under a proprietary license, the LICENSE it carries, and is not in this repository.
 
-`pip install sequence-ai` installs it with sequence-ai on every machine one of its wheels is built for: CPython 3.10
-or later on macOS, Linux x86_64 and aarch64 with glibc 2.28 or musl 1.2 or newer, and Windows AMD64. Elsewhere
-sequence-ai is installed alone, and `sequence doctor` says which this machine is, except on an older Linux, where Python
-3.10 or later gets an old release of it ([what do I install](faq.md#what-do-i-install)).
+`pip install sequence-ai` installs it with sequence-ai on every machine it runs on: CPython 3.10 or later on macOS,
+Linux x86_64 and aarch64 with glibc 2.17 or musl 1.2 or newer, and Windows AMD64. Elsewhere sequence-ai is installed
+alone, and `sequence doctor` says which this machine is; an older Linux and a Python without the GIL are refused as you
+install, in words ([what do I install](faq.md#what-do-i-install)).
 
 It adds what is called by a name on the platform:
 

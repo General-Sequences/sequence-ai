@@ -83,7 +83,8 @@ trained: `sequence serve pusht --weights pusht-trained` serves it
 ```
 
 Trained on 191 of the demonstrations, its answers to 152 frames of the other 15 were off by 32.5 on average, on a
-table 512 wide; a hand that never moves is off by 50.
+table 512 wide; a hand that never moves is off by 50. [`--hold-out`](#test-it-on-episodes-it-did-not-learn-from) says
+how far yours is.
 
 On a GPU you added with `sequence gpu add`, copy `pusht-trained` off it and remove it once training ends: it is billed
 until you do.
@@ -276,6 +277,10 @@ its revisions.
 - **Names.** An observation holds what the dataset does, by the same names: `observation.state`, an array;
   `observation.images.top`, `(height, width, 3)` uint8 RGB; and `task`, the episode's instruction. Depth saved as
   16-bit or float images comes as it was saved, `(height, width)`.
+- **A dataset openpi's scripts wrote** is read as it is, by the names it has: `image`, `wrist_image`, `state`, and
+  `actions` in the place of `action`. So is any other with no name that begins `observation.`: its pictures and its
+  floats, and no reward, no counter and no other form of the action, which your robot does not send. The run says which
+  columns it takes for what the robot saw, and which it does not read.
 - **Rate.** Its frames a second are a whole multiple of the policy's `hz`: 30 train a policy at 30, 15 or 10.
 - **Memory.** The pictures a run has decoded stay in memory until it ends, in up to a quarter of the machine's, and its
   next pass over the dataset does not decode them again.
@@ -419,6 +424,25 @@ robot is connected, `policy_user.version` reads the same:
 - **An episode a person drove whole** has the policy's name alone.
 - **`sequence data export`** writes the same six with each episode of a recording.
 
+## Before the robot moves
+
+A person often takes a second or two to begin, and the dataset holds them: a policy can learn from those steps to stand
+still, and then never sets off on your robot. `sequence data show` and a training say how many episodes begin with the
+robot standing for half a second or more, and for how long. This leaves out the steps before each episode's robot moves:
+
+```python
+import sequence_ai
+
+
+class Towels_user:
+    @sequence_ai.loss(steps=20_000, batch_size=64, skip_idle_start=True)
+    def loss_user(self, observations_user, actions):
+        ...
+```
+
+It moves once a number of its action or of its `observation.state`, or any number read of a dataset openpi's scripts
+wrote, is 3% as far from where it began as it goes in that episode. A robot that goes as slowly all along is not standing.
+
 ## Failures
 
 An episode is a failure where the dataset says so: in its `meta/episodes`, `success` is false or `episode_success` is
@@ -472,6 +496,41 @@ that holds a finished run, or one of another recipe, dataset or weights, is refu
 A number kept as a plain attribute, such as how many updates an average of the weights has had, begins again at what
 the constructor gave it: keep it in a buffer.
 
+## Test it on episodes it did not learn from
+
+`--hold-out 15` keeps 15 episodes out of the training, evenly spaced over the dataset. Once it is trained, the policy is
+built as `sequence serve` builds it and asked what to do at frames of those, 100 at the most, and so is the one it
+began from:
+
+```bash
+sequence train pusht --dataset hf://lerobot/pusht --hold-out 15
+```
+
+```text
+training 413K numbers in 12 weights on 23,723 frames, 1,000 steps of 64
+holding out 15 of 206 episodes, which it does not learn from: 6, 20, 34, 48, 61, 75, 89, 103, 116, 130, 144, 157, 171, 185, 199
+...
+testing it on the 15 episodes held out: 100 answers, after the training and as it was before
+off from what was done, on average     before    trained
+  motor_0                                35.6       27.7
+  motor_1                                34.5       28.4
+```
+
+Each line is a number of an action: how far the policy's is from what was done there, on average over the steps a robot
+plays of each answer. Untrained, this one has the hand stay about where it is. With `--arm` they are the numbers your
+robot is sent, by its own names and in its own units.
+
+This shows a training that went wrong: a number no nearer than before, or one far behind the others. It does not say how
+often your robot will finish the task. It takes a few minutes more, on a GPU that is billed too. Without `--hold-out`
+the policy learns from every episode, and nothing is tested.
+
+- The episodes are of those it learns from end to end: none labelled a failure, none a person took over, and none your
+  data holds twice, whose copy it would learn from.
+- With `skip_idle_start=True` it is asked from where the robot moves.
+- A run that was stopped is tested once it is done, and goes on only with the same `--hold-out`.
+- Where `--weights` names an earlier training, `before` is that one, and the run says so where it may have learned from
+  the episodes held out of this one.
+
 ## What it writes
 
 The folder is `./<the policy's name>-trained`, or the one `--out` names:
@@ -479,7 +538,8 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
 - `trained.safetensors`: the weights training changed, and what `@sequence_ai.stats` was handed. The policy above has every
   weight in it, 1.7 MB; with a LoRA it holds the LoRA's matrices and what `whole=` names.
 - `log.jsonl`: `step` and `of` how many, `loss`, what else your loss returned, `lr`, `steps_s`, the time `at`, and in
-  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run.
+  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run. With `--hold-out`, one more:
+  `held_out`, how many `answers` were asked for, and how far each number was `before` and once `trained`.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 

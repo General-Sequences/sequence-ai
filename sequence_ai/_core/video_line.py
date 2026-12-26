@@ -55,6 +55,7 @@ from collections import OrderedDict, deque
 from typing import Any, Callable, Optional, Sequence
 
 from sequence_ai._core.line_measure import Ahead, Flow
+from sequence_ai._core.worker_stream import MEASURED_BYTES, MEASURED_MOST, PIECE_BYTES
 
 
 
@@ -109,6 +110,12 @@ BACKLOG_S = 5.0
 
 
 
+
+
+MEASURES_S = 2.0
+
+
+
 LOOK_S, PIECES, GAP_S, GAPS, GROWS, ONCE_S = 2.0, 6, 0.4, 4, 1.5, 0.01
 
 
@@ -146,7 +153,9 @@ class VideoLine:
         self._going: Optional[tuple] = None
         self._up: Optional[tuple] = None
 
+
         self._how: Optional[tuple] = None
+        self._measured_at, self._measured = -math.inf, 0
 
         self._asks, self._asks_next = False, True
 
@@ -280,10 +289,14 @@ class VideoLine:
 
             one, of_cameras, at = self._made
             self._last, self._last_asked = (min(one, size), min(of_cameras, size), at), False
-            if (self._asks or self._asks_next) and hasattr(self._stream, "measures"):
-                self._stream.measures = True
 
             ahead, self._ahead, queued, stream = self._ahead, None, self._clock(), self._stream
+            if (self._asks or self._asks_next) and hasattr(self._stream, "measures"):
+                if queued - self._measured_at >= MEASURES_S:
+                    self._measured_at, self._measured = queued, 0
+                if not self._measured or self._measured + size <= MEASURED_MOST:
+                    self._stream.measures = True
+                    self._measured += size
             self._posted.append((queued, self._went))
             said = (self._question(0 if self._questions or self._starting else size, ahead, size)
                     if self._asks or self._asks_next else None)
@@ -337,7 +350,7 @@ class VideoLine:
                 for n in [n for n in self._questions if n <= number]:
                     del self._questions[n]
                 how = _how(stream, came) if came else (False, 0.0)
-                if any(how) or len(came) > PIECES + 1:
+                if any(how) or len(_pieces(came)) >= PIECES:
                     self._how = how
                 if answered and self._clock() - queued > LATE_S:
                     self._late_s = self._clock() - queued
@@ -396,24 +409,24 @@ class VideoLine:
             if late > LATE_S and not self._last_asked:
                 self._asks_next, self._slow = True, max(self._slow, int(late > WAITS_S))
 
-    def look(self, stream: Any, every: bool, waited_s: float) -> None:
+    def look(self, stream: Any, every: bool, waited_s: float, most_s: float = BACKLOG_S) -> None:
         """An act has waited `waited_s`: its line judged by what came so far of the observation on its way on `stream`,
         the robot's (WorkerStream.coming), where that one is measured - and what is left of it to write, and the next
         one, are, once an act waited this long. With auto the quality is lowered now, for the next observation, where
-        one takes longer to go up than was looked at. Where one takes past BACKLOG_S, an act refused for its picture
-        says why (up): with nothing to lower, it is short once one has taken that long (short_words)."""
-        now, came = self._clock(), stream.coming() if hasattr(stream, "coming") else None
-        if waited_s > LOOK_S and hasattr(stream, "measure"):
+        one takes longer to go up than was looked at. Where one takes past `most_s`, how old it may be, an act refused
+        for its picture says why (up); with nothing to lower, it is short once one has taken BACKLOG_S (short_words)."""
+        now, came, look_s = self._clock(), stream.coming() if hasattr(stream, "coming") else None, _look_s(most_s)
+        if waited_s > look_s and hasattr(stream, "measure"):
             stream.measure()
         with self._cv:
             each = self._key + self._still + self._rest
             if self._going is not None and (not came or self._came >= self._going[-1]):
-                if now - self._going[-2] <= BACKLOG_S:
+                if now - self._going[-2] <= most_s:
                     self._up = None
                 self._going = None
             if came:
                 self._going = self._going or (*self._last, max(came[0][0], self._came_at), self._went)
-            rate = _carrying(came, now)
+            rate = _carrying(came, now, look_s)
             if not rate or not each:
                 return
             self._how = _how(stream, came)
@@ -421,9 +434,9 @@ class VideoLine:
             if self._coming_up() and not sure:
                 return
             self._hz = self._hz or rate / each
-            self._up = (*self._going[:3], rate, sure, now) if self._going[0] > BACKLOG_S * rate else None
+            self._up = (*self._going[:3], rate, sure, now) if self._going[0] > most_s * rate else None
             never = each > BACKLOG_S * rate
-            late = never or self._adapts and each > LOOK_S * rate
+            late = never or self._adapts and each > look_s * rate
             if not (late or self._up):
                 return
             self._carries = self._flowed = rate
@@ -734,34 +747,40 @@ class VideoLine:
         return _backlog_said(took, backlog, rate, sure, cameras, camera, hz, makes, _sent(names[at]), most_s,
                              names[last] if auto else None, at == last)
 
-    def up(self, cameras: int, names: Sequence[str], since: float, *, auto: bool) -> Optional[tuple]:
+    def up(self, cameras: int, names: Sequence[str], since: float, *, auto: bool,
+           most_s: Optional[float] = None) -> Optional[tuple]:
         """Why an act under way since `since` is not answered, where one observation takes longer to go up than its
-        picture may be old, as was seen meanwhile (look): in words - how long, at what its line carries, and what would
-        keep up, or, with auto, how its cameras go from the next on -, how many seconds, and how to tell its line from a
-        busy server (_which). None else. `cameras`, `names`: short_words'."""
+        picture may be old - BACKLOG_S, or what its robot allows (connect(max_observation_age_s=)), `most_s` -, as was
+        seen meanwhile (look): in words - how long, at what its line carries, and what would keep up, or, with auto, how
+        its cameras go from the next on -, how many seconds, and how to tell its line from a busy server (_which). None
+        else. `cameras`, `names`: short_words'."""
         with self._cv:
             if self._up is None or self._up[-1] < since:
                 return None
             each, of_cameras, at, rate, sure, _ = self._up
+            if each <= (most_s or BACKLOG_S) * rate:
+                return None
             then = (f"its cameras go {_sent(names[self._at])} from the next one on, as "
                     'connect(pictures="auto") chose' if self._at > at else
-                    self._would_keep_up(names, rate, sure, auto, True))
+                    self._would_keep_up(names, rate, sure, auto, True, most_s or BACKLOG_S))
         return (f"this robot's {_carries(sure)} {_kb(rate)} a second, and an observation, {_cameras(cameras)} of "
                 f"{_kb(of_cameras / max(cameras, 1))}{' each' if cameras > 1 else ''} sent {_sent(names[at])}, takes "
-                f"about {each / rate:.1f} s to go up, past the {BACKLOG_S:.0f} s a picture may be: {then}",
+                f"about {each / rate:.1f} s to go up, past the {_allowed(most_s, 'a picture may be')}: {then}",
                 each / rate, _which(sure, rate))
 
-    def _would_keep_up(self, names: Sequence[str], carries: float, sure: bool, auto: bool, alone: bool) -> str:
+    def _would_keep_up(self, names: Sequence[str], carries: float, sure: bool, auto: bool, alone: bool,
+                       most_s: float = BACKLOG_S) -> str:
         """What a line that carries `carries` bytes a second would keep up with, in words (under self._cv): the first of
         auto's levels it carries, and how auto is turned on - or, at auto's last or where not even that would do,
         smaller pictures or fewer a second, and the least a line has to carry (`sure`: _carries). `alone`: one
-        observation takes too long by itself, so fewer of them would not help: auto, where one then goes up in time, and
-        how long it takes, else a line that takes LOOK_S for it."""
+        observation takes too long by itself, so fewer of them would not help: auto, where one then goes up in time,
+        within `most_s`, and how long it takes, else a line that takes _look_s(most_s) for it."""
         at, last, hz = self._at, len(self._levels) - 1, self._hz
         fewer, less = "" if alone else ", or fewer a second", "smaller pictures"
         less += f"{fewer}," if fewer else ""
         key = (self._key + self._still) * self._size(last) / self._size(at) + self._rest
-        needs = f"over {_kb(key / LOOK_S)}" if alone else _kb(max(self._makes(last) / SHARE, key / WAITS_S))
+        needs = (f"over {_kb(key / _look_s(most_s))}" if alone else
+                 _kb(max(self._makes(last) / SHARE, key / WAITS_S)))
         needs = f"or {_needed(sure)} {needs} a second"
         if auto and at == last:
             return (f'they go {_sent(names[last])}, as hard as connect(pictures="auto") compresses them: {less} would '
@@ -769,8 +788,9 @@ class VideoLine:
         if auto:
             return ("what goes beside the cameras is most of it, so compressing them harder would not keep up: "
                     f"smaller observations{fewer}{'' if alone else ','} would")
-        fit = next((i for i in range(at + 1, last + 1) if self._fits(i, carries)), None)
-        if fit is None and alone and key <= BACKLOG_S * carries:
+        fit = next((i for i in range(at + 1, last + 1) if self._fits(i, carries)
+                    and (not alone or self._makes(i) <= most_s * carries * hz)), None)
+        if fit is None and alone and key <= most_s * carries:
             fit = last
         if fit is not None:
             one, most = self._makes(fit) / hz, "" if fit == last else f" - and never coarser than {names[last]}"
@@ -867,31 +887,44 @@ class PlainLine:
         """A post of `size` bytes goes, of one observation or more (VideoLine.went)."""
         self._size = min(self._made, size)
 
-    def look(self, stream: Any, waited_s: float) -> None:
-        if waited_s > LOOK_S and hasattr(stream, "measure"):
+    def look(self, stream: Any, waited_s: float, most_s: float = BACKLOG_S) -> None:
+        if waited_s > _look_s(most_s) and hasattr(stream, "measure"):
             stream.measure()
         now = self._clock()
         came = stream.coming() if hasattr(stream, "coming") else None
-        rate = _carrying(came, now)
+        rate = _carrying(came, now, _look_s(most_s))
         if rate:
             sure = _is_line(_how(stream, came), rate)
-            self._up = (self._size, rate, sure, now) if self._size > BACKLOG_S * rate else None
+            self._up = (self._size, rate, sure, now) if self._size > most_s * rate else None
 
-    def up(self, since: float) -> Optional[tuple]:
-        if self._up is None or self._up[-1] < since:
+    def up(self, since: float, most_s: Optional[float] = None) -> Optional[tuple]:
+        if self._up is None or self._up[-1] < since or self._up[0] <= (most_s or BACKLOG_S) * self._up[1]:
             return None
         size, rate, sure, _ = self._up
         return (f"this robot's {_carries(sure)} {_kb(rate)} a second, and an observation, {_kb(size)}, takes about "
-                f"{size / rate:.1f} s to go up, past the {BACKLOG_S:.0f} s what an act is answered from may be old: "
-                f"smaller observations would keep up, or {_needed(sure)} over {_kb(size / LOOK_S)} a second",
+                f"{size / rate:.1f} s to go up, past the "
+                f"{_allowed(most_s, 'what an act is answered from may be old')}: smaller observations would keep up, "
+                f"or {_needed(sure)} over {_kb(size / _look_s(most_s or BACKLOG_S))} a second",
                 size / rate, _which(sure, rate))
 
 
-def _carrying(came: "Optional[Sequence[tuple]]", now: float) -> float:
-    """The bytes a second an observation on its way goes at, by what `came` over the last LOOK_S (WorkerStream.coming);
-    0 where it has not been on its way that long, or its pieces say nothing of that yet: too few, none for a while, or
-    ever more of them, as on a line that opened just now."""
-    if not came or now - came[0][0] < LOOK_S or len(came) <= PIECES + 1:
+def _allowed(most_s: Optional[float], what: str) -> str:
+    """How old an observation may be, in words: `most_s`, as its robot allows (connect(max_observation_age_s=)), else
+    BACKLOG_S, `what`."""
+    return f"{BACKLOG_S:.0f} s {what}" if most_s is None else f"{most_s:g} s max_observation_age_s allows"
+
+
+def _look_s(most_s: float) -> float:
+    """How long back look() goes for an act whose picture may be `most_s` old: LOOK_S, or half that time where it is
+    less, so a line too slow for it is known, and its pictures compressed harder, before the act is given up on."""
+    return min(LOOK_S, most_s / 2)
+
+
+def _carrying(came: "Optional[Sequence[tuple]]", now: float, look_s: float) -> float:
+    """The bytes a second an observation on its way goes at, by what `came` over the last `look_s` seconds
+    (WorkerStream.coming); 0 where it has not been on its way that long, or its pieces say nothing of that yet: too few,
+    none for a while, or ever more of them, as on a line that opened just now."""
+    if not came or now - came[0][0] < look_s or len(came) <= PIECES + 1:
         return 0.0
     seen = [[came[1][0], *came[1]]]
     for at, had in came[2:]:
@@ -899,7 +932,7 @@ def _carrying(came: "Optional[Sequence[tuple]]", now: float) -> float:
             seen[-1][1:] = at, had
         else:
             seen.append([at, at, had])
-    since = next((i for i in range(len(seen) - 1, -1, -1) if seen[i][1] <= now - LOOK_S), 0)
+    since = next((i for i in range(len(seen) - 1, -1, -1) if seen[i][1] <= now - look_s), 0)
     seen = [(at, had) for _, at, had in seen[min(since, max(0, len(seen) - 1 - PIECES)):]]
     if len(seen) < 3:
         return 0.0
@@ -912,11 +945,20 @@ def _carrying(came: "Optional[Sequence[tuple]]", now: float) -> float:
     return (all_ - first) / took
 
 
+def _pieces(came: Sequence[tuple]) -> list:
+    """The pieces of MEASURED_BYTES of what `came` of an observation (WorkerStream.coming), but its first: how long each
+    took, and its bytes. None else says how a small one comes, or counts as one that does: several of a large one take
+    a busy worker as much longer, and what else is asked behind a piece (WorkerStream.ping), its own few bytes, none."""
+    return [(b[0] - a[0], b[1] - a[1]) for a, b in zip(came[1:], came[2:])
+            if MEASURED_BYTES[0] / 2 < b[1] - a[1] < PIECE_BYTES]
+
+
 def _how(stream: Any, came: Sequence[tuple]) -> tuple:
     """How an observation that `came` on `stream` (WorkerStream.coming) did: whether as a line alone brings one
     (_evenly), where its pieces are enough to tell, and what the line took a second as it did, by the robot's kernel
     (line_takes): 0 where that does not say."""
-    return len(came) > PIECES + 1 and _evenly(came[1:]), stream.line_takes()
+    each = _pieces(came)
+    return len(each) >= PIECES and _evenly(each), stream.line_takes()
 
 
 def _is_line(how: tuple, rate: float) -> bool:
@@ -926,13 +968,12 @@ def _is_line(how: tuple, rate: float) -> bool:
     return evenly or 0 < takes <= TAKES * rate
 
 
-def _evenly(came: Sequence[tuple]) -> bool:
-    """Whether the pieces of an observation `came` as a line alone brings them: one at a time, a small one in less than
-    a large one. Many at once, or each in as long whatever its size, a busy worker reads - or a line brings, whose
-    answers the tunnel in front of a worker passes on once a round trip: which of the two, how they come does not
+def _evenly(each: Sequence[tuple]) -> bool:
+    """Whether `each` piece of an observation (_pieces) came as a line alone brings them: one at a time, a small one in
+    less than a large one. Many at once, or each in as long whatever its size, a busy worker reads - or a line brings,
+    whose answers the tunnel in front of a worker passes on once a round trip: which of the two, how they come does not
     tell."""
-    each = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(came, came[1:])]
-    mean = (came[-1][1] - came[0][1]) / len(each)
+    mean = statistics.fmean(size for _, size in each)
     small, large = [s for s, size in each if size < mean], [s for s, size in each if size >= mean]
     half = statistics.fmean(large) / 2
     return bool(small) and statistics.median(large) >= max(half, ONCE_S) and half >= statistics.fmean(small)
