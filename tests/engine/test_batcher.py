@@ -191,6 +191,23 @@ def test_a_plain_function_runs_on_a_thread_so_the_event_loop_keeps_running():
     assert on_main_thread is False and turns >= 5                       # the loop turned while the model ran
 
 
+def test_an_async_callable_instance_runs_on_the_event_loop():
+    class AsyncModel:
+        def __init__(self):
+            self.seen = []
+
+        async def __call__(self, items: list) -> list:
+            self.seen.append(list(items))
+            return [item * 10 for item in items]
+
+    async def go():
+        model = AsyncModel()
+        batcher = Batcher(model, wait_ms=0)
+        return await asyncio.gather(batcher(1), batcher(2)), model.seen
+
+    assert asyncio.run(go()) == ([10, 20], [[1, 2]])
+
+
 def test_a_caller_that_left_does_not_break_its_batch():
     async def go():
         seen: list = []
