@@ -20,6 +20,14 @@ and LoRA.
         def optimizer(self, params):
             return torch.optim.AdamW(params, lr=1e-4)
 
+        @seq.step                                       # for a training step of its own: without it, a batch a step
+        def step(self, batches, optimizers):
+            for _ in range(4):                          # four batches, and then one step of the optimizer
+                loss = self.loss(**next(batches))
+                (loss / 4).backward()
+            optimizers.step()
+            return loss
+
         @seq.stats                                      # for a policy that normalizes by the data it is trained on
         def stats(self, stats):
             self.norm = stats                           # {"observation.state": {"mean", "std", ...}, "actions": ...}
@@ -48,20 +56,22 @@ from typing import Any, Callable
 from seq.errors import PolicyDefinitionError
 from sequence_ai.base.by_name import takes_by_name
 
-__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats", "trained"]
+__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats", "step", "trained"]
 
 _LOSS, _OPTIMIZER, _LORA, _STATS = "__seq_loss__", "__seq_optimizer__", "__seq_lora__", "__seq_stats__"
-_TRAINED = "__seq_trained__"
+_TRAINED, _STEP = "__seq_trained__", "__seq_step__"
 
 HOW_LOSS = "@loss(steps=20_000, batch_size=64) on the method that returns the loss"
 _HOW = {_LOSS: HOW_LOSS,
         _OPTIMIZER: "@optimizer on the method that returns the optimizer",
+        _STEP: "@step on the method that takes a training step: def step(self, batches, optimizers)",
         _LORA: "@lora(rank=16) on the @loss method",
         _STATS: "@stats on a method that takes the statistics: def stats(self, stats)",
         _TRAINED: "@trained on a method that takes what training changed: def trained(self, changed)"}
 
 _CALLED = {_LOSS: ("the observations", ("actions", "mask", "success", "intervention"), "(self, obs, actions)"),
            _OPTIMIZER: ("the weights to train", ("steps",), "(self, params)"),
+           _STEP: ("the batches", ("optimizers", "n"), "(self, batches, optimizers)"),
            _STATS: ("the statistics", (), "(self, stats)"),
            _TRAINED: ("what training changed", (), "(self, changed)")}
 
@@ -78,7 +88,8 @@ class Lora:
 
 @dataclass(frozen=True)
 class Recipe:
-    """How a policy class trains: the names of its loss and optimizer methods, and their numbers."""
+    """How a policy class trains: the names of its loss and optimizer methods, and their numbers; and of its own
+    training step, where it writes one."""
 
     loss: str
     steps: int
@@ -88,6 +99,7 @@ class Recipe:
     clip_norm: float | None
     lora: Lora | None
     skip_idle_start: bool = False
+    step: str | None = None
 
 
 def _written_as(attr: str) -> Callable[[Any], Any]:
@@ -121,7 +133,9 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
     it may also take `mask`, (batch_size, steps), False past an episode's end, where the episode's last action is
     repeated; `success`, (batch_size,), whether each comes from an episode labelled a success; and `intervention`,
     (batch_size, steps), whether a person drove each step. A loss that takes either of these two is handed every step
-    there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole.
+    there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole. Any other
+    argument is a column of the dataset, by its name - `advantage`, or `reward` for next.reward -, at each of those
+    steps: (batch_size, steps), and one more axis for a column of several numbers. One with a default keeps it.
     `skip_idle_start=True`: no step of an episode before its robot moves, for a policy that learned to stand still from
     the seconds a person took to begin."""
     if fn is not None or steps is None or batch_size is None:
@@ -144,6 +158,28 @@ def optimizer(fn: Any = None, *, clip_norm: Any = None) -> Any:
     together, is above it (default: never)."""
     mark = _mark(_OPTIMIZER, {"clip_norm": _above_0("@optimizer(clip_norm=...)", clip_norm)})
     return mark if fn is None else mark(fn)
+
+
+@_written_as(_STEP)
+def step(fn: Any) -> Any:
+    """`@sequence_ai.step` on the method that takes one training step, def step(self, batches, optimizers), for a
+    training that is not one batch, its loss and each optimizer once: several batches a step, two networks in turn, a
+    target network, a moving average.
+
+        @sequence_ai.step
+        def step_user(self, batches, optimizers):
+            loss_user = self.loss_user(**next(batches))
+            loss_user.backward()
+            optimizers.step()
+            return loss_user
+
+    `next(batches)` is the next batch: a dict, by the names the @loss method takes, of what it takes. A step may take
+    any number of them. `optimizers` is what the @optimizer method returned: the one it did, or, of several, a tuple of
+    them; its learning rate schedulers are moved after each step. `n`, where the method takes it, is which step this is,
+    from 1. It returns what is logged as the loss: a number, or (that, {name: number}). The gradients are let go of
+    after each step. The rest is the run's, as without it: the order of the data, checkpoints, and going on after a
+    stop, with the weights and buffers of the policy's modules as the step left them."""
+    return _mark(_STEP, {})(fn)
 
 
 @_written_as(_LORA)
@@ -201,7 +237,7 @@ def trains(cls: type) -> bool:
 def recipe(cls: type) -> Recipe | None:
     """How `cls` trains, from its marks - its own methods' and those it inherits, the nearest first - or None for a
     policy with no @seq.loss. PolicyDefinitionError, saying what to write, for marks that do not make a recipe."""
-    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _LORA, _STATS, _TRAINED)}
+    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _STEP, _LORA, _STATS, _TRAINED)}
     if found[_LOSS] is None:
         for attr, marked in found.items():
             if marked is not None:
@@ -220,9 +256,15 @@ def recipe(cls: type) -> Recipe | None:
     for attr in _CALLED:
         if found[attr] is not None:
             _callable_as(getattr(cls, found[attr][0]), attr)
-    lora_said = getattr(method, _LORA, None)
-    return Recipe(loss=name, optimizer=found[_OPTIMIZER][0], lora=Lora(**lora_said) if lora_said else None,
-                  **getattr(found[_OPTIMIZER][1], _OPTIMIZER), **getattr(method, _LOSS))
+    lora_said, numbers = getattr(method, _LORA, None), getattr(found[_OPTIMIZER][1], _OPTIMIZER)
+    own = found[_STEP] and found[_STEP][0]
+    if own and numbers["clip_norm"] is not None:
+        raise PolicyDefinitionError(f"{cls.__name__}.{own} takes the step itself, and @optimizer(clip_norm=...) would "
+                                    f"clip nothing in it: write @optimizer, and in {own}, before the optimizer's "
+                                    f"step, torch.nn.utils.clip_grad_norm_(self.model.parameters(), "
+                                    f"{numbers['clip_norm']:g})")
+    return Recipe(loss=name, optimizer=found[_OPTIMIZER][0], lora=Lora(**lora_said) if lora_said else None, step=own,
+                  **numbers, **getattr(method, _LOSS))
 
 
 def _seq(attr: str) -> str:
@@ -252,9 +294,13 @@ def _callable_as(fn: Any, attr: str) -> None:
             raise PolicyDefinitionError(f"{what} takes no actions: {how} - the actions that followed each observation")
         if takes_by_name(params, frozenset(by_name)):
             return
+    if attr == _STEP and not any(p.name == "optimizers" or p.kind is p.VAR_KEYWORD for p in params):
+        raise PolicyDefinitionError(f"{what} takes no optimizers: {how}")
     where = [p for p in params if p.kind not in (p.KEYWORD_ONLY, p.VAR_KEYWORD)][:1]
     if not where or where[0].name in by_name:
         raise PolicyDefinitionError(f"{what} is handed {first} first: {how}")
+    if attr == _LOSS:
+        return
     asks = [p.name for p in params if p not in where and p.name not in by_name and p.default is p.empty
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
     if asks:

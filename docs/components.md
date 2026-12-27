@@ -117,7 +117,6 @@ Wi-Fi power saving is on: no (or this is not Linux, or not Wi-Fi)
 import sequence_ai
 
 with sequence_ai.connect("http://your-gpu:8000", token="...") as policy_user:       # sequence serve at that address
-    policy_user.wait_until_ready()
     policy_user.observe({"image": sequence_ai.Video(frame_user), "state": state_user})
     actions_user = policy_user.act()["actions"]
     print(policy_user.stats()["latency_us"]["act_us"])                 # the acts' p50, p95 and p99
@@ -135,7 +134,7 @@ in, from the newest. What it does by default:
 | large arrays | compressed where that saves upload time | - |
 | lost and refused | an observation the server lost, or had no room for, is sent again, and the act waits for it; after one it refused for good, each act of the episode raises `InvalidRequest` until `end_episode()` | - |
 | lines | one line, by the default route | `lines=["eth0", "wwan0"]` |
-| token | none | `token="..."` |
+| token | `$SEQ_SERVE_TOKEN` where it is set, else none | `token="..."` |
 
 Your server is `sequence serve`: it takes the robot's stream, and says so on every answer
 (`X-Seq-Act-Formats`). `python -m sequence_ai.check http://your-gpu:8000` reaches it as the robot does and says what is

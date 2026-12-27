@@ -2,15 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 The inference layer's examples run: batching, graphing a module, three components together, a fleet on a clock, a
-PyTorch policy built as `sequence serve` builds it, and one trained and then served. Each component's own example is run
-by tests/network/test_examples.py. An example that stops running is a line in the README that stopped being true.
+PyTorch policy built as `sequence serve` builds it, one trained and then served, and a training loop whole. Each
+component's own example is run by tests/network/test_examples.py. An example that stops running is a line in the README
+that stopped being true.
 """
+import contextlib
+import importlib
 import importlib.util
+import inspect
 import os
 import pathlib
+import re
+import socket
 import subprocess
 import sys
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 EXAMPLES = pathlib.Path(__file__).resolve().parents[2] / "examples"
@@ -92,3 +100,86 @@ def test_a_policy_is_trained_and_served_by_its_one_class(tmp_path, line, says):
     assert done.returncode == 0, done.stderr[-2000:]
     assert says in done.stdout
     assert done.stdout.strip().splitlines()[-1] == "(16, 2) True"
+
+
+def _needs(*modules):
+    for need in modules:
+        if importlib.util.find_spec(need) is None:
+            pytest.skip(f"needs {need}")
+
+
+def test_the_training_loop_learns_from_what_its_robot_did(tmp_path):
+    """examples/training_loop, two of its rounds: the untrained policy served and tried, each try recorded and labelled,
+    those it missed shown, and the policy trained on that served in its turn: it reaches cups it never saw. Its arm is
+    five times as fast here, for the test's time."""
+    _needs("torch", "pydantic", "pyarrow", "safetensors", "uvicorn")
+    few = (EXAMPLES / "training_loop" / "loop.py").read_text()
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    for its, ours in (("in range(4)", "in range(2)"), ("1 / 50", "1 / 250"), ("8123", str(port))):
+        assert its in few
+        few = few.replace(its, ours)
+    (tmp_path / "loop.py").write_text(few)
+    (tmp_path / "bin").mkdir()                                      # `sequence`, as installing the checkout makes it
+    command = tmp_path / "bin" / "sequence"
+    command.write_text(f"#!{sys.executable}\nfrom seq_launch import main\nraise SystemExit(main())\n")
+    command.chmod(0o755)
+    env = {**os.environ, "TMPDIR": str(tmp_path), "PATH": f"{command.parent}{os.pathsep}{os.environ['PATH']}",
+           "PYTHONPATH": os.pathsep.join(filter(None, [str(EXAMPLES.parent), os.environ.get("PYTHONPATH")]))}
+    done = subprocess.run([sys.executable, str(tmp_path / "loop.py")], capture_output=True, text=True, timeout=600,
+                          cwd=tmp_path, env=env)
+    [folder] = tmp_path.glob("training-loop-*")
+    assert done.returncode == 0, done.stderr[-2000:] + (folder / "serve.log").read_text()[-2000:]
+    before, after = (int(n) for n in re.findall(r"round \d: it reached (\d+) of 40 cups", done.stdout))
+    assert before <= 2 and after >= 5, done.stdout
+    from seq import data_show
+
+    for n, reached in enumerate((before, after)):
+        shown = data_show(folder / f"loop-example-round-{n}")
+        assert (shown["episodes"], shown["succeeded"], shown["failed"]) == (48, reached + 8, 40 - reached)
+
+
+def test_the_training_loop_on_the_platform_puts_trains_and_deploys_by_name(tmp_path, monkeypatch):
+    """examples/training_loop --gpu L4: the same rounds, each call to the platform one that its own function takes, and
+    the class one that a deploy takes. No call leaves this machine."""
+    _needs("torch", "pydantic")
+    api = pytest.importorskip("sequence_cloud.seq.api")
+    if not hasattr(api, "volume_put"):
+        pytest.skip("needs a sequence-cloud with volume_put")
+    from sequence_cloud.seq.deploy import deployment_request
+
+    monkeypatch.syspath_prepend(str(EXAMPLES / "training_loop"))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", None)
+    loop = importlib.import_module("loop")
+    monkeypatch.setitem(sys.modules, "loop", loop)
+    calls = []
+
+    def asked(name, answers=lambda: None):
+        takes = inspect.signature(getattr(api, name))
+
+        def call(*args, **kwargs):
+            calls.append((name, dict(takes.bind(*args, **kwargs).arguments)))
+            return answers()
+        return call
+
+    @contextlib.contextmanager
+    def connect(where, *, observe, move, record):
+        calls.append(("connect", {"where": where, "record": record.name}))
+        yield SimpleNamespace(act=lambda: np.zeros((10, 2), np.float32), move=lambda step, intervention=False: None,
+                              end_episode=lambda success: None)
+
+    versions = ["example-v1", "example-v2", "example-v3"]
+    trained = iter(versions)
+    monkeypatch.setattr(loop, "sequence_ai", SimpleNamespace(
+        volume_put=asked("volume_put"), deploy=asked("deploy"), connect=connect,
+        train=asked("train", lambda: next(trained))))
+    loop.main_user(0, "L4")
+    assert [name for name, _ in calls] == ["deploy", "connect", *["volume_put", "train", "deploy", "connect"] * 3]
+    runs = [f"loop-example-round-{n}" for n in range(4)]
+    assert [a["record"] for n, a in calls if n == "connect"] == runs
+    assert [(a["name"], a["folder"].name) for n, a in calls if n == "volume_put"] == [(r, r) for r in runs[:3]]
+    assert [a["dataset"] for n, a in calls if n == "train"] == [runs[:1], runs[:2], runs[:3]]
+    assert [a["deployment"]["weights"] for n, a in calls if n == "deploy"] == [None, *versions]
+    assert {a["where"] for n, a in calls if n == "connect"} == {deployment_request(loop.Reach_user, gpu="L4").name}

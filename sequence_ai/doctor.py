@@ -14,8 +14,8 @@ something this machine needs, or nothing to read it with):
     sequence-cloud   GS's client for its platform, which comes with sequence-ai where one of its wheels installs: its
                      version, of sequence-ai's own release
     pydantic         what the policy contract and the observation format stand on, on Python 3.10 or later
-    GPU              the cards nvidia-smi lists, and whether torch reaches them: a CPU build of torch on a machine with
-                     cards runs a policy on the CPU
+    GPU              the cards nvidia-smi lists, and whether torch runs on them: a CPU build of torch on a machine with
+                     cards runs a policy on the CPU, and one built for a CUDA older than a card fails there
     torch            its version, and the CUDA it was built for
     speed-ups        which of serve()'s speed-ups this machine can run (sequence_ai.engine.optimize)
     flash-attn       installed or not: many policies' attention kernels, which sequence-ai leaves to them
@@ -37,7 +37,7 @@ import shutil
 import subprocess
 import sys
 from importlib import metadata
-from typing import Any, List, NamedTuple, Optional
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 __all__ = ["DESCRIPTION", "Row", "main", "report", "run"]
 
@@ -61,24 +61,21 @@ def _version(dist: str) -> Optional[str]:
         return None
 
 
-def _cloud_made_here() -> bool:
-    """Whether one of sequence-cloud's compiled wheels installs here - CPython 3.10 or later on macOS, Linux x86_64 and
-    aarch64, Windows AMD64 today - read off sequence-ai's own requirement on it as a name of the platform's reads it
-    (_core/plugins.py), so no copy of the list here can say otherwise."""
-    from ._core.plugins import lacks
-
-    return not lacks()
-
-
 def _packages() -> List[Row]:
+    from ._core import plugins
+
     sdk = _version("sequence-ai") or "dev"
     python = f"Python {platform.python_version()} ({platform.python_implementation()})"
     rows = [Row("ok", "sequence-ai", f"{sdk}, {python}")]
     cloud = _version("sequence-cloud")
+
+    lacking = "; ".join(plugins.lacks())
     if cloud is None:
-        rows.append(Row("no", "sequence-cloud", "not installed: pip install -U sequence-ai brings it here")
-                    if _cloud_made_here() else
-                    Row("--", "sequence-cloud", "not made for this machine: sequence-ai's own parts are all there is"))
+        rows.append(Row("--", "sequence-cloud", f"cannot be installed here ({lacking}): sequence-ai's own parts are "
+                                                "all there is")
+                    if lacking else Row("no", "sequence-cloud", f"not installed: {plugins.INSTALLS}"))
+    elif lacking and not plugins.loaded("sequence_ai.api"):
+        rows.append(Row("no", "sequence-cloud", f"{cloud}, which does not load here: {lacking}"))
     elif cloud.split(".")[:2] == sdk.split(".")[:2] or sdk == "dev":
         rows.append(Row("ok", "sequence-cloud", cloud))
     else:
@@ -96,13 +93,13 @@ def _packages() -> List[Row]:
     return rows
 
 
-def _nvidia_smi() -> Optional[List[str]]:
-    """The cards nvidia-smi lists, by name; None where there is no nvidia-smi, or it answers nothing."""
+def nvidia_smi(fields: str = "name") -> Optional[List[str]]:
+    """The cards nvidia-smi lists, each by its `fields`; None where there is no nvidia-smi, or it answers nothing."""
     exe = shutil.which("nvidia-smi")
     if exe is None:
         return None
     try:
-        out = subprocess.run([exe, "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+        out = subprocess.run([exe, f"--query-gpu={fields}", "--format=csv,noheader"], capture_output=True, text=True,
                              timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
         return None
@@ -124,16 +121,45 @@ def _counted(cards: List[str]) -> str:
                      for card in dict.fromkeys(cards))
 
 
+def torch_refusal(version: str, cuda: str, gpus: List[Tuple[str, str]]) -> Optional[Tuple[str, str]]:
+    """Why the torch installed here, "2.7.1+cu126" built for CUDA "12.6", has no kernels for this machine's GPUs, each by
+    its name and compute capability; and what to do. None where it runs on one of them, or none is here."""
+    from sequence_ai.base.constants.torch_builds import CARD_OLDEST, cuda_number, installed_unfit
+
+    unfit = installed_unfit(version, cuda, gpus)
+    if unfit is None:
+        return None
+    name, oldest, fits = unfit
+    install = "pip install -U torch"
+    if fits:
+        install = (f"pip install torch=={'+'.join(fits)} --index-url https://download.pytorch.org/whl/{fits[1]}, its "
+                   "torchvision and torchaudio from there too")
+    card = "H100" if cuda_number(cuda) >= CARD_OLDEST["H100"] else "A100"
+    return (f"torch {version} will not run on this machine's {name}: it is built for CUDA {cuda}, and that GPU runs "
+            f"builds for CUDA {oldest} and later",
+            f"{install}; or use a GPU that this one runs on, such as an {card}")
+
+
+def _refused(torch: Any, gpus: List[Tuple[str, str]]) -> Optional[str]:
+    """Why this torch has no kernels for these GPUs, and what to install; None where it has."""
+    try:
+        return " - ".join(torch_refusal(torch.__version__, torch.version.cuda, gpus) or ()) or None
+    except ModuleNotFoundError:
+        return None
+
+
 def _gpu() -> List[Row]:
-    cards, torch = _nvidia_smi(), _torch()
+    cards, torch = nvidia_smi(), _torch()
     cuda = torch is not None and torch.cuda.is_available()
     them = "it" if len(cards or ()) == 1 else "them"
     if cuda:
-        each = []
-        for d in range(torch.cuda.device_count()):
-            major, minor = torch.cuda.get_device_capability(d)
-            each.append(f"{torch.cuda.get_device_name(d)} (compute capability {major}.{minor})")
+        gpus = [(torch.cuda.get_device_name(d), "{}.{}".format(*torch.cuda.get_device_capability(d)))
+                for d in range(torch.cuda.device_count())]
+        each = [f"{name} (compute capability {capability})" for name, capability in gpus]
         gpu = Row("ok", "GPU", f"{_counted(each)}: torch reaches {'it' if len(each) == 1 else 'them'}")
+        refused = _refused(torch, gpus)
+        if refused:
+            cuda, gpu = False, Row("no", "GPU", refused)
     elif cards and torch is not None:
         gpu = Row("no", "GPU", f"{_counted(cards)} here, and torch reaches none of {them}: torch {torch.__version__} "
                                "is a build without CUDA - install the CUDA build for this machine (pytorch.org says "

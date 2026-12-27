@@ -244,7 +244,7 @@ def _split(forward: Callable, grp: Any, rank: int, size: int) -> Callable:
             return forward(*args, **kwargs)
         part = n // size
         args, kwargs = _map((args, kwargs), lambda t: _half(t, grp, rank, part) if _leads(t, n) else t)
-        return _map(forward(*args, **kwargs), lambda t: _gathered(t, grp, size) if _leads(t, part) else t)
+        return _map(forward(*args, **kwargs), lambda t: _gathered(t, grp, rank) if _leads(t, part) else t)
 
     return run
 
@@ -263,15 +263,25 @@ def _half(tensor: Any, grp: Any, rank: int, part: int) -> Any:
     return got
 
 
-def _gathered(tensor: Any, grp: Any, size: int) -> Any:
-    """One output's halves from every process, in rank order, as one tensor along the batch."""
+def _gathered(tensor: Any, grp: Any, rank: int) -> Any:
+    """One output's halves from both processes, in rank order, as one tensor along the batch: each sends its own while
+    it receives the other's.
+    WHY no collective (all_gather was here): gloo lets go of one's tensors on a thread of its own, at times while the
+    process's Python is already ending, which aborts it (pipeline_parallel._everyones says how).
+    WHY with the tensor's card the current one: over NCCL, torch's batch_isend_irecv asks for that, or it may hang, and
+    a policy that puts its model on a card by its number need not have made it so."""
+    import contextlib
+
     import torch
     import torch.distributed as dist
 
-    mine = tensor.contiguous()
-    parts = [torch.empty_like(mine) for _ in range(size)]
-    dist.all_gather(parts, mine, group=grp)
-    return torch.cat(parts, dim=0)
+    mine, other = tensor.contiguous(), 1 - rank
+    theirs = torch.empty_like(mine)
+    with torch.cuda.device(mine.device) if mine.is_cuda else contextlib.nullcontext():
+        for work in dist.batch_isend_irecv([dist.P2POp(dist.isend, mine, other, grp),
+                                            dist.P2POp(dist.irecv, theirs, other, grp)]):
+            work.wait()
+    return torch.cat([mine, theirs] if rank == 0 else [theirs, mine], dim=0)
 
 
 def _leads(value: Any, n: int) -> bool:

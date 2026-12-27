@@ -73,7 +73,8 @@ class _SameWorker:
         """What this half keeps, as the connection is made."""
         self._asked_n = 0
 
-        self._asks_out = 0
+        self._asks_out, self._told = 0, threading.Event()
+        self._told.set()
         self._heard_n = 0
         self._moved: Optional[_Ask] = None
         self._dialing: Optional[queue.SimpleQueue] = None
@@ -163,8 +164,6 @@ class _SameWorker:
                 self._dialing.put(None)
         if not closing and ask.renewal and self._switched:
             self._report_switch()
-            with self._lock:
-                closing = self._closing()
         if closing:
             _seat._give_back(self._hold)
         self._asked_out()
@@ -369,6 +368,10 @@ class _SameWorker:
         self._trace = None
         fresh.on_open, fresh.ask = self._port_reached(), self._asker(fresh)
         self._worker, self._dialable, self._lost_why = fresh, None, None
+        for episode, (first, _, last) in self._away_from.items():
+
+
+            self._away_from[episode] = (self._waits_from(episode) if first is None else first, None, last)
         if self._resumed is not None and self._resumed[1] is stale:
             self._resumed = (self._resumed[0], fresh)
         self._dialed_back += 1

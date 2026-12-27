@@ -103,8 +103,9 @@ python robot.py
 every 30 s how long it has waited; `connect(..., wait=False)` returns at once.
 
 The robot's frame goes as it is, every pixel, so the robot loads no video encoder for it. On a Mac, `sequence serve`
-loads PyAV in the background as soon as it says `ready`, and the first time after installing that takes a while, as
-macOS checks its libraries once; nothing waits for it.
+once it says `ready`, and a robot's program as it connects, have the video library, PyAV, loaded in the background by a
+process of its own. The first time after installing that takes a while, as macOS checks its libraries once; nothing
+waits for it.
 
 ## 5. Run the robot's loop
 
@@ -240,7 +241,7 @@ It prints:
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.81.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses

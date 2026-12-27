@@ -190,8 +190,8 @@ serving stack it was taken from.
 - **The capacity on a clock, on a model.** SmolVLA on one L4 again, the same policy and test server, simulated robots
   about 30 ms away. The clock gave a capacity of 1, by the load: two robots' batches fill more than 0.9 of a cycle
   where each request runs alone. Two robots, one more than the capacity, had no late response in 226 (their
-  requests 150 ms apart, 60 s) and none in 1,125 (270 ms apart, 300 s; a median latency of 278 ms in the first third
-  of that run and 279 ms in the last). Three robots had 5.3% of their responses late where they started together
+  requests 150 ms apart, 60 s) and none in 1,125 (270 ms apart, 300 s; the median latency of that run's last
+  third within 1 ms of its first third's). Three robots had 5.3% of their responses late where they started together
   and 28.7% where they started evenly spread. Where the server asked `Seating.seat()` as each robot connected, it
   admitted one and refused the next two. One run per cell.
 - **A batch held for a robot that arrived just after it had to go.** The same run, SmolVLA, two robots whose requests

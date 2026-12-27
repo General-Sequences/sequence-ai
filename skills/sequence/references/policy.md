@@ -8,8 +8,8 @@
 
 - The robot's newest `observe(x)` reaches `infer` as it was sent: a dict of arrays, numbers and strings, the task among
   them. Nothing resizes, converts or checks it, so raise an error at the top of `infer` that names a missing key.
-- A camera picture (an HxWx3 uint8 array) is the one thing that travels compressed. The robot shrinks it first to the
-  size the model reads: `sequence_ai.resize_image(frame_user, 320, 240, mode="pad", filter="bilinear")`, width then
+- A camera picture (an HxWx3 uint8 array) reaches `infer` with every pixel as it was sent. The robot shrinks it first to
+  the size the model reads: `sequence_ai.resize_image(frame_user, 320, 240, mode="pad", filter="bilinear")`, width then
   height, with the mode and filter the model was trained with. `infer` reads it as a [240, 320, 3] uint8 array.
 - What `infer` returns reaches the robot as it is. Return every row of the answer, one a step, with no batch dimension.
   A method that returns one action a call, as `select_action` does, has the robot wait for the network at every step.
@@ -87,8 +87,8 @@ without a deploy: `sequence policy set <name> action_chunk_replan_at=8`.
         return self.model_user(images_user)
 ```
 
-Keep them in `episode.local`, never on `self`, where one episode's frames would reach the next. The robot sends one at
-every step, and calls `policy_user.end_episode()` at each episode's end.
+Keep them in `episode.local`, and what is small in `episode.state`, which a standby has too: on `self` they would reach
+the next episode. The robot sends one at every step, and calls `policy_user.end_episode()` at each episode's end.
 
 ## Check its answer
 

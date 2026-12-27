@@ -35,7 +35,7 @@ from seq.errors import raise_for, unreachable
 from sequence_ai._core.mock_gate import is_mock
 from sequence_ai._core.names import segment
 from sequence_ai._core.transport import _version
-from sequence_ai.errors import Conflict, InternalError, InvalidRequest
+from sequence_ai.errors import Conflict, Gone, InternalError, InvalidRequest
 
 
 
@@ -180,6 +180,7 @@ def fetch(name: str, base_url: str | None = None) -> tuple[bytes, str] | None:
     """(archive bytes, version) of template `name` as the platform publishes it now; None when the platform has no such
     template."""
     from seq._http import RetryReads
+    from sequence_ai._core.transport import another_sites
 
     base = _base(base_url)
     try:
@@ -190,6 +191,7 @@ def fetch(name: str, base_url: str | None = None) -> tuple[bytes, str] | None:
     if r.status_code == 404:
         detail = (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}).get("detail", "")
         if "no template" in str(detail):
+            another_sites(r)
             return None
     raise_for(r)
     version = r.headers.get("X-Template-Version")
@@ -198,6 +200,34 @@ def fetch(name: str, base_url: str | None = None) -> tuple[bytes, str] | None:
     if not _FOLDER_VERSION.fullmatch(version):
         raise InternalError(f"the platform sent {name}'s code as version {version[:40]!r}, which is not v<N>")
     return r.content, version
+
+
+def weights_of(name: str, base_url: str | None = None) -> dict[str | None, str]:
+    """Where each of template `name`'s weights is - {its name, None for weights with no name: its template:// or hf://
+    URI} - in the version of it `fetch` gives this sequence-ai: the deploy request of that version says what its class
+    declares, and the class's own packages need not be here to read it. {} for a template with none. A name the platform
+    gives no code of may still be one of weights it keeps - a template taken off, which who copied it before serves on;
+    a part of another's -: those of that name, or the platform's own refusal as they are asked for."""
+    from sequence_ai.base.contract.templates import TEMPLATE_SCHEME
+
+    from seq._http import RetryReads
+
+    try:
+        got = fetch(name, base_url)
+    except Gone:
+        got = None
+    if got is None:
+        return {None: TEMPLATE_SCHEME + name}
+    base = _base(base_url)
+    try:
+        with httpx.Client(headers=_headers(), timeout=60, transport=RetryReads()) as client:
+            r = client.get(f"{base}/v1/templates/{segment(name)}/request", params={"ref": got[1]})
+    except httpx.TransportError as exc:
+        raise unreachable(base, exc) from None
+    raise_for(r)
+    asks = r.json()
+    own = {asks.get("weights_name"): asks["weights"]} if asks.get("weights") else {}
+    return {part: ref["uri"] for part, ref in {**own, **(asks.get("extra_weights") or {})}.items()}
 
 
 @contextlib.contextmanager

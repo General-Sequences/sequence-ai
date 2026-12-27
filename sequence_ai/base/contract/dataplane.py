@@ -35,7 +35,7 @@ at most PIECE_BYTES, "more": whether a piece of it follows}; an answer's is {"i"
 "h": its headers - on its first piece -, "b", "more"}. The connection's Authorization, X-Seq-Session, User-Agent and Host
 go with every request on it (CARRIED), so a piece need not send them. POST /act is served on a task of its own and
 answered ahead of the rest (ON_A_TASK); every other request, GET /ping and POST /act/episode_end among them, is served
-in order, STREAM_QUEUED at most waiting, and an episode's end waits for the acts running on the connection. A POST
+in order, STREAM_QUEUED at most waiting, and an episode's end waits for the acts that came before it. A POST
 /observe served with a 2xx is answered by no piece (SILENT); every answer's first piece carries X-Seq-Stream-Through,
 the number of the last such request served. A message with "t" and no "i" is no request - a heartbeat -: nothing answers
 it, and no number goes by. A piece the worker cannot read is answered {"i": UNREAD_PIECE, "s": 400}, after which the

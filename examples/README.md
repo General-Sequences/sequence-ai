@@ -8,5 +8,7 @@ Then:
 
 - [`quickstart_policy/`](quickstart_policy/) and [`quickstart_robot.py`](quickstart_robot.py): your own policy,
   served and connected to.
+- [`training_loop/`](training_loop/): a robot that gets better at its task: it works, what it did is recorded and
+  labelled, and its policy is trained on it, round after round. No GPU and no account, in about 2 minutes.
 - [`components/`](components/): one runnable file for each component.
 - The rest: each file's first lines say what it shows.

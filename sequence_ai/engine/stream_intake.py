@@ -141,8 +141,8 @@ class _Request:
     then on: "busy", no room for a piece of it; "head", its head past HEAD_BYTES or MOST_HEADERS; one of _UNLIKE, a
     piece as no robot's side sends one."""
 
-    __slots__ = ("number", "method", "path", "route", "headers", "body", "length", "refused", "rid", "_admission",
-                 "_held", "_head")
+    __slots__ = ("number", "method", "path", "route", "headers", "body", "length", "refused", "rid", "acts",
+                 "_admission", "_held", "_head")
 
     def __init__(self, number: int, piece: dict, head: int, admission: Any) -> None:
         method, path, self.headers = piece["m"], piece["p"], piece.get("h") or ()
@@ -150,6 +150,7 @@ class _Request:
         self.number, self.length = number, 0             # the length of its body so far, held or not
         self.refused: Optional[str] = None
         self.rid: Optional[str] = None                   # one refused busy: its request id
+        self.acts: set = set()                           # an episode's end's: the acts running as it came
         self._admission, self._held, self._head = admission, 0, head
         why = None if admission is None else _unlike_a_robots(piece, head)
         if why is not None:                              # cut before anything is made of them
@@ -413,8 +414,10 @@ class StreamIntake:
                 try:
                     if ends_alone.is_set() and request not in ending:
                         continue
-                    if request.route[1] == _END and acting:
-                        await asyncio.wait(set(acting))        # its act first, as over HTTP
+                    if request.acts:
+                        # its act first, as over HTTP - never one that came after it: the next episode's, read with it,
+                        # waits for an observation that waits behind the end here
+                        await asyncio.wait(request.acts)
                     reply = await serve(request)
                     if request.route in _SILENT and 200 <= int(reply.get("s") or 500) < 300:
                         outbox.served(request.number)
@@ -471,6 +474,7 @@ class StreamIntake:
                 waiting.add(request)
                 if request.route[1] == _END:
                     ending.add(request)
+                    request.acts = set(acting)
                 if request.route in _ON_A_TASK:
                     if len(acting) >= QUEUED:
                         # as many acts running as the queue holds requests: the next is read once one is answered, and

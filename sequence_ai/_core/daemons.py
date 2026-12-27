@@ -12,8 +12,11 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from concurrent.futures import Future
-from typing import Any, Callable
+from concurrent.futures import Future, wait
+from typing import Any, Callable, Iterable
+
+
+_HEARD_S = 0.5
 
 
 class Daemons:
@@ -55,6 +58,12 @@ class Daemons:
     def __del__(self) -> None:
         for _ in self._threads:
             self._asked.put(None)
+
+
+def finished(futures: "Iterable[Future[Any]]") -> None:
+    """Returns once each of `futures` is done, or raises the KeyboardInterrupt of a Ctrl-C meanwhile."""
+    while wait(futures, timeout=_HEARD_S).not_done:
+        pass
 
 
 def _run(asked: "queue.SimpleQueue[Any]", free: threading.Semaphore) -> None:

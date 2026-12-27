@@ -36,9 +36,9 @@ _LOCK = threading.Lock()
 
 def words(iface: str) -> str:
     """What is said of `iface` with its power saving on."""
-    return (f"Wi-Fi power saving is on for {iface}, so its card can hold this robot's packets back while it dozes; "
-            f"`sudo iw dev {iface} set power_save off` turns it off until the next reboot, and `wifi.powersave = 2` "
-            "under [connection] in a file in /etc/NetworkManager/conf.d/ keeps it off")
+    return (f"Wi-Fi power saving is on for {iface}, so its adapter can delay this robot's packets while it sleeps; "
+            f"`sudo iw dev {iface} set power_save off` disables it until the next reboot, and `wifi.powersave = 2` "
+            "under [connection] in a file in /etc/NetworkManager/conf.d/ keeps it disabled")
 
 
 def default_iface(route: str = _ROUTE) -> Optional[str]:

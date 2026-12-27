@@ -11,6 +11,7 @@ WHY its own module: direct.py had grown to 1966 lines, past the ~1500 a file may
 from __future__ import annotations
 
 import contextlib
+import functools
 import hmac
 import math
 import queue
@@ -30,6 +31,7 @@ from . import proxy as _proxy
 from . import wifi_power
 from . import worker_addresses as _addresses
 from . import worker_stream as _stream
+from .climb import GONE_S
 from .worker_link import StreamLink
 from .pinned_tls import build_pinned_ssl_context
 from .error_report import error_of
@@ -68,6 +70,9 @@ _STILL_OPENING = "still opening"
 _TCP_CONGESTION = getattr(socket, "TCP_CONGESTION", None)
 
 _EPISODE_END_S = 5.0
+
+
+_UNTOLD_MOST = 64
 
 _SEEN_OFF_S = 10.0
 
@@ -294,12 +299,19 @@ class _WorkerTransport(StreamLink):
         self.gone = False
 
 
+        self.untold: dict[str, None] = {}
+
+
+        self.unseated_at = 0.0
+
+
         self.dials = False
         self.turned_away = False
 
 
 
         self.unanswered = self.replaced = self.read_each = False
+        self.was_reached = False
 
         self.leaving_since: Optional[float] = None
 
@@ -330,6 +342,10 @@ class _WorkerTransport(StreamLink):
 
 
         self._answers_pings, self._sought_at, self._beside = False, 0.0, False
+
+
+        self._going, self._beside_till = [], 0.0
+        self._raced: Any = None
         self._left_unseen, self._observed_at = (0, 0.0), 0.0
 
         self._fingerprint = fingerprint
@@ -383,6 +399,7 @@ class _WorkerTransport(StreamLink):
 
 
 
+
         self._ask_client = _proxy.client(base_url=self._at, timeout=timeout_s, verify=verify if verify else True,
                                          limits=httpx.Limits(max_connections=2, max_keepalive_connections=1))
 
@@ -425,7 +442,7 @@ class _WorkerTransport(StreamLink):
         fresh = _WorkerTransport(self._base, secret, self._fingerprint, self._timeout_s, session=self._session,
                                  lines=self._lines, urls=self._addresses)
         fresh.dials, fresh.own = True, self.own
-        fresh.unanswered, fresh.read_each = self.unanswered, self.reads_each
+        fresh.unanswered, fresh.read_each, fresh.untold = self.unanswered, self.reads_each, self.untold
         fresh._opened_at = dict(self._opened_at)
         fresh._answers_pings = self._answers_pings
         fresh._go_by(self._at)
@@ -465,7 +482,9 @@ class _WorkerTransport(StreamLink):
 
     def keep_warm(self) -> None:
         """The robot's stream kept warm from now on (_keep_warm, the block above _WARM_EVERY_S), once: from its first
-        observe() on, each of which calls this, so a robot that only acts is sent no ping it never needs."""
+        observe() on, each of which calls this. So does each try of an act that reads what it observed: one that went to
+        another connection waits there with no observe() meanwhile, and nothing else says that this one died too. A robot
+        that only acts is sent no ping but while an act of it waits (looked_after)."""
         self._observed_at = time.monotonic()
         with self._sends:
             if self._closed or self._keeping:
@@ -489,6 +508,13 @@ class _WorkerTransport(StreamLink):
             if time.monotonic() - self._used_at >= _WARM_EVERY_S:
                 stream.ping()
             self.ask_unsaid(stream)
+            self.look_for_silence(stream)
+
+    def looked_after(self) -> None:
+        """The robot's stream looked for silence on (look_for_silence) by an act that waits on it, where nothing keeps it
+        warm: a robot that only acts."""
+        stream = self._stream
+        if not self._keeping and stream is not None and stream.alive:
             self.look_for_silence(stream)
 
     def running(self) -> bool:
@@ -541,10 +567,12 @@ class _WorkerTransport(StreamLink):
         the stage it stopped in; a worker still loading answers warming and the connect goes on."""
         ct = self.connect_trace
         if ct is None:
-            return self._post_act(payload, timeout_s, **kw)
+            with self._on_its_way():
+                return self._post_act(payload, timeout_s, **kw)
         began = time.monotonic()
         try:
-            answer = self._post_act(payload, timeout_s, **kw)
+            with self._on_its_way():
+                answer = self._post_act(payload, timeout_s, **kw)
         except _StillOpening:
             raise
         except Exception as exc:
@@ -627,6 +655,7 @@ class _WorkerTransport(StreamLink):
             waited = (t0, time.monotonic())
             if not opened_by and self.open_till is not None and waited[1] >= self.open_till:
                 raise _StillOpening()
+        stream: Any = None
         try:
             sent_at = time.monotonic()
             if not again:
@@ -634,17 +663,23 @@ class _WorkerTransport(StreamLink):
                     self._act_starts.append(sent_at)
             self._used_at = time.monotonic()
 
+            stream = self._stream
+            if stream is not None and rid is not None and not again:
+                stream.expects_act(rid)
             self._behind_frames(payload.get("episode_id"), min(timeout_s or self._timeout_s, _OBSERVE_STALL_S))
 
             network_started = time.monotonic()
-            with self._on_its_way():
-                r = self._send_act(payload, timeout_s, headers, opened, answer_s=answer_s)
+            if self._closed:
+                raise _WorkerGone("the robot went on to another worker")
+            r = self._send_act(payload, timeout_s, headers, opened, answer_s=answer_s)
         except httpx.ReadTimeout:
 
 
 
             waited = time.monotonic() - sent_at if sent_at is not None else None
             raise _WorkerGone("the worker did not answer in time", waited_s=waited) from None
+        except _stream.Ended:
+            raise _episode_ended() from None
         except _stream.NotOpened as exc:
             raise _WorkerGone(str(exc)) from None
         except _WORKER_GONE:
@@ -656,6 +691,10 @@ class _WorkerTransport(StreamLink):
             raise _WorkerGone("the worker timed out") from None
         except httpx.TransportError:
             raise _WorkerGone("could not reach the worker") from None
+        finally:
+            if stream is not None and rid is not None and not again:
+                stream.forgets_act(rid)
+            stream = None
 
         self._note_congestion(r)
         if metrics is not None:
@@ -771,7 +810,8 @@ class _WorkerTransport(StreamLink):
 
     @contextlib.contextmanager
     def _on_its_way(self):
-        """A request on its way over this connection: close() waits it out before it closes the client (_on_way)."""
+        """A request on its way over this connection, or an act that waits to go by it: close() waits it out before it
+        closes the client (_on_way)."""
         with self._sends:
             self._on_way += 1
         try:
@@ -834,21 +874,25 @@ class _WorkerTransport(StreamLink):
                 kw["timeout"] = httpx.Timeout(self._timeout_s, read=max(0.05, answer_s - took))
             return self._client.post("/act", json=payload, headers=said, **kw)
 
-        r = self._sent_again(send) if _RID_HEADER in said else send()
+        goes = functools.partial(self._behind_frames, payload.get("episode_id"), 0.0)
+        r = self._sent_again(send, goes) if _RID_HEADER in said else send()
         self._learn(r)
         return r
 
-    def _sent_again(self, send: Callable[[], Any]) -> Any:
+    def _sent_again(self, send: Callable[[], Any], goes: Callable[[], None] = lambda: None) -> Any:
         """`send()`, a request its worker serves once however often it comes - an act by its request id, an episode's
-        end -, and once more where its connection went silent under it and its worker is on another now
-        (_dial_beside)."""
+        end -, and once more where its connection went silent under it, or stood still, and its worker is on another now
+        (_dial_beside, _act_beside), unless `goes()` raises."""
         stream = self._stream
         try:
             return send()
         except httpx.ReadError:
             if stream is None or not stream.left:
                 raise
-            return send()
+        finally:
+            stream = None
+        goes()
+        return send()
 
     @property
     def resumes(self) -> Optional[bool]:
@@ -900,7 +944,7 @@ class _WorkerTransport(StreamLink):
     def act_running(self, waited_s: float, *, budget_s: Optional[float] = None,
                     rid: Optional[str] = None) -> Optional[float]:
         """How long the act a robot waited `waited_s` for has run on this worker, when the worker says it still runs it:
-        /ping - unauthenticated, and answered while an inference runs - asked of that act by its request id (`rid`, the
+        /ping - which it answers while an inference runs - asked of that act by its request id (`rid`, the
         X-Seq-Request-Id it went with: /ping?act=), which a worker answers {"act": {"running": true, "for_s": ...}} or
         {"act": {"running": false}} - not received, answered, or failed. None when /ping does not answer in time -
         `budget_s`, else the wait itself within 0.5 s and _ALIVE_PROBE_S - (the worker is gone), or says it runs no such
@@ -916,7 +960,12 @@ class _WorkerTransport(StreamLink):
             bound = budget_s if budget_s is not None else min(_ALIVE_PROBE_S, max(0.5, waited_s))
 
             at = getattr(self._stream, "dialled", None)
+
+
+            token = self._headers.get("Authorization") if self.own else None
             pong = (client or self._ask_client).get("/ping", params={"act": rid} if rid else None, timeout=bound,
+                                                    headers={"Authorization": token} if token else None,
+                                                    follow_redirects=False,
                                                     extensions={_proxy.DIAL: at} if at is not None else None)
             said = pong.json() if pong.status_code == 200 else None
         except Exception as exc:
@@ -936,14 +985,42 @@ class _WorkerTransport(StreamLink):
         return (True, float(ran) if isinstance(ran, (int, float)) and not isinstance(ran, bool) else float(waited_s),
                 None)
 
-    def post_episode_end(self, episode_id: str, within_s: float = _EPISODE_END_S) -> None:
-        """Tell the worker an episode is over. Best effort: errors are swallowed — a worker that is gone took
-        the episode with it, and the worker ends an episode with no act on its own after its TTL."""
+    def post_episode_end(self, episode_id: str, within_s: float = _EPISODE_END_S) -> bool:
+        """Tell the worker an episode is over; whether it answered. Best effort: errors are swallowed — a worker that is
+        gone took the episode with it, and the worker ends an episode with no act on its own after its TTL. One the
+        line was out for is kept (untold); one not written yet, on a line that is only slow, still goes."""
         try:
             self._learn(self._sent_again(lambda: self._client.post(
-                "/act/episode_end", json={"episode_id": episode_id}, timeout=within_s)))
-        except (httpx.HTTPError, SequencesError, RuntimeError):
+                "/act/episode_end", json={"episode_id": episode_id}, timeout=within_s,
+                extensions={_stream.ENDS: episode_id})))
+        except (httpx.HTTPError, SequencesError, RuntimeError) as exc:
+            self.untold[episode_id] = None
+            for past in list(self.untold)[:-_UNTOLD_MOST]:
+                self.untold.pop(past, None)
+            if not isinstance(exc, httpx.ReadTimeout):
+                self.end_episodes([episode_id])
+            return False
+        self.untold.pop(episode_id, None)
+        return True
+
+    def _tell_untold(self, stream: Any) -> tuple:
+        """What is `untold` said on a stream to this worker just opened, ahead of all else that goes on it: the episodes
+        it was. Their answers are waited for as long as a question's (network_probe_budget), GONE_S at most; one that
+        comes later still counts, and one that never does has its end said again on the next stream.
+        WHY waited for: a worker of 0.81 and before ends an episode once every act on that stream is answered, and the
+        next episode's first act, there with it, waits for its observations, behind that end: 3 s, until it is turned
+        away. WHY no longer: a policy may take seconds over an end, and a stream that dies as it opened is looked after
+        once it is the robot's."""
+        past, asked = tuple(self.untold), []
+        try:
+            for episode in past:
+                asked.append(self._end_on(stream, episode))
+        except _stream.StreamClosed:
             pass
+        until = time.monotonic() + min(GONE_S, self.network_probe_budget())
+        for told in asked:
+            told.done.wait(max(0.0, until - time.monotonic()))
+        return past
 
     def end_episodes_by(self, episode_ids: list, until: float) -> None:
         """Each episode's end told as its robot closes, the answers waited for until `until` (monotonic): together, on
@@ -990,6 +1067,7 @@ class _WorkerTransport(StreamLink):
         with self._sends:
             self._closed = True
             waits, stream = bool(self._on_way), self._stream
+        self.give_up_opening()
         if not waits:
             self._close_clients()
         elif now and stream is not None:
@@ -1030,13 +1108,14 @@ class _ConnectionTrace:
     def __init__(self, over: Optional[threading.Event] = None) -> None:
         self._at: dict = {}
         self.port: Optional[int] = None
+        self._fd: Optional[int] = None
 
         self.went: "_ConnectionTrace" = self
 
         self._over = over
 
     def __call__(self, event: str, info: Any) -> None:
-        if event == "connection.start_tls.started" and self._over is not None and self._over.is_set():
+        if event in _stream.STOPS_AT and self._over is not None and self._over.is_set():
             raise _stream.StreamClosed("another connection to its worker opened first")
         phase, _, edge = event.rpartition(".")
         if edge in ("started", "complete"):
@@ -1045,7 +1124,7 @@ class _ConnectionTrace:
                 self._at.pop((name, "complete"), None)
             self._at[(name, edge)] = time.monotonic()
             if event == "connection.connect_tcp.complete":
-                self.port = _port_of((info or {}).get("return_value"))
+                self.port, self._fd = _port_of((info or {}).get("return_value")), (info or {}).get("fd")
 
     def ms(self, phase: str) -> Optional[float]:
         start, end = self._at.get((phase, "started")), self._at.get((phase, "complete"))
@@ -1055,6 +1134,11 @@ class _ConnectionTrace:
         """How long `phase` took, or has been under way, in seconds: 0 for one not begun."""
         start = self._at.get((phase, "started"))
         return 0.0 if start is None else self._at.get((phase, "complete"), time.monotonic()) - start
+
+    def taken(self) -> bool:
+        """Of a stream's opening past its TCP connect: whether the machine it got to has all that was sent it, as its kernel
+        says, whatever runs there. Else that, or its word, is lost."""
+        return self._fd is not None and _stream.unsaid(self._fd) == 0
 
     def began(self, phase: str) -> Optional[float]:
         """When `phase` began (monotonic seconds) - "send_request_headers", its first byte - or None."""

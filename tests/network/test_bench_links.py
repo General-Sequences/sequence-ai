@@ -40,8 +40,8 @@ def _listening(port: int, within_s: float = 20.0) -> None:
 def _measure(script: str, server_args: list, client_args: list) -> dict:
     port = _free_port()
     path = str(ROOT / "bench" / script)
-    server = subprocess.Popen([sys.executable, path, "server", str(port), *server_args], cwd=ROOT, env=ENV,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    server = subprocess.Popen([sys.executable, path, "server", str(port), "--host", "127.0.0.1", *server_args],
+                              cwd=ROOT, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         _listening(port)
         done = subprocess.run([sys.executable, path, "client", "127.0.0.1", str(port), *client_args, *SMALL],

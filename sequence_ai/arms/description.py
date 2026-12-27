@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
 """
-seq.robot_description: what a robot is, as data an arm puts into its observations - its URDF whole and that file's
-sha256, its root link, each joint that moves with its limits, where its tools are, and how each of its cameras sees, as
-the arm's author says them.
+sequence_ai.robot_description: what a robot is, as data an arm puts into its observations - its URDF whole and that
+file's sha256, its root link, each joint that moves with its limits, where its tools are, and how each of its cameras
+sees, as the arm's author says them.
 
-In one sentence: an arm's observation(raw) → {..., "robot_description": seq.robot_description(urdf, effectors=...,
-cameras=...)} → the policy reads the robot it serves from its episode's first frame, as data - never from an arm handed
-to it.
+In one sentence: an arm's observation(raw) → {..., "robot_description": sequence_ai.robot_description(urdf,
+effectors=..., cameras=...)} → the policy reads the robot it serves from its episode's first frame, as data - never from
+an arm handed to it.
 
 WHY in the data: a policy is handed no arm, and one made for several robots learns which it serves the way it learns
 anything else of the robot: from what the robot observes.
@@ -189,7 +189,7 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
 
         class MyPanda_user:
             def __init__(self):                    # computed once: the file does not change while the robot runs
-                self.description_user = seq.robot_description(
+                self.description_user = sequence_ai.robot_description(
                     pathlib.Path(__file__).with_name("robot.urdf"),
                     effectors=[{"tip": "panda_hand_tcp",
                                 "gripper": {"joint": "panda_finger_joint1", "closed": 0.0, "open": 0.04}}],

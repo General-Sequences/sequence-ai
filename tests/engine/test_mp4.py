@@ -66,6 +66,20 @@ def test_what_holds_no_whole_video_says_why(tmp_path):
         shown(tmp_path / "nowhere.mp4")
 
 
+def test_a_table_said_to_end_past_its_file_is_not_read_to_find_that_out(tmp_path):
+    with open(tmp_path / "said.mp4", "wb") as out:              # 200 MB of nothing, which this machine keeps as nothing
+        out.write((16).to_bytes(4, "big") + b"ftypisom" + bytes(4) + (1).to_bytes(4, "big") + b"moov"
+                  + (10 ** 9).to_bytes(8, "big"))
+        out.truncate(2 * 10 ** 8)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="it is cut short, 200,000,000 bytes of 1,000,000,016"):
+            shown(tmp_path / "said.mp4")
+        assert tracemalloc.get_traced_memory()[1] < 10 ** 6
+    finally:
+        tracemalloc.stop()
+
+
 def test_a_table_that_does_not_add_up_is_read_as_a_decoder_reads_it(tmp_path):
     """It may be anybody's, downloaded: what a table says of itself is not believed before memory is taken for it."""
     whole = bytearray(film(tmp_path / "whole.mp4").read_bytes())

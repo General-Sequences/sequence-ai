@@ -24,7 +24,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Addresses | Every address of the machine: `0.0.0.0`, and `::` where it has IPv6 | `sequence serve --host 127.0.0.1`: this machine only |
 | The robot's stream | Each robot's observations and acts on one WebSocket (`GET /stream`), each message answered as a request; `X-Seq-Act-Formats` names it on every response | always on |
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
-| Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`) | always on |
+| Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`). Like every request, it carries the server's token, else `401` | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
 | Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@sequence_ai.sample` |
 | Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB), what any policy put in `$SEQ_COMPILED_DIR` (`~/.cache/sequence-ai/compiled`) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks none of it again ([what it keeps](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
@@ -45,7 +45,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | The stream | Every observation and act on one WebSocket to the server, kept open: each observation sent as it is made, each act naming how many came before it | always on |
 | Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 for every size ([how](#why-each-part-is-on)) | `pictures="auto"` uses the same crf 23 for a marked Video |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as it is: the policy is handed the very bytes `observe()` was, compressed losslessly on the way (zstd level 1), as the differences between its pixels where the server reads those and that saves time. Nothing compresses it harder: where the connection cannot carry it, you are told once ([how](#why-each-part-is-on)) | `pictures="auto"`: as they are where the connection carries them, else a video keyframe of its own at QP 17, 23 or 28, never coarser. `pictures="keyframes"`: a video keyframe of its own, lossy, at the QP its size sets, whatever the connection |
-| A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@sequence_ai.observe` is sent every one, none left out: where what waits would take over 5 s to go up, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
+| A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@sequence_ai.observe` is sent every one, none left out: where what waits would take over 5 s to go up, or less where you wrote `max_observation_age_s` and your camera goes on after a first refusal, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
 | How old the picture an act goes on may be | With `observe=`, 5 s, the policy's own time counted in. Without it only the waits for your policy are bounded, at 5 s: an act may be answered from an older picture where the policy or the connection takes longer | `max_observation_age_s=2.0`: no act is answered from an observation older than that, whatever took the time. Write it for a robot that can hurt someone or break something by moving on an old picture ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
@@ -53,14 +53,16 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Pings when idle | A ping on the stream after each 100 ms of idle time, from the first observation until 60 s after the last observation or act | always on |
 | BBR and TCP keepalive | Requested on the stream's socket, where the machine allows them | always on |
 | Machine checks | On Linux, one warning when Wi-Fi power saving is on | always on |
-| Token | None | `token="…"`: sent as `Authorization: Bearer …` to a server started with one |
+| Token | `$SEQ_SERVE_TOKEN` where it is set, else none | `token="…"`: sent as `Authorization: Bearer …` |
 | Encryption | None over `http://`, and one warning where the address is a public one | an `https://` address with `fingerprint="…"`, the one the server printed: that certificate alone is accepted, and everything on the connection is encrypted |
 | Checks before your motors | Off: `act()` hands back what the policy answered, and your code writes it. With one of General Sequences' arms and no `limits=`, you are told once, with the line to add | `move=` (the function that writes your motors) and `limits=`: each `policy.move(step)` checks the step, then writes it or raises `StepRefused` ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Recording your robot | Off | `record="./towels-runs"`, with `observe=` and `move=`: what the robot saw at each `policy.move(step)` and the step its motors took, as a LeRobot dataset on its own disk ([how](how-do-i-train-a-policy-on-my-own-data.md#record-your-robot)) |
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `move=`, `limits=`, `record=` and `arm=`, your robot's arm by its name on General Sequences, which is read with your key.
+`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `move=`, `limits=`, `record=` and `arm=`, your robot's
+arm by its name on General Sequences, which is read with your key. It returns once the policy can answer, 10 minutes at
+most: `startup_timeout_s=` waits longer, and `wait=False` not at all.
 
 ## Check what is on
 
@@ -73,7 +75,7 @@ Against the [Quickstart](quickstart.md)'s server on a Mac, it printed:
 ```text
 sequence-ai check: http://127.0.0.1:8000
 
-  ok  server              sequence-ai 0.74.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
+  ok  server              sequence-ai 0.81.0, pid 17651, up 8 s, policy QuickstartPolicy_user.infer_user, no speed-up on; it answers /ping with 200 and takes the robot's stream (x-seq-stream/3)
   ok  network             10 pings answered on a kept connection, the middle one within the 3 steps at 15 Hz this policy leaves for an answer, and a TCP connect
   ok  route               the robot's stream goes directly
   ok  send window         macOS keeps a connection's send window through pauses

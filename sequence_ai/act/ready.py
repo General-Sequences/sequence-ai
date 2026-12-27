@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from .._core import marked_observe as _marked
+from .._core import told_to_stop as _stop
 from .._core.names import name_or_id
 from ..errors import Unavailable
 from .types import Ready
@@ -79,6 +80,7 @@ def _stage_words(said: dict) -> str | None:
 class _Ready:
     """ready(), wait_until_ready() and what a wait says, for `Policy` (the module's docstring)."""
 
+    @_stop.ours
     def ready(self) -> Ready:
         """
         Is the model loaded and able to serve? Returns `(ready, eta_seconds)` - a `Ready`, which also says, once a
@@ -241,18 +243,19 @@ class _Ready:
 
     def _connect_wait(self) -> float:
         """connect()'s own wait (wait=True, its default), before it hands the robot its Policy: wait_until_ready()'s,
-        within the policy's startup_timeout_s where it set one, else START_WAIT_S - the platform's wait for a start's
-        card - saying every SAY_WAITED_S how long it has waited and how long it may; past it, Unavailable as
-        wait_until_ready() gives up, its bound named. Ctrl-C stops it, and connect() closes the connection.
+        begun with the robot's connect where that one polls first, within the policy's startup_timeout_s where it set
+        one, else START_WAIT_S - the platform's wait for a start's card - saying every SAY_WAITED_S how long it has
+        waited and how long it may; past it, Unavailable as wait_until_ready() gives up, its bound named. Ctrl-C stops
+        it, and connect() closes the connection.
         WHY: a loop that never called wait_until_ready() met a cold start at its first act, and raised.
 
  """
         say = SAY_WAITED_S if self._on_warming is _default_warming_notice else None
         if self._startup_timeout_s:
-            return self._wait_ready(self._startup_timeout_s, named="startup_timeout_s", say_every_s=say)
+            return self._wait_ready(self._startup_timeout_s, named="startup_timeout_s", say_every_s=say, new=True)
         named = (f"connect's wait, {START_WAIT_S:.0f} s at most - startup_timeout_s= waits longer for a policy that "
                  "starts slower")
-        return self._wait_ready(START_WAIT_S, named=named, say_every_s=say)
+        return self._wait_ready(START_WAIT_S, named=named, say_every_s=say, new=True)
 
     def _say_loading(self, loading: threading.Event, over: threading.Event) -> None:
         """A line on stderr once the encoders (marked_observe.warm) have loaded for marked_observe.SAY_LOADING_AFTER_S

@@ -13,6 +13,7 @@ A LeRobot dataset read to train on: each frame's observation, with the actions t
     example["success"]         # whether its episode is a success
     example["intervention"]    # (15,): whether a person drove each step
     data.learned().frames      # the examples a policy learns from, by their numbers
+    data.hand(["advantage"])   # a column of your own, which each example has from now on: example["columns"]
 
 In one sentence: meta/info.json says what each frame holds and where -> the numbers of every frame are read once and
 kept -> example i is frame i's observation, its pictures decoded from their video or their file as it is asked for and
@@ -38,7 +39,7 @@ import mmap
 import os
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
@@ -55,9 +56,11 @@ from .lerobot_check import (
     _reading,
     action_of,
     check,
+    columns_named,
     data_files,
     no_action,
     observed,
+    one_number,
     read_info,
     with_numpy,
 )
@@ -66,6 +69,7 @@ __all__ = ["Episodes", "Learned", "Together", "stats"]
 
 _NEAR = 64                      # how many frames after a keyframe the next one is looked for, before any is decoded
 _BLOCK = 64 << 20               # the bytes of memory that pictures are kept in side by side
+_CAMERA = "observation.images."         # LeRobot's columns of cameras, before each one's name; openpi's have no such
 _LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes")      # a container's, of memory
 # how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
 # and megabytes of decoded pictures
@@ -89,10 +93,14 @@ class Episodes:
     episode, by its number in the dataset, that is not among them, and `unread` of each column of the observations that
     an example leaves out."""
 
-    def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int) -> None:
+    handed: dict = {}           # {an argument of the loss: what its column holds, a frame a row} (hand)
+
+    def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int,
+                 cameras: Optional[Mapping[str, str]] = None) -> None:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
-        InvalidRequest, saying why, for a folder that is no dataset, one whose rate `hz` does not divide, or one with no
-        episode to train on."""
+        `cameras`: {the name the policy, or the arm it is read with, has for a camera: the dataset's own for it}, for
+        those it is read under another name (default: none). InvalidRequest, saying why, for a folder that is no
+        dataset, one whose rate `hz` does not divide, one with no episode to train on, or no such camera."""
         self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
         self.fps, features = float(self.info["fps"]), self.info["features"]
@@ -112,6 +120,39 @@ class Episodes:
             for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
                 values = self.numbers[column]
                 self.numbers[column] = values.reshape(len(values), *self._sent[column].get("shape", values.shape[1:]))
+        self.passed_by: dict = {}       # {a name asked for that it is read by as it is: that it lacks the other, said}
+        self.called = self._called(cameras or {})
+
+    def _called(self, cameras: Mapping[str, str]) -> dict:
+        """{a camera's column: the one an example has it under} of those of `cameras` that this dataset has. One it has
+        under the name asked for, and not under the other, is as it is: for another of several datasets to have the
+        other (passed_by). So is each of a robot's recording, under the name its policy or its arm reads."""
+        if self.exported:
+            why = (f"{self.folder} gives each camera under the key its robot sent it by, which its policy or its arm "
+                   "reads: train on it with no other name for one")
+            self.passed_by = dict.fromkeys(cameras, why)
+            return {}
+        its = {column.removeprefix(_CAMERA): column for column in self.cameras}
+        called: dict = {}
+        for name, own in cameras.items():
+            if own not in its:
+                none = (f"{self.folder} has no camera {own} to read as {name}: its cameras are "
+                        f"{' and '.join(sorted(its)) or 'none'}")
+                if name not in its:
+                    raise InvalidRequest(none)
+                self.passed_by[name] = none
+                continue
+            column = its[own]
+            if column in called:
+                raise InvalidRequest(f"{self.folder} has one camera {own}, to be read as both "
+                                     f"{called[column].removeprefix(_CAMERA)} and {name}")
+            called[column] = _CAMERA + name if column.startswith(_CAMERA) else name
+        for column, name in called.items():
+            if name in self.cameras and name not in called:
+                name, own = name.removeprefix(_CAMERA), column.removeprefix(_CAMERA)
+                raise InvalidRequest(f"{self.folder} has a camera {name} of its own: to read its {own} as {name}, say "
+                                     f"which its {name} is read as too")
+        return {column: name for column, name in called.items() if column != name}
 
     def __len__(self) -> int:
         return len(self.action)
@@ -122,7 +163,8 @@ class Episodes:
         last = int(self.end[episode]) - 1
         there = np.minimum(steps, last)
         return {"observation": self._observation(i), "actions": self.action[there], "mask": steps <= last,
-                "success": bool(self.success[episode]), "intervention": self.intervention[there]}
+                "success": bool(self.success[episode]), "intervention": self.intervention[there],
+                **({"columns": {name: held[there] for name, held in self.handed.items()}} if self.handed else {})}
 
     def _observation(self, i: int) -> Any:
         """What a policy is handed of frame i."""
@@ -130,7 +172,7 @@ class Episodes:
         for column in self.maps:
             observation[column] = self._map(column, i)
         for camera in self.cameras:
-            observation[camera] = self._picture(camera, int(self.episode[i]), i)
+            observation[self.called.get(camera, camera)] = self._picture(camera, int(self.episode[i]), i)
         observation["task"] = self.tasks.get(int(self._task_index[i]), "")
         return self._as_sent(observation) if self._sent else observation
 
@@ -182,19 +224,62 @@ class Episodes:
             {tuple(sent["key"]) or (k,): self.numbers[k] for k, sent in self._sent.items() if k in self.numbers}
         return {**named, ("actions",): self.action}
 
-    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+    def hand(self, names: Iterable[str], named: Any = None) -> None:
+        """Each example holds from now on, under "columns", what the column of each of these `names` (columns_named) has
+        at the steps of its actions: a fraction as float32, a whole number as int64, yes or no as bool. InvalidRequest,
+        of the dataset as its user `named` it, for a column that holds nothing at some frame, which a fraction has nan
+        to say."""
+        named = named or self.folder
+        self.handed = {name: self.handed[name] if name in self.handed else self._handed(name, named) for name in names}
+
+    def _handed(self, name: str, dataset: Any) -> np.ndarray:
+        import pyarrow.parquet as pq
+
+        column, = columns_named(self.info["features"], name)
+        with _reading(self.folder):
+            without = [file for file in self.files if column not in pq.read_schema(file).names]
+            if without:
+                first = without[0].relative_to(self.folder).as_posix()
+                raise InvalidRequest(f"{dataset}: {len(without):,} of its {len(self.files):,} data files have no "
+                                     f"column {column}, {first} the first of them")
+            try:
+                values = self._column(column)
+            except InvalidRequest:                                  # of lists, which are to be of one length
+                raise InvalidRequest(f"{dataset}: {column} is not the {self.info['features'][column]['shape']} numbers "
+                                     "a frame that its meta/info.json says") from None
+        kind, said = values.dtype.kind, str(self.info["features"][column]["dtype"])
+        # of whole numbers with a gap it comes as fractions, and of yes and no with one as objects
+        gone = values == None if kind == "O" else np.isnan(values) if (  # noqa: E711 - each of its values
+            kind == "f" and not said.startswith("float")) else np.zeros(1, bool)
+        if gone.any():
+            frames = np.unique(np.nonzero(gone)[0])
+            raise InvalidRequest(f"{dataset}: {column} holds nothing at {len(frames):,} of its frames, the first in "
+                                 f"episode {self._own_index[self.episode[frames[0]]]}")
+        if kind not in "biuf":
+            raise InvalidRequest(f"{dataset}: {column} holds no numbers, and its meta/info.json says {said}")
+        values = values.astype({"f": np.float32, "b": bool}.get(kind, np.int64))
+        return values.reshape(len(values)) if values[0].size == 1 else values
+
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None,
+                    columns: Optional[Iterable[str]] = None) -> str:
         """What tells this dataset, read at this rate and horizon (or as if at `hz` and `horizon`), from another: a run
         is gone on with on its own. Its pictures and its maps, too many to read, are told by the names and the sizes of
-        the files they are in."""
+        the files they are in. What its loss is handed of it is told too: `columns`, as if that were these."""
         stride = self.stride if hz is None else round(self.fps / hz)
         files = sorted((path.relative_to(self.folder).as_posix(), path.stat().st_size)
                        for part in ("data", "videos") for path in (self.folder / part).rglob("*")
                        if path.is_file() and not path.name.startswith("."))
         h = hashlib.sha256(json.dumps([self.info["features"], self.fps, stride, horizon or self.horizon,
-                                       sorted(self.tasks.items()), files], sort_keys=True).encode())
+                                       sorted(self.tasks.items()), files, *([self.called] if self.called else [])],
+                                      sort_keys=True).encode())
         for part in (self.action, self.episode, self.success, self._task_index, *self.numbers.values(),
                      *([self.intervention] if self.intervention.any() else [])):
             h.update(np.ascontiguousarray(part))
+        for name in self.handed if columns is None else columns:
+            h.update(name.encode())
+            if name in self.handed or len(columns_named(self.info["features"], name)) == 1:
+                h.update(np.ascontiguousarray(self.handed[name] if name in self.handed else
+                                              self._handed(name, self.folder)))
         return h.hexdigest()[:32]
 
     # --- the numbers of every frame ---------------------------------------------------------------------------------
@@ -216,8 +301,7 @@ class Episodes:
         self.maps = [k for k in numbers if _wide(features[k])]
         numbers = [k for k in numbers if k not in self.maps]
         drove = [k for k in _DRIVEN if k in features][:1]
-        if drove and (features[drove[0]]["dtype"] in (*_VISUAL, "string")
-                      or math.prod(features[drove[0]].get("shape") or [1]) != 1):
+        if drove and not one_number(features[drove[0]]):
             self.unread = {**self.unread, drove.pop(): "it is not one bool a frame, whether a person drove it"}
         tables, kept = [], []
         for file in self.files:
@@ -364,9 +448,32 @@ class Episodes:
             return np.array(image) if image.mode[0] in "IF" else np.asarray(image.convert("RGB"))
 
 
+class UntoldTask:
+    """The task of every example of several datasets of which one, `dataset`, says nothing of what its robot was asked:
+    it is handed on and copied as any value is, and whatever reads it raises, saying `why`.
+    WHY not left out: a loss that reads obs.get("task", "") would learn with no instruction, and no error say so."""
+
+    def __init__(self, dataset: Any, why: str) -> None:
+        self.dataset, self.why = dataset, why
+
+    def __reduce__(self) -> tuple:
+        return UntoldTask, (self.dataset, self.why)
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(self.why)              # and no InvalidRequest: so is asked what is no tensor
+
+    def _read(self, *_: Any) -> Any:
+        raise InvalidRequest(self.why)
+
+    __str__ = __repr__ = __format__ = __bool__ = __len__ = __iter__ = __getitem__ = __contains__ = _read
+    __eq__ = __hash__ = __lt__ = __gt__ = __add__ = __radd__ = __mod__ = __rmod__ = _read
+
+
 class Together:
     """Several datasets as one, their frames one after another: a policy's demonstrations, say, and what its own robots
-    recorded."""
+    recorded. `untold`: the task of all their examples, where one of them says none; None where they are alike in it.
+    WHY of all: LeRobot's datasets have a task at every frame, and a robot's recording what that robot sent. What reads
+    none learns from both."""
 
     def __init__(self, parts: Sequence[Episodes], named: Optional[Sequence] = None) -> None:
         """`parts`, each read at one rate and horizon. InvalidRequest, naming what differs, for two whose observations
@@ -374,6 +481,7 @@ class Together:
         self.parts, self.hz, self.horizon = list(parts), parts[0].hz, parts[0].horizon
         named = named or [part.folder for part in self.parts]
         self.ends = np.cumsum([len(p) for p in self.parts])
+        self.untold: Optional[UntoldTask] = None
         like = _like(self.parts[0])
         for part, name in zip(self.parts[1:], named[1:]):
             theirs = _like(part)
@@ -381,6 +489,13 @@ class Together:
             if differs:
                 said = ", ".join(f"{k} ({like.get(k, 'none')} and {theirs.get(k, 'none')})" for k in differs)
                 again = _again(self.parts[0], named[0], like, theirs) or _again(part, name, theirs, like)
+                if differs == ["task"] and again:
+                    if self.untold is None:
+                        its = name if "task" in like else named[0]
+                        self.untold = UntoldTask(its, (
+                            f"{its} says nothing of what its robot was asked to do, and the policy's loss reads the "
+                            f"task{again}, or have the loss read none"))
+                    continue
                 raise InvalidRequest(
                     f"{named[0]} and {name} cannot be trained on together: they differ in {said}{again}")
 
@@ -389,7 +504,10 @@ class Together:
 
     def __getitem__(self, i: int) -> dict:
         part = int(np.searchsorted(self.ends, i, side="right"))
-        return self.parts[part][i - (int(self.ends[part - 1]) if part else 0)]
+        example = self.parts[part][i - (int(self.ends[part - 1]) if part else 0)]
+        if self.untold is not None:
+            example["observation"]["task"] = self.untold
+        return example
 
     @property
     def episodes(self) -> int:
@@ -437,10 +555,11 @@ class Together:
         return np.concatenate([p.acted(among[(among >= first) & (among < end)] - first) + first
                                for p, first, end in zip(self.parts, [0, *self.ends], self.ends)])
 
-    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None,
+                    columns: Optional[Sequence[str]] = None) -> str:
         """What tells these datasets, in this order, from others (Episodes.fingerprint)."""
-        return hashlib.sha256("".join(p.fingerprint(hz=hz, horizon=horizon) for p in self.parts).encode()
-                              ).hexdigest()[:32]
+        return hashlib.sha256("".join(p.fingerprint(hz=hz, horizon=horizon, columns=columns) for p in self.parts
+                                      ).encode()).hexdigest()[:32]
 
 
 def held_out(data: Any, count: int, skip_idle: bool = False) -> np.ndarray:
@@ -513,7 +632,7 @@ def _like(data: Episodes) -> dict:
             for i, v in enumerate(value):
                 walk(v, f"{name}.{i}")
         else:
-            shapes[name] = "text" if isinstance(value, str) else value.shape
+            shapes[name] = "text" if isinstance(value, str) else np.shape(value)     # a number of Python's own: ()
 
     walk(data[0]["observation"], "")
     return shapes

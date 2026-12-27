@@ -35,8 +35,7 @@ On the robot:
 ```python
 import sequence_ai
 
-policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
-policy_user.wait_until_ready()                                    # once, before the robot moves
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")   # returns once the policy can answer
 policy_user.observe({"image": frame_user, "state": state_user})
 actions_user = policy_user.act()
 ```
@@ -195,8 +194,8 @@ shows how to get the same numbers for your own link.
   too: once you remove it, its address can pass to somebody else's machine, and a robot still running sends your token
   to your own server or to nobody.
 - **The first answer.** A model compiled on its first inference takes tens of seconds. `@sequence_ai.sample` runs it
-  before the server says it is ready, `wait_until_ready()` waits for that on the robot, and an act waits 30 s for its
-  answer unless `connect(timeout_s=...)` says longer. With `connect(observe=)`, as the
+  before the server says it is ready, `connect()` waits for that on the robot, and an act waits 30 s for its answer
+  unless `connect(timeout_s=...)` says longer. With `connect(observe=)`, as the
   [Quickstart's loop](quickstart.md#5-run-the-robots-loop) connects, it is 5 s and `timeout_s` does not lengthen it: no
   arm moves on an older picture. For a robot that can hurt someone, `connect(max_observation_age_s=...)` makes it
   shorter.

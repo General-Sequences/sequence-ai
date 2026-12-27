@@ -1,6 +1,6 @@
 # FAQ: errors you may see, and what to do next
 
-Each entry starts with what to do. The error text under it is the code's own, as of sequence-ai 0.71.2 (macOS on Apple
+Each entry starts with what to do. The error text under it is the code's own, as of sequence-ai 0.81.0 (macOS on Apple
 silicon, Python 3.12), or of the release that added the entry, for one added since.
 
 Network layer (`sequence_ai.network`):
@@ -82,8 +82,8 @@ which has no wheel there. pip installs the one that has: `uv pip install pip`, t
 
 ### `[sequences] nothing answers at http://...:8000 yet: waiting for sequence serve there (Ctrl-C to stop)`
 
-Start the server at that address: the robot waits for it, in `wait_until_ready()` or its first `act()`, and goes on by
-itself once it answers. Where the server runs already, check, in this order:
+Start the server at that address: `connect()` waits for it, 10 minutes at most, and goes on by itself once it answers.
+Where the server runs already, check, in this order:
 
 1. The server is running, and its log shows the port you gave `connect()`.
 2. The server listens on an address the robot can reach. `127.0.0.1` is reachable from the same machine only.
@@ -94,27 +94,29 @@ itself once it answers. Where the server runs already, check, in this order:
 4. The GPU's firewall lets the robot's address in on that port: a closed one drops the robot's packets, and nothing
    answers.
 
-`wait_until_ready()` gives up at its `timeout_s`, or after half an hour:
+After those 10 minutes, or the `startup_timeout_s=` you gave it, `connect()` gives up:
 
 ```text
-sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started) after 3s (wait_until_ready timeout_s)
+sequence_ai.errors.Unavailable: 127.0.0.1-8000 had no answer from http://127.0.0.1:8000 (nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started) after 600s (connect's wait, 600 s at most - startup_timeout_s= waits longer for a policy that starts slower)
 ```
 
-Without it, the first act gives up sooner, once its tries to open the robot's stream run out:
+`connect(..., wait=False)` does not wait. The first act then gives up within seconds, once its tries to open the
+robot's stream run out, as an act does whose server stopped:
 
 ```text
-sequence_ai.errors.Unavailable: the server at http://127.0.0.1:8000 could not be reached after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect) (hint: nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started)
+sequence_ai.errors.Unavailable: no server answered at http://127.0.0.1:8000 for 3 s (the server at http://127.0.0.1:8000 could not be reached after 5 reconnect attempts: the stream to the worker did not open: the worker could not be reached (1 try in 0.0 s, the last in its TCP connect)): hold the arm still, and once it runs again call observe() and act() on this same policy again - it connects again by itself (hint: nothing answers at http://127.0.0.1:8000: check that sequence serve runs on this machine, at the address and port it printed as it started; in the robot's loop, catch sequence_ai.errors.Unavailable, hold the arm and go on to the next step, as the docs' loop does)
 ```
 
 ### `[sequences] loading the video encoder (PyAV): the first run after installing it waits while macOS checks its libraries, once - later runs start at once`
 
 Nothing to do: wait, once. The first program to load PyAV after it is installed waits while macOS checks each library
 PyAV brings, one after another, and macOS remembers them: on a Mac mini (Apple silicon, macOS 26.1, Python 3.12) the
-first run in a new virtual environment waited 13 to 21 s in `wait_until_ready()`, and every run after it 0.1 to 0.4 s.
+first run in a new virtual environment waited 13 to 21 s in `connect()`, and every run after it 0.1 to 0.4 s.
 A robot loads PyAV only where it may send a camera picture as video - with `connect(pictures="keyframes")` or `"auto"`,
 where its server's policy has one in its example or a server says nothing of it; by default its pictures go as they are
-and nothing is loaded for them. `sequence serve` loads PyAV too as soon as it says `ready`, so a robot started beside it
-a little later finds it checked. The line comes once the wait has lasted a second.
+and nothing is loaded for them. On a Mac, a robot's program as it first connects, and `sequence serve` once it says
+`ready`, have PyAV loaded in the background by a process of its own, so that macOS checks it while your policy starts,
+and a first `sequence_ai.Video` frame finds it checked. The line comes once the wait has lasted a second.
 
 ### `UserWarning: connect(): http://... is a public address, and nothing sent over http:// is encrypted`
 
@@ -304,39 +306,83 @@ sequence_ai.errors.InvalidRequest: observation 1 of this episode was refused (it
 
 The act waited: its connection dropped, or its server was busy or starting again, or the answer itself took long. By
 then its picture was more than 5 s old, so `act()` hands back no action: the arm would move by a scene that is gone.
-Nothing is broken, and the connection is made again on its own. Hold the arm, read the robot again, and act:
+Nothing is broken, and the connection is made again on its own. Hold the arm, read the robot again, and act, as below.
+Where it adds that the act waits behind observations that are not up yet, your robot makes more than its connection
+carries, or than its busy server reads: send smaller pictures, or fewer. The error says how much waits, and how fast it
+goes.
 
 ```python
+import time
+
 import sequence_ai
 
 while not done_user():
-    policy_user.observe(read_sensors_user())
     try:
+        policy_user.observe(read_sensors_user())
         actions_user = policy_user.act()
     except sequence_ai.Unavailable as failed_user:
-        if failed_user.details.get("reason") not in ("waited", "network"):
-            raise
-        hold_user()  # the next pass reads the robot again
+        hold_user()
         print(failed_user)
+        time.sleep(1)  # retry both calls once a second
         continue
     play_user(actions_user)
 ```
+
+The loop holds the arm whatever an `Unavailable` says, since a program that ends there leaves the arm as it was. What
+asking again does not clear, such as a wrong token, is an error of another class, and still ends it. `done_user()`
+decides how long to go on asking: have it count the seconds with no answer too, as the [quickstart](quickstart.md)'s
+loop does. `details["reason"]` `"backlog"` means the robot's observation buffer is full. After the connection comes
+back, the arm stays held while the policy catches up on queued observations.
 
 With `connect(observe=read_sensors_user)`, `act()` reads the robot itself: hold the arm, and call it again.
 
 ```text
 sequence_ai.errors.Unavailable: no answer to this act came for 7 s, and the observation it would be answered from was made 8 s ago: it was not answered from it, so the robot is not moved by a scene that is gone (hint: hold the arm still, observe() again and act() on this same policy: it is answered from the new observation; or connect(..., observe=your_read_function): act() then reads the robot itself, and again after a wait)
 sequence_ai.errors.Unavailable: this act's answer came back 6.2 s after the picture it was asked with was read - the policy's call took 0.9 s of them, the other 5.3 s, more than the 5 s a picture may be: it is not handed back, so the robot is not moved by a scene that is gone - and it was not asked again (hint: hold the arm still and act() again: it reads the robot anew)
+sequence_ai.errors.Unavailable: the picture this act was asked with was read 5.0 s ago and its answer has not come back, past the 5 s a picture may be: it is waited for no longer, and should it come it is not handed back, so the robot is not moved by a scene that is gone (hint: hold the arm still and act() again: it reads the robot anew)
+sequence_ai.errors.Unavailable: this act waited 2.0 s for the call before it to end, read the robot 3.0 s ago, and its answer has not come back 5.0 s after the act began, past the 5 s an act waits in all: it is waited for no longer, so your loop has its control back, and should it come it is not handed back (hint: hold the arm still and act() again: it reads the robot anew)
 ```
 
+With `connect(observe=)`, the last two come back again and again where your policy takes longer than 5 s to answer: make
+it [faster](how-do-i-make-a-policy-faster-without-changing-its-outputs.md).
+
 Where the act could not reach its worker again, the error says whether this machine reached the platform, and
-`details["reason"]` is `"network"`. Else `details["held_by"]` says what it waited for: `"answer"` where none came in
-time or one came back too late, `"worker"`, or `"network"` where this machine's network lets nothing through to its
-worker's port.
+`details["reason"]` is `"network"`. Else `details["held_by"]` says what it waited for:
+
+- `"answer"`: none came in time, or one came back too late.
+- `"worker"`: its worker was starting, gone, or had no room for it.
+- `"platform"`: the platform, asked which worker your robot goes to.
+- `"network"`: this machine's network lets nothing through to its worker's port.
+- `"away"`: the picture was made while your robot had no connection to its worker.
+- `"previous_call"`: with `observe=`, the act before it, given up on, had no answer back yet. The robot was not read.
+
+Where your policy was stuck on the act - far past what its acts usually take - its worker ended that copy and started
+another: the message begins with how long the act ran and what in your policy to look at, and `details["cause"]` is
+`"copy_stuck"`.
 
 The same is raised where your own code waited: `act()` after `wait_until_ready()`, or after a pause that followed an
 `act()` that raised, with no `observe()` in between. The message then says how long your robot waited for its policy.
 Read the robot after the wait.
+
+### `Unavailable: the act got no answer in time, and its server is still running it ...`
+
+Your policy took longer than an act waits for its answer: 30 s on a server of your own, or what
+`connect(timeout_s=...)` says. The server is up and goes on with that act, so it was not sent again, which would run it
+twice. Hold the arm, read the robot again and act, as in the entry above: the loop there handles this error too, and the
+next act is answered once the slow one has ended. `details["held_by"]` is `"policy"`.
+
+- **Every act is that slow**: `connect(url, token="...", timeout_s=60)` waits longer. Or make the policy
+  [faster](how-do-i-make-a-policy-faster-without-changing-its-outputs.md).
+- **Only the first is, or the first of a new size**: the model compiles then. Have `@sequence_ai.sample` play what your
+  robot sends, so that it compiles before the server says it is ready.
+
+With `connect(observe=)` an act waits 5 s, whatever `timeout_s` says: an answer from an older picture moves no arm. On
+General Sequences' platform an act waits as long as its deployment allows, and `details["reason"]` is
+`"act_still_running"`.
+
+```text
+sequence_ai.errors.Unavailable: the act got no answer in time, and its server is still running it: it was not sent again, which would run it twice (hint: hold the arm still and act on a new observation: that act is answered once this one has ended. connect(timeout_s=...) bounds each act: a larger timeout_s waits longer)
+```
 
 ### `Unavailable: the observation this act goes on is ... s old and no answer has come back, past the ... s max_observation_age_s allows ...`
 
@@ -346,7 +392,8 @@ as in the entry above: the loop there handles this error too. The error says wha
 `details["held_by"]`:
 
 - `"network"`: the observation was on its way up. Send smaller pictures, or connect with `pictures="auto"`. Once it is
-  known what your connection carries, the error begins with that.
+  known what your connection carries, the error begins with that. Or `observe()` refused each newer observation, for
+  what waits to go up already: the error says what it said.
 - `"policy"`: its server had it, or was still at the act before it, and your policy had not answered. Make the policy
   [faster](how-do-i-make-a-policy-faster-without-changing-its-outputs.md), or name a larger number if the robot may move
   by a picture that old.
@@ -356,9 +403,16 @@ as in the entry above: the loop there handles this error too. The error says wha
 - `"previous_call"`: with `observe=`, the act before it, given up on, had no answer back yet. The robot was not read.
 
 To choose the number, time `observe()` and `act()` together on your robot, and stay above that: below it, no act is
-answered. Where your policy reads every observation (`@sequence_ai.observe`) and your connection carries fewer than your
-cameras make, each act waits for all those not up yet, several seconds of them, and is refused past your number. Send
-smaller pictures, or fewer, so that your connection keeps up.
+answered.
+
+Where your policy reads every observation (`@sequence_ai.observe`) and your connection carries fewer than your cameras
+make, each act waits for all those not up yet, several seconds of them, and is refused past your number. A camera on a
+thread of its own that goes on after `observe()` refused it a picture for that has the robot answered again: from then
+on `observe()` refuses as many pictures as it takes for each act to be answered within your number. The robot stands
+still once before that, while the 5 s of pictures that wait by then go up: for 4 to 10 s where your cameras make 1.5 to
+3 times what your connection carries, longer where it is only a little more. Bytes you compressed yourself, such as
+JPEGs, are not held to it. Either way your policy reads fewer pictures than your cameras make: send smaller ones, or
+fewer.
 
 ### `Conflict: observation ... of episode ... was not taken ...`
 
@@ -397,10 +451,13 @@ declares. The message says which number is off and by how much. Every `move()` a
 writes nothing, until `policy.reset(at)` with where the arm reads now, called once you have looked at the arm. A motor
 holding position stays at the last target written to it; one driven by velocity keeps going, so stop it in your own
 `except`. Where your own dataset has steps as big, `max_step` is too small: make it the biggest step in it at your
-policy's `hz`, and some room.
+policy's `hz`, and some room. Where it is the first step after `policy.reset()`, a reset where the arm stands does not
+help: take it slowly to where the episode starts first (`HOME`, where a template's `client.py` has one), then reset and
+run again.
 
 ```text
 sequence_ai.errors.StepRefused: not moved: joints[3] would move 0.42 rad from the step written before it (0.31 to 0.73), 0.32 over its max_step 0.1. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
+sequence_ai.errors.StepRefused: not moved: joints[0] would move 0.579 rad from where policy.reset() said the arm is (0.9 to 0.321), 0.279 over its max_step 0.3. The arm is too far from this step: take it slowly to where the episode starts first, then reset and run again. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
 sequence_ai.errors.StepRefused: not moved: joints[1] is 85.9, 84.15 over its high 1.75 rad - in degrees? 85.9 degrees is 1.499 rad. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
 sequence_ai.errors.StepRefused: not moved: step[0][0] has no cell in limits=: limits= declares 6 numbers, and this step has 60 - 10 steps of 6: move() takes one at a time. Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the last target written to it; one driven by velocity keeps going, so stop it yourself.
 sequence_ai.errors.StepRefused: not moved: limits= declares max_step, and nothing says yet where the arm is to measure this step from: call policy.reset(<where the arm reads now>) before the first move().
@@ -521,9 +578,9 @@ you chose even on a slow connection.
 ### `Unavailable: this robot's connection carries about ... a second, and an observation, ... takes about ... s to go up`
 
 One observation takes longer to go up than the 5 s a picture may be old. With `connect(observe=)` no act is answered.
-Where your loop calls `observe()` itself, the first two or three acts on a worker raise this, and each after them is
-answered, from a picture as old as an observation takes to go up. The error says what your connection carries a second,
-how long one observation takes and what would keep up, from the first act on, and a warning says it once.
+Where your loop calls `observe()` itself, count on none either: on some networks a later act is answered all the same,
+from a picture as old as an observation takes to go up. The error says what your connection carries a second, how long
+one observation takes and what would keep up, from the first act on, and a warning says it once.
 `connect(..., pictures="auto")` sends the next picture at the quality your connection carries, and your acts are answered
 from then on. Smaller pictures or fewer cameras keep up too; fewer observations a second do not, as each one alone takes
 too long.
@@ -560,6 +617,12 @@ way was not answered for in 5 s. Once what waits has gone up, `observe()` takes 
 pictures="auto")` sends pictures as video keyframes where the connection asks for it; smaller pictures, or fewer a
 second, keep up too.
 
+With `connect(max_observation_age_s=2.0)` and a camera on a thread of its own, once `observe()` has refused one and your
+program went on, no more than half of what your policy's own time leaves of those 2 s wait, and the message says so: an
+act waits for all of them, and is answered within your number. Where one loop observes and acts, it is 5 s all along.
+Without the number, a camera on a thread of its own keeps about 5 s of them waiting: an act is answered now and then,
+from a picture 4 to 5 s old, and the rest raise `Unavailable`.
+
 Where it says instead that none has reached your policy for some seconds and how many wait already, the network is out.
 What you observe meanwhile waits on the robot and goes up once the network is back, and past 5 s of it, once 960
 observations or 60 MB wait, `observe()` refuses the next. Where it says how long the first of them has waited, your
@@ -574,8 +637,8 @@ def camera_user():
     for picture_user in read_camera_user():
         try:
             policy_user.observe(picture_user)
-        except sequence_ai.Unavailable as failed_user:
-            print(failed_user)  # not sent, and it took no number: the next one is tried again
+        except sequence_ai.Unavailable:
+            pass  # not sent, and it took no number: the next one is tried again, and act() says why
 ```
 
 ### `window.keep(sock)` returns `False`, `tcp_link.read(sock)` and `wifi_power.check()` return `None`
@@ -608,6 +671,19 @@ The README has the [results](../README.md#results).
 
 `sequence serve` tries the speed-ups during the warm-up and prints one line for each switch it tries. A switch that
 stays off says why; the model keeps running as it was.
+
+### `torch ... will not run on this machine's ...: it is built for CUDA ..., and that GPU runs builds for CUDA ... and later`
+
+`sequence train` ends with it before it reads your dataset or downloads your weights, and `sequence serve` says it as it
+starts where your policy's file imports torch. `sequence doctor` says it too. A torch build holds kernels for the GPUs
+that its CUDA knew: one built for CUDA 12.6 has none for a GeForce RTX 5090 or an RTX PRO 6000, which need 12.8. It
+installs and loads all the same, and fails at the first number it works out there, `no kernel image is available for
+execution on the device`.
+
+Install the build that the hint names, and torchvision and torchaudio from the same index where your policy uses them.
+It is said of PyTorch's own wheels alone: a torch that you or conda-forge built may run on a GPU newer than its CUDA.
+To run on the CPU instead, hide the GPU: `CUDA_VISIBLE_DEVICES= sequence train ...`. A policy written with JAX does not
+go by this.
 
 ### `optimize: nothing turned on - this machine has no CUDA GPU`
 
@@ -793,9 +869,9 @@ is no time in which to wait for a batch. See "Rules and requirements" in [`docs/
 The policy declares `action_chunk_valid_len` or `action_chunk_replan_at`, so its server seats only the robots it
 answers in time, each by its own round trip. The message says how long an answer may take and what a batch takes
 there. Serve the robot from a GPU nearer it, or act again once another robot has stopped: a robot gives its place up as
-it closes its connection (the end of its `with`), or a few seconds after its last act. Meanwhile `wait_until_ready()` waits for a seat and, at its
-`timeout_s`, raises `Unavailable` with this message. `GET /ping` shows the robots seated, the seats, and each batch
-size's time.
+it closes its connection (the end of its `with`), or a few seconds after its last act. Meanwhile `connect()` waits for a
+seat, 10 minutes at most, and then raises `Unavailable` with this message. `GET /ping` shows the robots seated, the
+seats, and each batch size's time.
 
 ## General
 

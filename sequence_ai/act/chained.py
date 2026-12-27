@@ -37,6 +37,7 @@ from concurrent.futures import wait as _wait_futures
 from typing import Any, Callable
 
 from .._core import marked_observe as _marked
+from .._core import msgpack_io as _msgpack
 from .._core import own_server as _own
 from .._core.warn import warn
 from ..errors import InvalidRequest, Unavailable
@@ -47,6 +48,16 @@ RECAPTURES = 1
 
 
 _PICTURE_SIDE = 32
+
+_PICTURE_SIZE = _PICTURE_SIDE ** 2
+
+
+
+
+_NOTHING_BETWEEN_S = 0.001
+_A_STEP_S = 0.005
+_TWICE_IN_A_ROW = 3
+_ACTS_LOOKED_AT = 30
 
 
 def _pictures(value: Any) -> list:
@@ -67,15 +78,59 @@ def _pictures(value: Any) -> list:
     return []
 
 
+def _bytes_of(picture: Any) -> bytes | None:
+    """A picture's bytes - a tensor's (torch's), which has no tobytes(), as numpy reads it; None for a marked list or
+    dict, which has none, and for one that cannot be read: observe() says what is wrong with it."""
+    try:
+        if isinstance(picture, (str, bytes, bytearray)):
+            return picture.encode() if isinstance(picture, str) else bytes(picture)
+        if not hasattr(picture, "tobytes"):
+            if not hasattr(picture, "__array__"):
+                return None
+            import numpy as np
+
+            picture = np.asarray(picture)
+        return picture.tobytes()
+    except Exception:
+        return None
+
+
 def _digest(pictures: list) -> bytes | None:
-    """One digest of the bytes of `pictures`, in order; None where there is none."""
-    if not pictures:
+    """One digest of the bytes of `pictures`, in order; None where none has any."""
+    each = [raw for raw in map(_bytes_of, pictures) if raw is not None]
+    if not each:
         return None
     h = hashlib.blake2b(digest_size=16)
-    for picture in pictures:
-        tobytes = getattr(picture, "tobytes", None)
-        h.update(tobytes() if callable(tobytes) else bytes(picture))
+    for raw in each:
+        h.update(raw)
     return h.digest()
+
+
+def _beside(value: Any, pictures: list) -> Any:
+    """`value` without its pictures, each one's bytes put in `pictures`. A function of its own: one inside _apart would
+    hold itself, and every picture, till the garbage collector came by, and a robot may run with it off."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {k: _beside(v, pictures) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_beside(v, pictures) for v in value]
+    size = len(value) if isinstance(value, (str, bytes, bytearray, memoryview)) else getattr(value, "size", 0)
+    found = [value] if size >= _PICTURE_SIZE else _pictures(value)
+    pictures.extend(map(_bytes_of, found))
+    return None if found else value
+
+
+def _apart(sent: Any) -> tuple[bytes, list] | None:
+    """An observation as it was sent, to tell from another: all it holds beside its pictures, packed as it was sent, and
+    each picture's bytes. None where one has no bytes, and where it cannot be read: it was sent already, so that is no
+    error of the robot's loop."""
+    pictures: list = []
+    try:
+        rest = _msgpack.pack(_beside(_marked.as_arrays(sent), pictures))
+    except Exception:
+        return None
+    return None if None in pictures else (rest, pictures)
 
 
 def answer_too_old(age_s: float, recaptured: bool, perf: Any = None) -> Unavailable:
@@ -211,8 +266,16 @@ class _Chained:
         self._chain_local = threading.local()
 
 
-        self._loop_observes = 0
-        self._chained_acts = 0
+
+
+
+        self._returned_at: float | None = None
+        self._read_s = 0.0
+        self._loops_own: tuple[str, tuple | None, float] | None = None
+        self._right_before: tuple | None = None
+        self._read_beside: bytes | None = None
+        self._twice = 0
+        self._acts_looked_at = 0
         self._chain_said: set = set()
 
 
@@ -232,27 +295,68 @@ class _Chained:
                                  f"observation, as observe() takes it - not {type(observe).__name__}")
         self._capture = observe
 
-    def _loop_observed(self) -> None:
-        """observe(), as it begins: one of the loop's own, unless act() hands what it read over through it."""
-        if self._capture is not None and not getattr(self._chain_local, "reading", False):
-            with self._episode_lock:
-                self._loop_observes += 1
+    def _looks(self) -> bool:
+        """Whether a step sent twice is still looked for (_said_twice)."""
+        return (self._capture is not None and self._acts_looked_at < _ACTS_LOOKED_AT
+                and "twice" not in self._chain_said)
 
-    def _said_twice(self) -> None:
-        """As an act that reads the robot begins: where the loop observed exactly once since the act before - the step's
-        observation sent by the loop, and again by act() - said once a Policy. A loop that observes every step, many to
-        an act, for a policy that reads each one, is not told: it means to.
- 
-"""
-        with self._episode_lock:
-            observes, self._loop_observes = self._loop_observes, 0
-            self._chained_acts += 1
-            acts = self._chained_acts
-        if acts > 1 and observes == 1 and "twice" not in self._chain_said:
+    def _observe_begins(self) -> None:
+        """observe(), as it begins: how long the loop took since its last call returned, kept on its thread."""
+        if self._looks():
+            returned_at, self._returned_at = self._returned_at, None
+            self._chain_local.took = 0.0 if returned_at is None else time.perf_counter() - returned_at
+
+    def _handed_over(self, episode: str, sent: Any) -> None:
+        """observe(), as it returns, with what it sent: what act() read through it is looked at (_said_twice), one of the
+        loop's own kept for the act that may begin right after it - its bytes, taken here: a robot that fills one buffer
+        again for each frame has another in it by then. Not of a loop that took no step's time before it, beside its
+        read of the robot - as long as act()'s, or up to twice that: it has none to spare, and is not told."""
+        if not self._looks():
+            return
+        if getattr(self._chain_local, "reading", False):
+            self._said_twice(sent)
+            return
+        waited = getattr(self._chain_local, "took", 0.0) > _A_STEP_S + 2 * self._read_s
+        apart = _apart(sent) if waited else None
+        self._returned_at = returned_at = time.perf_counter()
+        self._loops_own = (episode, apart, returned_at)
+
+    def _act_begins(self, episode: str) -> None:
+        """As an act that reads the robot begins: whether the loop's own observe() returned right before it, for this
+        episode, with no time for a step between."""
+        own, self._loops_own, self._returned_at = self._loops_own, None, None
+        near = own is not None and own[0] == episode and time.perf_counter() - own[2] < _NOTHING_BETWEEN_S
+        self._right_before = own[1] if near else None
+
+    def _act_returns(self) -> None:
+        """An act answered, as it returns: the loop's own time counts from here (_observe_begins)."""
+        self._returned_at = time.perf_counter()
+
+    def _said_twice(self, sent: Any) -> None:
+        """An act that sent the very observation the loop had sent right before it, each of _TWICE_IN_A_ROW acts in a row
+        with other joint positions, or other numbers beside its pictures, than the act before: the step sent by the
+        loop, and again by act() - said once a Policy.
+        WHY nothing less is said: a loop that observes the steps between acts, for a policy that reads every one, looks
+        the same by its calls alone - an act every 2 steps, or an episode that ends one step after its last act -, and
+        by its pictures too with a camera slower than its steps; and one told to leave its observe() out has a policy
+        whose memory misses steps, which raises nothing. Two reads of one step that differ, as of a camera that makes a
+        new picture for each, are not told from two steps. Nor are two steps with no wait between them from one, where
+        the robot has nothing new to read by the second - a loop behind its time after each act, what it reads kept by
+        a driver of the robot's: so nothing is said unless the loop took a step's time before its own observe()
+        (_handed_over)."""
+        self._acts_looked_at += 1
+        own, self._right_before = self._right_before, None
+        read = _apart(sent) if own is not None else None
+        if read is None:
+            self._read_beside, self._twice = None, 0
+            return
+        before, self._read_beside = self._read_beside, read[0]
+        self._twice = self._twice + 1 if own == read and before not in (None, read[0]) else 0
+        if self._twice == _TWICE_IN_A_ROW:
             self._chain_said.add("twice")
-            warn("connect(observe=) has act() read the robot itself, and this loop's own observe() before each act "
-                 "sends each step a second time: leave that observe() out - keep it only where the policy reads every "
-                 "step between acts")
+            warn("connect(observe=) has act() read the robot itself, and this loop's own observe() right before act() "
+                 "hands over the same observation: the policy is sent that step twice. Leave out only the observe() "
+                 "right before act(): every observe() at the steps between two acts stays, as act() does not read those")
 
     def _same_pictures(self, observation: Any) -> None:
         """A read whose pictures are the bytes of the read before, all of them - a camera stuck, or handing a frame it
@@ -271,8 +375,9 @@ class _Chained:
         """observe=() called on this thread - act()'s, never another - and what it returned handed over as observe()
         hands one: its number in the episode, which the act is pinned to. Stamped before the call, so the time the read
         takes counts in its picture's age. What the function raises is raised as it is."""
-        began = time.monotonic()
+        began, reads = time.monotonic(), time.perf_counter()
         observation = _marked.as_arrays(self._capture())
+        self._read_s = time.perf_counter() - reads
         self._same_pictures(observation)
         self._chain_local.reading = True
         try:
@@ -288,7 +393,7 @@ class _Chained:
         then the robot read on this thread (_read_robot). Returns when it was read, what the act's answer counts its
         valid steps from.
  """
-        self._said_twice()
+        self._act_begins(episode)
         if getattr(self._t, "contract", None) is None:
 
             self._until_up(wait_for)
@@ -333,7 +438,7 @@ class _Chained:
         this robot, which reads itself: act() again reads it anew. Never read a second time (RECAPTURES)."""
         return Unavailable(f"{exc.message}; act() read the robot again once after a wait already, and an act reads it "
                            "at most once more", status=exc.status, retryable=True, request_id=exc.request_id,
-                           details={**(exc.details or {}), "read_again": RECAPTURES},
+                           warming=exc.warming, details={**(exc.details or {}), "read_again": RECAPTURES},
                            hint="hold the arm still and act() again: it reads the robot anew")
 
     def _overdue(self, recaptured: bool) -> _Overdue | None:

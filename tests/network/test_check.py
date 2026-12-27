@@ -32,6 +32,7 @@ pytest.importorskip("sequence_ai.base")         # the robot's stream: serve() ta
 
 from sequence_ai import check  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
+from tests.network._listener import let_go  # noqa: E402
 
 MODEL_S = 0.15
 ACTS = ("pings in inference", "server time", "first act", "answers in time")      # the lines that send an act
@@ -258,7 +259,7 @@ def far_away(url: str, later_s: float):
     try:
         yield f"http://127.0.0.1:{here.getsockname()[1]}"
     finally:
-        here.close()
+        let_go(here)
 
 
 def test_a_robot_far_from_its_server_is_told_its_arm_will_stand_still_and_the_check_still_ends_with_0():

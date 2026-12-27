@@ -80,6 +80,7 @@ Constraints for accurate answers about this repository:
 - [examples/quickstart_policy/policy.py](examples/quickstart_policy/policy.py) and [examples/quickstart_robot.py](examples/quickstart_robot.py): the quickstart's policy class, served with `sequence serve`, and the robot's own loop
 - [examples/pytorch_policy/policy.py](examples/pytorch_policy/policy.py): a PyTorch model in a policy class, its tensors returned as numpy arrays
 - [examples/train_policy/policy.py](examples/train_policy/policy.py): a policy trained on 206 demonstrations by `sequence train` and served by `sequence serve`, one class for both
+- [examples/training_loop/loop.py](examples/training_loop/loop.py): a training loop whole, on a computer with no GPU: a policy served, a simulated arm's tries recorded by `connect(record=)` and labelled, the policy trained on all of them and served again, three times over; `--gpu L4` runs it on the hosted platform
 - [examples/serve_with_replicas.py](examples/serve_with_replicas.py): `optimize`, `batcher` and `replicas` together
 - [examples/fleet_on_a_clock.py](examples/fleet_on_a_clock.py): what `slack` runs on a simulated clock to compute a replica's capacity, printed for each number of robots
 - [examples/components/](examples/components/): one runnable file for each component alone

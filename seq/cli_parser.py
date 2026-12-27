@@ -55,7 +55,7 @@ def _same(value: str, choices: Any) -> str | None:
 
 _CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage training".split())
 
-_CLOUD_TRAIN = ("--gpu", "--max-usd")
+_CLOUD_TRAIN = ("--gpu", "--max-usd", "--method", "--steps")
 
 
 
@@ -89,6 +89,25 @@ def _meant(prog: str, value: str, choices: list[str]) -> list[str]:
         return list(_ELSEWHERE[value])
     return [f"{prog} {c}" for c in difflib.get_close_matches(value, choices, n=2, cutoff=0.6)]
 
+
+
+def _camera(text: str) -> tuple[str, str]:
+    """--camera top=up: a camera by the name the policy or its arm reads, and the one the dataset has for it."""
+    name, eq, own = text.partition("=")
+    if not (name and own):
+        raise argparse.ArgumentTypeError(f"{text!r}: NAME=ITS, the name it is read by and the dataset's own (top=up)")
+    return name, own
+
+
+class _Cameras(argparse.Action):
+    """--camera, once for each name: of one said twice, one of the two would be passed by."""
+
+    def __call__(self, parser, namespace, value, option_string=None) -> None:
+        held = getattr(namespace, self.dest) or []
+        name, own = value
+        if (was := dict(held).get(name, own)) != own:
+            raise argparse.ArgumentError(self, f"{name} is given twice, as {was} and as {own}")
+        setattr(namespace, self.dest, [*held, value])
 
 
 def _tolerance(text: str):
@@ -208,15 +227,10 @@ def _version() -> str:
 
 
 
-
-
-
-
-
 _OVERVIEW = """\
 Serve a robot policy from this machine and connect a robot to it - no account, no key, a CPU is enough: sequence
-serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...") with the token it prints,
-wait_until_ready(), observe() and act().
+serve toy-policy, then sequence_ai.connect("http://127.0.0.1:8000", token="...") with the token it prints, which
+waits until it can answer, observe() and act().
 
   serve [folder]            serve a @sequence_ai.policy from this machine, on a CPU or a GPU: toy-policy needs no
                             key; hf:// weights are downloaded from Hugging Face, a template's with your key; a
@@ -226,7 +240,7 @@ wait_until_ready(), observe() and act().
   check <url|name>          what is on, and what is not, between this machine and a policy server, or a deployment
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
-  weights get <template>    download one version of a template's weights, with your key
+  weights get <template>    download a template's weights, each where sequence serve reads it
   train [folder]            train a @sequence_ai.policy on a dataset, by the loss and the optimizer its class has
   doctor                    what this machine has for sequence-ai, and what it lacks
   skill                     teach your coding assistant (Claude Code, Codex, Cursor ...) to deploy a policy
@@ -372,6 +386,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "one the robot recorded it with (connect(arm=, record=)), or, for a teleoperated recording or "
                         "a public dataset, one that has recorded(row). Its folder, written as a path (./arm), or its "
                         "name")
+    p.add_argument("--camera", action=_Cameras, type=_camera, default=None, metavar="NAME=ITS",
+                   help="read a camera the dataset has under another name: the name the arm or the policy reads, and "
+                        "the dataset's own, both without observation.images. (--camera top=up; repeat it for each)")
     p.add_argument("--name", default=None, help="the policy to train, when the folder holds several")
     p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
                    help="a folder holding the weights to start from, read instead of downloading them; PART=DIR for a "
@@ -386,13 +403,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     wsub = _group(ap, sub, "weights", "An official template's weights on this machine, each file checked by its sha256: "
                                       "what `sequence serve` reads.")
-    p = wsub.add_parser("get", help="download a template's weights, with your key",
-                        description="Download an official template's weights with your key, into "
-                                    "~/.cache/sequence-ai/weights/<template>/<version> or --dir, each file checked by "
-                                    "its sha256. Files already there are kept, so a run again downloads what is missing "
-                                    "alone. Prints the folder.")
+    p = wsub.add_parser("get", help="download a template's weights",
+                        description="Download each of an official template's weights, where `sequence serve` of it "
+                                    "reads them: with your key into ~/.cache/sequence-ai/weights, each file checked by "
+                                    "its sha256, and those on Hugging Face from there. Files already there are kept, "
+                                    "so a run again downloads what is missing alone. Prints the folder alone, of several "
+                                    "weights the first's, and on stderr what it downloads and, of several, each as "
+                                    "NAME=FOLDER, as sequence serve --weights takes it.")
     p.add_argument("template", help="a template `sequence init --list` names (pi05-droid)")
-    p.add_argument("--dir", default=None, help="the folder to download into")
+    p.add_argument("--dir", default=None, help="the folder to download into; of several weights, each beside the "
+                                               "template's own into a folder of its name there")
 
     dsub = _group(ap, sub, "data", "The datasets that sequence train learns from, on this machine: looked through, "
                                    "labelled, and made of a robot's recordings.")

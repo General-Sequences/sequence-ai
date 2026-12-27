@@ -109,6 +109,15 @@ JUMP = 3.0
 BACKLOG_S = 5.0
 
 
+NOT_SENT = "this observation is not sent - its policy reads every observation"
+
+
+
+
+
+HELD_SHARE = 0.5
+
+
 
 
 
@@ -215,6 +224,9 @@ class VideoLine:
 
 
         self._full = 0
+
+
+        self._held = 0.0
 
         self._was = (0, self._at)
 
@@ -516,7 +528,8 @@ class VideoLine:
             carried = max(0, went - self._came) / max(now - max(queued, self._came_at) - self._trip, LEAST_S)
             says = says and carried > 0
 
-        long = every and self._asks and waits > WAITS_S * carried
+
+        long = every and self._asks and (waits > WAITS_S * carried or self._held > 0)
         late = (long and waits > self._waited - DRAINS * carried * took) if every else (
             self._left >= LEFT_OUT * self._seen)
         self._late = [*self._late, carried if says else None] if late else []
@@ -720,17 +733,28 @@ class VideoLine:
                 f"{'the connection carries' if sure else 'either takes'} more")
 
     def backlog_words(self, waits: int, cameras: int, names: Sequence[str], most_s: float = BACKLOG_S, *,
-                      auto: bool = False) -> Optional[str]:
+                      auto: bool = False, held_to: Optional[tuple] = None) -> Optional[str]:
         """For a policy sent every observation: the words observe() refuses the observation it was handed with
         (Unavailable, direct_observe._hand_over), where what waits to go up - `waits` bytes not on the robot's stream
         yet, and those on their way - and this one behind it would take past `most_s` to go at what the line is measured
         to carry (Flow): how long, how much, what its `cameras` make and what would keep up. Where nothing was measured:
         once none was answered for in as long, how long the first of them was not, and from then on where as much waits
         still - one that comes makes room for one, not for `most_s` more. None before, and where nothing waits. `names`:
-        what each level is called (short_words). BACKLOG_S says why."""
+        what each level is called (short_words). BACKLOG_S says why.
+        `held_to`: how old the robot says what an act goes on may be, and what its policy takes of that: on a line
+        measured to carry less than is made, what waits may take HELD_SHARE of the rest at most - but while auto has a
+        harder level to go to: it makes less a second or two later, and none is refused for that. One of its machine's
+        own stalls leaves what came before it and after not alike, and nothing measured (Flow): such a line goes by what
+        it was last measured to carry, while its answers come late.
+        WHY: unmeasured for a second or two, it took seconds of them at once, and no act was answered till they were
+        up."""
         with self._cv:
             now, oldest = self._clock(), next(iter(self._questions.values()), None)
             rate, backlog = self._flows(now), waits + max(0, self._went - self._came)
+            if held_to is None or not self._flow.late or not rate and self._flow.came(now):
+                self._held = 0.0
+            else:
+                self._held = rate = rate or self._held
             hz, at, last = self._hz, self._at, len(self._levels) - 1
             makes = self._makes(at) if hz else 0.0
             if not backlog or not rate and (oldest is None or self._coming_up()):
@@ -741,10 +765,16 @@ class VideoLine:
                 if now - max(oldest[0], self._came_at) - self._trip > most_s:
                     self._full = min(self._full or backlog, backlog)
                 took = now - oldest[0] - self._trip if self._full and backlog >= self._full else 0.0
-            if took <= most_s:
+            held_s = None
+            if held_to is not None and 0 < rate < (1 - DRAINS) * makes and not (self._adapts and at < last):
+                held_s = HELD_SHARE * max(0.0, held_to[0] - held_to[1])
+            if took <= (most_s if held_s is None else min(most_s, held_s)):
                 return None
             camera, sure = (makes - self._rest * hz) / hz / max(cameras, 1) if hz else 0.0, self._sure(rate)
-        return _backlog_said(took, backlog, rate, sure, cameras, camera, hz, makes, _sent(names[at]), most_s,
+        past = f"past {most_s:.0f} s none of its acts would be answered" if held_s is None or most_s <= held_s else (
+            f"each act waits for all of them, and max_observation_age_s lets none be answered from an observation over "
+            f"{held_to[0]:g} s old, so no more than {held_s:.1f} s of them wait")
+        return _backlog_said(took, backlog, rate, sure, cameras, camera, hz, makes, _sent(names[at]), past,
                              names[last] if auto else None, at == last)
 
     def up(self, cameras: int, names: Sequence[str], since: float, *, auto: bool,
@@ -1002,17 +1032,17 @@ def _which(sure: bool, rate: float) -> str:
 
 
 def _backlog_said(took: float, backlog: float, rate: float, sure: bool, cameras: int, camera: float, hz: float,
-                  makes: float, how: str, most_s: float, floor: Optional[str], at_floor: bool) -> str:
+                  makes: float, how: str, past: str, floor: Optional[str], at_floor: bool) -> str:
     """backlog_words' words: what waits and how long it takes - or, with no `rate`, how long the first of it was not
-    answered for, which its server may be the reason of too -, what the cameras make, and what would keep up - auto where
-    it is not on; where it is (`floor` its last level's name), that it compresses them harder as it can, or, at its floor
-    (`at_floor`), that smaller pictures or fewer a second would."""
+    answered for, which its server may be the reason of too -, what the cameras make, what more of them would come to
+    (`past`), and what would keep up - auto where it is not on; where it is (`floor` its last level's name), that it
+    compresses them harder as it can, or, at its floor (`at_floor`), that smaller pictures or fewer a second would."""
     why = (f"those not up yet would take about {took:.1f} s to go at what this robot's {_carried(sure).rstrip(',')}, "
            f"{_kb(rate)} a second: {_kb(backlog)} of them") if rate else (
         f"the first of those on their way was not answered for in {took:.1f} s: {_kb(backlog)} of them")
-    said = (f"observe(): this observation is not sent - its policy reads every observation, and {why}. Its {cameras} "
+    said = (f"observe(): {NOT_SENT}, and {why}. Its {cameras} "
             f"camera{'' if cameras == 1 else 's'} make {_kb(camera)} a picture sent {how}, {_each_second(hz)} "
-            f"observations a second, {_kb(makes)} a second; past {most_s:.0f} s none of its acts would be answered")
+            f"observations a second, {_kb(makes)} a second; {past}")
     if not rate:
         said += ". Its server is slow to answer, or its connection carries less than they come to"
     if floor is not None and at_floor:

@@ -57,10 +57,12 @@ def _linked_zone() -> str:
 
 
 def _zone() -> tzinfo:
-    """local_zone() as a tzinfo, looked up on each call: $TZ can change within one process (the tests set it)."""
+    """local_zone() as a tzinfo, looked up on each call: $TZ can change within one process (the tests set it). UTC is
+    Python's own: a machine with no time zones, as a slim container is, has not even that one."""
     from zoneinfo import ZoneInfo
 
-    return ZoneInfo(local_zone())
+    name = local_zone()
+    return timezone.utc if name == "UTC" else ZoneInfo(name)
 
 
 def instant(value: Any, *, ms: bool = False, utc: bool = False) -> datetime | None:

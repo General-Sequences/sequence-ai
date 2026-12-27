@@ -6,9 +6,9 @@ and the keepalive that holds it while the robot stays connected.
 In one sentence: a DirectConnection holds what its seat needs by a _SeatHold, kept apart from the connection →
 weakref.finalize gives the seat back (_give_back, POST /v1/act/release) when the connection is collected or the
 process exits → a SIGTERM or SIGHUP that would end the process with no exit hook runs _on_end_signal first: each open
-Policy's run reported (on_ending's hooks) and every open connection's seat given back (_LIVE), _GIVE_BACK_WAIT_S at most
-→ while it is open, its keepalive's thread (_keep_alive) beats the platform every every_s by either clock, and again
-soon after a beat that did not reach it.
+Policy's run reported (on_ending's hooks) and every open connection's seat given back (_LIVE), _GIVE_BACK_WAIT_S at
+most - with ROS in the program, 3 s later (told_to_stop) → while it is open, its keepalive's thread (_keep_alive) beats
+the platform every every_s by either clock, and again soon after a beat that did not reach it.
 WHY a module of its own: it keeps sequence_ai/_core/direct.py under 1,500 lines; these hold a seat and end a process,
 and reach a connection only through what it hands them.
 """
@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from ..errors import SequencesError
 from . import seat_left as _seat_left
+from . import told_to_stop as _stop
 from . import worker_addresses as _addresses
 
 if TYPE_CHECKING:
@@ -62,9 +63,14 @@ class _SeatHold:
         and written then and as it ends, never while its robot moves."""
         if self.sent:
             return
-        self.sent = True
+        self.sent, self.over = True, None
         if not getattr(self.gateway, "own", False):
             aside(self._look, _seat_left.WITHIN_S)
+
+    def holds_none(self) -> None:
+        """The platform refused this session's one ask before it looked for a place for it: nothing to give back."""
+        self.sent, self.over = False, True
+        self._put_away()
 
     def _look(self) -> None:
         _seat_left.give_back(self.gateway)
@@ -236,6 +242,7 @@ def _guard_signals() -> None:
     place (a connect, or a ready() poll that names its session), from the main thread, and over a signal's default
     action only: a program that handles a signal itself keeps its own handler."""
     global _guarded
+    _stop.look()
     if _guarded or threading.current_thread() is not threading.main_thread():
         return
     with _guard_lock:
@@ -253,12 +260,92 @@ def _guard_signals() -> None:
                 continue
 
 
+def is_ours(signum: int) -> bool:
+    return signal.getsignal(signum) is _on_end_signal
+
+
+def guarded() -> list:
+    """The signals that _on_end_signal has now."""
+    has = (getattr(signal, name, None) for name in _ENDING_SIGNALS)
+    return [sig for sig in has if sig is not None and is_ours(sig)]
+
+
+def unguard() -> None:
+    """In a process forked from this one, whose seats are none of its own (_SeatHold.pid): the signals end it by
+    themselves again, until it asks for a place itself."""
+    global _guarded, _guard_lock
+    _guarded, _guard_lock = False, threading.Lock()
+    for sig in guarded():
+        signal.signal(sig, signal.SIG_DFL)
+
+
+def heard_otherwise(signum: int, frame: Any = None, handed_on: bool = False) -> bool:
+    """Whether a container's first process heard of `signum` by more than our handler: another's had it first and hands
+    it on - in Python (`handed_on`), or in C, as rclpy's does - or it was raised again in the program itself (`frame`),
+    as uvicorn does once it has stopped. Linux drops a signal's default action for that process, so it goes on after
+    our handler, to stop its arm and end by itself."""
+    if os.getpid() != 1:
+        return False
+    sent = getattr(getattr(frame, "f_code", None), "co_names", ())
+    if handed_on or "raise_signal" in sent or "kill" in sent:
+        return True
+    try:
+        import ctypes
+
+
+        now, pythons = (ctypes.c_void_p * 64)(), (ctypes.c_void_p * 64)()
+        libc = ctypes.CDLL(None)
+        libc.sigaction(int(signum), None, now)
+        libc.sigaction(int(signal.SIGHUP if signum != signal.SIGHUP else signal.SIGTERM), None, pythons)
+        return now[0] != pythons[0]
+    except Exception:
+        return False
+
+
 def _on_end_signal(signum: int, frame: Any) -> None:
-    """SIGTERM / SIGHUP: report each open Policy's run under way, as it stands, and send its reports (_ENDING), and give
-    back what every open Policy holds - its seat, the worker its connect started, its place in line - then end as
-    the signal would have, its default action raised again. Both run on threads of their own, waited for
-    _GIVE_BACK_WAIT_S at most, so a lock the interrupted code held can never keep the process from ending; a seat it did
-    not reach runs out on its own (seat_ttl_s, 60 s)."""
+    """SIGTERM / SIGHUP: with ROS in the program, it has its time to end by itself (told_to_stop). Else its open
+    Policies are done with (_say_over) and it ends as the signal would have, its default action raised again."""
+    _stop.stay()
+    by = sys._getframe().f_back
+    handed_on = by is not frame
+    otherwise = heard_otherwise(signum, frame, handed_on)
+    theirs = handed_on and not _stop.is_rospys(getattr(by, "f_globals", {}).get("__name__"))
+    if not otherwise and not theirs and _stop.takes(signum):
+        return
+    _say_over(signum)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+    if not otherwise:
+        os._exit(128 + signum)
+
+
+def end_now(signum: int) -> None:
+    """The program ended as `signum` would have ended it, on a thread of ours (told_to_stop): its open Policies done
+    with first, unless its own exit is at that already. Its main thread stands still meanwhile, in _on_end_signal, as
+    it does in a program with no ROS."""
+    if exits_by is not None:
+        time.sleep(max(0.0, exits_by - time.monotonic()))
+    _stop.over = True
+    try:
+        if is_ours(signum) or _stop.rospy_has(signum):
+            signal.pthread_kill(threading.main_thread().ident or 0, signum)
+        _say_over(signum)
+        import ctypes
+
+        ctypes.CDLL(None).signal(int(signum), None)
+        os.kill(os.getpid(), signum)
+        time.sleep(0.2)
+    finally:
+        os._exit(128 + signum)
+
+
+def _say_over(signum: int) -> None:
+    """Report each open Policy's run under way, as it stands, and send its reports (_ENDING), and give back what every
+    open Policy holds - its seat, the worker its connect started, its place in line. Both on threads of their own,
+    waited for _GIVE_BACK_WAIT_S at most, so a lock the interrupted code held can never keep the process from ending; a
+    seat it did not reach runs out on its own (seat_ttl_s, 60 s)."""
     def give_back_all() -> None:
         for conn in list(_LIVE):
 
@@ -286,8 +373,6 @@ def _on_end_signal(signum: int, frame: Any) -> None:
         w.start()
     for w in workers:
         w.join(max(0.0, deadline - time.monotonic()))
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
 
 
 
@@ -419,7 +504,7 @@ class _KeptSeat:
                 self._drop_moved()
 
                 if self._worker is not None:
-                    self._lease_deadline = time.monotonic()
+                    self._lease_deadline = self._worker.unseated_at = time.monotonic()
                 if self._another_version(serving):
                     self._ended = {"reason": "new_version", "version": serving, "on_version": self._epoch}
                 if body.get("why") is not None:

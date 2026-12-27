@@ -251,7 +251,7 @@ class Asks:
         """What an answer asked for once the one before ran out has watching it: no on_stale, and act() waiting for it
         until the act's time is up - said first, as nothing else tells a robot whose loop does so that its arm stands
         stopped while an answer does not come. What act() raises then, against a server whose policy hangs: Unavailable
-        30 s on, its reason "network" ("no server answered at … for 30 s")."""
+        30 s on, its reason "waited", that the server is still running it (DirectConnection._still_running)."""
         return lines("on_stale does not watch an answer asked for once the one before ran out, not even one that never "
                      "comes.",
                      "Such an act waits in act(), which raises sequence_ai.errors.Unavailable once its time is up: "

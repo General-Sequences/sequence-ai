@@ -10,6 +10,8 @@ its videos' own tables, no picture decoded.
     found.wrong                     # [{"episode": 3, "file": "videos/...", "why": "the video has 43 of its 50 frames"}]
     found.suspicious                # the same of what is trained on and worth a look: nothing moves in it
     found.success                   # {0: True, 1: False, 2: None}: each episode's label
+    found.driven                    # {0: False, 1: True, 2: None}: whether a person drove any of it
+    found.runs                      # {0: "9f2c...", 1: "41ab..."}: what a copy of an episode alone has the same
 
 In one sentence: meta/episodes says how many frames each episode has, in which rows, and at which seconds of which
 video -> the numbers of every frame are read, and of each video the table that says when its frames are shown -> an
@@ -38,7 +40,8 @@ import numpy as np
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
-__all__ = ["Found", "action_of", "check", "data_files", "listed", "no_action", "observed", "passed_by", "read_info"]
+__all__ = ["Found", "action_of", "check", "columns_named", "data_files", "listed", "no_action", "observed",
+           "one_number", "passed_by", "read_info"]
 
 _VISUAL = ("video", "image")
 _ACTION = ("action", "actions")                     # the column of what a robot was sent: LeRobot's, openpi's scripts'
@@ -73,6 +76,9 @@ class Found:
     said: dict = field(default_factory=dict)            # {an episode: its row of meta/episodes, but for its statistics}
     frames: dict = field(default_factory=dict)          # {an episode: how many frames its data holds}
     success: dict = field(default_factory=dict)         # {an episode: True, False, or None where nothing labels it}
+    # {an episode: whether a person drove any frame of it; None where one does not say, and none says that they did}
+    driven: dict = field(default_factory=dict)
+    runs: dict = field(default_factory=dict)            # {an episode: what its copies alone have the same, or ""}
     tasks: dict = field(default_factory=dict)           # {task_index: the task in words}
     episode_tasks: dict = field(default_factory=dict)   # {an episode: the task_index of each task its frames are of}
     videos: dict = field(default_factory=dict)          # {an episode: {a camera: (file, from second, to or None)}}
@@ -170,9 +176,10 @@ def with_numpy(needs: str = "a LeRobot dataset is parquet files, and") -> None:
                              hint=f"pip install {fits}") from None
 
 
-def check(folder: str | os.PathLike, *, videos: bool = True) -> Found:
+def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = True) -> Found:
     """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
-    is no such dataset. `videos=False`: of one whose videos are not here, everything but them."""
+    is no such dataset. `videos=False`: of one whose videos are not here, everything but them. `pictures=False`: of one
+    whose data files hold none of their pictures' bytes here, everything but which episodes are one again."""
     with_numpy()
     try:
         import pyarrow  # noqa: F401
@@ -180,7 +187,7 @@ def check(folder: str | os.PathLike, *, videos: bool = True) -> Found:
         raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                              hint="pip install 'sequence-ai[data]'") from None
     with _reading(Path(folder)):
-        return _Check(Path(folder), videos).run()
+        return _Check(Path(folder), videos, pictures).run()
 
 
 @dataclass
@@ -201,13 +208,17 @@ class _Rows:
     digest: Any                                         # of its numbers, and then of its videos' frames
     between: bool = False                               # whether a video of it holds more frames between them
     idle: int = 0                                       # how many of them pass before its robot sets off
+    driven: Optional[bool] = None                       # whether a person drove any of them (_by_hand)
+    run: str = ""                                       # its numbers and when each frame was seen, to the microsecond:
+    #                                                     no two runs of a robot have the same; "" of a single frame,
+    #                                                     which is seen as its episode begins
 
 
 class _Check:
     """One look through a dataset."""
 
-    def __init__(self, folder: Path, opened: bool) -> None:
-        self.folder, self.opened, info = folder, opened, read_info(folder)
+    def __init__(self, folder: Path, opened: bool, pictures: bool) -> None:
+        self.folder, self.opened, self.pictures, info = folder, opened, pictures, read_info(folder)
         self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
         self.action = action_of(info["features"])
         own = observed(info["features"])
@@ -223,6 +234,9 @@ class _Check:
         self.numbers = {k: n for k, n in numbers.items() if n <= _WIDE}
         self.maps = [k for k in numbers if k not in self.numbers]
         self.won = [k for k in _WON if k in info["features"]]
+        self.drove = [k for k in _DRIVEN if k in info["features"]][:1]
+        # as info.json lists them: of a dataset that is not all here, no other column is (the platform's reader)
+        self.single = [k for k in (*self.drove, "observed_at") if one_number(info["features"].get(k))]
         self.rows: dict = {}                            # {an episode: [_Rows]}
 
     def run(self) -> Found:
@@ -245,9 +259,10 @@ class _Check:
                                   f"failure: label episode{'s' * (len(blank) > 1)} {' '.join(named)}"
                                   f"{f' and {others:,} more' if others else ''} too, with `{label} --success` or "
                                   f"`{label} --failed`")
-        total = len(found.frames)
-        for why in {each["why"]: None for each in found.wrong}:         # said of every episode, it is the dataset's
-            alike = {each["episode"]: each for each in found.wrong[::-1] if each["why"] == why}
+        total, of_why = len(found.frames), {}                           # {why: {an episode: what is said of it first}}
+        for each in found.wrong:
+            of_why.setdefault(each["why"], {}).setdefault(each["episode"], each)
+        for why, alike in of_why.items():                               # said of every episode, it is the dataset's
             if 1 < total == len(alike) and None not in alike:
                 found.wrong = [{**alike[min(alike)], "episode": None, "why": _none_of({n: why for n in alike})},
                                *(each for each in found.wrong if each["why"] != why)]
@@ -321,16 +336,16 @@ class _Check:
             gone = [c for c in (*needed, *self.maps, *self.images) if c not in there]
             if gone:
                 raise ValueError(f"it has no column {', '.join(gone)}")
-            table = file.read(columns=[*needed, *(c for c in ("frame_index", "timestamp", "index", *self.won)
-                                                  if c in there)], use_threads=False)
+            more = ("frame_index", "timestamp", "index", *self.won, *self.single)
+            table = file.read(columns=[*needed, *(c for c in more if c in there)], use_threads=False)
             absent = {**{c: _absent(file, c, c) for c in self.maps},
                       **{c: _absent(file, c, f"{c}.bytes") for c in self.images}}
         except (OSError, ValueError) as exc:
             return _why(exc, path)
-        columns, label = {}, ""
+        columns, label, read = {}, "", {**dict.fromkeys(self.won, _votes), **dict.fromkeys(self.single, _single)}
         for name in table.column_names:
             try:
-                columns[name] = _votes(table[name]) if name in self.won else _numbers(table[name],
+                columns[name] = read[name](table[name]) if name in read else _numbers(table[name],
                                                                                       self.numbers.get(name, 1))
             except ValueError as exc:
                 label = f"{name} is {exc} at a frame: {_LABELS}"
@@ -357,11 +372,15 @@ class _Check:
         index = held["index"][0][:, 0] if "index" in held else None
         frame, at = (held[c][0][:, 0] if c in held else None for c in ("frame_index", "timestamp"))
         took = float(at[-1] - at[0]) if at is not None else 0
+        run = digest.copy()
+        run.update(held["observed_at"][0].tobytes() if "observed_at" in held else b"")
+        run = run.hexdigest() if b - a > 1 else ""
         return _Rows(file, a, b - a, None if index is None else (index[0], index[-1] + 1),
                      np.unique(held["task_index"][0]).tolist(),
                      {c: _said(held[c][0]) for c in self.won if c in held}, [*wrong, *self._in_time(frame, at)], blank,
                      numbers.min(axis=0), numbers.max(axis=0), (b - a - 1) / took if took > 0 else 0.0, digest,
-                     idle=_idle([held[c][0] for c in self.moves if c in self.numbers]))
+                     idle=_idle([held[c][0] for c in self.moves if c in self.numbers]),
+                     driven=next((_by_hand(held[c][0]) for c in self.drove if c in held), None), run=run)
 
     def _in_time(self, frame: Optional[np.ndarray], at: Optional[np.ndarray]) -> Iterable[str]:
         """What is wrong of when an episode's frames are. A picture in a video is found by its frame's place among the
@@ -383,6 +402,9 @@ class _Check:
         said, rows = self.found.said.get(n, {}), self.rows.get(n, [])
         self.found.frames[n] = sum(r.n for r in rows)
         self.found.episode_tasks[n] = sorted({int(t) for r in rows for t in r.tasks if t == t})
+        hands = {r.driven for r in rows}
+        self.found.driven[n] = True in hands or (False if hands == {False} else None)
+        self.found.runs[n] = rows[0].run if rows else ""
         where, length = self._place(n, said), said.get("length")
         if not rows:
             where = where or next(iter(unread), "")         # nothing says where they are: in a file that is not read
@@ -518,7 +540,7 @@ class _Check:
             if not moved:
                 self._odd(n, "nothing moves in it: its action and its state stay where they are")
             alike = seen.setdefault((r.n, r.digest.digest()), [])
-            if alike and (self.opened or not self.videos) and self._stills(alike[0]) == self._stills(n):
+            if alike and self._compared() and self._stills(alike[0]) == self._stills(n):
                 self._odd(n, f"it is episode {alike[0]} again, byte for byte")
             alike.append(n)
         paces = [r.pace for r in rows.values() if r.pace]
@@ -526,6 +548,10 @@ class _Check:
             self._odd(None, f"its timestamps are {np.median(paces):.3g} frames a second, and meta/info.json says "
                             f"{self.fps:g}")
         self.found.suspicious.sort(key=lambda each: -1 if each["episode"] is None else each["episode"])
+
+    def _compared(self) -> bool:
+        """Whether all that tells two episodes apart is here to be read."""
+        return (self.opened or not self.videos) and (self.pictures or not self.images)
 
     def _stills(self, n: int) -> list:
         """What tells the pictures of an episode that are kept in its data file."""
@@ -640,6 +666,13 @@ def action_of(features: Iterable[str]) -> Optional[str]:
     return next((name for name in _ACTION if name in features), None)
 
 
+def columns_named(features: Iterable[str], name: str) -> list:
+    """The columns of a dataset that an argument `name` of a policy's loss may be (engine/handed): the one of that very
+    name, else each whose name ends in it, as next.reward does in reward, but for what the robot observed."""
+    return [name] if name in features else [column for column in features if column.rpartition(".")[2] == name
+                                            and not column.startswith("observation.")]
+
+
 def observed(features: Mapping) -> dict:
     """The columns of a dataset that are what its robot observed: those named observation., as LeRobot names them. Of a
     dataset with none, as openpi's scripts write one (image, wrist_image, state), its pictures and its floats, but for
@@ -736,6 +769,23 @@ def _votes(column: Any) -> tuple:
     return (np.array([*votes, -1])[coded.indices.fill_null(len(votes)).to_numpy(zero_copy_only=False)],)
 
 
+def _single(column: Any) -> tuple:
+    """(the number that each frame of a column says, nan where it says no one number,): who drove it, 1 a person and 0
+    none, or when it was seen. Never an error here: what trains on such a column says what is wrong of it
+    (engine/lerobot)."""
+    import pyarrow as pa
+
+    try:
+        return (_numbers(column, 1)[0][:, 0],)
+    except (ValueError, pa.ArrowException):
+        return (np.full(len(column), np.nan),)
+
+
+def _by_hand(said: np.ndarray) -> Optional[bool]:
+    """Whether a person drove any of an episode's frames, by what each says of it (_single)."""
+    return bool((said == 1).any()) or (False if (said == 0).all() else None)
+
+
 def _said(votes: np.ndarray) -> Optional[bool]:
     """What an episode's frames say of it: it won where one of them does."""
     most = votes.max(initial=-1)
@@ -766,13 +816,21 @@ def _inside(folder: Path, named: Any, of: dict) -> Path:
     return folder / name
 
 
+def one_number(feature: Optional[Mapping]) -> bool:
+    """Whether a column of a dataset says one number of each frame, or a bool, as whether a person drove it: it has the
+    column, and that holds no pictures, no words and no more."""
+    return feature is not None and feature["dtype"] not in (*_VISUAL, "string") and (
+        math.prod(feature.get("shape") or [1]) == 1)
+
+
 def _unread(feature: dict) -> Optional[str]:
     """Why an example leaves a column of the observations out, where it does."""
     if feature["dtype"] == "string":
         return "words, where a policy is handed its episode's task"
-    said = {**(feature.get("video_info") or {}), **(feature.get("info") or {})}
-    if feature["dtype"] == "video" and (said.get("is_depth_map") or said.get("video.is_depth_map")
-                                        or str(said.get("video.pix_fmt")).startswith("gray1")):
+    # what some datasets say there of a camera is words
+    said = [its for its in (feature.get("video_info"), feature.get("info")) if isinstance(its, dict)]
+    if feature["dtype"] == "video" and any(its.get("is_depth_map") or its.get("video.is_depth_map")
+                                           or str(its.get("video.pix_fmt")).startswith("gray1") for its in said):
         return "depth packed into the shades of a video, which are not its distances"
     return None
 

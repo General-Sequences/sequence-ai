@@ -5,11 +5,11 @@
 optimizer its own class has.
 
 In one sentence: the folder's class found, imported and built with its weights as `sequence serve` does it
-(seq.serve_local) -> its @seq.loss, @seq.optimizer and @seq.lora read (seq.training) -> each dataset a folder here: the
-one named, or an hf:// one downloaded by huggingface_hub - and, with an arm, one of the robot's own units turned into
-the policy's by it (sequence_ai.arms.recorded) -> engine.train takes the steps, going on where a run that was
-stopped had got to -> what training changed is in one folder, which `sequence serve <folder> --weights <it>` serves the
-policy with.
+(seq.serve_local) -> its @seq.loss, @seq.optimizer, @seq.step and @seq.lora read (seq.training) -> each dataset a folder
+here: the one named, or an hf:// one downloaded by huggingface_hub - and, with an arm, one of the robot's own units
+turned into the policy's by it (sequence_ai.arms.recorded) -> engine.train takes the steps, going on where a run that
+was stopped had got to -> what training changed is in one folder, which `sequence serve <folder> --weights <it>` serves
+the policy with.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import json
 import os
 import shlex
 import traceback
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -26,6 +26,7 @@ from typing import Any
 
 from seq import hub
 from seq.errors import MissingPackage, PolicyDefinitionError
+from seq.torch_fits import unfit
 from seq.training import HOW_LOSS, Recipe, recipe
 from sequence_ai.errors import InvalidRequest
 
@@ -33,22 +34,23 @@ __all__ = ["called", "dataset_dir", "how_it_trains", "train", "train_folder"]
 
 
 def train_folder(folder: str | os.PathLike, name: str | None = None, *, dataset: str | Sequence[str],
-                 arm: str | os.PathLike | None = None, weights: str | list[str] | None = None,
-                 hold_out: int | None = None, out: str | os.PathLike | None = None, api_key: str | None = None,
-                 base_url: str | None = None, say: Callable[[str], Any] = print, prints: bool = False) -> Path:
-    """The folder's @seq.policy trained (train), found as `sequence serve` finds it. `prints`: what its loss raises is
-    printed on stderr with each call on the way there, for the command, which says one line of an error; Python prints
-    that for who calls the function."""
+                 arm: str | os.PathLike | None = None, cameras: Mapping[str, str] | None = None,
+                 weights: str | list[str] | None = None, hold_out: int | None = None,
+                 out: str | os.PathLike | None = None, api_key: str | None = None, base_url: str | None = None,
+                 say: Callable[[str], Any] = print, prints: bool = False) -> Path:
+    """The folder's @seq.policy trained (train), found as `sequence serve` finds it. `prints`: what its loss or its step
+    raises is printed on stderr with each call on the way there, for the command, which says one line of an error;
+    Python prints that for who calls the function."""
     from seq.loading import load_folder
 
     _needs(_each(dataset))
     _, cls = load_folder(folder, name, verb="train")
     try:
-        return train(cls, dataset=dataset, arm=arm, weights=weights, hold_out=hold_out, out=out, api_key=api_key,
-                     base_url=base_url, say=say)
+        return train(cls, dataset=dataset, arm=arm, cameras=cameras, weights=weights, hold_out=hold_out, out=out,
+                     api_key=api_key, base_url=base_url, say=say)
     except PolicyDefinitionError as exc:
         its = exc.__cause__
-        if prints and its is not None and _line_in(its, getattr(cls, recipe(cls).loss)) is not None:
+        if prints and its is not None and _raised_in(its, cls, recipe(cls)) is not None:
             traceback.print_exception(its)
         raise
 
@@ -60,9 +62,11 @@ def _counts(hold_out: int | None) -> None:
                              f"{hold_out!r}")
 
 
-def on_the_platform(hold_out: int | None = None) -> Callable[..., Any]:
-    """sequence-cloud's train. MissingPackage without it, and with one that would not hear of `hold_out`: it would have
-    the policy learn from the episodes it is to be tested on."""
+def on_the_platform(hold_out: int | None = None, cameras: Mapping[str, str] | None = None,
+                    by: Mapping[str, Any] | None = None) -> Callable[..., Any]:
+    """sequence-cloud's train. MissingPackage without it, and with one that would not hear of `hold_out` - it would have
+    the policy learn from the episodes it is to be tested on -, of `cameras` or of what is in `by`, its method and its
+    steps."""
     from sequence_ai._core.plugins import first, needs_cloud
 
     _counts(hold_out)
@@ -70,9 +74,12 @@ def on_the_platform(hold_out: int | None = None) -> Callable[..., Any]:
     if there is None:
         raise MissingPackage(needs_cloud("train(gpu=...)"))
     takes = inspect.signature(there).parameters
-    if hold_out is not None and "hold_out" not in takes and all(p.kind is not p.VAR_KEYWORD for p in takes.values()):
-        raise MissingPackage("holding episodes out of a training on the platform needs a newer sequence-cloud",
-                             hint="pip install -U sequence-ai sequence-cloud")
+    for name, asked, doing in (("hold_out", hold_out is not None, "holding episodes out of a training"),
+                               ("cameras", bool(cameras), "reading a camera by another name in a training"),
+                               *((name, True, f"choosing the {name} of a training") for name in by or ())):
+        if asked and name not in takes and all(p.kind is not p.VAR_KEYWORD for p in takes.values()):
+            raise MissingPackage(f"{doing} on the platform needs a newer sequence-cloud",
+                                 hint="pip install -U sequence-ai sequence-cloud")
     return there
 
 
@@ -92,8 +99,9 @@ def how_it_trains(cls: type) -> tuple[Recipe, int]:
 
 
 def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm: str | os.PathLike | None = None,
-          gpu: str | None = None, weights: str | list[str] | None = None, max_usd: float | None = None,
-          hold_out: int | None = None, out: str | os.PathLike | None = None, api_key: str | None = None,
+          cameras: Mapping[str, str] | None = None, gpu: str | None = None, weights: str | list[str] | None = None,
+          max_usd: float | None = None, hold_out: int | None = None, method: str | None = None,
+          steps: int | str | None = None, out: str | os.PathLike | None = None, api_key: str | None = None,
           base_url: str | None = None, say: Callable[[str], Any] = print) -> Path | str:
     """Train a policy - a @sequence_ai.policy class, or the folder that holds one - by its own @sequence_ai.loss and
     @sequence_ai.optimizer: the folder that holds what training changed, which `sequence serve --weights` takes.
@@ -101,24 +109,29 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     `dataset`: a LeRobot dataset, a folder here or hf://org/name, or several to train on together. `arm`: the arm of
     the robot they were recorded on, as connect(arm=) takes it, where they hold its own units: what it recorded with
     that arm (connect(arm=, record=)), or a teleoperated recording or a public dataset, which the arm's recorded(row)
-    reads (default: they hold the policy's; what `sequence data export` wrote always does). `weights`: as
+    reads (default: they hold the policy's; what `sequence data export` wrote always does). `cameras`: {the name the arm
+    or the policy reads a camera by: the one a dataset has for it}, {"top": "up"}, for those that differ. `weights`: as
     `sequence serve --weights` takes them (default: those the class declares); a folder an earlier training wrote is
     where this one begins. `hold_out`: how many episodes, evenly spaced, to keep out of the training and test the policy
     on once it is trained: how far its answers are from what was done in them, and how far they were before (default:
     none). `out`: the folder to write (default: ./<the policy's name>-trained); one that holds a run that was stopped is
     gone on with.
 
-    `gpu="H100"` trains on that GPU of GS's platform, with sequence-cloud installed, and returns the name it is kept
-    under there, "towels-v3": a dataset is then one of yours there, by its name, or hf://org/name, `arm` one that is
-    there, by its name, `weights` the name of an earlier training, and `max_usd` the most this one may spend."""
+    `gpu="H100"` trains on that GPU of GS's platform, or `gpu="auto"`, for an official template, on the one it is best
+    trained on, with sequence-cloud installed, and returns the name it is kept under there, "towels-v3": a dataset is
+    then one of yours there, by its name, or hf://org/name, `arm` one that is there, by its name, `weights` the name of
+    an earlier training, and `max_usd` the most this one may spend. There, `method` is "lora" or "full", for all of its
+    weights, and `steps` how many, in place of what its code says; "auto", for either, leaves it to the platform."""
     _counts(hold_out)
-    if gpu is not None or max_usd is not None:
-        return on_the_platform(hold_out)(policy, dataset=dataset, arm=arm, gpu=gpu, weights=weights, max_usd=max_usd,
-                                         out=out, api_key=api_key, base_url=base_url, say=say,
-                                         **({} if hold_out is None else {"hold_out": hold_out}))
+    by = {name: said for name, said in (("method", method), ("steps", steps)) if said is not None}
+    if gpu is not None or max_usd is not None or by:
+        return on_the_platform(hold_out, cameras, by)(
+            policy, dataset=dataset, arm=arm, gpu=gpu, weights=weights, max_usd=max_usd, out=out, api_key=api_key,
+            base_url=base_url, say=say, **({} if hold_out is None else {"hold_out": hold_out}),
+            **({"cameras": dict(cameras)} if cameras else {}), **by)
     if not isinstance(policy, type):
-        return train_folder(policy, dataset=dataset, arm=arm, weights=weights, hold_out=hold_out, out=out,
-                            api_key=api_key, base_url=base_url, say=say)
+        return train_folder(policy, dataset=dataset, arm=arm, cameras=cameras, weights=weights, hold_out=hold_out,
+                            out=out, api_key=api_key, base_url=base_url, say=say)
     from types import SimpleNamespace
 
     from seq.data_local import column_lines, left_out_lines
@@ -128,9 +141,12 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     from sequence_ai.arms.robot import kept_of
     from sequence_ai.engine import train as engine_train
     from sequence_ai.engine.adapter import RegisteredAdapter
-    from sequence_ai.engine.kept import compiled_dir
+    from sequence_ai.engine.handed import asked, hand
+    from sequence_ai.engine.kept import compiled_dir, leave_out_cpu_programs
     from sequence_ai.engine.lerobot import Episodes, Together, held_out
+    from sequence_ai.engine.lerobot_check import _and
 
+    leave_out_cpu_programs()
     cls, reg = policy, registration(policy)
     spec, (how, horizon) = reg.spec, how_it_trains(cls)
     out = Path(out) if out is not None else Path(f"{spec.name}-trained")
@@ -140,6 +156,10 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     engine_train.not_finished(out)
     own, before = weights_given(spec, weights)
     _needs([uri for part, uri in _declared(spec).items() if part not in own])
+    if (refused := unfit()) is not None:
+
+        refused.hint += "; or, to train on the CPU, hide the GPU: CUDA_VISIBLE_DEVICES= sequence train ..."
+        raise refused
     if before is not None and os.path.realpath(before) == os.path.realpath(out):
         raise PolicyDefinitionError(f"{out} is the folder this run writes: leave it out of --weights to go on with the "
                                     "run in it, or name another with --out")
@@ -158,13 +178,19 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                                         f"in other units: train on it with --arm {its_arm}, or that arm's folder")
         if capture is None and robot is not None:
             recorded.needs_recorded(robot)
-    read = []
+    read, takes = [], list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
     for d, folder in zip(named, folders):
         with called(d, folder):
-            read.append(Episodes(folder, hz=spec.hz, horizon=horizon))
+            read.append(Episodes(folder, hz=spec.hz, horizon=horizon, cameras=cameras))
+    for name in cameras or ():
+        if all(name in one.passed_by for one in read):
+            with called(named[0], folders[0]):
+                raise InvalidRequest(read[0].passed_by[name])
     for d, one in zip(named, read):
-        for line in (*column_lines(d, one, arm=robot is not None), *left_out_lines(d, one)):
+        for line in (*column_lines(d, one, arm=robot is not None, handed=asked(takes)), *left_out_lines(d, one)):
             say(line)
+    if cameras:
+        say(f"reading its camera {_and([f'{own} as {name}' for name, own in cameras.items()])}")
     for i, d in enumerate(named if robot else ()):
         if captures[i] is not None and not captures[i].get("arm"):
             say(f"{d} holds what the policy read and answered, in its own units: read as it is, not through the arm")
@@ -182,7 +208,13 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         for line in read[i].notes:
             say(line)
     data = read[0] if len(read) == 1 else Together(read, named)
-    _read_by_name(cls, how.loss, data)
+    if (untold := getattr(data, "untold", None)) is not None:
+        say(f"{untold.dataset} says nothing of what its robot was asked to do: {spec.name} learns from all of them "
+            "with no task, and stops if its loss reads one")
+    try:
+        hand(takes, f"{cls.__name__}.{how.loss}", data, named)
+    except InvalidRequest as exc:
+        raise PolicyDefinitionError(exc.message) from None
     kept = () if hold_out is None else held_out(data, hold_out, how.skip_idle_start)
     if spec.secrets:
         say(secrets_said(spec, "sequence train", "trains"))
@@ -193,22 +225,27 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     if before is not None:
         say(goes_over(spec, before))
     try:
-        engine_train.run(adapter.built, data, loss=how.loss, optimizer=how.optimizer, steps=how.steps,
+        engine_train.run(adapter.built, data, loss=how.loss, optimizer=how.optimizer, step=how.step, steps=how.steps,
                          batch_size=how.batch_size, lora=how.lora and asdict(how.lora), clip_norm=how.clip_norm,
                          skip_idle=how.skip_idle_start, hold_out=kept, out=out, begin=before,
                          about={"policy": spec.name, "weights": built_from(spec, own, before),
-                                "datasets": [str(d) for d in named], **({"arm": robot.said} if robot else {})}, say=say)
+                                "datasets": [str(d) for d in named], **({"arm": robot.said} if robot else {}),
+                                **({"cameras": dict(cameras)} if cameras else {})}, say=say)
     except engine_train.Stopped as stopped:
         stopped.out = out
         raise
     except (KeyError, ValueError) as exc:
-        line = _line_in(exc, getattr(cls, how.loss))
-        if line is None:
+        where = _raised_in(exc, cls, how)
+        if where is None:
             raise
+        name, line = where
         said = f"looked up {exc}, which was not there" if isinstance(exc, KeyError) else \
             f"raised {type(exc).__name__}: {exc}"
-        raise PolicyDefinitionError(f"{cls.__name__}.{how.loss} {said} ({line}). It is handed {how.batch_size} at a "
-                                    f"time of: {_held(data[0]['observation'])}") from exc
+        takes = [p.name for p in list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
+                 if p.kind is not p.VAR_KEYWORD]
+        raise PolicyDefinitionError(f"{cls.__name__}.{name} {said} ({line}). " + (
+            f"It is handed {how.batch_size} at a time of: {_held(data[0]['observation'])}" if name == how.loss else
+            f"A batch holds what {how.loss} takes: {', '.join(takes)}")) from exc
     finally:
         adapter.shutdown()
     if hold_out is not None:
@@ -245,20 +282,10 @@ def _capture(folder: Path) -> dict | None:
     return json.loads(capture.read_text()) if capture.is_file() else None
 
 
-def _read_by_name(cls: type, loss: str, data: Any) -> None:
-    """PolicyDefinitionError where the loss takes an observation's keys by name, and the data's are others: before the
-    policy is built."""
-    from sequence_ai.base.by_name import takes_by_name
-
-    method = getattr(cls, loss)
-    by_name = takes_by_name(list(inspect.signature(method).parameters.values())[1:],
-                            frozenset({"actions", "mask", "success", "intervention"}))
-    if by_name is None:
-        return
-    try:
-        by_name.call(data[0]["observation"], f"{cls.__name__}.{loss}")
-    except ValueError as exc:
-        raise PolicyDefinitionError(f"{exc} - to take them whole, write def {loss}(self, obs, actions)") from None
+def _raised_in(exc: BaseException, cls: type, how: Recipe) -> tuple[str, str] | None:
+    """(the method that raised `exc`, the policy's loss or its own step, and its line); None where neither did."""
+    each = ((name, _line_in(exc, getattr(cls, name))) for name in (how.loss, how.step) if name)
+    return next(((name, line) for name, line in each if line is not None), None)
 
 
 def _line_in(exc: BaseException, method: Any) -> str | None:

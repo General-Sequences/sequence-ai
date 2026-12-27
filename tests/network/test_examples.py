@@ -64,8 +64,8 @@ def _served_and_asked(tmp_path, served: str, policy: str, robot: str) -> str:
     port = _free_port()
     assert 'token="..."' in robot
     # what it keeps for its next start (sequence_ai.engine.kept) goes in the test's own folder
-    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", served, "--port", str(port)],
-                              cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.PIPE,
+    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", served, "--port", str(port), "--host",
+                               "127.0.0.1"], cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True)
     try:
         deadline = time.time() + 30
@@ -183,8 +183,9 @@ def _quickstart_served(tmp_path):
     _needs("uvicorn", "httpx", "numpy", "pydantic", "av")
     port, token = _free_port(), "quickstart-user"
     server = subprocess.Popen([sys.executable, "-m", "seq", "serve", str(EXAMPLES / "quickstart_policy"), "--port",
-                               str(port), "--token", token], cwd=tmp_path, env={**ENV, "HOME": str(tmp_path)},
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               str(port), "--host", "127.0.0.1", "--token", token], cwd=tmp_path,
+                              env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
     try:
         deadline = time.time() + 30
         while time.time() < deadline and server.poll() is None:

@@ -163,15 +163,18 @@ class Uplink:
 
     def note(self, size: int, seconds: float, behind: float = 0.0) -> None:
         """A post of `size` bytes took `seconds` to go, and an act goes there and back in `behind` at least: what of
-        such a post is on its way still as it was written, and a round trip."""
+        such a post is on its way still as it was written, and a round trip. 0 before one did: a line is then taken for
+        no faster than it was, as a buffer in it may hold all that was written."""
         with self._lock:
             if size < SMALL:
                 self._floor = seconds if self._floor is None else min(self._floor, seconds)
             elif size >= LARGE:
                 carried = seconds - (self._floor or 0.0) + behind
                 if carried > 1e-3:
-                    sample = size / carried
-                    self._rate = sample if self._rate is None else 0.7 * self._rate + 0.3 * sample
+                    sample, was = size / carried, self._rate
+                    if not behind:
+                        sample = min(sample, was or RATE_S)
+                    self._rate = sample if was is None else 0.7 * was + 0.3 * sample
 
     def rate(self) -> float:
         with self._lock:

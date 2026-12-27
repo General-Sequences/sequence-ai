@@ -31,6 +31,13 @@ HERE = pathlib.Path(__file__).resolve().parent
 SERVER = HERE / "_ranks_server.py"
 
 
+@pytest.fixture(autouse=True)
+def _open_to_its_ranks(monkeypatch):
+    """Rank 0 listens on every address of its machine for the others, which may be on another machine; its robots' port
+    is this machine's alone."""
+    monkeypatch.setenv("SEQ_TESTS_EVERY_ADDRESS", "1")
+
+
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

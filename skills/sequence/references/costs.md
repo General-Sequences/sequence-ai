@@ -33,7 +33,9 @@ card's, an hour; CPU and memory are billed on top, at the prices `sequence gpus`
 | run the new code | `sequence deploy <folder> --name <name> --gpu <card>`: it is rebuilt in place |
 | run it on another card | the same, with another `--gpu` |
 | stop a training, and keep what it has learned | `sequence training stop <name>-v1` |
+| give a training that still waits for its first card another | `sequence training gpu <name>-v1 <card>`; with no card, it says about how many hours and dollars each takes |
 | delete it for good, its builds and its weights' copy with it | `sequence policy rm <name>`, which asks first. Add `--yes` only if the user told you to delete it |
+| delete a training that is over, its checkpoint and its log with it | `sequence training rm <name>-v1`, which asks first; what it learned stays, the volume `<name>-v1`. Add `--yes` only if the user told you to delete it |
 
 ## Leave nothing running
 

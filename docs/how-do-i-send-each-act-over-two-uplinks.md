@@ -8,7 +8,6 @@ that drops leaves everything to the other.
 import sequence_ai
 
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", lines=["eth0", "wwan0"])  # one by each
-policy_user.wait_until_ready()
 policy_user.observe(observation_user)                        # sent on both lines
 action_user = policy_user.act()                              # asked on both lines; the first answer
 print(policy_user.stats()["lines"])                          # each line's acts, first answers and errors

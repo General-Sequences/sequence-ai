@@ -32,6 +32,9 @@ DRIVER_CUDA = 13
 CARD_OLDEST = {"RTX-PRO-6000": 128, "B300": 128, "H100": 118}
 
 
+_ALIKE = {9: "H100", 10: "B300", 12: "RTX-PRO-6000"}
+
+
 NOT_OFFERED = frozenset({"B300"})
 
 TORCH = ("torch", "torchvision", "torchaudio")
@@ -124,6 +127,12 @@ def _release(version: str) -> tuple[int, ...]:
     m = re.match(r"^v?(\d+(?:\.\d+)*)", version.strip())
     numbers = tuple(int(x) for x in m.group(1).split(".")) if m else ()
     return numbers + (0,) * (3 - len(numbers)) if numbers else ()
+
+
+def cuda_number(said: str) -> int:
+    """The build of a CUDA as CUDA names it: "12.1" is 121."""
+    major, _, minor = said.partition(".")
+    return int(major) * 10 + int(minor or 0)
 
 
 def _dotted(cuda: int) -> str:
@@ -338,3 +347,24 @@ def refusal(lines: list[str], card: str | None, held: dict[str, str] | None = No
         held = {}
     said = [why for n in TORCH if (why := _of(n, read, held, name, oldest))]
     return " ".join(said) or None
+
+
+def installed_unfit(version: str, cuda: str, gpus: list[tuple[str, str]]) -> tuple[str, str, tuple[str, str] | None] | None:
+    """Whether the torch installed on a machine - its version and the CUDA it was built for, "2.7.1+cu126" and "12.6" -
+    has no kernels for its GPUs, each by its name and compute capability, ("NVIDIA GeForce RTX 5090", "12.0"): the GPU
+    that asks for the least, the oldest CUDA it runs, "12.8", and the release and build of torch to have there,
+    ("2.7.1", "cu128"), where the table knows one. None where it runs on one of them, or none is here - and of a torch that is
+    none of PyTorch's own wheels, whose versions end in their CUDA: another's may hold PTX, which a newer GPU's driver
+    compiles as it runs."""
+    if not re.search(r"\+cu\d+$", version):
+        return None
+    needs = [(CARD_OLDEST.get(_ALIKE.get(int(capability.partition(".")[0]), ""), 0), name)
+             for name, capability in gpus]
+    if not needs or cuda_number(cuda) >= min(needs)[0]:
+        return None
+    oldest, name = min(needs)
+    release = ".".join(map(str, _release(version)))
+    if not _fit(RELEASES["torch"].get(release, ()), oldest):
+        release = _first("torch", oldest, _release(version)) or ""
+    fit = _fit(RELEASES["torch"].get(release, ()), oldest)
+    return name, _dotted(oldest), (release, f"cu{_build_for(fit, oldest)}") if fit else None

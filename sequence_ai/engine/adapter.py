@@ -640,7 +640,7 @@ class RegisteredAdapter:
         if self._records and episode is not None:
             record.frame(episode, self._rec(episode_id), seq, frame)        # as it came: compressed
         try:
-            taken = self._obs.take(episode_id, seq, frame)
+            taken = self._obs.take(episode_id, seq, frame, again=True)
         except Exception:  # noqa: BLE001 - one that does not decode leaves its stream waiting for a keyframe
             taken = obs_format.DROPPED
         if taken is not obs_format.DROPPED:

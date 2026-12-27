@@ -384,10 +384,12 @@ def _clone(value):
 
 
 def _bytes(value):
-    """A tensor's bytes, one after another."""
+    """A tensor's bytes, one after another, as it is read. WHY not by view(-1): torch has no view of another type of one
+    marked as its memory's conjugate, nor of a single element whose stride is not 1, a column of a table of one row."""
     import torch
 
-    return value.contiguous().view(-1).view(torch.uint8)
+    flat = value.resolve_conj().resolve_neg().contiguous()
+    return flat.as_strided((flat.numel(),), (1,)).view(torch.uint8)
 
 
 def same(a: Any, b: Any) -> bool:

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -353,6 +354,27 @@ def test_what_is_wrong_of_every_episode_is_said_of_the_dataset(tmp_path):
             read(unlisted)
 
 
+def test_many_episodes_each_wrong_in_its_own_way_are_gone_through_once(tmp_path):
+    folder, many = dataset(tmp_path / "d", stills=True), 20_000
+    info = json.loads((folder / "meta/info.json").read_text())
+    del info["features"][_TOP]
+    (folder / "meta/info.json").write_text(json.dumps(info))
+    n, none = np.arange(many), np.zeros(many, int)
+    numbers = pa.array(np.arange(2 * many, dtype=np.float32).reshape(-1, 2).tolist(), pa.list_(pa.float32(), 2))
+    write(folder / V3["data"], pa.table({
+        "observation.state": numbers, "action": numbers, "timestamp": pa.array(none, pa.float32()),
+        "frame_index": none, "episode_index": n, "index": n, "task_index": none}))
+    write(folder / V3["episodes"], pa.table({
+        "episode_index": n, "length": n + 2, "dataset_from_index": n, "dataset_to_index": n + 1,
+        "data/chunk_index": none, "data/file_index": none}))
+    began = time.process_time()
+    found = check(folder)
+    took = time.process_time() - began
+    assert found.wrong == [{"episode": e, "file": V3["data"], "why": why} for e, why in enumerate(
+        f"meta/episodes says it has {e + 2} frames, and its data has 1" for e in range(many))]
+    assert took < 5, took                               # once for each of the reasons, it is four times as long
+
+
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])
 def test_a_label_is_yes_no_or_none(tmp_path, version):
     def labelled(name, labels, column="success"):
@@ -475,6 +497,35 @@ def test_a_dataset_whose_videos_are_not_here_is_read_but_for_them(tmp_path):
     assert found.suspicious == []                       # nothing is known of the videos: nor that two are alike
 
 
+def test_a_dataset_whose_pictures_are_not_here_is_read_but_for_them(tmp_path):
+    """Its data files are here but for the bytes of its pictures: nothing asks for them, and two episodes of the same
+    numbers are not said to be one again."""
+    folder = dataset(tmp_path / "d", stills=True)
+    table = pq.read_table(folder / V3["data"])
+    again = table.slice(STARTS[1], LENGTHS[1])                                  # episode 3 is episode 1 again
+    again = again.set_column(again.column_names.index("episode_index"), "episode_index", pa.array([3] * LENGTHS[1]))
+    write(folder / V3["data"], pa.concat_tables([table, again]))
+    listed = pq.read_table(folder / V3["episodes"]).to_pylist()
+    listed.append({**listed[1], "episode_index": 3, "dataset_from_index": STARTS[3],
+                   "dataset_to_index": STARTS[3] + LENGTHS[1]})
+    write(folder / V3["episodes"], pa.Table.from_pylist(listed))
+    put("action", {5: None})(folder / V3["data"])
+    whole = check(folder)
+    assert whole.wrong == [{"episode": 0, "file": V3["data"], "why": "frame 5 has no action"}]
+    assert [each["why"] for each in whole.suspicious] == ["it is episode 1 again, byte for byte"]
+    meta = pq.ParquetFile(folder / V3["data"]).metadata
+    with open(folder / V3["data"], "r+b") as file:
+        for part in (meta.row_group(0).column(i) for i in range(meta.num_columns)):
+            if part.path_in_schema.startswith(_TOP):
+                file.seek(part.dictionary_page_offset or part.data_page_offset)
+                file.write(bytes(part.total_compressed_size))
+    found = check(folder, pictures=False)
+    assert found.suspicious == [] and (found.wrong, found.frames, found.tasks, found.episode_tasks, found.idle) == (
+        whole.wrong, whole.frames, whole.tasks, whole.episode_tasks, whole.idle)
+    with pytest.raises(InvalidRequest, match="cannot be read"):                 # and it is not so of one that asks
+        check(folder)
+
+
 def test_a_column_nobody_filled_in_is_said_and_holds_no_episode_back(tmp_path):
     folder = dataset(tmp_path / "d")
     info = json.loads((folder / "meta/info.json").read_text())
@@ -509,3 +560,83 @@ def test_a_pyarrow_that_does_not_load_beside_this_machines_numpy_is_not_said_to_
     assert (said.value.message, said.value.hint) == (
         "a LeRobot dataset is parquet files, and pyarrow does not load beside numpy 1.26.4: pyarrow requires NumPy 2.0 "
         "or newer, found 1.26.4", "pip install 'pyarrow<26'")
+
+
+# --- who drove --------------------------------------------------------------------------------------------------------
+HANDS = {0: [], 1: [3], 2: range(50)}                   # the frames of each episode that a person drove
+
+
+def handed(folder, values, dtype="bool", shape=(1,), name="intervention", version="v3.0"):
+    """dataset() with a column of who drove each frame: `values`, one of each."""
+    dataset(folder, version)
+    info = json.loads((folder / "meta/info.json").read_text())
+    info["features"][name] = {"dtype": dtype, "shape": list(shape), "names": None}
+    (folder / "meta/info.json").write_text(json.dumps(info))
+    for e, path in enumerate(sorted((folder / "data").glob("*/*.parquet"))):
+        table = pq.read_table(path)
+        first = STARTS[e] if version == "v2.1" else 0
+        pq.write_table(table.append_column(name, pa.array(values[first:first + table.num_rows])), path)
+    return folder
+
+
+def by_hand(kind=bool):
+    return [kind(i in HANDS[e]) for e, n in enumerate(LENGTHS) for i in range(n)]
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+@pytest.mark.parametrize("name, dtype, kind", [
+    ("intervention", "bool", bool), ("complementary_info.is_intervention", "float32", float),
+    ("is_intervention", "int64", int), ("info.is_intervention", "bool", lambda hand: [bool(hand)])])
+def test_each_episode_says_whether_a_person_drove_any_of_it(tmp_path, version, name, dtype, kind):
+    found = check(handed(tmp_path / "d", by_hand(kind), dtype, name=name, version=version))
+    assert found.driven == {0: False, 1: True, 2: True} and found.wrong == found.suspicious == []
+
+
+def test_a_dataset_that_does_not_say_who_drove_says_it_of_no_episode(tmp_path):
+    assert check(dataset(tmp_path / "d")).driven == dict.fromkeys(range(3))
+
+
+@pytest.mark.parametrize("values, dtype, shape", [
+    ([[hand] * 7 for hand in by_hand(float)], "float32", (7,)), (by_hand(str), "string", (1,)),
+    ([2] * STARTS[-1], "int64", (1,)),
+    # and what its info.json denies
+    ([None, *by_hand(str)[1:]], "bool", (1,)), ([[True, False]] * STARTS[-1], "bool", (1,))])
+def test_a_column_that_says_something_else_says_nothing_of_who_drove(tmp_path, values, dtype, shape):
+    """And nothing is wrong of the dataset for it: what trains on it says so (engine/lerobot)."""
+    found = check(handed(tmp_path / "d", values, dtype, shape))
+    assert found.driven == dict.fromkeys(range(3)) and found.wrong == []
+
+
+@pytest.mark.parametrize("row, driven", [
+    (3, {0: None, 1: True, 2: True}),                   # one of an episode that nobody is said to have driven
+    (43, {0: False, 1: None, 2: True}),                 # the one that a person drove
+    (45, {0: False, 1: True, 2: True})])                # another of that episode
+def test_a_frame_that_does_not_say_who_drove_it_is_not_taken_for_the_policys(tmp_path, row, driven):
+    values = by_hand()
+    values[row] = None
+    found = check(handed(tmp_path / "d", values))
+    assert found.driven == driven and found.wrong == []
+
+
+@pytest.mark.parametrize("row, driven", [(55, True), (None, False)])
+def test_an_episode_whose_rows_are_apart_says_who_drove_any_of_them(tmp_path, row, driven):
+    folder = handed(tmp_path / "d", [i == row for i in range(STARTS[-1])])
+    BROKEN["its rows are apart"][2](folder / V3["data"])
+    found = check(folder)
+    assert found.driven == {0: False, 1: driven, 2: False} and [each["episode"] for each in found.wrong] == [1]
+
+
+def test_an_episode_whose_frames_are_not_there_does_not_say_who_drove_it(tmp_path):
+    folder = handed(tmp_path / "d", by_hand(), version="v2.1")
+    (folder / V2["data"].format(1)).unlink()
+    found = check(folder)
+    assert found.driven == {0: False, 1: None, 2: True} and [each["episode"] for each in found.wrong] == [1]
+
+
+def test_who_drove_is_read_with_the_rest_of_a_file_in_the_one_read_it_has(tmp_path, monkeypatch):
+    folder, opened, read = handed(tmp_path / "d", by_hand()), [], pq.ParquetFile.read
+    monkeypatch.setattr(pq.ParquetFile, "read", lambda self, *of, **how: opened.append(how.get("columns") or of) or
+                        read(self, *of, **how))
+    assert check(folder).driven[1] is True
+    frames = [columns for columns in opened if "action" in columns]
+    assert len(frames) == 1 and "intervention" in frames[0]

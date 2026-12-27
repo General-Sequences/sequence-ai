@@ -15,8 +15,10 @@ take, through the platform's own client (connect()) and a server on a real port:
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -29,7 +31,8 @@ import sequence_ai  # noqa: E402
 from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
 from tests.engine.test_episodes import _copy  # noqa: E402
-from tests.network.test_stream import _serving  # noqa: E402
+from tests.network._listener import let_go  # noqa: E402
+from tests.network.test_stream import _LOOPBACK, _bound, _serving  # noqa: E402
 
 # more than a server whose limit is 1 MiB takes of one request, as no compression makes it less: what observe() itself
 # refuses is more than any server takes (tests/test_large_observations.py)
@@ -307,3 +310,95 @@ def test_an_episode_whose_first_observations_are_too_large_together_has_each_of_
             policy.observe({"x": np.int64(k)})
         assert policy.act()["seen"] == list(range(12))
         policy.close()
+
+
+class _Ways:
+    """The way to the server at `url` of each of a robot's lines, in the order their streams opened: what the robot
+    sends goes on at that line's `rate`, in bytes a second. A line may be cut, and none opens while `back` is clear."""
+
+    def __init__(self, url: str) -> None:
+        self._to, self._listener = int(url.rsplit(":", 1)[1].split("/")[0]), socket.create_server(("127.0.0.1", 0))
+        self.url, self.lines, self.back = f"http://127.0.0.1:{self._listener.getsockname()[1]}", [], threading.Event()
+        self.back.set()
+        threading.Thread(target=self._take, daemon=True).start()
+
+    def _take(self) -> None:
+        while True:
+            try:
+                robot, _ = self._listener.accept()
+            except OSError:
+                return
+            if not self.back.is_set():
+                robot.close()
+                continue
+            line = SimpleNamespace(rate=1e9, ends=(robot, socket.create_connection(("127.0.0.1", self._to))))
+            for source, sink in (line.ends, line.ends[::-1]):
+                threading.Thread(target=self._carry, args=(line, source, sink), daemon=True).start()
+
+    def _carry(self, line: SimpleNamespace, source: socket.socket, sink: socket.socket) -> None:
+        up, free = source is line.ends[0], 0.0
+        try:
+            while data := source.recv(4096):
+                if up and data.startswith(b"GET /stream"):
+                    self.lines.append(line)
+                if up:
+                    free = max(free, time.monotonic()) + len(data) / line.rate
+                    time.sleep(max(0.0, free - time.monotonic()))
+                sink.sendall(data)
+        except OSError:
+            pass
+        self.cut(line)
+
+    def cut(self, line: SimpleNamespace) -> None:
+        for end in line.ends:
+            try:
+                end.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            end.close()
+
+    def close(self) -> None:
+        let_go(self._listener)
+        for line in self.lines:
+            self.cut(line)
+
+
+@_bound
+def test_a_robot_on_two_lines_has_each_observation_read_after_its_server_had_no_room():
+    """One goes up its slow line alone, as the fast one is cut for a moment, and takes longer than an act's server waits
+    for it. The next was asked about on the fast one, back by then - has it room for it? - and the server, asked past
+    one it had not, took that one for given up: its policy never had it, and the robot's episode began anew."""
+    copy = _copy(_Keeps, {SeqFlags.INFER: "act", SeqFlags.OBSERVE: "update", SeqFlags.ON_EPISODE: "begin"})
+    app = serving.App(copy.call, copy=copy)
+    app._plane.store._max_frames, app._plane.store._wait_s = 2, 1.0      # 3 s, as it is: the slow line takes 4 here
+    held = _Held(app)
+
+    def until(there) -> None:
+        end = time.monotonic() + 20.0
+        while not there():
+            assert time.monotonic() < end, "it never came"
+            time.sleep(0.005)
+
+    with _serving(app) as url:
+        ways = _Ways(url)
+        policy = sequence_ai.connect(ways.url, lines=[_LOOPBACK, _LOOPBACK], timeout_s=30)
+        try:
+            for k in range(4):
+                policy.observe({"x": np.int64(k)})
+            stream = policy._t._stream
+            until(lambda: stream._full and len(ways.lines) == 2)         # no room for some of them, as none is read
+            held.go.set()
+            until(lambda: not any(stream._pending.values()))
+            fast, slow = ways.lines
+            ways.back.clear()
+            ways.cut(fast)
+            slow.rate = 250_000
+            policy.observe({"x": np.int64(4), "cam": np.random.default_rng(0).integers(0, 256, 1_000_000, np.uint8)})
+            until(lambda: any(4 in flying for flying in stream._flying.values()))
+            ways.back.set()
+            until(lambda: len(ways.lines) == 3 and all(line["open"] for line in policy.stats()["lines"]))
+            policy.observe({"x": np.int64(5)})
+            assert policy.act()["seen"] == list(range(6))
+        finally:
+            policy.close()
+            ways.close()

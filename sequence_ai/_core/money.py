@@ -6,10 +6,10 @@ In one sentence: an amount in US dollars → two decimals from $1 (`$12.40`, `$1
 sign first (`-$5.00`); a price - a card's hour, a core-hour, a GiB-hour, a GB-month - → the same, but to the cent where
 it is a whole number of cents (`$0.84`, `$0.12`), four places only where it has a fraction of one (`$0.0396`), and an
 hour's said by the hour (`$0.84/h`) - usage is billed by the second, and a price is always said by the hour; a month's
-free credit → whole dollars (`$5`, as in "$5 a month"). Rounded as
-the console rounds, so the two never differ in a last digit: from $1 the figure as written rounded half up (its
-toLocaleString: $3.465 is $3.47, where Python's own format says $3.46), under $1 the number itself rounded half up (its
-toFixed: $0.03125 is $0.0313).
+free credit → whole dollars (`$5`, as in "$5 a month"); a balance → to the cent, rounded down (`$0.09` for 0.0953), so
+it is never said larger than it is. Everything else is rounded as the console rounds, so the two never differ in a last
+digit: from $1 the figure as written rounded half up (its toLocaleString: $3.465 is $3.47, where Python's own format says
+$3.46), under $1 the number itself rounded half up (its toFixed: $0.03125 is $0.0313).
 
 WHY one module: one cost reads one way across every command, the CLI and the console.
 It is the library's, not the CLI's, because a chat's repr says its cost too; what a call returns keeps its numbers
@@ -18,7 +18,7 @@ It is the library's, not the CLI's, because a chat's repr says its cost too; wha
 """
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from typing import Any
 
 _CENT, _PLACES4, _DOLLAR = Decimal("0.01"), Decimal("0.0001"), Decimal("1")
@@ -57,6 +57,13 @@ def per_hour(v: Any) -> str:
 def whole(v: Any) -> str:
     """A month's free credit: whole dollars (`$5`)."""
     return f"${Decimal(repr(float(v or 0))).quantize(_DOLLAR, rounding=ROUND_HALF_UP):,}"
+
+
+def left(v: Any) -> str:
+    """What an account has left to spend: two decimals, rounded down (`$0.09` for 0.0953, `-$0.01` for -0.004), the figure
+    a refusal and the console's Balance say. Of its first six places, so a float's last digit never takes a cent off."""
+    d = Decimal(repr(round(float(v or 0), 6))).quantize(_CENT, rounding=ROUND_FLOOR)
+    return f"{'-' if d < 0 else ''}${abs(d):,}"
 
 
 def cents(v: Any) -> str:

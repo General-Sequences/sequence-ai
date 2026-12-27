@@ -32,46 +32,16 @@ from __future__ import annotations
 
 import collections
 import logging
-import subprocess
-import sys
-import threading
 from typing import Any, Callable, Optional
 
 from sequence_ai.base.codec import marked
 
-__all__ = ["DROPPED", "EPISODES_KEPT", "NO_FRAME", "NoObservation", "Observed", "holds_mark", "load_video", "no_frame"]
+__all__ = ["DROPPED", "EPISODES_KEPT", "NO_FRAME", "NoObservation", "Observed", "holds_mark", "no_frame"]
 
 log = logging.getLogger("sequence_ai.serve")
 
 EPISODES_KEPT = 64            # episodes a copy keeps decoders and a latest observation for, the least recently observed
                               # dropped (an episode's end drops them at once)
-
-
-def load_video() -> None:
-    """PyAV, which a robot's first video frame is decoded with, loaded once on a Mac now - the server ready and saying
-    so first - in a process of its own, so that this server's own import at that frame finds each of its libraries
-    checked. Elsewhere, nothing: the wait it spares is macOS's alone.
-    WHY: the first process to load PyAV after it is installed waits while macOS checks each library PyAV brings, one
-    after another, and every process after it loads them at once: 9 to 28 s, then 0.07 to 0.4 s, on an Apple silicon
-    Mac mini with macOS 26.1, in eight new virtual environments. Loaded while the server waits for robots, that wait is
-    spent where no one waits for it: a robot started beside it a little later loads its encoder at once, and the first
-    frame of a robot on another machine is not held up here.
-    WHY a process of its own: a library is loaded holding the interpreter's lock, and the first of PyAV's loads 17
-    more with it, so a thread of this server's that loaded it held every ping and act for seconds at a time. The check
-    is made for the machine, whichever process asks.
-    A daemon thread waits for it: a server that stops does not. One that cannot run it says nothing here: its first
-    video frame says why, as it did."""
-    if sys.platform != "darwin" or not sys.executable:
-        return
-
-    def load() -> None:
-        try:
-            subprocess.run([sys.executable, "-c", "import av"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=300, check=False)
-        except (OSError, subprocess.SubprocessError):     # no process to start, or one that never ends: nothing more
-            pass
-
-    threading.Thread(target=load, daemon=True, name="seq-video-load").start()
 
 
 def holds_mark(value: Any) -> bool:
@@ -113,11 +83,13 @@ class Observed:
         self._episodes: collections.OrderedDict = collections.OrderedDict()
         self._say = say if say is not None else log.info
 
-    def take(self, episode_id: Optional[str], step: Optional[int], frame: Any) -> Any:
+    def take(self, episode_id: Optional[str], step: Optional[int], frame: Any, *, again: bool = False) -> Any:
         """`frame` with its marked items turned back into their arrays - the same objects where nothing is marked -
         kept as the episode's latest observation; DROPPED, the latest as it was, for one with a video item that follows
         a gap in its stream and is no keyframe (marked.NeedsKeyframe). Raises marked.MarkedError for an item that does
-        not read. Each gap is told twice, where it began and where its video was whole again."""
+        not read. Each gap is told twice, where it began and where its video was whole again. `again`: the episode's
+        state read back holds the frame already, sent again for its decoders alone: left out, it is lost to no one, and
+        not told."""
         ep = self._episodes.get(episode_id)
         if ep is None:
             ep = self._episodes[episode_id] = [marked.Streams(), _NONE, 0]
@@ -128,6 +100,8 @@ class Observed:
         if holds_mark(frame):
             gaps: list = []
             out = _decoded(frame, ep[0], (), gaps)
+            if gaps and again:
+                return DROPPED
             if gaps:
                 if not ep[2]:
                     named = ", ".join(".".join(str(k) for k in path) or "the frame" for path in gaps)

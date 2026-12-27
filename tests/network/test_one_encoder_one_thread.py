@@ -251,9 +251,9 @@ def _free_port() -> int:
 def _serve(folder: pathlib.Path, policy: str, port: int, **env: str) -> subprocess.Popen:
     """sequence serve of `policy` (a folder of `folder`) on `port`, in a process group of its own, once its port is
     open."""
-    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", policy, "--port", str(port), "--token", TOKEN],
-                              cwd=folder, env={**ENV, "HOME": str(folder), **env}, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE, text=True, start_new_session=True)
+    server = subprocess.Popen([sys.executable, "-m", "seq", "serve", policy, "--port", str(port), "--host",
+                               "127.0.0.1", "--token", TOKEN], cwd=folder, env={**ENV, "HOME": str(folder), **env},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline and server.poll() is None:
         with socket.socket() as probe:

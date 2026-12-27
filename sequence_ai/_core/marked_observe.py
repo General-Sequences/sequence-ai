@@ -42,7 +42,7 @@ from . import blocks as _blocks
 from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import observe_stream as _observe
-from .video_line import BACKLOG_S, PlainLine, VideoLine
+from .video_line import BACKLOG_S, PlainLine, VideoLine, _carries, _kb, _which
 from .warn import warn
 
 _log = logging.getLogger("sequence_ai")
@@ -498,6 +498,19 @@ class Marked:
         with self._lock:
             return bool(self._video.get(episode))
 
+    def moved(self, old: Optional[str], new: str, alone: int) -> None:
+        """The frames of episode `old` are `new`'s, number `alone` encoded by itself."""
+        with self._lock:
+            for of in (self._video, self._follow):
+                if old in of:
+                    of[new] = of.pop(old)
+            self._follow.get(new, set()).discard(alone)
+
+    def begins(self, episode: str, number: int) -> bool:
+        """Whether frame `number` of `episode` holds video, and none decoded from the frames before it."""
+        with self._lock:
+            return number in self._video.get(episode, ()) and number not in self._follow.get(episode, ())
+
     def force(self, episode: Optional[str] = None) -> None:
         """The next video frame of `episode` - of every episode, None - a keyframe."""
         with self._lock:
@@ -743,16 +756,29 @@ def up(conn: Any, since: float, most_s: Optional[float] = None) -> Optional[tupl
     return marks.line.up(marks.cameras, marks.names, since, auto=marks.auto, most_s=most_s)
 
 
+def waits_words(conn: Any, waits: int, rate: float) -> tuple[str, str]:
+    """What an act says of the observations before it that are not up yet: that `waits` bytes are, and how long they
+    take at the `rate` a second its line brings, 0 where that is not known, or none - and what would keep up."""
+    marks = conn.__dict__.get("_marked")
+    auto = "" if marks is None or marks.line is None or marks.auto else 'connect(..., pictures="auto"), or '
+    said = f"It waits behind observations made before it that are not up yet, {_kb(waits)} of them"
+    if rate:
+        said += f": at what this robot's {_carries(False)} {_kb(rate)} a second, {waits / rate:.0f} s more"
+    return said, (f"where this goes on, this robot makes more than goes up: {auto}smaller pictures, or fewer a second, "
+                  f"would keep up{_which(False, rate) if rate else ''}")
+
+
 def backlog_words(conn: Any, waits: int, most_s: float) -> Optional[str]:
     """For direct_observe._hand_over, of a policy sent every observation (its worker's not latest_only): the words
     observe() raises Unavailable with, refusing the observation it was handed, where what waits to go up - `waits` bytes
     not on the robot's stream yet, and those on their way - would take past `most_s` (waits.FRESH_S) at what its line
-    was seen to carry, or, with that not measured, where none of it was answered for as long (VideoLine.backlog_words).
-    None where it would not, or the connection has no line - no camera."""
+    was seen to carry, or, with that not measured, where none of it was answered for as long (VideoLine.backlog_words) -
+    or past less, as its robot says (DirectConnection.held_to). None where it would not, or the connection has no line -
+    no camera."""
     marks = conn.__dict__.get("_marked")
     if marks is None or marks.line is None:
         return None
-    return marks.line.backlog_words(waits, marks.cameras, marks.names, most_s, auto=marks.auto)
+    return marks.line.backlog_words(waits, marks.cameras, marks.names, most_s, auto=marks.auto, held_to=conn.held_to())
 
 
 def acted(conn: Any, total_ms: float, perf: dict) -> None:
@@ -825,14 +851,14 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
     held weakly, as left_out_of holds it."""
     ref = weakref.ref(conn)
 
-    def submit(body: bytes, episode: Optional[str] = None, *, done: Any) -> bool:
+    def submit(body: bytes, episode: Optional[str] = None, *, done: Any, again: Any = None) -> bool:
         held = ref()
         marks = held.__dict__.get("_marked") if held is not None else None
         line, size, on = marks.line if marks is not None else None, len(body), getattr(worker, "_stream", None)
         if line is None and held is not None:
             of(held).plain.went(size)
         if line is None or on is None:
-            return worker.submit_observe(body, episode, done=done)
+            return worker.submit_observe(body, episode, done=done, again=again)
 
         def came(exc: Optional[BaseException], took: Optional[float]) -> None:
             line.came(size, on)
@@ -845,7 +871,7 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
         for first in line.asks_first():
             worker.ask_taken(first)
         said = line.went(size, on)
-        if not worker.submit_observe(body, episode, done=came):
+        if not worker.submit_observe(body, episode, done=came, again=again):
             line.came(size, on)
             if said is not None:
                 said(False)
@@ -877,9 +903,21 @@ def left_out_of(conn: Any) -> "Callable[[str, set], set]":
     return on_left_out
 
 
+def begins_of(conn: Any) -> "Callable[[str, int], bool]":
+    """Whether the video of a frame of an episode, by its number, is decoded with none before it (Marked.begins), for
+    the robot's stream, which leaves out those before such a one as stale (observe_stream._newest). `conn` held weakly,
+    as left_out_of holds it."""
+    ref = weakref.ref(conn)
+
+    def begins(episode: str, number: int) -> bool:
+        held = ref()
+        marks = held.__dict__.get("_marked") if held is not None else None
+        return marks is not None and marks.begins(episode, number)
+    return begins
+
+
 def video_of(conn: Any) -> "Callable[[str], bool]":
-    """Whether an episode's frames hold video (Marked.has_video), for the robot's stream, which never leaves out a frame
-    of one as stale (observe_stream._newest): the frames after it are decoded from it. `conn` held weakly, as
+    """Whether an episode's frames hold video (Marked.has_video), for the robot's stream. `conn` held weakly, as
     left_out_of holds it."""
     ref = weakref.ref(conn)
 
@@ -897,6 +935,13 @@ def following(conn: Any, episode: str) -> "set[int]":
         return set()
     with marks._lock:
         return set(marks._follow.get(episode, ()))
+
+
+def moved(conn: Any, old: Optional[str], new: str, alone: int) -> None:
+    """An episode goes on under another worker-side id, its frame `alone` packed again by itself (Shown.again)."""
+    marks = conn.__dict__.get("_marked")
+    if marks is not None:
+        marks.moved(old, new, alone)
 
 
 def force(conn: Any, episode: Optional[str] = None) -> None:

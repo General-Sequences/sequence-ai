@@ -2,9 +2,10 @@
 
 """
 seq.arm - one robot, as the code that turns what it observes into what its policy takes and what its policy answers
-into the robot's commands: @seq.arm(name=..., hardware=...) on a class with two methods, in an arm's folder's arm.py.
+into the robot's commands: @sequence_ai.arm(name=..., hardware=...) on a class with two methods, in an arm's folder's
+arm.py.
 
-    @seq.arm(name="my-panda-user", hardware="robot.urdf")    # hardware: its URDF, said where it has one
+    @sequence_ai.arm(name="my-panda-user", hardware="robot.urdf")    # hardware: its URDF, said where it has one
     class MyPanda_user:
         def observation(self, raw):          # what the robot observed -> what its policy takes
             ...
@@ -16,12 +17,12 @@ into the robot's commands: @seq.arm(name=..., hardware=...) on a class with two 
             ...                              # training on what the robot recorded with this arm
 
 In one sentence: `sequence arm push <folder>` uploads the folder as what my-panda-user holds from then on, its
-sha256 its own → a robot connects with seq.connect("<policy>", arm="my-panda-user") → a machine that keeps no copy
-downloads the newest, checks its sha256 and keeps it, and one that keeps one runs that copy (`sequence arm pull
+sha256 its own → a robot connects with sequence_ai.connect("<policy>", arm="my-panda-user") → a machine that keeps no
+copy downloads the newest, checks its sha256 and keeps it, and one that keeps one runs that copy (`sequence arm pull
 my-panda-user` moves it to the newest) → it runs in the robot's own process: each observe(raw) sends
 observation(raw), and each act() returns action(<the policy's answer>, <the raw it last observed>).
 
-What a policy says of an arm (@seq.policy(arm=...)) is words for people, checked against nothing: an arm that does not
+What a policy says of an arm (@policy(arm=...)) is words for people, checked against nothing: an arm that does not
 suit its policy is the robot's to find out. A new robot is a new arm, never its policy deployed again. One arm is one
 whole robot - one arm, two, a torso and a head - its URDF any URDF, no part named, no side.
 """

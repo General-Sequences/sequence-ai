@@ -96,10 +96,9 @@ robot's last observation or act; the first observation after a longer pause pays
 `window.Warm` waits for each ping's answer, so with a server that answers none while its model runs the connection goes
 silent. BBR and the kernel setting keep the window through any silence.
 
-Measured on 2026-12-19 from robots on Ubuntu 22.04 (kernel 6.8, the program not root, no BBR) 30 ms and 65 ms from
-the server: with `connect()`'s pings a 24 KB observation 3 s after the last answer took 45.9 ms and 79.1 ms, against
-43.7 ms and 77.9 ms right after it; with the pings off, 67.4 ms and 143.9 ms, a round trip more, and a 100 KB one up to
-three more.
+Measured on 2026-12-19 from robots on Ubuntu 22.04 (kernel 6.8, the program not root, no BBR), on a short link and on a
+longer one: with `connect()`'s pings, a 24 KB observation 3 s after the last answer took as long as one right after it,
+within 5%. With the pings off it took one round trip more, and a 100 KB one up to three more.
 
 The ping interval must be shorter than the timeout. On a link of 11.7 ms, pings 190 ms apart still kept the window
 (1.18 round trips for an upload after a pause) and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms

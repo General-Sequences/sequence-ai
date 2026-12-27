@@ -55,6 +55,10 @@ answer_user = policy_user.act()
 - **To clear it, delete the folder.** As a server starts, files past the limit go, what was unused longest first.
 - **Your own folder for JAX.** Set `JAX_COMPILATION_CACHE_DIR` and JAX keeps its programs there, with no limit of ours.
   Set it to nothing, and JAX keeps none.
+- **What JAX runs on the CPU compiles at each start** with jaxlib 0.5.1 to 0.6.0, in your own folder too. Read back from
+  the disk, a loop whose length is not known as it compiles does not run there: your own `jax.lax.while_loop`, or one
+  inside JAX, as `jax.random.gamma` has. In a process your policy starts itself, set
+  `JAX_ENABLE_COMPILATION_CACHE=false`.
 - **What your policy compiles itself.** `$SEQ_COMPILED_DIR` is an empty folder at first, and again when a file of your
   policy or its weights, an installed package or the GPU changes. Read it in `__init__`: what your file reads as it is
   imported is a folder of that start alone. Set it to a folder of your own to keep one whatever changes.
@@ -86,7 +90,7 @@ sequence serve
 ```
 
 The first `sequence serve` downloads the weights; the template's README says how large they are, under Weights. The
-server is ready when `GET /ping` answers 200.
+server is ready when it prints `ready`: the robot's `connect()` waits for that, 10 minutes at most.
 
 ## Try it on a CPU
 

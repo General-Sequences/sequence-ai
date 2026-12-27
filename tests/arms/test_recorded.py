@@ -120,8 +120,39 @@ def test_a_camera_the_dataset_names_otherwise_is_said_with_those_it_has(tmp_path
     with pytest.raises(InvalidRequest) as refused:
         Recorded(dataset(tmp_path / "d"), made(changed=("observation.images.top", "observation.images.up")))
     assert ("episode 0, frame 0: bench-user's recorded(row) raised KeyError: \"the dataset has no "
-            "'observation.images.up': it has observation.images.top, observation.state, action, next.success, task\" "
-            "(arm.py:17)") in str(refused.value), str(refused.value)
+            "'observation.images.up': its camera is top. Where that is up, say so as you train: --camera up=top, or "
+            "cameras={'up': 'top'}\" (arm.py:17)") in str(refused.value), str(refused.value)
+
+
+@pytest.mark.parametrize("missed, cameras, says", [
+    ("observation.images.up", ["left", "right", "wrist"], "its cameras are left, right and wrist. Where one of them is "
+     "up, say so as you train: --camera up=<its name>, or cameras={'up': '<its name>'}"),
+    # openpi's scripts put nothing before a camera's name, and one of either kind is read as none of the other
+    ("image", ["wrist_image"], "its camera is wrist_image. Where that is image, say so as you train: --camera "
+     "image=wrist_image, or cameras={'image': 'wrist_image'}"),
+    ("observation.images.up", ["wrist_image"], None), ("image", ["left"], None),
+    ("observation.images.up", [], None), ("gripper_position", ["left"], None)])
+def test_what_a_dataset_has_in_place_of_a_column_is_its_cameras_for_a_camera_alone(missed, cameras, says):
+    own = [name if "image" in name else f"observation.images.{name}" for name in cameras]
+    row = Row([*own, "action", "task"], None, own)
+    with pytest.raises(KeyError) as no:
+        row[missed]
+    has = ", ".join([*own, "action", "task"])
+    assert no.value.args[0] == f"the dataset has no {missed!r}: {says or 'it has ' + has}"
+
+
+def test_a_camera_is_read_by_the_name_the_arm_has_for_it(tmp_path, made):
+    """An arm that reads `up`, and a dataset whose recorder called that camera `top`."""
+    arm = made(changed=("observation.images.top", "observation.images.up"))
+    dataset(tmp_path / "d")
+    data = Recorded(Episodes(tmp_path / "d", hz=FPS, horizon=3, cameras={"up": "top"}), arm)
+    for i in (0, LENGTHS[0], TOTAL - 1):
+        assert abs(float(data[i]["observation"]["cameras"]["top"].mean()) - shade(i)) < 4.5
+        assert data[i]["observation"]["lift"] == pytest.approx([RADIANS[i]])
+    row = data._row(3, None)
+    assert "observation.images.up" in row and "observation.images.top" not in row
+    with pytest.raises(KeyError, match="the dataset has no 'observation.images.top': it has observation.images.up, "):
+        row["observation.images.top"]
 
 
 def test_an_arm_with_no_recorded_says_what_to_write(made):

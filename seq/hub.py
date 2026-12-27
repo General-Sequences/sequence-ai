@@ -9,7 +9,9 @@ a whole repo, or one file or folder of it, which is then all that is downloaded.
 """
 from __future__ import annotations
 
+import functools
 import glob
+import os
 import re
 import tempfile
 from collections.abc import Callable
@@ -17,8 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from seq.errors import PolicyDefinitionError
+from sequence_ai._core.daemons import Daemons, finished
 
-__all__ = ["folder"]
+__all__ = ["LeftDownloading", "folder"]
 
 _LOGIN = "`hf auth login`, or HF_TOKEN set to a token"
 
@@ -26,12 +29,18 @@ _LOGIN = "`hf auth login`, or HF_TOKEN set to a token"
 _WEIGHTS = re.compile(r"hf://([^/@]+(?:/[^/@]+)?)(?:@(refs/(?:pr|convert)/[^/]+|[^/]*))?/*(.*?)/*")
 
 
-def folder(uri: str, *, dataset: bool = False, instead: str = "name its folder",
-           say: Callable[[str], Any] = print) -> str:
+class LeftDownloading(KeyboardInterrupt):
+    """A Ctrl-C while huggingface_hub downloads. Its threads go on with the files they have, and Python waits for them as
+    it ends, minutes of a model's: the program ends without that (os._exit)."""
+
+
+def folder(uri: str, *, dataset: bool = False, into: str | os.PathLike | None = None,
+           instead: str = "name its folder", say: Callable[[str], Any] = print) -> str:
     """The files of the repo `uri` names - hf://org/name, or hf://org/name@revision; of a model's, one folder or file of
     it too, hf://org/name@revision/path - downloaded where they are not here yet: their folder, laid out as the platform
-    hands a deployed class its weights. PolicyDefinitionError, in one line, for one that cannot be had. `instead`: what
-    to do with a repo downloaded by hand."""
+    hands a deployed class its weights. PolicyDefinitionError, in one line, for one that cannot be had. `into`: a folder
+    of its own to download into, laid out as the repo is, the one with what `uri` names in it given back. `instead`:
+    what to do with a repo downloaded by hand."""
     if dataset:
         repo, _, revision = uri[len("hf://"):].strip("/").partition("@")
         repo, path = repo.removeprefix("datasets/"), ""
@@ -53,8 +62,17 @@ def folder(uri: str, *, dataset: bool = False, instead: str = "name its folder",
 
     def got(revision: str, path: str) -> Path:
         part = glob.escape(path)
-        return Path(snapshot_download(repo, repo_type="dataset" if dataset else "model", revision=revision or None,
-                                      allow_patterns=[part, f"{part}/*"] if path else None))
+        download = functools.partial(
+            snapshot_download, repo, repo_type="dataset" if dataset else "model", revision=revision or None,
+            allow_patterns=[part, f"{part}/*"] if path else None, local_dir=into)
+        try:
+            whole = Daemons(1, "seq-hub").submit(download)
+            finished([whole])
+            return Path(whole.result())
+        except KeyboardInterrupt:
+            for half in _halves():
+                half.unlink(missing_ok=True)
+            raise LeftDownloading from None
 
     try:
         try:
@@ -69,7 +87,7 @@ def folder(uri: str, *, dataset: bool = False, instead: str = "name its folder",
                 raise second if isinstance(first, IsADirectoryError) else first
         there = whole / path
         if there.is_file():
-            return _alone(there, whole.name)
+            return _alone(there, whole.name) if into is None else str(there.parent)
     except Exception as exc:
         why = _why(exc, "dataset" if dataset else "model", revision)
         raise PolicyDefinitionError(f"{uri} was not downloaded: {why}") from exc
@@ -77,6 +95,27 @@ def folder(uri: str, *, dataset: bool = False, instead: str = "name its folder",
         raise PolicyDefinitionError(f"{uri} was not downloaded: it has no file or folder {path} at "
                                     f"{revision or 'main'}")
     return str(there)
+
+
+def _halves() -> list[Path]:
+    """What huggingface_hub has of each file on its way in this process, where it is named for this download alone: no
+    later one goes on from it, and huggingface_hub, which takes it away as its download fails, is not waited for."""
+    try:
+        import fcntl
+
+        held = [int(fd) for fd in os.listdir("/dev/fd")]
+    except (ImportError, OSError):
+        return []
+    halves = []
+    for fd in held:
+        try:
+            at = (os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0"))
+                  if hasattr(fcntl, "F_GETPATH") else os.readlink(f"/dev/fd/{fd}"))
+        except OSError:
+            continue
+        if re.search(r"\.[0-9a-f]{8}\.incomplete$", at):
+            halves.append(Path(at))
+    return halves
 
 
 def _alone(file: Path, commit: str) -> str:

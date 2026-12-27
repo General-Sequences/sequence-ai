@@ -33,11 +33,13 @@ import itertools
 import os
 import re
 import secrets
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from seq.errors import PolicyDefinitionError
+from seq.torch_fits import unfit
 
 
 
@@ -173,8 +175,8 @@ def weights_dirs(spec: Any, given: dict[str | None, str], *, api_key: str | None
 
 
 def _local(uri: str, part: str | None, *, api_key: str | None, base_url: str | None,
-           say: Callable[[str], Any]) -> str:
-    """One weights URI as a folder of this machine."""
+           say: Callable[[str], Any], into: str | os.PathLike | None = None) -> str:
+    """One weights URI as a folder of this machine: `into` that one where it is given."""
     from sequence_ai.base.contract.templates import TEMPLATE_SCHEME, parse_template
 
     flag = f"--weights {part}=<folder>" if part else "--weights <folder>"
@@ -182,11 +184,11 @@ def _local(uri: str, part: str | None, *, api_key: str | None, base_url: str | N
         from seq import weights_get
 
         name, version = parse_template(uri)
-        return str(weights_get.fetch(name, version, api_key=api_key, base_url=base_url, say=say))
+        return str(weights_get.fetch(name, version, dest=into, api_key=api_key, base_url=base_url, say=say))
     if uri.startswith("hf://"):
         from seq import hub
 
-        return hub.folder(uri, instead=f"name its folder with {flag}", say=say)
+        return hub.folder(uri, into=into, instead=f"name its folder with {flag}", say=say)
     raise PolicyDefinitionError(f"{uri} is kept on the platform: download it and name its folder with {flag}")
 
 
@@ -219,6 +221,9 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
                                     'messages, server="openrouter") - and drop models=')
     if spec.secrets:
         say(secrets_said(spec, "sequence serve", "serves"))
+
+    if "torch" in sys.modules and (refused := unfit()) is not None:
+        say(f"{refused.message}: {refused.hint}")
 
     own, over = weights_given(spec, weights, say=None if trains(cls) else say)
     dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)

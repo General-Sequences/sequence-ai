@@ -36,8 +36,8 @@ WARMUP = 3                      # uncounted uploads first: the window reaches it
 WIDEN = 1_000_000               # one upload of this size first, as a client that widens its window on connect does
 
 
-def server(port: int, ping: bool) -> None:
-    """Respond to every message on `port`; with `ping`, ping each connection with ping.websockets_options()."""
+def server(port: int, ping: bool, host: str = "0.0.0.0") -> None:
+    """Respond on `host` and `port`. With `ping`, ping each connection with ping.websockets_options()."""
     import websockets
 
     from sequence_ai.network import ping as ping_options
@@ -49,7 +49,7 @@ def server(port: int, ping: bool) -> None:
 
     async def main():
         options = ping_options.websockets_options() if ping else {}
-        async with websockets.serve(handler, "0.0.0.0", port, compression=None, max_size=None, **options):
+        async with websockets.serve(handler, host, port, compression=None, max_size=None, **options):
             await asyncio.get_running_loop().create_future()
 
     asyncio.run(main())
@@ -103,6 +103,7 @@ def main(argv: "list[str] | None" = None) -> "dict | None":
     roles = parser.add_subparsers(dest="role", required=True)
     server_args = roles.add_parser("server")
     server_args.add_argument("port", type=int)
+    server_args.add_argument("--host", default="0.0.0.0", help="address to listen on")
     server_args.add_argument("--ping", action="store_true", help="ping each connection every 100 ms")
     client_args = roles.add_parser("client")
     client_args.add_argument("host")
@@ -113,7 +114,7 @@ def main(argv: "list[str] | None" = None) -> "dict | None":
     client_args.add_argument("--samples", type=int, default=40)
     args = parser.parse_args(argv)
     if args.role == "server":
-        server(args.port, args.ping)
+        server(args.port, args.ping, args.host)
         return None
     result = client(args.host, args.port, args.variant, args.size, args.pause, args.samples)
     print("RESULT " + json.dumps(result), flush=True)

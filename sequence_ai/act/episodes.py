@@ -10,6 +10,7 @@ import threading
 import uuid
 from typing import Any
 
+from .._core import told_to_stop as _stop
 from ..errors import InvalidRequest
 
 
@@ -40,12 +41,13 @@ def _id_for(name: Any) -> str:
 class _Episodes:
     """A Policy's episodes, for `Policy` (the module's docstring)."""
 
-    def _episode_for(self, episode_id: str | None) -> str:
+    def _episode_for(self, episode_id: str | None, *, acts: bool = False) -> str:
         """The id of the episode a call goes under: the one open under the name `episode_id`, or whose id that is -
         opened now under the name where none is (_id_for), and this handle's current episode from now on - else the
         current one, opened now by the first observe() or act() after none was, or after end_episode(): so its
         observations reach the policy's observe method, in order, before the act that follows them, with no episode
-        named."""
+        named. `acts`: the call is an act, told to stats() (act/cost.py) under the lock, so none is told once its episode
+        ended."""
         if getattr(getattr(self, "_chain_local", None), "reading", False):
             return episode_id
         recording = getattr(self, "_recording", None)
@@ -61,6 +63,8 @@ class _Episodes:
             elif self._episode is None:
                 opened = self._episode = uuid.uuid4().hex
                 self._named[opened] = self._names[opened] = opened
+            if acts:
+                self._cost.acts(self._episode)
             return self._episode
 
     def _open_as(self, episode_id: Any) -> str | None:
@@ -84,6 +88,7 @@ class _Episodes:
         with self._episode_lock:
             return self._names.get(episode, episode) if episode is not None else None
 
+    @_stop.ours
     def end_episode(self, episode_id: str | None = None, *, success: bool | None = None) -> str | None:
         """End an episode on its worker now - this handle's current one (the one its observe() and act() calls go under
         when they name none, or the last they named), unless `episode_id` names another; the next call opens a new one -
@@ -149,7 +154,7 @@ class _Episodes:
         end = getattr(self._t, "end_episode", None)
         if not episode or end is None:
             return None
-        self._mark_episode_cost()
+        self._cost.ended(episode)
         driver = getattr(self, "_driver", None)
         ended = end(episode) or episode
         if driver is not None and driver[0] != threading.get_ident():

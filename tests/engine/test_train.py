@@ -3,6 +3,7 @@
 """A policy trained by its own loss and optimizer: a run a machine is taken from ends with the weights an unbroken one
 does, and what training changed, laid over the policy, answers as the trained one."""
 import copy
+import io
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -775,6 +777,10 @@ def test_a_batch_holds_who_drove_only_where_that_is_asked_for():
     assert more[4].tolist() == [[i in (4, 5), i + 1 in (4, 5)] for i in frames]
 
 
+# where a policy that asks for tensors is handed them, and so where its model is
+WHERE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def sent(i):
     """What robot `i` sends: arrays, lists, numbers and text, a window of its own length, and a part of its own."""
     rng = np.random.default_rng(i)
@@ -806,13 +812,15 @@ def alike(a, b):
 @pytest.mark.parametrize("note", [dict, dict[str, torch.Tensor]], ids=["as sent", "tensors"])
 def test_a_loss_is_handed_a_batch_as_infer_is(tmp_path, collate, note):
     """The same eight observations: by the server that answers their robots, and by a run that trains on them."""
-    from types import SimpleNamespace
-
     from sequence_ai.base import SeqFlags
     from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec
     from sequence_ai.engine.adapter import RegisteredAdapter
 
     class Keeps(Plain):
+        def __init__(self):
+            super().__init__()
+            self.model.to(WHERE)
+
         def infer(self, obs: note):
             self.served = obs
             return [0.0] * 8
@@ -820,7 +828,7 @@ def test_a_loss_is_handed_a_batch_as_infer_is(tmp_path, collate, note):
         def loss(self, obs: note, actions):
             self.trained = obs
             states = obs["state"] if collate else [o["state"] for o in obs]
-            return (self.answer(torch.stack([torch.as_tensor(s) for s in states])) - actions).square().mean()
+            return (self.answer(torch.stack([torch.as_tensor(s) for s in states]).to(WHERE)) - actions).square().mean()
 
     Keeps.infer.__seq_concurrent__ = {"sizes": [8], "collate": collate}
     spec = PolicySpec(name="keeps", gpu="cpu", image=ImageSpec(base="python:3.11-slim"))
@@ -957,14 +965,177 @@ def test_the_log_holds_numbers_of_what_it_measured(tmp_path, monkeypatch):
     def no_number(said):
         raise AssertionError(f"{said} is no JSON")
 
-    _, said = run(Timed(), tmp_path)
+    class Slow(Data):
+        def __getitem__(self, i):
+            clock[0] += 0.0625
+            return super().__getitem__(i)
+
+    _, said = run(Timed(), tmp_path, Slow())
     lines = [json.loads(line, parse_constant=no_number) for line in (tmp_path / train.LOG).read_text().splitlines()]
+    assert all(line["timing"]["data_s"] == 0.5 for line in lines)           # eight examples a step
+    first, *lines = lines
+    assert all(line["timing"]["data_share"] == 0.5 for line in lines)
+    assert (first["step"], first["first"], first["steps_s"], first["ratio"]) == (1, True, None, None)
     assert [line["step"] for line in lines] == [4, 8, 12, 16, 20, 24]
     assert [line["even"] for line in lines] == [3, 7, 11, 15, 19, 23]
     assert all(line["ratio"] is None and 0 < line["loss"] < 7 for line in lines)
-    assert all(line["lr"] == pytest.approx(1e-2) and line["steps_s"] == 2.0 for line in lines)
-    first = next(s for s in said if s.startswith("step "))
-    assert first.startswith("step 4 of 24  loss ") and first.endswith("  2 steps/s  10 s left")
+    assert all(line["lr"] == pytest.approx(1e-2) and line["steps_s"] == 1.0 for line in lines)
+    began, then = [s for s in said if s.startswith("step ")][:2]
+    assert began.startswith("step 1 of 24  loss ") and "steps/s" not in began
+    assert then.startswith("step 4 of 24  loss ") and then.endswith("  1 steps/s  20 s left")
+
+
+def test_a_run_says_its_first_step_as_it_is_taken_and_every_line_of_its_log_is_what_it_was(tmp_path, monkeypatch):
+    """A line is written every thousandth of a run's steps: where one takes nine seconds and there are 20,000, three
+    minutes would go by with nothing said of a run that gets on. A run gone on with says the first it takes too."""
+    def lines(name: str, a_line_every: int, how=run) -> list[dict]:
+        monkeypatch.setattr(train, "_LOG_POINTS", STEPS // a_line_every)
+        how(Plain(), tmp_path / name)
+        return [json.loads(line) for line in (tmp_path / name / train.LOG).read_text().splitlines()]
+
+    every_step = lines("each", 1)
+    each = {line["step"]: line["loss"] for line in every_step}
+    assert [*each] == [*range(1, STEPS + 1)] and not any("first" in line for line in every_step)
+    its = lines("its", 6)
+    assert [(line["step"], line.get("first")) for line in its] == [
+        (1, True), (6, None), (12, None), (18, None), (24, None)]
+    assert its[0]["loss"] == pytest.approx(each[1]) and its[0]["steps_s"] is None and its[0]["of"] == STEPS
+    for line in its[1:]:                                                        # that first one is in the next's too
+        assert line["loss"] == pytest.approx(np.mean([each[n] for n in range(line["step"] - 5, line["step"] + 1)]))
+    _, said = run(Plain(), tmp_path / "said")
+    assert [line.split("  ")[0] for line in said if line.startswith("step ")][:2] == ["step 1 of 24", "step 6 of 24"]
+    began = [(line["step"], line.get("first")) for line in lines("goes on", 6, stopped)]
+    assert began == [(1, True), (6, None)]                                      # told to stop after the tenth
+    assert [(line["step"], line.get("first")) for line in lines("goes on", 6)] == [
+        *began, (11, True), (12, None), (18, None), (24, None)]
+
+
+def paced(monkeypatch, out, policy=Plain, waits=0.0, takes=0.5, **changed):
+    """The lines of a run, one a step, by a clock that `policy` and the data move: a step `takes` so long once five are
+    taken, and each example but those of the first three batches, which are read before the first step is taken, `waits`
+    seconds more."""
+    clock = [0.0]
+    monkeypatch.setattr(train.time, "monotonic", lambda: clock[0])
+
+    class Moves(policy):
+        calls = 0
+
+        def loss(self, obs, actions):
+            self.calls += 1
+            clock[0] += 60.0 if self.calls == 1 else 9.0 if self.calls <= 5 else takes      # it is made ready for five
+            return super().loss(obs, actions)
+
+        def optimizer(self, params):
+            class Copied(torch.optim.AdamW):
+                def state_dict(self):
+                    clock[0] += 20.0                                            # as many gigabytes leave their GPU
+                    return super().state_dict()
+
+            return Copied(params, lr=1e-2)
+
+    class Reads(Data):
+        def __getitem__(self, i):
+            clock[0] += waits if self.read >= 3 * 8 else 0.0
+            return super().__getitem__(i)
+
+    _, said = run(Moves(), out, Reads(), **changed)
+    return [json.loads(line) for line in (out / train.LOG).read_text().splitlines()], said
+
+
+def test_a_runs_pace_is_that_of_its_steps_once_it_is_under_way(tmp_path, monkeypatch):
+    """The first five make ready what the others go by, and have their batches read before the run began: once as many
+    are taken past them, what it still takes is reckoned from those alone."""
+    monkeypatch.setattr(train, "SOONEST_S", 1e9)
+    lines, said = paced(monkeypatch, tmp_path)
+    assert [line["steps_s"] for line in lines[:9]] == [None, *(
+        pytest.approx((n - 1) / (4 * 9.0 + 0.5 * (n - 5) if n > 5 else 9.0 * (n - 1)), abs=1e-3) for n in range(2, 10))]
+    assert [line["steps_s"] for line in lines[9:]] == [2.0] * 15
+    assert not any("steps/s" in line and "  2 steps/s" not in line for line in said if line.startswith("step 24 "))
+
+
+@pytest.mark.parametrize("takes", [150.0, 7000.0])
+def test_the_pace_of_long_steps_is_as_near_as_that_of_short_ones(tmp_path, monkeypatch, takes):
+    """About how long all of them take is reckoned by it, on the platform too."""
+    monkeypatch.setattr(train, "SOONEST_S", 1e9)
+    assert paced(monkeypatch, tmp_path, takes=takes)[0][-1]["steps_s"] == pytest.approx(1 / takes, rel=1e-3)
+
+
+def test_the_clock_is_read_once_the_gpu_is_done_with_a_step(monkeypatch):
+    """It takes them a second each, long after they were asked of it: all at once, but for where its answer is read."""
+    clock = [0.0]
+    monkeypatch.setattr(train.time, "monotonic", lambda: clock[0])
+
+    class Asked:
+        def __init__(self, done):
+            self.done = done
+
+        def detach(self):
+            return self
+
+        def __radd__(self, _):
+            return self
+
+        def __add__(self, later):
+            return later
+
+        def __float__(self):
+            clock[0] = max(clock[0], self.done)
+            return 1.0
+
+    log = io.StringIO()
+    lines = train._Lines(log, 20_000, 0, lambda _: None)
+    for step in range(1, 41):
+        lines.add(step, Asked(float(step)), None, SimpleNamespace(param_groups=[{"lr": 0.1}]))
+    assert [(line["step"], line["steps_s"]) for line in map(json.loads, log.getvalue().splitlines())] == [
+        (1, None), (20, 1.0), (40, 1.0)]
+
+
+def test_the_time_a_checkpoint_takes_is_no_steps_pace(tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "SOONEST_S", 0.0)
+    monkeypatch.setattr(train, "MACHINE_LASTS_S", 0.0)
+    kept = []
+    written = train._Checkpoint.write
+    monkeypatch.setattr(train._Checkpoint, "write", lambda self, step, **how: (kept.append(step), written(
+        self, step, **{**how, "wait": True})))
+    lines, _ = paced(monkeypatch, tmp_path)
+    assert len([step for step in kept if step > 10]) > 5                        # twenty seconds each
+    assert [line["steps_s"] for line in lines[9:]] == [2.0] * 15
+
+
+def test_the_log_says_how_much_of_its_time_a_run_waits_for_its_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "SOONEST_S", 1e9)
+    lines, _ = paced(monkeypatch, tmp_path, waits=0.0625)                       # half a second a batch
+    assert [line["timing"]["data_share"] for line in lines[9:]] == [0.5] * 15
+    assert lines[0]["timing"] == {"data_s": 0.0} and lines[9]["timing"]["data_s"] == 0.5
+    assert [line["timing"]["data_share"] for line in paced(monkeypatch, tmp_path / "none")[0][9:]] == [0.0] * 15
+    assert all("gpu" not in line for line in lines)                             # which has a memory of its own
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="an NVIDIA GPU's memory")
+def test_the_log_says_the_most_of_a_gpus_memory_that_was_held(tmp_path):
+    class There(Plain):
+        def __init__(self):
+            super().__init__()
+            self.model.cuda()
+
+        def answer(self, state):
+            held = torch.zeros(256 << 20, dtype=torch.uint8, device="cuda")     # a quarter of a GiB, as a step's own
+            return super().answer(torch.as_tensor(state).cuda()) + held[0]
+
+    run(There(), tmp_path)
+    held = {json.loads(line)["gpu"]["gib"] for line in (tmp_path / train.LOG).read_text().splitlines()}
+    assert len(held) == 1 and 0.25 <= held.pop() < 0.5
+
+
+def test_a_first_step_whose_loss_is_no_number_ends_the_run_there(tmp_path, monkeypatch):
+    monkeypatch.setattr(train, "_LOG_POINTS", 2)
+
+    class Breaks(Plain):
+        def loss(self, obs, actions):
+            return super().loss(obs, actions) * float("nan")
+
+    with pytest.raises(InvalidRequest, match="the loss is nan by step 1: "):
+        run(Breaks(), tmp_path)
 
 
 def keeps(collate):
@@ -972,6 +1143,7 @@ def keeps(collate):
     class Keeps(Plain):
         def __init__(self):
             super().__init__()
+            self.model.to(WHERE)
             self.handed = []
 
         def infer(self, obs: dict[str, torch.Tensor]):
@@ -1115,7 +1287,6 @@ def test_what_goes_to_the_gpu_ahead_is_what_went_there_as_it_was_needed(tmp_path
     held, of = [], train._loss_of
     for name in ("ahead", "as needed"):
         policy = keeps(collate)
-        policy.model.cuda()
         if name == "as needed":
             monkeypatch.setattr(train, "_loss_of", lambda *a: (*of(*a)[:3], None))
         path, _ = run(policy, tmp_path / name, Kinds(), threads=2)
@@ -1143,7 +1314,7 @@ def test_the_log_says_how_long_a_step_waited_for_its_batch(tmp_path, monkeypatch
 
     _, said = run(Timed(), tmp_path, Slow())
     lines = [json.loads(line) for line in (tmp_path / train.LOG).read_text().splitlines()]
-    assert len(lines) == STEPS and all(line["timing"] == {"data_s": pytest.approx(0.4)} for line in lines)
+    assert len(lines) == STEPS and all(line["timing"]["data_s"] == pytest.approx(0.4) for line in lines)
     assert {name for line in lines for name, value in line.items() if isinstance(value, (int, float))} == {
         "step", "of", "loss", "lr", "steps_s", "at"}
     assert not any("data_s" in line or "timing" in line for line in said)
@@ -1533,6 +1704,7 @@ LORA = {"rank": 2, "alpha": 2.0, "on": None, "whole": None}
     (Short, {}, {"weights": ["base", "more"]}, "--weights (base there, base, more here)"),
     (Short, {}, {"weights": []}, "--weights (base there, none here)"),
     (Short, {"holds": "turned"}, {"arm": {"name": "bench", "sha256": "b"}}, "--arm (none there, bench here)"),
+    (Short, {"holds": "turned"}, {"cameras": {"top": "up"}}, "--camera (none there, top=up here)"),
     (Short, {}, {"lora": LORA}, "@lora (none there, rank=2, alpha=2 here)"),
     (Wider, {}, {}, "the shape of its model"),
     (Short, {}, {"policy": "folds", "steps": 48, "batch_size": 4}, "policy (towels there, folds here)"),
@@ -1544,7 +1716,7 @@ def test_only_what_was_changed_is_said_by_the_name_it_is_written_by(tmp_path, po
 
     with pytest.raises(train.Stopped):
         run(Short(), tmp_path, Read(stop_at=9), about=about())
-    given = {k: changed.pop(k) for k in ("policy", "weights", "datasets", "arm") if k in changed}
+    given = {k: changed.pop(k) for k in ("policy", "weights", "datasets", "arm", "cameras") if k in changed}
     assert refused(policy(), tmp_path, Read(**data), about=about(**given), **changed) == says
     run(Short(), tmp_path, Read(), about=about(datasets=["moved/a"]))
 

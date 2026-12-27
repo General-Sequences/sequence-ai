@@ -5,10 +5,12 @@ What a LeRobot dataset holds, in the form that is kept beside its files where it
 and its episodes a page at a time, each with the seconds of the videos it is in. `sequence volume put` sends both.
 
 In one sentence: a folder that says it is a LeRobot dataset (is_lerobot) -> engine.lerobot_check reads it -> whole()
-counts it, its cameras, its labels and what is wrong of it, and pages() lists its episodes, broken ones among them.
+counts it, its cameras, its labels and what is wrong of it, recorded() says which policies it was recorded with, ran()
+how each training's weights did on the robot, and pages() lists its episodes, broken ones among them.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -19,17 +21,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from seq.data_local import _size
+from sequence_ai.base.contract.volumes import parse_vol
 from sequence_ai.errors import InvalidRequest
 
 if TYPE_CHECKING:
     from sequence_ai.engine.lerobot_check import Found
 
-__all__ = ["is_lerobot", "pages", "whole"]
+__all__ = ["is_lerobot", "pages", "ran", "recorded", "whole"]
 
 EPISODES_MOST = 200_000
 PAGE = 1_000
 _PAGE_BYTES = 900_000
-_CAMERAS, _PROBLEMS = 16, 100
+_CAMERAS, _PROBLEMS, _POLICIES, _VOLUMES = 16, 100, 50, 50
 
 _NAME, _TASK, _WHAT, _WHOLE = 100, 1_000, 300, 700
 
@@ -70,6 +73,66 @@ def whole(found: Found) -> dict:
             "cameras": [{"name": name, "width": w, "height": h} for name, (h, w) in sizes.items()],
             "action": action or 0, "state": state, "success": labels.count(True), "failed": labels.count(False),
             "problems": said[:_PROBLEMS]}
+
+
+def recorded(found: Found) -> list[dict] | None:
+    """Which policies a robot ran as its episodes were recorded, by the name connect(record=) keeps beside each:
+    {"policy", "episodes", "failed"}, how many episodes each has and how many of them are labelled a failure. None for a
+    dataset that names none, or more than _POLICIES. Apart from whole(), all of which an older client sends as it is."""
+    out: dict[str, dict] = {}
+    for n in _episodes(found):
+        name = _cut(found.said.get(n, {}).get("policy") or "", _NAME)
+        if name:
+            its = out.setdefault(name, {"policy": name, "episodes": 0, "failed": 0})
+            its["episodes"] += 1
+            its["failed"] += found.success.get(n) is False
+    return list(out.values()) if 0 < len(out) <= _POLICIES else None
+
+
+def ran(found: Found) -> list[dict] | None:
+    """How each volume of weights did on a robot, by what connect(record=) keeps beside each episode: {"weights":
+    "vol://towels-v3@v1", "episodes", "succeeded", "helped", "failed", "recording"}, how many episodes it answered every
+    act of, and of those how many are labelled a success that no person drove a step of, a success that one did, and a
+    failure; the others nobody labelled, or nothing says who drove. One that cannot be trained on counts too: the robot
+    ran it; and one that is there twice counts once. `recording`, its first run that is told from every other, is the
+    same of a folder however often it is put, gone on with or not, under whatever name; None where none is. None for a
+    dataset that names no volume, or more than _VOLUMES, or says of no episode who drove it."""
+
+    runs = {found.runs.get(n) or n: n for n in reversed(_episodes(found))}
+    listed = sorted(runs.values())
+    if not {True, False} & {found.driven.get(n) for n in listed}:
+        return None
+    recording = next((found.runs[n] for n in listed if found.runs.get(n)), None)
+    out: dict[str, dict] = {}
+    for n in listed:
+        won, hand, said = found.success.get(n), found.driven.get(n), found.said.get(n, {})
+        for weights in _volumes(said.get("weights"), said.get("weights_revision")):
+            its = out.setdefault(weights, {"weights": weights, "episodes": 0, "succeeded": 0, "helped": 0, "failed": 0,
+                                           "recording": recording})
+            its["episodes"] += 1
+            its["succeeded"] += won is True and hand is False
+            its["helped"] += won is True and hand is True
+            its["failed"] += won is False
+    return list(out.values()) if 0 < len(out) <= _VOLUMES else None
+
+
+def _volumes(weights: Any, revisions: Any) -> list[str]:
+    """The platform's volumes among the weights that answered an episode, each at the version it was read at where that
+    is said: "vol://towels-v3@v1" of "vol://towels-v3" at "v1", and of a policy's in parts, "weights=hf://org/towels,
+    trained=vol://towels-v3" at "weights=9f2c..., trained=v1". None of them where either changed on the way, "... then
+    ..." (sequence_ai _core/which.row): what a training learned is a volume as it stops, and that volume's next version
+    once it has gone on."""
+    said = [str(each or "") for each in (weights, revisions)]
+    if any(" then " in each for each in said):
+        return []
+    parts, read = ([part.rpartition("=")[2] for part in each.split(", ")] for each in said)
+    names: dict[str, None] = {}
+    for part, at in zip(parts, read if len(read) == len(parts) else [""] * len(parts)):
+        with contextlib.suppress(ValueError):
+            name, pinned = parse_vol(part)
+            version = f"v{pinned}" if pinned else at
+            names[f"vol://{name}" + (f"@{version}" if re.fullmatch(r"v[0-9]{1,9}", version) else "")] = None
+    return list(names)
 
 
 def _refused(found: Found) -> str:

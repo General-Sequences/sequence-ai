@@ -26,6 +26,7 @@ from seq._http import RetryReads
 from seq.cli_json import _print_json
 from seq.cli_parser import build_parser
 from seq.errors import SeqAuthoringError
+from seq.hub import LeftDownloading
 from sequence_ai._core.plugins import first
 from sequence_ai._core.printable import printable as _printable
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
@@ -188,20 +189,27 @@ def _main(argv: list[str] | None = None) -> int:
         sys.stdout = said
     try:
         own = args.cmd in _OWN or getattr(args, "open_arm", False)
-        if args.cmd == "train" and (getattr(args, "gpu", None), getattr(args, "max_usd", None)) != (None, None):
+        if args.cmd == "train" and any(getattr(args, flag, None) is not None
+                                       for flag in ("gpu", "max_usd", "method", "steps")):
             own = False
-            if args.hold_out is not None:
+            if args.hold_out is not None or args.camera:
                 from seq.train_local import on_the_platform
 
-                on_the_platform(args.hold_out)
+                on_the_platform(args.hold_out, dict(args.camera or ()))
         return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
         print(f"\n{exc}" if str(exc) else "\ncancelled", file=sys.stderr)
+        if isinstance(exc, LeftDownloading):
+            os._exit(130)
         return 130
     except Exception as exc:
 
 
+        if "CUDA error: no kernel image is available" in str(exc):
+            from seq.torch_fits import unfit
+
+            exc = unfit() or exc
         if isinstance(exc, (SequencesError, SeqAuthoringError)) or getattr(exc, "code", None) == "policy_error":
             return _failed(plugin, exc, _command(args), as_json=said is not None and not said.wrote)
         raise
@@ -341,7 +349,8 @@ def _dispatch(args: argparse.Namespace) -> int:
 
         folder = _served(args.folder, args.base_url, "sequence train")
         try:
-            out = train_local.train_folder(folder, args.name, dataset=args.dataset, arm=args.arm, weights=args.weights,
+            out = train_local.train_folder(folder, args.name, dataset=args.dataset, arm=args.arm,
+                                           cameras=dict(args.camera or ()), weights=args.weights,
                                            hold_out=args.hold_out, out=args.out, base_url=args.base_url, prints=True)
         except Stopped as stopped:
             raise Stopped(f"{stopped}\n`{shlex.join(['sequence', *args.typed])}` goes on from there\n"
@@ -464,14 +473,34 @@ def _print_templates(base_url: str | None) -> None:
 
 
 def _cmd_weights(args: argparse.Namespace) -> int:
-    """`sequence weights get <template> [--dir DIR]`: a template's weights here; prints the folder."""
-    from seq import template_fetch, weights_get
+    """`sequence weights get <template> [--dir DIR]`: each of a template's weights here, from where `sequence serve` of
+    it reads them; prints the folder alone - of several, the first's - and on stderr what it downloads and, of several,
+    each as NAME=FOLDER."""
+    from sequence_ai.base.contract.templates import TEMPLATE_SCHEME
+
+    from seq import serve_local, template_fetch
 
 
     given = ("--dir", args.dir) if args.dir else ()
     name = template_fetch.template_name(args.template, "sequence weights get", *given)
-    folder = weights_get.fetch(name, dest=args.dir, base_url=args.base_url)
-    print(folder)
+    parts = template_fetch.weights_of(name, args.base_url)
+
+    def say(line: str) -> None:
+        print(line, file=sys.stderr)
+
+    if not parts:
+        say(f"{name} has no weights: there is nothing to download")
+        return 0
+    here = {}
+    for part, uri in parts.items():
+
+
+        apart = len(parts) > 1 and not uri.startswith(f"{TEMPLATE_SCHEME}{name}@")
+        into = Path(args.dir, part) if args.dir and apart else args.dir
+        here[part] = serve_local._local(uri, part, api_key=None, base_url=args.base_url, say=say, into=into)
+    if len(here) > 1:
+        say("\n".join(f"{part}={folder}" for part, folder in here.items()))
+    print(next(iter(here.values())))
     return 0
 
 
@@ -551,12 +580,9 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
                  else f"; see {readme}" if readme else "")
 
 
-
-
         print(f"next: `sequence serve {dest}` serves it from this machine - a robot on it connects with "
-              f'sequence_ai.connect("http://127.0.0.1:8000", token="...") and the token it prints, and calls '
-              f"policy.wait_until_ready() before it first observes; one on another machine as the line it prints "
-              f"says{after}")
+              f'sequence_ai.connect("http://127.0.0.1:8000", token="...") and the token it prints, which waits until '
+              f"it can answer; one on another machine as the line it prints says{after}")
         if template_fetch.weights_from_gs(dest, entry):
             print("its weights download with a General Sequences key: sequence serve reads it from SEQUENCES_API_KEY")
         if cloud:

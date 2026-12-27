@@ -31,6 +31,7 @@ pytest.importorskip("uvicorn")
 pytest.importorskip("sequence_ai.base")
 
 from sequence_ai.network import msgpack_io  # noqa: E402
+from tests.network._listener import let_go  # noqa: E402
 
 if os.name == "nt":
     pytest.skip("a process here is stopped by a signal", allow_module_level=True)
@@ -199,7 +200,7 @@ class _Line:
         self._cut.set()
 
     def close(self) -> None:
-        self._listening.close()
+        let_go(self._listening)
         for pair in self._held:
             for end in pair:
                 end.close()

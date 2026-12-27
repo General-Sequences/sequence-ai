@@ -176,9 +176,10 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
     for at, place in ((0, root), (1, own)):
         if str(place) not in sys.path:
             sys.path.insert(at, str(place))
-    from sequence_ai.engine.kept import compiled_dir
+    from sequence_ai.engine.kept import compiled_dir, leave_out_cpu_programs
 
     compiled_dir(chosen.deploys_as)
+    leave_out_cpu_programs()
     before = set(sys.modules)
     try:
         with refusals_kept():

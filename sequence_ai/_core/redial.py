@@ -55,12 +55,12 @@ def _next_dial(now: float) -> float:
 
 def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[Any], None], timeout_s: float,
                ended: Callable[[], bool], every: Callable[[float], float] = _next_dial,
-               hold: Callable[[], bool] = lambda: False) -> Any:
+               hold: Callable[[], bool] = lambda: False, stops: Callable[[BaseException], bool] = turned_away) -> Any:
     """What the first of the dials to open made (`dial(bound_s, over)`, each on a thread of its own), within `timeout_s`
     in all; one that opens after it goes to `close`. `over` is set once it ended: a dial past its TCP connect then goes
-    no further. What stopped the last of them when none opened, at once where that says the worker is not there
-    (turned_away). `ended()`: nobody waits for them any more. `every(s)`: how long after a dial made `s` seconds in the
-    next one goes, once `hold()` is over."""
+    no further. What stopped the last of them when none opened, at once where it `stops` the others too: it says that
+    the worker is not there (turned_away). `ended()`: nobody waits for them any more. `every(s)`: how long after a dial
+    made `s` seconds in the next one goes, once `hold()` is over."""
     over, deciding, came = threading.Event(), threading.Lock(), queue.SimpleQueue()
     won: list = []
     last: list = []
@@ -102,7 +102,7 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
             continue
         if last[0] is None:
             return won[0]
-        if turned_away(last[0]):
+        if stops(last[0]):
             with deciding:
                 over.set()
             if won:

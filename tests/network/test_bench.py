@@ -14,6 +14,8 @@ import threading
 
 import pytest
 
+from tests.network._listener import let_go
+
 BENCH = pathlib.Path(__file__).resolve().parents[2] / "bench"
 
 
@@ -30,7 +32,7 @@ def far_end():
     srv = server.serve("127.0.0.1", 0)
     threading.Thread(target=server.accept_forever, args=(srv,), daemon=True).start()
     yield srv.getsockname()[1]
-    srv.close()
+    let_go(srv)
 
 
 def test_every_block_runs_on_one_connection_and_writes_its_result(far_end, tmp_path, capsys):

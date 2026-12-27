@@ -211,8 +211,9 @@ class Image:
         `python="3.12"` adds that Python (default 3.11); `python="image"` uses the one the image has.
 
         `clear_entrypoint=True` drops the base's ENTRYPOINT so the platform's start command runs directly — for a base
-        whose entry point would wrap it (e.g. NVIDIA's Isaac Lab runheadless.sh). Off by default, because some images
-        set their ENTRYPOINT to prepare the environment and clearing it would break them."""
+        whose entry point would wrap it (e.g. NVIDIA's Isaac Lab runheadless.sh). Off by default. A variable an
+        ENTRYPOINT exports may not reach your policy: set what your policy reads in an ENV line of your Dockerfile or
+        with .env({...})."""
         if not isinstance(ref, str):
             raise PolicyDefinitionError(
                 f"Image.from_registry(ref) needs a string tag, got {type(ref).__name__}"

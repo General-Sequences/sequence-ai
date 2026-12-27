@@ -776,7 +776,7 @@ class App:
         self._example_body = None if example is None else msgpack_io.pack(example)
         # whether its robots may send video, as any of its examples says (marked_observe.may_send_video): said on
         # /ping, so a robot that sends none loads no encoder for it, and PyAV loaded ahead once the server is ready
-        # (obs_format.load_video); None with no example, as a server said nothing of it before
+        # (video_check.ahead); None with no example, as a server said nothing of it before
         if example is None:
             self._video: Optional[bool] = None
         else:
@@ -998,13 +998,13 @@ class App:
             return
         self._state = "ready"
         log.info("ready")
-        # PyAV loaded ahead, the server ready and said so, where its robots may send video - as it serves, not as
-        # `sequence serve --time` times the policy (time_acts runs this warm-up with no _start, so no _warming), where a
-        # load on another thread would take the GIL from the calls it times
+        # PyAV checked ahead, the server ready and said so, where its robots may send video - as it serves, not as
+        # `sequence serve --time` times the policy with nothing beside it (time_acts runs this warm-up with no _start,
+        # so no _warming)
         if self._video and self._warming is not None:
-            from . import obs_format
+            from .._core import video_check
 
-            obs_format.load_video()
+            video_check.ahead()
 
     def time_acts(self, runs: int = 100) -> dict:
         """`sequence serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the

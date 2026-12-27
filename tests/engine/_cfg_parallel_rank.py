@@ -3,8 +3,8 @@
 """
 One of the two processes tests/engine/test_cfg_parallel.py starts, as torchrun starts each (RANK, WORLD_SIZE,
 MASTER_ADDR, MASTER_PORT): a toy classifier-free-guidance sampler run whole, then with its denoiser split by
-cfg_parallel, then with the split taken back - each run's actions and the batch each call of the denoiser was given,
-written to <out>/<rank>.json.
+cfg_parallel, then with the split taken back - each run's actions, the batch each call of the denoiser was given, and
+the calls of torch.distributed's collectives by who called each, written to <out>/<rank>.json.
 
     RANK=0 WORLD_SIZE=2 MASTER_ADDR=127.0.0.1 MASTER_PORT=29511 python tests/engine/_cfg_parallel_rank.py <out>
 """
@@ -18,6 +18,9 @@ import sys
 import torch
 
 from sequence_ai.engine import cfg_parallel
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _pipeline_parallel_rank import counted  # noqa: E402
 
 
 class Denoiser(torch.nn.Module):
@@ -48,6 +51,7 @@ def sample(model: Denoiser, noise, prompt, unconditioned, *, steps: int = 4, sca
 
 
 def main(out: pathlib.Path) -> None:
+    calls = counted()
     torch.manual_seed(0)
     model = Denoiser()
     noise, prompt, unconditioned = torch.randn(3, 8), torch.randn(3, 4), torch.zeros(3, 4)
@@ -64,7 +68,7 @@ def main(out: pathlib.Path) -> None:
     (out / f"{rank}.json").write_text(json.dumps({
         "rank": rank, "alone": alone.tolist(), "split": split.tolist(), "again": again.tolist(),
         "seen_alone": seen_alone, "seen_split": seen_split, "seen_again": model.seen, "said": said,
-        "patched": [p.what for p in patches], "restored": "forward" not in vars(model),
+        "patched": [p.what for p in patches], "restored": "forward" not in vars(model), "collectives": calls,
         "max_abs": float((split - alone).abs().max()), "exact": bool(torch.equal(split, alone))}))
     torch.distributed.destroy_process_group()
 

@@ -4,10 +4,10 @@
 to `seq_policy.py`, on a LeRobot dataset. On the user's own machine it costs nothing; on a GPU they added, its hours are
 billed until it is removed. It takes the GPU for hours: ask before the long run.
 
-Five official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
-gr00t-droid and pi05-droid (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For one of those:
-`sequence init <template> <folder>`, then `sequence train <folder> --dataset <dataset> --arm ./<folder>/arm`. For any
-other policy:
+Six official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
+gr00t-droid, pi05-droid and pi05-droid-qwen (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For
+one of those: `sequence init <template> <folder>`, then
+`sequence train <folder> --dataset <dataset> --arm ./<folder>/arm`. For any other policy:
 
 Call the repository's own loss, with its own preprocessing, as `infer` calls its model. Find these in its training code
 and its config, and show the user each with file and line:
@@ -42,6 +42,9 @@ and its config, and show the user each with file and line:
   `observation.images.top`, `task`: `infer` reads the same, and the robot sends the same.
 - **`actions`** is a tensor too, `[batch, action_chunk_valid_len, numbers]`, and `mask` is False past an episode's end.
   A model that answers more rows than are played: `action_chunk_len=` in `@sequence_ai.loss`.
+- **A column of the dataset**, one the user added such as an advantage or a reward, is one more argument of the loss, by
+  its name and with no default: `def loss_user(self, obs, actions, mask, advantage)`, `[batch, steps]`; `reward` is also
+  `next.reward`.
 - **The dataset's `fps` is a whole multiple of `hz`**, and its version v3.0 or v2.1. `--dataset` repeats.
 - **A dataset in the robot's own units**, a teleoperated recording or a public one, needs `--arm ./arm`: the arm's
   `recorded(self, row)` returns `(raw, native)`, the frame as `observation` takes it and its action as the policy
@@ -60,6 +63,11 @@ and its config, and show the user each with file and line:
   wrong, not how often the robot finishes the task. It takes the GPU a few minutes more.
 - **To let the user see it**, `sequence volume put <volume> hf://<org>/<repo>`, or a folder in its place, keeps it on
   the platform, its episodes played at https://app.generalsequences.com/datasets/. Storage past 100 GB is billed.
+- **Where its training step is not one batch and one step of the optimizer** - gradients added up over batches, a critic
+  and an actor in turn, a target network, an EMA -, write it: `@sequence_ai.step` on `def step_user(self, batches,
+  optimizers)`. `self.loss_user(**next(batches))` is the next batch's loss, `backward()` and `optimizers.step()` are
+  yours, and it returns the loss. Clip there, with no `clip_norm=`. Keep an EMA or a target network as a module or a
+  buffer, made whether or not `training` is True: a tensor in a list is not there where the policy serves.
 - **Keep it in the constructor** if only training needs it: `def __init__(self, weights_dir, *, training=False)`.
 - **A policy that answers in JAX**, or in anything but torch, holds a torch module of the same model where `training` is
   True, and takes what that one learned by `@sequence_ai.trained`, `def trained_user(self, changed)`: for each
@@ -98,6 +106,12 @@ sequence train <folder> --dataset <volume> --gpu <card> --max-usd 20
 # what it learned is the volume <name>-v1, the next one's <name>-v2
 sequence deploy <folder> --weights <name>-v1 --gpu <card>
 ```
+
+For an official template, as it is or with only its steps changed, `--gpu auto` picks the card: of the cards that can be
+had now, the fastest of those that cost at most a fifth more than the cheapest. As it begins, the command says which
+card, and about how many hours and dollars the whole training takes: tell the user. Of any policy,
+`--method lora|full|auto` and `--steps <n>|auto`, with `--gpu` alone, train it another way than its code says: `full` is
+all of its weights, and `auto` the platform's choice, more steps for a dataset an official template's do not see once.
 
 Run the training in the background: it is followed for hours, and one whose command is ended goes on, and is billed.
 `sequence training status <name>-v1` says its step and its cost, and `sequence training stop <name>-v1` stops it and

@@ -42,7 +42,8 @@ the capture on a real GPU. One test reads Linux's `TCP_INFO` and skips itself el
 - `examples/`: `first_action.py` is one action from the toy policy; `quickstart_policy/` and `quickstart_robot.py` are
   the quickstart, a policy served with `sequence serve` and the robot's own loop; `quickstart_batching.py` batches five
   robots; `pytorch_policy/` is a PyTorch model in a policy class; `train_policy/` is one trained by `sequence train`
-  and served; `openpi_fast.py` is openpi's loading and `infer()` for a batch, faster, a file a user puts beside an
+  and served; `training_loop/` serves one, records and labels what its robot did, and trains it again, round after
+  round; `openpi_fast.py` is openpi's loading and `infer()` for a batch, faster, a file a user puts beside an
   openpi policy, and `serve_openpi_batched.py` serves with it;
   `serve_with_replicas.py` uses three inference components together; `graph_a_module.py` and `check_on_a_gpu.py` run
   `optimize()`; `fleet_on_a_clock.py` prints what `slack` runs on a simulated clock to compute a capacity;

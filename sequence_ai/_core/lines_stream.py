@@ -61,6 +61,53 @@ class _Line:
         return stream is not None and stream.alive
 
 
+class _Climbs:
+    """An act on its way up every open line (climb.Climb of each): its worker's to answer once one has brought
+    it."""
+
+    def __init__(self, stream: "LinesStream", each: list) -> None:
+        self.stream, self._each = stream, each
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Climbs) and self._each == other._each
+
+    def moved(self) -> Optional[float]:
+        return max((at for at in [climb.moved() for climb in self._each] if at is not None), default=None)
+
+    def there(self) -> Optional[float]:
+        return min((at for at in [climb.there() for climb in self._each] if at is not None), default=None)
+
+    def begun(self) -> bool:
+        return any(climb.begun() for climb in self._each)
+
+    def may_be_there(self) -> bool:
+        return any(climb.may_be_there() for climb in self._each)
+
+    def brought(self) -> bool:
+        return any(climb.brought() for climb in self._each)
+
+    def taken(self) -> bool:
+        return any(climb.taken() for climb in self._each)
+
+    def still(self) -> bool:
+        return all(climb.still() for climb in self._each)
+
+    def lost(self, since: bool) -> bool:
+        return self.brought() and all(climb.lost(since) or not climb.brought() for climb in self._each)
+
+    def heard(self, since: float) -> bool:
+        return any(climb.heard(since) for climb in self._each)
+
+    def mute(self, since: float) -> bool:
+        return any(climb.mute(since) for climb in self._each)
+
+    def silent(self, for_s: float) -> bool:
+        return self.brought() and all(climb.silent(for_s) or not climb.brought() for climb in self._each)
+
+    def gone_s(self) -> float:
+        return max(climb.gone_s() for climb in self._each)
+
+
 class LinesStream:
     """
     The robot's stream over two or more lines (the module's docstring), as one WorkerStream to the transport that keeps
@@ -203,7 +250,7 @@ class LinesStream:
 
     def submit(self, method: str, path: str, headers: list, body: bytes, trace: Any = None, *, control: bool = False,
                silent: bool = False, on_done: Optional[Callable[[Any], None]] = None, key: Optional[str] = None,
-               after: Optional[str] = None) -> Any:
+               after: Optional[str] = None, again: Optional[Callable[[], bytes]] = None) -> Any:
         """One request queued on every open line (an observation post on those with room, where any has), never
         waiting: a pending done as the first line's is done well - an observation post its server took, an answer -
         or, once every line's is done and none was, with the first line's refusal, else its error. StreamClosed with no
@@ -251,7 +298,8 @@ class LinesStream:
         for line in lines:
             try:
                 line.stream.submit(method, path, headers, body, None, control=control, silent=silent,
-                                   on_done=lambda pending, line=line: done(pending, line), key=key, after=after)
+                                   on_done=lambda pending, line=line: done(pending, line), key=key, after=after,
+                                   again=again)
                 taken += 1
             except _stream.StreamClosed as exc:
                 closed.append((line, exc))
@@ -357,6 +405,14 @@ class LinesStream:
     def act_there_s(self, made: float) -> float:
         return max((line.stream.act_there_s(made) for line in self._open_lines()), default=0.0)
 
+    def passed_on(self) -> int:
+        """WorkerStream.passed_on, of the line that brought the most: each carries the same."""
+        return max((line.stream.passed_on() for line in self._open_lines()), default=0)
+
+    def to_bring(self) -> int:
+        """WorkerStream.to_bring, of the line the least behind."""
+        return min((line.stream.to_bring() for line in self._open_lines()), default=0)
+
     def unheard_s(self) -> float:
         return min((line.stream.unheard_s() for line in self._open_lines()), default=0.0)
 
@@ -401,6 +457,19 @@ class LinesStream:
         """WorkerStream.unwritten of the line the least behind - and nothing of what its socket took: that line may have
         been another a moment ago."""
         return min((line.stream.unwritten()[0] for line in self._open_lines()), default=0), 0, 0.0
+
+    def expects_act(self, rid: str) -> None:
+        for line in self._open_lines():
+            line.stream.expects_act(rid)
+
+    def forgets_act(self, rid: str) -> None:
+        for line in self._open_lines():
+            line.stream.forgets_act(rid)
+
+    def climb(self, rid: Optional[str]) -> Optional["_Climbs"]:
+        """WorkerStream.climb, over every line it goes up."""
+        each = [climb for climb in [line.stream.climb(rid) for line in self._open_lines()] if climb is not None]
+        return _Climbs(self, each) if each else None
 
     def ping(self) -> None:
         for line in self._open_lines():

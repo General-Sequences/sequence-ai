@@ -7,14 +7,15 @@ code compiled, and which speed-ups optimize()'s checks turned on.
     from sequence_ai.engine import kept
 
     kept.jax_cache()                                # before jax is imported: JAX keeps what it compiles on disk
+    kept.leave_out_cpu_programs()                   # before the policy's file is: but what jaxlib reads back wrong
     kept.compiled_dir("towels", [code, weights])    # before the policy is built: SEQ_COMPILED_DIR, for what it compiles
     fast = kept.checked_once(policy, examples)      # optimize(), its checks run once for this policy on this machine
 
-`sequence serve` does all three by default, and serve() the last. Everything is under ~/.cache/sequence-ai:
+`sequence serve` does all of it by default, and serve() the last. Everything is under ~/.cache/sequence-ai:
 
-    jax        the programs JAX compiled for a GPU, in JAX's own format and under its own keys (the computation, the
-               GPU, jaxlib): at most 4 GiB, what was unused longest removed first as a server starts. Where
-               JAX_COMPILATION_CACHE_DIR is set, JAX keeps them there, and nothing here is touched.
+    jax        the programs JAX compiled where it has a GPU, in JAX's own format and under its own keys (the
+               computation, the GPU, jaxlib): at most 4 GiB, what was unused longest removed first as a server starts.
+               Where JAX_COMPILATION_CACHE_DIR is set, JAX keeps them there, and nothing here is touched.
     compiled   what a policy compiled itself - a TensorRT engine its constructor builds where it finds none - and put in
                the folder SEQ_COMPILED_DIR names, as on the platform: one for each policy and what it is built from, at
                most 4 GiB of the ones it had before, what was unused longest removed first. Where SEQ_COMPILED_DIR is
@@ -45,6 +46,8 @@ import atexit
 import contextlib
 import functools
 import hashlib
+import importlib.abc
+import importlib.machinery
 import importlib.metadata
 import inspect
 import json
@@ -60,9 +63,11 @@ from typing import Any, Callable, Iterable, Iterator, Mapping, MutableMapping, O
 
 from .compiled import CACHE
 
-__all__ = ["jax_cache", "jax_on_a_cpu", "compiled_dir", "compiled_apart", "checked_once", "trim"]
+__all__ = ["jax_cache", "jax_on_a_cpu", "leave_out_cpu_programs", "compiled_dir", "compiled_apart", "checked_once",
+           "trim"]
 
 JAX_MOST = 4 << 30                # the most bytes of JAX's compiled programs kept
+JAX_ASKS = "jax._src.compilation_cache"    # JAX's module it asks, of each program it compiles, whether that is kept
 COMPILED_ENV = "SEQ_COMPILED_DIR"
 COMPILED_MOST = 4 << 30           # the most bytes kept of what a policy compiled itself before it changed
 VERDICTS_MOST = 8 << 20           # the most bytes of checks' files kept: thousands of them
@@ -84,8 +89,7 @@ def jax_cache(environ: Optional[MutableMapping[str, str]] = None, *, folder: Opt
     none) or to keep nothing (JAX_ENABLE_COMPILATION_CACHE=false), where it runs on a CPU (jax_on_a_cpu), or where the
     folder cannot be written, which is said: the policy then compiles as it would have.
 
-    WHY nothing on a CPU: a program that jaxlib 0.5.3 or 0.6.0 reads back there can answer with other numbers - a loop
-    with where it began, not where it ended - and nothing says so (jax-ml/jax#31733).
+    WHY nothing on a CPU: some releases of jaxlib read back other numbers there (leave_out_cpu_programs).
 
     WHY the folder is written to first: JAX makes it as it compiles the first program, and one it cannot make fails
     that compile.
@@ -127,6 +131,63 @@ def jax_on_a_cpu(environ: Optional[Mapping[str, str]] = None) -> bool:
     held = ((dist.metadata["Name"] or "", dist.version or "") for dist in metadata.distributions())
     return not any(re.fullmatch(r"jax[-_.]cuda\d+[-_.]plugin", name, re.I) or (name.lower() == "jaxlib" and
                    "cuda" in version) for name, version in held)
+
+
+def leave_out_cpu_programs() -> None:
+    """
+    From here on this process's JAX neither keeps nor reads back a program it compiled for a CPU, whatever folder it was
+    told, where the jaxlib installed reads one back wrong (0.5.1 to 0.6.0): what a policy computes on the CPU of a
+    machine with a GPU (`jax.jit(f, backend="cpu")`, jax.default_device), or all of it where its code sets JAX to the
+    CPU. A GPU's are kept as they were. Call it before the policy's file is imported; called again, it changes nothing.
+
+    WHY: a loop whose number of turns is not known as it compiles is read back as one of no turns: the program answers
+    with where the loop began, and nothing says so (jax-ml/jax#31733).
+    WHY in JAX's own code: it asks there of each program, by the backend it is for, whether it is kept, and has no
+    setting for a CPU's alone.
+    WHY as JAX imports that code, and jax is not imported here: JAX reads its settings as it is imported, and a
+    policy's own code may set them first.
+    """
+    try:
+        jaxlib = tuple(map(int, re.findall(r"\d+", importlib.metadata.version("jaxlib"))[:3]))
+    except Exception:  # noqa: BLE001 (none installed, or one that does not say which it is)
+        return
+    if not (0, 5, 1) <= jaxlib < (0, 6, 1):
+        return
+    if JAX_ASKS in sys.modules:                  # imported to its end first, where another thread is still at it
+        _without_a_cpus(importlib.import_module(JAX_ASKS))
+    elif not any(isinstance(finder, _JaxAsks) for finder in sys.meta_path):
+        sys.meta_path.insert(0, _JaxAsks())
+
+
+def _without_a_cpus(asks: Any) -> None:
+    """JAX's module, whose word on whether a program is kept is no for a CPU's from here on."""
+    used = asks.is_cache_used
+    if hasattr(used, "leaves_out_a_cpus"):
+        return
+
+    def is_cache_used(backend: Any) -> bool:
+        return backend.platform != "cpu" and used(backend)
+
+    is_cache_used.leaves_out_a_cpus = True
+    asks.is_cache_used = is_cache_used
+
+
+class _JaxAsks(importlib.abc.MetaPathFinder):
+    """On sys.meta_path: JAX_ASKS is found where it is, and once it ran, leaves out a CPU's programs (_without_a_cpus);
+    any other import is the next finder's."""
+
+    def find_spec(self, fullname, path=None, target=None):  # noqa: ANN001 - importlib's signature
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path) if fullname == JAX_ASKS else None
+        if spec is not None and spec.loader is not None:
+            loader = spec.loader
+
+            def exec_module(module: Any) -> None:
+                del loader.exec_module                 # its own again, which every module of a zip shares
+                loader.exec_module(module)
+                _without_a_cpus(module)
+
+            loader.exec_module = exec_module
+        return spec
 
 
 def trim(folder: Path, most: int) -> None:

@@ -97,14 +97,13 @@ The robot sends what the dataset holds, by the same names:
 import sequence_ai
 
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
-policy_user.wait_until_ready()
 policy_user.observe({"observation.image": frame_user, "observation.state": hand_user})
 chunk_user = policy_user.act()                              # (16, 2): 16 steps, an x and a y each
 ```
 
 ## An official template
 
-Five have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
+Six have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
 
 - [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
@@ -114,6 +113,8 @@ Five have their loss and their optimizer on their class, and an arm that reads t
   DROID's cameras
 - [pi05-droid](https://generalsequences.com/templates/pi05-droid/): Physical Intelligence's π0.5, for a Franka Panda
   with DROID's cameras
+- [pi05-droid-qwen](https://generalsequences.com/templates/pi05-droid-qwen/): the same π0.5, told each robot's next step
+  by Qwen, which is not trained
 
 ```bash
 sequence init molmoact2-so101 my_molmoact2_user
@@ -137,8 +138,60 @@ README says which cameras and numbers it reads.
 - **`mask`**, where it has it: `(batch_size, steps)`, False past an episode's end, where the last action is repeated.
 - **`success`**, where it has it: `(batch_size,)`, whether each comes from [a success](#failures).
 - **`intervention`**, where it has it: `(batch_size, steps)`, whether a person drove each step.
+- **A column of your dataset**, by its name: [one you added](#a-column-you-added), `advantage` say, at the same steps.
 
 It returns one number, or that and more to log: `return loss_user, {"pixels": pixels_user}`.
+
+## A column you added
+
+An advantage, a reward or a weight of your own for each frame: name the column as one more argument of the loss.
+
+```python
+import torch
+
+import sequence_ai
+
+
+class Towels_user:
+    @sequence_ai.loss(steps=20_000, batch_size=64)
+    def loss_user(self, observations_user: dict[str, torch.Tensor], actions, mask, advantage):
+        off_user = (self.model_user(observations_user) - actions).square().mean(-1)     # (batch_size, steps)
+        return (off_user * advantage * mask).sum() / mask.sum()
+```
+
+- **What it holds.** A torch tensor, the column at each step of `actions`: `(batch_size, steps)`, or `(batch_size, steps,
+  3)` for three numbers a frame. Past an episode's end the last frame's is repeated, where `mask` is False. Fractions are
+  float32, whole numbers int64, True and False bool. A fraction that is nan is handed as it is, and the run says so.
+- **Its name.** `reward` is the column `reward`, or else the one that ends in it, `next.reward`. Every column of numbers
+  can be taken but those the observation holds, `frame_index` too. The first argument is always the observation. In a
+  dataset with no name that begins `observation.`, call yours `next.weight`: `weight` would be taken for what the robot
+  saw.
+- **No default.** An argument with one, `advantage=None`, keeps it, whatever columns there are.
+- **Where a dataset has none** the run stops before your policy is built, and says which columns there are. Of several
+  datasets, each has it.
+- **[Failures](#failures) are left out** all the same: to learn from them too, take `success` as well.
+
+This writes one into a dataset's folder, or writes it anew, with pyarrow, which `pip install 'sequence-ai[train]'`
+brings:
+
+```python
+import json
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+dataset_user = Path("./demos")
+for file_user in sorted(dataset_user.glob("data/*/*.parquet")):
+    frames_user = pq.read_table(file_user)                      # a frame a row: its episode_index, its frame_index
+    advantage_user = pa.array(advantages_user(frames_user), pa.float32())       # yours: a number for each row
+    others_user = [name_user for name_user in frames_user.column_names if name_user != "advantage"]
+    pq.write_table(frames_user.select(others_user).append_column("advantage", advantage_user), file_user)
+
+info_user = json.loads((dataset_user / "meta/info.json").read_text())
+info_user["features"]["advantage"] = {"dtype": "float32", "shape": [1], "names": None}
+(dataset_user / "meta/info.json").write_text(json.dumps(info_user))
+```
 
 ## LoRA
 
@@ -189,6 +242,56 @@ class PushT_user:
         return muon_user, adamw_user, torch.optim.lr_scheduler.CosineAnnealingLR(adamw_user, steps)
 ```
 
+## A training step of your own
+
+Each step is one batch: its loss, `backward()`, and each optimizer once. With `@sequence_ai.step` a method of yours takes
+it, for several batches a step, two networks in turn, a target network or a moving average:
+
+```python
+import copy
+
+import torch
+
+import sequence_ai
+
+
+class PushT_user:
+    def __init__(self):
+        self.model_user = Model_user().to(DEVICE_user)
+        self.average_user = copy.deepcopy(self.model_user).requires_grad_(False)    # what infer_user answers with
+
+    @sequence_ai.step
+    def step_user(self, batches, optimizers):
+        for _ in range(4):                                 # four batches, then the optimizer once
+            loss_user = self.loss_user(**next(batches))
+            (loss_user / 4).backward()
+        torch.nn.utils.clip_grad_norm_(self.model_user.parameters(), 1.0)
+        optimizers.step()
+        with torch.no_grad():
+            for slow_user, fast_user in zip(self.average_user.parameters(), self.model_user.parameters()):
+                slow_user.lerp_(fast_user, 0.01)
+        return loss_user
+```
+
+- **`next(batches)`** is the next batch, a dict by the names your loss takes, so `self.loss_user(**batch_user)` is its
+  loss. Take any number of them a step, or use one for two losses: `batch_user["actions"]`. They do not end.
+- **`optimizers`** is what your `@sequence_ai.optimizer` method returned, a tuple where that is several. Its schedulers
+  move once after each step.
+- **`n`**, where it takes it, is which step this is, from 1: `n % 2` trains two networks in turn.
+- **It returns** what the log says as the loss: a number, or that and more to log, as a loss does.
+- **Gradients** are cleared after each step. Call `optimizers.zero_grad()` between two of its own, and clip in it:
+  `clip_norm=` is refused beside it.
+- **In half precision** `self.loss_user` is computed as it is without a step. What else yours computes goes under a
+  `torch.autocast` of its own. Keep an average in float32, `copy.deepcopy(self.model_user).float()`: a small move of a
+  number in half precision rounds to none.
+- **A target network** is in training mode as a run begins, as each of the policy's modules is. Where it has dropout,
+  call `self.target_user.eval()` in your step.
+
+A run that was stopped goes on to the same weights with it too. What your step keeps for the next one is kept in the
+policy's torch modules, or on `self`, in tensors, arrays, numbers, text, lists and dicts of them, and objects that hold
+them. Anything else, such as an iterator, a `deque` or a random generator of its own, begins anew. Only a weight or a
+buffer of a torch module is there where the policy serves.
+
 ## Normalize by the data
 
 `@sequence_ai.stats` is handed the statistics of the data before the training, and the same again wherever the trained
@@ -230,6 +333,9 @@ class Towels_user:
         if training:
             self.model_user.gradient_checkpointing_enable()     # less memory, and slower
 ```
+
+A network that the training changes, such as a critic or a target network, is made in both: `sequence serve` refuses the
+trained policy where one of them has no place. A teacher that nothing changes can be made there.
 
 ## A policy that answers in JAX
 
@@ -285,7 +391,8 @@ its revisions.
 - **Memory.** The pictures a run has decoded stay in memory until it ends, in up to a quarter of the machine's, and its
   next pass over the dataset does not decode them again.
 - **Several.** Repeat `--dataset` to train on them together. Two whose names or shapes differ are refused, with what
-  differs.
+  differs. One with no `task`, as a recording whose robot sent none, trains beside one that has it where your loss reads
+  no task. A loss that reads it stops, and says what your robot is to send.
 - **Your robot's own runs.** A dataset `sequence data export` wrote has the names your robot sent. The robot has to
   observe at every step it plays: with one frame an act, the dataset's rate is below the policy's and it is refused.
   One that [`connect(record=)`](#record-your-robot) wrote has a frame at every step.
@@ -316,13 +423,13 @@ policy's, by a `recorded(self, row)` that returns `(raw, native)`:
 ```python
 import numpy as np
 
-import seq
+import sequence_ai
 
 MOTORS_user = ["shoulder_pan", "shoulder_lift", "elbow_flex",
                "wrist_flex", "wrist_roll", "gripper"]
 
 
-@seq.arm(name="towels-arm-user")
+@sequence_ai.arm(name="towels-arm-user")
 class TowelsArm_user:
     # what the robot sends -> what the policy reads
     def observation(self, raw_user):
@@ -336,7 +443,7 @@ class TowelsArm_user:
     def recorded(self, row_user):
         seen_user, sent_user = row_user["observation.state"], row_user["action"]
         raw_user = {"degrees": [seen_user[f"{name_user}.pos"] for name_user in MOTORS_user],
-                    "picture": row_user["observation.images.up"]}
+                    "picture": row_user["observation.images.top"]}
         degrees_user = [sent_user[f"{name_user}.pos"] for name_user in MOTORS_user]
         return raw_user, np.radians([degrees_user])
 ```
@@ -345,7 +452,13 @@ class TowelsArm_user:
 action as the policy answers it. With the arm in `./arm`, a folder, or an arm's name in its place:
 
 ```bash
-sequence train towels --dataset hf://lerobot/svla_so101_pickplace --arm ./arm
+sequence train towels --dataset hf://isabelle248/so101_gear_20260623_113237 --arm ./arm
+```
+
+Where a dataset has a camera under another name than the arm reads it by, say both, the arm's first:
+
+```bash
+sequence train towels --dataset ./demos --arm ./arm --camera top=front
 ```
 
 What `sequence data export` wrote is in the policy's units already and is read as it is, so both train together. An
@@ -374,9 +487,8 @@ import sequence_ai
 
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", record="./towels-runs",
                                   observe=read_user, move=move_user)
-policy_user.wait_until_ready()
 
-step_user = policy_user.act()[0]                  # an episode begins with its first act()
+step_user = policy_user.act()[0]                  # an episode begins with its first act() or observe()
 policy_user.move(step_user)                       # a frame: what the robot saw, and the step its motors took
 policy_user.move(step_user, intervention=True)    # the same, for a step that a person drove
 policy_user.end_episode(success=True)             # or False; without it, the episode has no label
@@ -389,8 +501,9 @@ sequence train towels --dataset ./towels-runs
 - **Your [loop](quickstart.md#5-run-the-robots-loop) stays as it is.** Each `move()` reads the robot once more, before
   it writes the step, which waits as long as `read_user` takes: have it hand back a camera's newest frame, not wait for
   the next one. Hold no lock around `move()` that `read_user` takes.
-- **Moving the arm home is not recorded**, and needs no label: an episode is what moves from its first `act()`, or from
-  the first step with `intervention=True`, to its `end_episode()`.
+- **Moving the arm home is not recorded**, and needs no label: an episode is what moves from its first `act()` or
+  `observe()`, or from the first step with `intervention=True`, to its `end_episode()`. A camera on a thread of its own
+  that goes on calling `observe()` begins the next one at once: stop it until the arm is home.
 - **Again into the same folder**, it goes on with that dataset, which is whole after each episode. Nothing of it leaves
   the robot.
 - **The motors never wait for the disk.** An episode that is written slower than the robot makes it is not kept, and a
@@ -537,9 +650,14 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
 
 - `trained.safetensors`: the weights training changed, and what `@sequence_ai.stats` was handed. The policy above has every
   weight in it, 1.7 MB; with a LoRA it holds the LoRA's matrices and what `whole=` names.
-- `log.jsonl`: `step` and `of` how many, `loss`, what else your loss returned, `lr`, `steps_s`, the time `at`, and in
-  `timing` the seconds a step waited for its batch, `data_s`; about 1,000 lines a run. With `--hold-out`, one more:
-  `held_out`, how many `answers` were asked for, and how far each number was `before` and once `trained`.
+- `log.jsonl`: `step` and `of` how many, `loss`, what else your loss returned, `lr`, `steps_s`, the time `at`, in
+  `timing` the seconds a step waited for its batch, `data_s`, and how much of its time the run waits for them,
+  `data_share`, and in `gpu` the most of its GPU's memory it held, `gib`; about 1,000 lines a run, each of all steps
+  since the one before. The run's first five steps, which make ready what the others go by, are left out of `steps_s`
+  and `data_share` once it took as many more, and so is the time its checkpoints take. A run of 2,000 steps or more
+  writes one line more, marked `first`, as it takes its first step and each time it goes on; the next line counts that
+  step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked
+  for, and how far each number was `before` and once `trained`.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 
@@ -580,10 +698,22 @@ sequence train towels --dataset demos --gpu RTX-PRO-6000 --max-usd 50
 sequence deploy towels --weights towels-v1 --gpu L4
 ```
 
+For an official template as it is, or with only its steps changed, `--gpu auto` picks the card for you: of the cards that
+can be had now, the fastest of those that cost at most a fifth more than the cheapest. As it begins, the command says
+which card that is, about how long the whole training takes and what it costs.
+
+There, `--method` and `--steps` take the place of what its code says: `--method lora`, or `full` for all of its weights,
+and `--steps 30000`. `auto`, for either, leaves it to the platform: an official template trains for the steps it is
+published with, or for more where your datasets hold more frames than those see once, five times as many at most, and any
+other policy as its code says.
+
 What it learned is kept there as `towels-v1`, the next training's as `towels-v2`. Ctrl-C only stops following it:
 
 - `sequence training ls`, `status towels-v1` and `logs towels-v1` say how it goes.
 - `sequence training stop towels-v1` stops it and keeps what it has learned; `start towels-v1` goes on from there.
+- `sequence training gpu towels-v1 A100` gives one that still waits for its first card another, the same training. With
+  no card named, it says what the training takes on each.
+- `sequence training rm towels-v1` deletes one that is over; the volume `towels-v1` stays.
 
 Its machine builds the policy's image, which may take an hour at most, reads the dataset, trains, and goes off by itself
 when the training ends. It is billed by the second all that time, at the prices `sequence gpus` lists, and never more

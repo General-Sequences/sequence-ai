@@ -43,6 +43,9 @@ WITHIN_S = 3.0
 _OLD_S = 7 * 86400.0
 
 
+_RUN_OUT_S = 120.0
+
+
 def _folder() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "sequence-ai" / "seats"
 
@@ -154,7 +157,7 @@ def give_back(gateway: Transport) -> None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             left, itself = json.loads(os.read(fd, 65536)), os.fstat(fd)
             ours = left["boot"] == boot and left["file"] == itself.st_ino and left["at"] == gateway.base_url
-            if ours and _released(gateway, left, until) or time.time() - itself.st_mtime > _OLD_S:
+            if time.time() - itself.st_mtime > _OLD_S or ours and _released(gateway, left, until, fd):
                 os.unlink(folder / name)
         except Exception:
             continue
@@ -162,15 +165,20 @@ def give_back(gateway: Transport) -> None:
             os.close(fd)
 
 
-def _released(gateway: Transport, left: dict[str, Any], until: float) -> bool:
-    """Whether the platform answered the release of a dead program's session: it holds no seat of it now - or held none,
-    of one that ran out, or on a policy that is no more. Asked however long ago it died: what a session holds is the
-    platform's to say."""
+def _released(gateway: Transport, left: dict[str, Any], until: float, fd: int) -> bool:
+    """Whether the platform took the seat of a dead program's session back. Not where it knows no such policy, or none
+    that holds this session's: it says so of another account's too, whether this one has none by that name or one of
+    its own. That account's own next program gives the seat back, while it may be held still - its file, open at `fd`,
+    is as good as old _RUN_OUT_S on.
+    WHY no longer: each connect of this machine waits for this ask before its own."""
     try:
-        gateway.post("/v1/act/release", {"model": left["model"], "session": left["session"]},
-                     timeout_s=max(0.1, until - time.monotonic()))
+        took = gateway.post("/v1/act/release", {"model": left["model"], "session": left["session"]},
+                            timeout_s=max(0.1, until - time.monotonic())).get("released", True)
     except NotFound:
-        pass
+        took = False
     except Exception:
         return False
-    return True
+    if not took:
+        out = min(os.fstat(fd).st_mtime, time.time() - _OLD_S + _RUN_OUT_S)
+        os.utime(fd, (out, out))
+    return bool(took)

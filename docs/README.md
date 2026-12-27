@@ -33,7 +33,7 @@ The code is the same wherever the GPU comes from: `sequence serve` on it, `conne
 | openpi (π0, π0.5) | [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md) | [`openpi_fast.py`](../examples/openpi_fast.py), beside your policy; [`serve_openpi_batched.py`](../examples/serve_openpi_batched.py) |
 | GR00T, or another PyTorch policy | [How do I make a PyTorch robot policy faster without changing its outputs?](how-do-i-make-a-pytorch-robot-policy-faster-without-changing-its-outputs.md) | [`graph_a_module.py`](../examples/graph_a_module.py) |
 | Octo, or another JAX policy | [How do I serve my own model?](how-do-i-serve-my-own-model.md) | its code, on that page |
-| Demonstrations of your own | [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md) | [`train_policy/policy.py`](../examples/train_policy/policy.py) |
+| Demonstrations of your own | [How do I train a policy on my own data?](how-do-i-train-a-policy-on-my-own-data.md) | [`train_policy/policy.py`](../examples/train_policy/policy.py); [`training_loop/loop.py`](../examples/training_loop/loop.py), which trains on what its robot does |
 | No GPU near the robot | [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md) | the same files, with that GPU's address |
 
 ## Inference layer: `sequence_ai.engine`

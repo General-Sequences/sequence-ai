@@ -11,7 +11,8 @@ and the worker gives the policy every observation before it → what an act was 
 everything since is kept, so a worker that is missing some (a post lost, another worker after a reconnect) is sent them
 again from the first it names (resend), but where that one is on its way still, which an act waits for (on_its_way) →
 ones its worker has no room for yet - more than it keeps before its policy reads them - or that are too large together
-for one post go again, in their order, fewer at once (_goes_again), and an act waits for them (no_room, settled) → ones
+for one post go again, in their order, fewer at once (_goes_again), and what comes after those it had no room for goes
+once it says it has room, till it takes one of them (_asks_room); an act waits for them all (no_room, settled) → ones
 the worker refuses for good are never posted again: their numbers go as left out (`skipped`), so no act waits for them,
 and no act of their episode is answered until it ends (refusals, direct_observe._raise_refused).
 
@@ -49,6 +50,8 @@ them back. What is kept stays as it was packed.
 """
 from __future__ import annotations
 
+import functools
+import math
 import struct
 import threading
 import time
@@ -121,7 +124,7 @@ UNSURE_BYTES = 2 * 1024 * 1024
 KEPT_FRAMES, KEPT_BYTES = 960, 60 * 1024 * 1024
 
 
-ROOM_ASK_S, ROOM_ANSWER_S, ASK_AGAIN_BYTES = 0.25, 5.0, 1024 * 1024
+ROOM_ASK_FIRST_S, ROOM_ASK_S, ROOM_ANSWER_S = 0.02, 0.25, 5.0
 
 
 
@@ -139,6 +142,10 @@ FRAMES_OVER_LIMIT = "frames_over_limit"
 
 
 KEEP_SERVED_S = 5.0
+
+
+
+KEEP_VIDEO_S = 2.0
 
 
 class Keep:
@@ -327,7 +334,8 @@ class ObserveStream:
                  carried_sizes: Optional[dict[str, dict[int, int]]] = None,
                  submit: Optional[Callable[..., Optional[Callable[[], Any]]]] = None,
                  room: Optional[Callable[[float], bool]] = None, latest: Optional[Callable[[], bool]] = None,
-                 video: Optional[Callable[[str], bool]] = None, ask: Optional[Callable[[], None]] = None,
+                 video: Optional[Callable[[str], bool]] = None,
+                 begins: Optional[Callable[[str, int], bool]] = None, ask: Optional[Callable[[], None]] = None,
                  ask_room: Optional[Callable[..., bool]] = None,
                  whole: Optional[Callable[[bytes, dict], bytes]] = None,
                  makes_room: Optional[Callable[[], bool]] = None,
@@ -335,7 +343,7 @@ class ObserveStream:
                  carried_handed: Optional[dict[str, dict[int, float]]] = None,
                  carried_from: Optional[dict[str, dict[int, int]]] = None,
                  takes_diffs: Optional[Callable[[], bool]] = None,
-                 stays: Optional[Callable[[], bool]] = None) -> None:
+                 stays: Optional[Callable[[], bool]] = None, by_lines: bool = False) -> None:
         self._post = post
 
 
@@ -348,12 +356,16 @@ class ObserveStream:
 
 
 
-        self._submit, self._room, self._latest, self._video = submit, room, latest, video
+
+        self._submit, self._room, self._latest, self._video, self._begins = submit, room, latest, video, begins
 
         self._ask = ask
 
 
         self._ask_room = ask_room
+
+
+        self._by_lines = by_lines
 
 
         self._streaming, self._opens = streaming, opens
@@ -423,7 +435,8 @@ class ObserveStream:
 
         self._room_wait: dict[str, float] = {}
         self._try_at: dict[str, float] = {}
-        self._has_room: set[str] = set()
+        self._ask_wait: dict[str, float] = {}
+        self._has_room: dict[str, float] = {}
         self._said_so: set[str] = set()
         self._later: dict[str, float] = {}
 
@@ -495,6 +508,11 @@ class ObserveStream:
             self._trim(episode)
             self._cv.notify_all()
 
+    def together(self) -> Any:
+        """What is handed over within it (`with`) is there at once: a post that goes as it comes would take the first
+        ones, of which a worker whose policy reads the newest alone needs none (_newest)."""
+        return self._cv
+
     def leave_out(self, episode: str, numbers: Sequence[int]) -> None:
         """Numbers of `episode` that never go, said to its worker: no act waits for them."""
         with self._cv:
@@ -562,8 +580,13 @@ class ObserveStream:
                 del turned[s]
             kept, handed = self._kept.get(episode), self._handed.get(episode, {})
             if kept:
-                old = time.monotonic() - self._keep.s
+                old = time.monotonic() - self._kept_for(episode, self._keep.s)
                 self._forget(episode, [s for s in kept if s <= seq and handed.get(s, 0.0) <= old])
+
+    def _kept_for(self, episode: str, seconds: float) -> float:
+        """How long what was handed over of `episode` is kept: `seconds`, and KEEP_VIDEO_S more where its frames hold video
+        and any of it is kept (under self._cv)."""
+        return seconds + KEEP_VIDEO_S if seconds and self._video is not None and self._video(episode) else seconds
 
     def _forget(self, episode: str, numbers: list[int]) -> None:
         """Nothing more is kept of `numbers` of `episode`, which its worker has (under self._cv)."""
@@ -588,7 +611,8 @@ class ObserveStream:
         for episode, kept in self._kept.items():
             handed, infos = self._handed.get(episode, {}), self._infos.get(episode, {})
             needed = {s for s, _ in self._pending.get(episode, ())} | self._unreadable.get(episode, set())
-            old, count, size, gone = max(handed.values(), default=now) - KEEP_SERVED_S, 0, 0, []
+            old = max(handed.values(), default=now) - self._kept_for(episode, KEEP_SERVED_S)
+            count, size, gone = 0, 0, []
             for s in sorted(kept, reverse=True):
                 blocks = infos[s][1].values() if s in infos else ()
                 count, size = count + 1, size + len(kept[s] or b"") + sum(map(len, blocks))
@@ -618,6 +642,7 @@ class ObserveStream:
                 again = [(s, v) for s, v in again if s in infos or s not in got] or again
                 self._unreadable.setdefault(episode, set()).update(s for s, _ in again if s in got)
             resent = {s for s, _ in again}
+            has = resent & got
             waiting = [(s, v) for s, v in self._pending.get(episode, []) if s not in resent]
             self._pending[episode] = [*again, *waiting]
             got.difference_update(resent)
@@ -627,12 +652,12 @@ class ObserveStream:
             self._open.discard(episode)
             self._forget_held(episode)
             self._read(episode, lambda s: s in resent)
-            if episode in self._full:
+            if episode in self._full and again:
 
 
                 for state in (self._window, self._room_wait, self._try_at):
                     state.pop(episode, None)
-                self._has_room.add(episode)
+                self._has_room[episode] = max(has, default=again[0][0])
             self._later.pop(episode, None)
             self._hold = 0.0
             self._cv.notify_all()
@@ -679,7 +704,12 @@ class ObserveStream:
         and none does once they are in. Told by everything waiting, which a camera on a thread of its own never leaves
         empty, each act after a backlog would wait for nothing."""
         with self._cv:
-            return self._full.get(episode, (None, 0))[0]
+            return self._lacks_room(episode)
+
+    def _lacks_room(self, episode: Optional[str]) -> Optional[str]:
+        """no_room (under self._cv)."""
+        why, last = self._full.get(episode, (None, -1))
+        return why if any(s <= last for s, f in self._pending.get(episode, ()) if f is not None) else None
 
     def turned_away(self, episode: Optional[str], before: int, since: float) -> Optional[tuple[float, float, str]]:
         """From when and until when the worker had no room for `episode`'s numbers under `before` - until now, where it
@@ -743,7 +773,7 @@ class ObserveStream:
                 reads, now = self._reads_to(episode, before), time.monotonic()
                 if not any(s < reads for s, f in self._pending.get(episode, ()) if f is not None):
                     return True
-                if now >= end or self._closed or (or_full and episode in self._full) or (
+                if now >= end or self._closed or (or_full and self._lacks_room(episode) is not None) or (
                         turned and not self._turned.get(episode)):
                     return False
                 if fresh_till is not None and now > fresh_till and any(
@@ -870,6 +900,7 @@ class ObserveStream:
                 said.pop(episode, None)
             self._infos.pop(episode, None)
             self._forget_held(episode)
+            self._cv.notify_all()
 
     def close(self) -> None:
         with self._cv:
@@ -915,11 +946,12 @@ class ObserveStream:
                            if at is None and s <= framed[-1]])
 
     def _no_longer_full(self, episode: str) -> None:
-        """Its worker took each of `episode` it had no room for, or nothing more of it goes there (under self._cv)."""
-        for state in (self._full, self._crowd, self._window, self._room_wait, self._try_at, self._later):
+        """Its worker took each of `episode` it had no room for and one after them, or nothing more of it goes there
+        (under self._cv)."""
+        for state in (self._full, self._crowd, self._window, self._room_wait, self._try_at, self._ask_wait,
+                      self._has_room, self._later):
             state.pop(episode, None)
-        for said in (self._has_room, self._said_so):
-            said.discard(episode)
+        self._said_so.discard(episode)
 
     def _left_out(self, episode: str, batch: list[tuple[int, Optional[bytes]]], why: str) -> None:
         """The worker refused `batch` for good (under self._cv): its frames are never posted again - their numbers go as
@@ -978,8 +1010,8 @@ class ObserveStream:
         self._full[episode] = (str(exc), max(last, self._full.get(episode, ("", -1))[1]))
         self._window[episode] = 1
         on_its_word = episode in self._said_so
-        for said in (self._has_room, self._said_so):
-            said.discard(episode)
+        self._has_room.pop(episode, None)
+        self._said_so.discard(episode)
         if self._as_whole is not None and " of blocks" in str(exc):
             only = self._whole.setdefault(episode, set())
             if self._makes_room is None or not self._makes_room():
@@ -997,32 +1029,41 @@ class ObserveStream:
         return True
 
     def _asks_room(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> bool:
-        """Whether `batch`, of an episode its worker had no room for, waits (under self._cv): its worker asked whether
-        it has room for the first of it now, and what it says waited for (_said_room) - or, of one that does not say,
-        the wait for a try not over yet (_goes_again)."""
-        if episode not in self._full or episode in self._has_room:
+        """Whether `batch`, of an episode its worker may have no room for (_full), waits (under self._cv): its worker
+        asked whether it has room for all of it, behind those on their way, and what it says waited for (_said_room) -
+        or, of one that does not say, those taken first, and the wait for a try over (_goes_again)."""
+        now, framed, flying = time.monotonic(), [s for s, f in batch if f is not None], self._flying.get(episode)
+        if not framed:
             return False
-        now, first = time.monotonic(), [(s, f) for s, f in batch if f is not None][:1]
-        if not first:
-            return False
+        if self._turn != self._tickets or flying and (
+                self._by_lines or max(self._got.get(episode, ()), default=-1) > min(flying)):
+
+
+
+            return True
         if self._ask_room is not None and self._ask_room(
-                episode, first[0][0], self._weigh(episode, first)[first[0][0]],
-                lambda room: self._said_room(episode, room)):
+                episode, framed[0], sum(self._weigh(episode, batch).values()),
+                lambda room: self._said_room(episode, framed[-1], room)):
             self._later[episode] = now + ROOM_ANSWER_S
             return True
         self._later[episode] = self._try_at.get(episode, 0.0)
-        return self._later[episode] > now
+        return self._later[episode] > now or bool(flying)
 
-    def _said_room(self, episode: str, room: Optional[bool]) -> None:
-        """What its worker said of its room for the next of `episode` (from the stream's thread): that goes, or is asked
-        of again in a moment. None - it gave no answer: that goes as a try, once its wait is over, as of one that does
-        not say; asked again instead, it might never go at all."""
+    def _said_room(self, episode: str, last: int, room: Optional[bool]) -> None:
+        """What its worker said of its room for the next of `episode`, up to `last` (from the stream's thread): they go,
+        or, as if it had refused them, the first alone is asked of again in a moment. None - it gave no answer: they go
+        as a try, once its wait is over, as of one that does not say; asked again instead, they might never go."""
         with self._cv:
             if episode in self._full:
                 if room is False:
-                    self._later[episode] = time.monotonic() + ROOM_ASK_S
+                    why, refused = self._full[episode]
+                    self._full[episode], self._window[episode] = (why, max(refused, last)), 1
+                    wait = self._ask_wait.get(episode, ROOM_ASK_FIRST_S)
+                    self._ask_wait[episode] = min(2 * wait, ROOM_ASK_S)
+                    self._later[episode] = time.monotonic() + wait
                 else:
-                    self._has_room.add(episode)
+                    self._has_room[episode] = last if room else math.inf
+                    self._ask_wait.pop(episode, None)
                     if room:
                         self._said_so.add(episode)
                     self._later[episode] = 0.0 if room else self._try_at.get(episode, 0.0)
@@ -1047,24 +1088,31 @@ class ObserveStream:
 
 
             first = alone and self._streaming is not None and self._streaming()
+            window, on_way = self._window.get(episode, MOST_ON_THEIR_WAY), len(flying or ())
+            waiting, asks = [(s, f) for s, f in items if not flying or s not in flying], False
+            if episode in self._full:
+
+
+                told = [(s, f) for s, f in waiting if s <= self._has_room.get(episode, -1)]
+                asks, waiting = not told, told or waiting
+                if asks and episode not in self._ask_wait:
+                    window += on_way
             most = min(1 if first else MAX_BATCH, self._fits.get(episode, MAX_BATCH),
-                       self._window.get(episode, MOST_ON_THEIR_WAY) - len(flying or ()))
-            waiting = [(s, f) for s, f in items if not flying or s not in flying]
+                       window - (on_way if not asks else 0))
             batch = waiting[:max(0, most)]
             if batch and episode in self._crowd:
                 batch = waiting
-            if batch and self._latest is not None and not (self._video is not None and self._video(episode)) \
-                    and self._latest():
-                batch = self._newest(episode, batch)
-            if episode in self._crowd:
+            newest = bool(batch) and self._latest is not None and self._latest()
+            if newest:
+                batch = self._newest(episode, waiting)
+            if newest or episode in self._crowd:
 
                 ends = [n for n, (_, f) in enumerate(batch, 1) if f is not None][:max(0, most)]
                 batch = batch[:ends[-1]] if ends else batch[:max(0, most)]
-            fitting = self._fitting(episode, batch)
-            if not fitting:
-                behind = behind or bool(flying and waiting)
-            elif not self._asks_room(episode, fitting):
+            fitting = self._fitting(episode, batch, after=asks)
+            if fitting and not (asks and self._asks_room(episode, fitting)):
                 return episode, fitting, alone
+            behind = behind or bool(flying and waiting)
         if behind and self._ask is not None and self._asked < self._turn == self._tickets:
             self._asked = self._tickets
             self._ask()
@@ -1116,13 +1164,15 @@ class ObserveStream:
         self._pending[episode] = [(s, changed.get(s, f)) for s, f in self._pending[episode]]
         return out
 
-    def _fitting(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> list[tuple[int, Optional[bytes]]]:
+    def _fitting(self, episode: str, batch: list[tuple[int, Optional[bytes]]],
+                 after: bool = False) -> list[tuple[int, Optional[bytes]]]:
         """The start of `batch` that may go now (under self._cv), with what is on its way of the episode
-        (_most_on_way) - none where that has no room for its first - and an observation larger than that with nothing
-        on its way, as one post; of one whose frames hold video, VIDEO_POST_BYTES of it, or one observation; and what
-        one post may hold compressed (MAX_POST_ITEMS, MAX_POST_BYTES), each block that goes with it counted as a
-        compressed item, as it is where that pays, or one observation (observe() refuses one past that alone)."""
-        on_way = self._flying_bytes.get(episode, {})
+        (_most_on_way) - or, `after`, once that is taken - none where that has no room for its first - and an
+        observation larger than that with nothing on its way, as one post; of one whose frames hold video,
+        VIDEO_POST_BYTES of it, or one observation; and what one post may hold compressed (MAX_POST_ITEMS,
+        MAX_POST_BYTES), each block that goes with it counted as a compressed item, as it is where that pays, or one
+        observation (observe() refuses one past that alone)."""
+        on_way = {} if after else self._flying_bytes.get(episode, {})
         going, total, flying, size = self._going(episode, batch), sum(on_way.values()), bool(on_way), 0
         video = len(batch) > 1 and self._video is not None and self._video(episode)
         counted, items, held = self._items.get(episode, {}), 0, 0
@@ -1164,22 +1214,24 @@ class ObserveStream:
         return (episode in self._window or on_way >= MOST_ON_THEIR_WAY
                 or (on_way >= MOST_ON_THEIR_WAY // 2 and on_way // MAX_BATCH > (on_way - more) // MAX_BATCH))
 
-    def _newest(self, episode: str, batch: list[tuple[int, Optional[bytes]]]) -> list[tuple[int, Optional[bytes]]]:
-        """`batch` with every frame but its newest left out (under self._cv), for a worker whose policy reads each act's
-        latest observation alone (latest): a frame a newer one stood behind before it was posted is none it reads - its
-        number goes as left out, so no act waits for it, and it is kept as left out for a worker that asks for it again.
-        Only frames not yet posted: one on its way, or posted, goes as it is - nor one its worker has and cannot read
-        (_unreadable)."""
-        framed = [s for s, f in batch if f is not None]
-        stale = set(framed[:-1]) - self._unreadable.get(episode, set())
+    def _newest(self, episode: str, waiting: list[tuple[int, Optional[bytes]]]) -> list[tuple[int, Optional[bytes]]]:
+        """`waiting` with every frame but its newest left out (under self._cv), for a worker whose policy reads each
+        act's latest observation alone (latest) - and but those the newest is decoded from, where they hold video: the
+        last whose own needs none before it (`begins`), and each after it. A frame a newer one stood behind before it was
+        posted is none it reads - its number goes as left out, so no act waits for it, and it is kept as left out for a
+        worker that asks for it again. Only frames not yet posted: one on its way, or posted, goes as it is - nor one its
+        worker has and cannot read (_unreadable)."""
+        framed = [s for s, f in waiting if f is not None]
+        first = framed[-1] if framed else 0
+        if len(framed) > 1 and self._video is not None and self._video(episode):
+            begins = self._begins
+            first = next((s for s in reversed(framed) if begins is not None and begins(episode, s)), framed[0])
+        stale = {s for s in framed if s < first} - self._unreadable.get(episode, set())
         if not stale:
-            return batch
-        kept = self._kept.get(episode, {})
-        for s in stale & kept.keys():
-            kept[s] = None
-        self._pending[episode] = [(s, None if s in stale else f) for s, f in self._pending[episode]]
-        self.dropped += len(stale)
-        return [(s, None if s in stale else f) for s, f in batch]
+            return waiting
+        self._left(episode, stale)
+        flying, last = self._flying.get(episode, ()), waiting[-1][0]
+        return [(s, f) for s, f in self._pending[episode] if s <= last and s not in flying]
 
     def _trim(self, episode: str) -> None:
         """While posts do not land - the last that ended did not (_lost), or none did for waits.FRESH_S, as one to a
@@ -1239,7 +1291,13 @@ class ObserveStream:
                 and not (self._stays is not None and self._stays()))
 
     def _drop(self, episode: str, numbers: set[int]) -> None:
-        """Frames `numbers` of `episode`, waiting here, left out and their bytes let go (under self._cv, _trim)."""
+        """Frames `numbers` of `episode`, waiting here, let go of while no post landed (under self._cv; let_go)."""
+        self._left(episode, numbers)
+        first, last, count = self._let_go.get(episode, (min(numbers), max(numbers), 0))
+        self._let_go[episode] = (min(first, *numbers), max(last, *numbers), count + len(numbers))
+
+    def _left(self, episode: str, numbers: set[int]) -> None:
+        """Frames `numbers` of `episode`, waiting here, left out and their bytes let go (under self._cv)."""
         kept, infos, sizes = self._kept.get(episode, {}), self._infos.get(episode, {}), self._sizes.get(episode, {})
         items = self._items.get(episode, {})
         for s in numbers:
@@ -1251,8 +1309,6 @@ class ObserveStream:
         self._pending[episode] = [(s, None if s in numbers else f) for s, f in self._pending[episode]]
         self._as_one(episode)
         self.dropped += len(numbers)
-        first, last, count = self._let_go.get(episode, (min(numbers), max(numbers), 0))
-        self._let_go[episode] = (min(first, *numbers), max(last, *numbers), count + len(numbers))
 
     def let_go(self, episode: str) -> Optional[tuple[int, int, int]]:
         """The first and the last of `episode`'s observations left out here while no post landed (_trim), and how many
@@ -1366,8 +1422,16 @@ class ObserveStream:
         self._retention.pop(episode, None)
         self._counted.pop(episode, None)
 
-    def _queue_in_turn(self, ticket: int, body: Optional[bytes], episode: str, alone: bool,
-                       numbers: set[int], batch: list[tuple[int, Optional[bytes]]]) -> bool:
+    def _made(self, episode: str, batch: list[tuple[int, Optional[bytes]]], left_out: list[int], carries: dict) -> bytes:
+        """The body of a post: each block's content as it goes, compressed where that pays, by its place in its
+        observation."""
+        blocks = {b: (self._content(p, c) if self._content is not None else c) for b, (c, p) in carries.items()} or None
+        sent, diffed = self._as_read(batch)
+        body = _body(episode, sent, left_out, blocks)
+        return _compress.Diffed(body) if diffed else body
+
+    def _queue_in_turn(self, ticket: int, body: Optional[bytes], episode: str, alone: bool, numbers: set[int],
+                       batch: list[tuple[int, Optional[bytes]]], make: Optional[Callable[[], bytes]] = None) -> bool:
         """Queue a picked post on the robot's stream once every one picked before it was queued (its `ticket`), so the
         worker reads them in the order picked: True, the post done once taken or answered (_after, from the stream's
         thread) - False when no stream is open now, or there is no body: the post goes by `post`. An episode's first
@@ -1385,10 +1449,10 @@ class ObserveStream:
                 def done(exc: Optional[BaseException], took: Optional[float]) -> None:
                     self._after(episode, batch, numbers, alone, size, exc, took)
                 try:
-                    queued = bool(self._submit(body, episode, done=done))
+                    queued = bool(self._submit(body, episode, done=done, again=make))
                 except Exception:
                     queued = False
-            if queued and alone and len(numbers) == 1:
+            if queued and alone and sum(f is not None for _, f in batch) <= 1:
                 self._open.add(episode)
             self._turn += 1
             self._cv.notify_all()
@@ -1443,8 +1507,6 @@ class ObserveStream:
                 left_out = [n for s, f in batch if f is None for n in range(first.get(s, s), s + 1)]
                 self._flying.setdefault(episode, set()).update(numbers)
                 self._busy += 1
-                if sum(weights.values()) >= ASK_AGAIN_BYTES:
-                    self._has_room.discard(episode)
                 size = sum(on_way.values())
                 ask = self._ask is not None and (
                     (alone and len(numbers) > 1)
@@ -1469,17 +1531,12 @@ class ObserveStream:
                 self._after(episode, batch, numbers, alone, sum(weights.values()), exc, None)
                 exc.__traceback__ = None
                 return True
+        make = functools.partial(self._made, episode, batch, left_out, carries)
         try:
-
-            blocks = {b: (self._content(p, c) if self._content is not None else c)
-                      for b, (c, p) in carries.items()} or None
-            sent, diffed = self._as_read(batch)
-            body = _body(episode, sent, left_out, blocks)
-            if diffed:
-                body = _compress.Diffed(body)
+            body = make()
         finally:
             if ticket is not None:
-                queued = self._queue_in_turn(ticket, body, episode, alone, numbers, batch)
+                queued = self._queue_in_turn(ticket, body, episode, alone, numbers, batch, make)
         if queued:
             if ask:
                 with self._cv:
@@ -1569,7 +1626,7 @@ class ObserveStream:
                 self._forget_old()
             if episode in self._unreadable:
                 self._unreadable[episode] -= numbers
-            if episode in self._window:
+            if episode in self._window and episode not in self._ask_wait:
 
                 self._window[episode] = min(MOST_ON_THEIR_WAY, self._window[episode] + len(numbers))
             if episode in self._pending:
@@ -1577,8 +1634,14 @@ class ObserveStream:
                 last = max(self._full.get(episode, ("", -1))[1], self._crowd.get(episode, -1))
                 waiting = [s for s, f in self._pending[episode] if f is not None]
 
-                if (framed or episode not in self._crowd or not waiting) and not any(s <= last for s in waiting):
+
+                if (framed or episode not in self._crowd or not waiting) and not any(s <= last for s in waiting) and (
+                        episode not in self._full or max(framed, default=-1) > last):
+                    window = self._window.get(episode, MAX_BATCH) if episode not in self._crowd else MAX_BATCH
                     self._no_longer_full(episode)
+                    if waiting and window < MAX_BATCH:
+
+                        self._window[episode] = window
                 if alone:
 
 

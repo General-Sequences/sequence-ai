@@ -55,7 +55,7 @@ from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
 from seq.train_local import train
-from seq.training import lora, loss, optimizer, stats, trained
+from seq.training import lora, loss, optimizer, stats, step, trained
 from sequence_ai.base.construct import config
 from sequence_ai.base.episode import Episode
 from seq.volume import Volume
@@ -91,6 +91,7 @@ __all__ = [
     "reset",
     "loss",
     "optimizer",
+    "step",
     "lora",
     "stats",
     "trained",
@@ -150,14 +151,17 @@ _CLOUD_NAMES = frozenset({
     "policy_status",
     "policy_stop",
     "storage",
+    "training_gpu",
     "training_list",
     "training_logs",
+    "training_rm",
     "training_start",
     "training_status",
     "training_stop",
     "volume_files",
     "volume_get",
     "volume_list",
+    "volume_put",
     "volume_rm",
     "volume_show",
 })

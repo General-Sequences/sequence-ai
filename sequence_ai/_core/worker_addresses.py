@@ -202,7 +202,7 @@ def _timed_out(why: Exception) -> bool:
 def first_open(addresses: Sequence[str],
                open_one: Callable[[str, float, threading.Event, Callable[[], None]], Any], timeout_s: float,
                failed: Callable[[str, Exception, str], None], *, uplink: Optional[str] = None, again: bool = False,
-               more: Optional[Callable[[], Optional[list]]] = None,
+               more: Optional[Callable[[bool], Tuple[list, Optional[float]]]] = None,
                stopped: Callable[[str], bool] = lambda address: True) -> Tuple[str, Any]:
     """The first of `addresses` (in_order) to open within `timeout_s` in all, and what `open_one(address, bound_s,
     over, further)` made of it: each on a thread of its own, so one that waits - for DNS, past any bound - holds
@@ -213,11 +213,12 @@ def first_open(addresses: Sequence[str],
     `again`: the stream was open at the first before. The first refused where the network let the robot through before,
     its worker is gone: the opening ends there (`again`), or once the others got no further for the head start - but for
     another certificate than its worker's, which only a network shows.
-    `more()`: the addresses the platform names since - none yet, or None: it is asked no more -, asked once every one
-    is `stopped(address)` by this machine's network, ASK_EVERY_S apart, where this process never went by the first's
-    port."""
+    `more(silent)`: the addresses the platform names since, and in how long it is asked again - None: no more -, asked
+    once nothing answered at any (`stopped(address)`), where the stream was never open at the first; `silent`: one said
+    nothing at all, not even no. A worker of one address alone, refused there, is asked about all the same: it may have
+    a name by now."""
     known = again or let_through(addresses[0], uplink)
-    more = None if known else more
+    more = None if again else more
     deadline = time.monotonic() + timeout_s
 
     head_start_s = min(BESIDE_S, timeout_s / 3)
@@ -248,8 +249,8 @@ def first_open(addresses: Sequence[str],
             failed(address, why, won[0])
         why = None
 
-    def ask() -> None:
-        came.put((None, more(), None))
+    def ask(silent: bool) -> None:
+        came.put((None, more(silent), None))
 
     def start(what: Callable[..., None], *args: Any) -> None:
         threading.Thread(target=what, args=args, daemon=True, name="seq-stream-address").start()
@@ -258,7 +259,7 @@ def first_open(addresses: Sequence[str],
     gone = asking = False
     ask_at = time.monotonic() + ASK_EVERY_S
 
-    while left or under_way or asking or (more is not None and ask_at < deadline):
+    while left or under_way or asking or (more is not None and len(addresses) == 1 and ask_at < deadline):
         now = time.monotonic()
 
         turn_at = moved[0] + head_start_s if under_way else now
@@ -277,7 +278,7 @@ def first_open(addresses: Sequence[str],
             continue
         elif now < deadline and not gone:
             asking = True
-            start(ask)
+            start(ask, bool(under_way))
             continue
         else:
             with deciding:
@@ -288,9 +289,10 @@ def first_open(addresses: Sequence[str],
                 break
             address, opened, why = came.get()
         if address is None:
-            asking, ask_at = False, time.monotonic() + ASK_EVERY_S
-            left += opened or []
-            more = more if opened == [] else None
+            named, again_s = opened
+            asking, ask_at = False, time.monotonic() + (again_s or 0.0)
+            left += named
+            more = more if not named and again_s is not None else None
         elif why is None:
             _goes_by[uplink] = port_of(address)
             for other, its_why in met.items():

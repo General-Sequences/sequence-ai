@@ -15,12 +15,13 @@ from concurrent.futures import wait as _wait_futures
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import httpx
 
 from .._core import marked_observe as _marked
 from .._core import own_server as _own
+from .._core import told_to_stop as _stop
 from .._core.capacity import queue_eta as _queue_eta
 from .._core.daemons import Daemons
 from .._core.reporting import CallMetrics
@@ -122,6 +123,8 @@ RUN_WAIT_NAMED = f"the {RUN_WAIT_S:.0f} s an act waits once its robot runs"
 
 _OBSERVE_HINT = ("; or connect(..., observe=your_read_function): act() then reads the robot itself, and again after a "
                  "wait")
+_AGAIN_HINT = ("hold the arm still, observe() again and act() on this same policy: it is answered from the new "
+               "observation" + _OBSERVE_HINT)
 
 
 _EPISODE_STARTING = "is still starting episode "
@@ -158,7 +161,8 @@ def told_of_line(error: Unavailable, up: Optional[tuple]) -> Unavailable:
 
 
 def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str] = None,
-           said: Optional[str] = None, stopped: Optional[str] = None, up: Optional[tuple] = None) -> Unavailable:
+           said: Optional[str] = None, stopped: Union[str, Unavailable, None] = None,
+           up: Optional[tuple] = None) -> Unavailable:
     """What an act raises where a wait for its worker left the newest observation it would go on older than FRESH_S: how
     long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
     to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
@@ -175,7 +179,10 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     made before it - sent again on a connection made anew, or its answer arriving late - and move the robot by a scene
     long gone.
     `stopped`: what the copy of the policy the robot was on stopped of, where no act was answered since - said first,
-    and details["cause"]: where copies stop one after another, how long each held an act says nothing of why.
+    and details["cause"]: where copies stop one after another, how long each held an act says nothing of why. Of one
+    that was stuck on an act, its worker's whole answer (503 copy_stuck): what it ran for how long, and what in the
+    policy to look at, both in the message - a hint is how a loop goes on, and an act that read the robot again has its
+    own (chained._read_once).
     `said`: its worker's own answer where it did not take the act (429), said first, in its words. Where it had no room
     for it - every copy serving another robot, or none able to take a new episode - the hint is what to do where acting
     again meets the same; where it was still starting the act's episode (_EPISODE_STARTING), to act again; where its
@@ -185,6 +192,17 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
     programs reading the structured error."""
     details = {"reason": "waited", "waited_s": round(waited_s, 1), "observation_age_s": round(age_s, 1),
                "observation": number}
+    if isinstance(stopped, Unavailable) and (not said or _EPISODE_STARTING in said):
+        look = f" {stopped.hint[0].upper()}{stopped.hint[1:]}." if stopped.hint else ""
+        return Unavailable(
+            f"{stopped.message}.{look} This act waited {waited_s:.0f} s, and the observation it would be answered from "
+            f"was made {age_s:.0f} s ago: it was not answered from it, so the robot is not moved by a scene that is gone",
+            retryable=True, request_id=stopped.request_id,
+            details={**stopped.details, **details, **({"held_by": held_by} if held_by else {}),
+                     "cause": stopped.details["reason"],
+                     "words": "the copy of the policy it ran on was stuck on an act, and the picture its act would be "
+                              "answered from grew too old to move by"},
+            hint=_AGAIN_HINT)
     if stopped and (not said or _EPISODE_STARTING in said):
         why = ("a batch this robot's act was in failed" if stopped == "batch_failed" else
                f"the copy of the policy that held this episode stopped ({stopped})")
@@ -194,8 +212,7 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
             retryable=True,
             details={**details, **({"held_by": held_by} if held_by else {}), "cause": stopped,
                      "words": f"{why}, and the picture its act would be answered from grew too old to move by"},
-            hint="hold the arm still, observe() again and act() on this same policy: it is answered from the new "
-                 "observation" + _OBSERVE_HINT)
+            hint=_AGAIN_HINT)
     if held_by is None:
         return Unavailable(
             f"waited {waited_s:.0f} s for its worker to come up, and the newest observation was made {age_s:.0f} s "
@@ -261,8 +278,7 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
         retryable=True,
         details={**details, "held_by": held_by,
                  "words": f"{by} until the picture it would be answered from was too old to move by"},
-        hint="hold the arm still, observe() again and act() on this same policy: it is answered from the new "
-             "observation" + _OBSERVE_HINT), up)
+        hint=_AGAIN_HINT), up)
 
 
 def _network(exc: Unavailable) -> bool:
@@ -356,18 +372,19 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
     seat for this robot - the server's own why; a connection taken and never answered - it may be stuck; a connection
     refused, or any that failed to this machine's own address - no server answers there, the network not on the way or
     let through (_nothing_there's rule); else - another machine, and no connection to it - the server not reached, and
-    both what may stop it. Each says for how long and how to check. Unavailable, warming - a loop that holds its arm at
-    it goes on.
+    both what may stop it. Each says for how long and how to check. Unavailable, warming; details.reason "network" where
+    the server was not reached or did not answer, as unreached() says it, and else "waited", held_by "worker".
     WHY apart: a server never reached, said as "still not serving", would be put down to the policy, and one that is
     stopped or stuck, said as the network's, would send its owner to look at a network that is fine."""
     bound = f"{wait_for.after():.0f}"
     status = body.get("status")
+    waited_for_it = {"reason": "waited", "held_by": "worker"}
     if status == "no_seat":
         return Unavailable(f"{model} had no seat for this robot after {bound}s ({wait_for.why()}), giving up: "
-                           f"{body.get('why')}", status=503, warming=True)
+                           f"{body.get('why')}", status=503, warming=True, details=waited_for_it)
     if status not in ("stopped", "unreached"):
         return Unavailable(f"{model} was still not serving after {bound}s ({wait_for.why()}), giving up",
-                           status=503, warming=True)
+                           status=503, warming=True, details=waited_for_it)
     address = body.get("address") or getattr(gateway, "base_url", None) or "its address"
     failed = body.get("failed")
     why = body.get("why") or "check that sequence serve still runs there"
@@ -375,7 +392,7 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
     if failed == "no answer":
         return Unavailable(
             f"{model}: the server at {address} took this machine's connections and answered none of them for {bound} s "
-            f"({wait_for.why()}), giving up: it may be stuck", status=503, warming=True,
+            f"({wait_for.why()}), giving up: it may be stuck", status=503, warming=True, details={"reason": "network"},
             hint=f"see what sequence serve prints there, and start it again if it is stuck; from this machine, curl "
                  f"{address}/ping answers once it serves")
     seen = ("it answered before, and now its connections were refused" if status == "stopped"
@@ -386,11 +403,12 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
     if status == "stopped" or failed == "refused" or _own.here(address):
         return Unavailable(
             f"{model}: no server answered at {address} for {bound} s ({wait_for.why()}), giving up: {seen} - sequence "
-            "serve is not running there, or does not listen yet", status=503, warming=True, hint=hint)
+            "serve is not running there, or does not listen yet", status=503, warming=True, hint=hint,
+            details={"reason": "network"})
     return Unavailable(
         f"{model}: could not reach the server at {address} for {bound} s ({wait_for.why()}), giving up: {seen} - "
         "sequence serve there may have stopped, or this machine's network may not let the connection through",
-        status=503, warming=True, hint=hint)
+        status=503, warming=True, hint=hint, details={"reason": "network"})
 
 
 
@@ -562,7 +580,11 @@ class _RobotsWaits:
 
 class _Waits:
     """The waits under act(), observe() and wait_until_ready(), for `Policy`. Every attribute it reads is set by
-    `Policy.__init__`."""
+    `Policy.__init__`, or here."""
+
+
+
+    _act_waits = _observed_beside = False
 
     def _open_connection(self, *, wait_s: float | None = None) -> bool:
         """
@@ -795,9 +817,11 @@ class _Waits:
         fut = self._ensure_pool().submit(send)
         self._act_future = fut
         with self._own_wait_said(first=True):
+            self._act_waits, self._observed_beside = True, False
             try:
                 return self._watched(fut, give_up)
             finally:
+                self._act_waits = False
                 if fut.done():
 
 
@@ -816,6 +840,7 @@ class _Waits:
         given up on with none (oldest._Age.over) may have, and it is never sent either."""
         began = time.monotonic()
         while not fut.done():
+            _stop.let_through()
             if self._interrupt.is_set() and not fut.done():
                 fut.cancel()
                 raise self._stopped()
@@ -840,6 +865,8 @@ class _Waits:
         if getattr(self, "_closed", False):
             return Interrupted("this policy was closed - its close(), or the end of its `with`, on another thread - "
                                "while this call waited; it was not the network that ended it")
+        if _stop.told is not None and not self._served_once:
+            return Interrupted("ROS told this program to end, so this waits no more for its policy to start")
         return Interrupted()
 
     def _look_at_line(self, began: float) -> None:

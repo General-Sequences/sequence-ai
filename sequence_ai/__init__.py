@@ -8,8 +8,8 @@ its own rate - each step checked before it is written to the motors (move).
 
     import sequence_ai
 
+    # returns once the policy can answer, before the robot moves
     with sequence_ai.connect("http://your-gpu:8000", token="...", move=robot_user.apply) as policy_user:
-        policy_user.wait_until_ready()                                 # once, before the robot moves
         policy_user.observe(observation_user)                          # as the robot makes it; never blocks
         actions_user = policy_user.act()["actions"]                    # the next chunk; its first dimension is time
         for step_user in actions_user:                                 # played by your code, at your rate
@@ -167,6 +167,7 @@ if TYPE_CHECKING:
         from seq import sample as sample
         from seq import shutdown as shutdown
         from seq import stats as stats
+        from seq import step as step
         from seq import train as train
         from seq import trained as trained
 
@@ -240,9 +241,9 @@ _CLOUD_NAMES = frozenset((
 
 _SEQ_NAMES = frozenset((
     "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
-    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "lora",
-    "stats", "trained", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume", "Weights",
-    "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
+    "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "step",
+    "lora", "stats", "trained", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume",
+    "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
     "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
 ))
 
@@ -251,8 +252,9 @@ _SEQ_CLOUD_NAMES = frozenset((
     "DeploymentHandle", "audit", "deploy", "deployment_request", "gpu_add", "gpu_allow", "gpu_history", "gpu_list",
     "gpu_places", "gpu_remove", "gpu_save", "gpu_saved", "gpu_saved_remove", "gpu_ssh", "gpu_usage", "policy_fork",
     "policy_list", "policy_logs", "policy_metrics", "policy_rm", "policy_set", "policy_settings", "policy_source",
-    "policy_start", "policy_status", "policy_stop", "storage", "training_list", "training_logs", "training_start",
-    "training_status", "training_stop", "volume_files", "volume_get", "volume_list", "volume_rm", "volume_show",
+    "policy_start", "policy_status", "policy_stop", "storage", "training_gpu", "training_list", "training_logs",
+    "training_rm", "training_start", "training_status", "training_stop", "volume_files", "volume_get", "volume_list",
+    "volume_put", "volume_rm", "volume_show",
 ))
 
 
@@ -408,10 +410,12 @@ def connect(
                 it raises Unavailable, details.reason "waited", which says how old the observation is, what took the
                 time and what to do, and an answer that comes after is handed to no act. Where the policy reads every
                 observation and the connection carries fewer than the cameras make, each act waits for all those not up
-                yet, several seconds of them, and raises past this number: send smaller pictures, or fewer. It only ever
-                stops an act sooner: with observe=, 5 s stops it still. None, the default: a loop that calls observe()
-                itself is answered however long its policy takes, and, on a connection that takes seconds to carry each
-                observation, from one that is seconds old, after its first two or three acts
+                yet, several seconds of them, and raises past this number - until observe() has refused one for them
+                (Unavailable, details.reason "backlog") and a camera on a thread of its own goes on: from then on it
+                refuses as many as it takes for the acts to be answered within this number. Smaller pictures, or fewer,
+                keep up. It only ever stops an act sooner: with observe=, 5 s stops it still. None, the default: a loop
+                that calls observe() itself is answered however long its policy takes, and, on a connection that takes
+                seconds to carry each observation, from one that is seconds old, where it is answered at all
     move        the function that writes one step to your motors - arm_user.move_to - which policy.move(step) calls,
                 once, on the thread that called it, with the step as it was handed, after checking it: every number
                 finite, and what limits= declares. A step that fails is not written: move() raises StepRefused saying
@@ -444,7 +448,8 @@ def connect(
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
                 the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
                 a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
-                False returns at once - for a program that connects several robots before it waits for each
+                False returns at once - for a program that connects several robots before it waits for each. Given
+                several names it returns their handles at once, whatever wait= says: call wait_until_ready() on each
     base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its name
     *more, api_key, on_queue
                 a deployment on GS's platform by its name, connect("my_policy_user"), and its options: sequence-cloud's,
@@ -493,12 +498,14 @@ def connect(
     unlimited = (arm, (model, *more), move is not None) if arm is not None and limits is None else None
     if lines is not None:
         lines = _lines_of(lines, address="://" in model)
+    from ._core import video_check
     from ._core.marked_observe import PICTURES, say_pictures
     from ._core.server_token import token_of
 
     if pictures not in PICTURES:
         raise InvalidRequest(f"pictures= is one of {', '.join(map(repr, PICTURES))}, not {pictures!r}")
     say_pictures(pictures)
+    video_check.ahead()
     if "://" in model:
 
 
@@ -530,16 +537,19 @@ def connect(
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
                              hint=install())
+    from ._core.direct import placed_at_once
 
 
-    return _ready(api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
-                              startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
-                              on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines,
-                              pictures=pictures, **({"arm": arm} if arm is not None else {}),
+
+    with placed_at_once(wait and not more):
+        policy = api.by_name(model, *more, api_key=api_key, base_url=base_url, timeout_s=timeout_s,
+                             startup_timeout_s=startup_timeout_s, token=token, on_warming=on_warming,
+                             on_queue=on_queue, on_stale=on_stale, on_resume=on_resume, lines=lines,
+                             pictures=pictures, **({"arm": arm} if arm is not None else {}),
 
 
-                              **({"language_model": language_model} if language_model is not None else {})),
-                  observe, wait, gate, unlimited, recording, oldest_s)
+                             **({"language_model": language_model} if language_model is not None else {}))
+    return _ready(policy, observe, wait, gate, unlimited, recording, oldest_s)
 
 
 def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
@@ -551,8 +561,11 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
     `recording`, connect(record=)'s, where the steps move() writes go; `oldest_s`, connect(max_observation_age_s=)'s,
     which each handle holds its acts to; and, `wait`, the policy waited for until it is ready (Policy._connect_wait).
     Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first, then is raised: nothing is left
-    open for a handle the robot never got."""
+    open for a handle the robot never got but the report of how its connect ended, on its way (Reporter.close_behind)."""
     handles = policy if isinstance(policy, tuple) else (policy,)
+    costs = [cost for cost in (getattr(handle, "_cost", None) for handle in handles) if cost is not None]
+    for cost in costs[1:]:
+        cost.motion = costs[0].motion
     try:
         if observe is not None:
             chain = getattr(policy, "_chain", None)
@@ -588,6 +601,9 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
                 waits()
     except BaseException:
         for handle in handles:
+            behind = getattr(getattr(handle, "_act_reporter", None), "close_behind", None)
+            if behind is not None:
+                behind()
             close = getattr(handle, "close", None)
             if close is not None:
                 close()

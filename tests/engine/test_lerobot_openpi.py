@@ -96,6 +96,11 @@ def test_an_arm_is_handed_every_column_by_its_own_name(tmp_path, monkeypatch, ve
         assert np.allclose(seen["gripper"], 1 - held["gripper_position"])
         assert seen["prompt"] == TASKS[int(i >= LENGTHS[0])]
         assert np.allclose(example["actions"][0], actions_of(i, features))
+    # and a policy's loss a column of the dataset beside what the arm makes of it
+    told = data.fingerprint()
+    data.hand(["frame_index"])
+    assert data[LENGTHS[0] - 1]["columns"]["frame_index"].tolist() == [LENGTHS[0] - 1] * 2
+    assert data.fingerprint() != told and data.fingerprint(columns=()) == told
 
 
 def test_what_counts_the_frames_or_says_how_they_went_is_no_observation(tmp_path):
@@ -131,6 +136,8 @@ def test_a_column_that_no_robot_sends_is_not_read_and_is_said(tmp_path):
                      "gripper_value, scene_obs, interaction_force, time_of_flight")
     assert "d: reward is not read: how its episode goes, and not what its robot saw" in others
     assert len(others) == len(no) + 1
+    # nor is one that the policy's loss takes said not to be read
+    assert column_lines("d", data, handed=["reward", "weight"]) == [first, *(s for s in others if ": reward " not in s)]
     # an arm is handed each of them by its name, and takes what it knows
     assert column_lines("d", data, arm=True) == [
         "d: instruction is not read: words, where a policy is handed its episode's task"]

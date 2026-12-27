@@ -16,7 +16,6 @@ platform. WHY kept: pi05-libero's are 12.4 GB, and a second `sequence serve` rea
 """
 from __future__ import annotations
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -28,6 +27,7 @@ from typing import Any, BinaryIO, Callable
 import httpx
 
 from seq.errors import raise_for, transport_said, unreachable
+from sequence_ai._core.daemons import Daemons, finished
 
 CACHE_ENV = "SEQ_WEIGHTS_DIR"
 COMPLETE = ".complete"
@@ -107,13 +107,17 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
     for attempt in range(2):
         urls = {f["path"]: f.get("url") for f in (listed.get("files") or [])}
         expired: list[dict] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            jobs = {pool.submit(_download, folder, f, urls.get(f["path"]), verified): f for f in todo}
-            for job in concurrent.futures.as_completed(jobs):
-                try:
-                    job.result()
-                except _Expired:
-                    expired.append(jobs[job])
+
+
+        pool = Daemons(max(1, workers), "seq-weights")
+        jobs = {pool.submit(_download, folder, f, urls.get(f["path"]), verified): f for f in todo}
+        finished(jobs)
+        pool.shutdown()
+        for job, f in jobs.items():
+            try:
+                job.result()
+            except _Expired:
+                expired.append(f)
         if not expired:
             break
         if attempt:

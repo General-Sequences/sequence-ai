@@ -7,7 +7,7 @@ A teleoperated recording, or a public dataset, holds what a robot observed and w
 counts them. An arm's observation(raw) already turns the one into what its policy reads; recorded(row), which an arm may
 have, says how a frame of such a dataset is that robot's:
 
-    @seq.arm(name="my-so101-user")
+    @sequence_ai.arm(name="my-so101-user")
     class MySo101_user:
         ...
         def recorded(self, row):                    # one frame -> (raw, native)
@@ -40,7 +40,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from ..engine.lerobot import _VISUAL, _WIDE, Episodes, _wide
+from ..engine.lerobot import _CAMERA, _VISUAL, _WIDE, Episodes, _wide
+from ..engine.lerobot_check import _and
 from ..engine.stack import _pictures
 from ..errors import InvalidRequest
 from ..markers import _Marked
@@ -82,9 +83,10 @@ class Row(Mapping):
     its numbers an array (Numbers), a camera's picture (height, width, 3) uint8, a text a str - and the frame's
     instruction under "task". A KeyError for a name it does not have says which it has."""
 
-    def __init__(self, columns: Sequence[str], read: Callable[[str], Any]) -> None:
-        """`columns`: the names it has. `read`: what gives a column's value, as it is asked for."""
-        self._columns, self._read = columns, read
+    def __init__(self, columns: Sequence[str], read: Callable[[str], Any], cameras: Sequence[str] = ()) -> None:
+        """`columns`: the names it has. `read`: what gives a column's value, as it is asked for. `cameras`: those of
+        the dataset's cameras, read by its own names."""
+        self._columns, self._read, self._cameras = columns, read, cameras
 
     @classmethod
     def of(cls, frame: Mapping) -> Row:
@@ -102,8 +104,19 @@ class Row(Mapping):
 
     def __getitem__(self, column: str) -> Any:
         if column not in self._columns:
-            raise KeyError(f"the dataset has no {column!r}: it has {', '.join(self._columns)}")
+            raise KeyError(f"the dataset has no {column!r}: {self._instead(column)}")
         return self._read(column)
+
+    def _instead(self, column: str) -> str:
+        """What it has where it has no `column`; of a camera's, its cameras, and how to say that one of them is that."""
+        named = column.startswith(_CAMERA)
+        own = [c.removeprefix(_CAMERA) for c in self._cameras if c.startswith(_CAMERA) == named]
+        if not own or "image" not in column:
+            return f"it has {', '.join(self._columns)}"
+        camera, one = column.removeprefix(_CAMERA), own[0] if len(own) == 1 else "<its name>"
+        return (f"its camera{' is' if len(own) == 1 else 's are'} {_and(own)}. Where "
+                f"{'that' if len(own) == 1 else 'one of them'} is {camera}, say so as you train: --camera "
+                f"{camera}={one}, or cameras={{{camera!r}: {one!r}}}")
 
     def __contains__(self, column: object) -> bool:
         return column in self._columns
@@ -174,6 +187,7 @@ class Recorded(Episodes):
         features = self.info["features"]
         self._names = {c: _names(f) for c, f in features.items() if f["dtype"] not in _VISUAL or c in self.cameras}
         self._wide = {c for c in self._names if c not in self.cameras and _wide(features[c])}
+        self._its = {name: column for column, name in self.called.items()}
         self._read_so_far = {data.action_column: data.action, **data.numbers}      # {column: a frame a row}
         capture = self.folder / "meta" / "capture.json"
         capture = json.loads(capture.read_text()) if capture.is_file() else {}
@@ -199,9 +213,10 @@ class Recorded(Episodes):
         """The numbers of every frame as the policy reads them (Episodes.columns), those in no picture or map."""
         return {**self._seen, _ACTIONS: self.action}
 
-    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None) -> str:
+    def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None,
+                    columns: Optional[Iterable[str]] = None) -> str:
         """What tells this dataset, through this arm, from another (Episodes.fingerprint)."""
-        own = super().fingerprint(hz=hz, horizon=horizon)
+        own = super().fingerprint(hz=hz, horizon=horizon, columns=columns)
         return hashlib.sha256(f"{own} {self.arm.sha256}".encode()).hexdigest()[:32]
 
     def sent(self, i: int, answer: Any) -> list:
@@ -251,6 +266,7 @@ class Recorded(Episodes):
         def read(column: str) -> Any:
             if column == "task":
                 return self.tasks.get(int(self._task_index[i]), "")
+            column = self._its.get(column, column)
             if column in self.cameras:
                 return self._picture(column, int(self.episode[i]), i) if blank is None else blank[column]
             if column in self._wide:
@@ -260,7 +276,8 @@ class Recorded(Episodes):
             value = self._read_so_far[column][i]
             return value[0] if value.dtype == object else Numbers.of(value, column, self._names[column])
 
-        return Row((*self._names, "task"), read)
+        return Row((*(self.called.get(c, c) for c in self._names), "task"), read,
+                   [c for c in self.cameras if c not in self.called])
 
     def _numbers(self, i: int, blank: Optional[Mapping] = None) -> Dict[tuple, np.ndarray]:
         """{where the policy reads it: each number and array of frame i that is no picture and no map}, its action

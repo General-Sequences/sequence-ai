@@ -40,11 +40,11 @@ def config(**keys: object):
     return conf
 
 
-def server(port: int) -> None:
-    """Reply to every request on `port` until stopped."""
+def server(port: int, host: str = "0.0.0.0") -> None:
+    """Reply to every request on `host` and `port` until stopped."""
     import zenoh
 
-    session = zenoh.open(config(**{"listen/endpoints": [f"tcp/0.0.0.0:{port}"]}))
+    session = zenoh.open(config(**{"listen/endpoints": [f"tcp/{host}:{port}"]}))
 
     def reply(query) -> None:
         query.reply(query.key_expr, b"ok")
@@ -88,6 +88,7 @@ def main(argv: "list[str] | None" = None) -> "dict | None":
     roles = parser.add_subparsers(dest="role", required=True)
     server_args = roles.add_parser("server")
     server_args.add_argument("port", type=int)
+    server_args.add_argument("--host", default="0.0.0.0", help="address to listen on")
     client_args = roles.add_parser("client")
     client_args.add_argument("host")
     client_args.add_argument("port", type=int)
@@ -96,7 +97,7 @@ def main(argv: "list[str] | None" = None) -> "dict | None":
     client_args.add_argument("--samples", type=int, default=40)
     args = parser.parse_args(argv)
     if args.role == "server":
-        server(args.port)
+        server(args.port, args.host)
         return None
     result = client(args.host, args.port, args.size, args.pause, args.samples)
     print("RESULT " + json.dumps(result), flush=True)

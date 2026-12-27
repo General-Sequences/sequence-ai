@@ -44,14 +44,12 @@ def test_a_call_is_cut_along_the_even_batch_its_tensors_lead_with_and_one_with_n
     assert cfg_parallel.batch_of(("prompt", 7), {"steps": 4}) is None             # no tensor at all
 
 
-def test_two_processes_split_a_samplers_denoiser_and_give_one_processs_actions(tmp_path):
-    """Each rank runs the sampler whole, split and whole again (tests/engine/_cfg_parallel_rank.py): split, its actions
-    are one process's within a millionth, the same on both ranks, from the denoiser called with 3 of the doubled 6 on
-    each; the dict it returns is gathered whole (its step too); "model.nothing" is said and not split; uninstall puts
-    the model's own forward back."""
+def _ranks(out: pathlib.Path) -> list:
+    """tests/engine/_cfg_parallel_rank.py as two processes, as torchrun starts each, both exiting 0 as their script
+    ends: what each wrote to `out`."""
     port = _free_port()
     base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
-    procs = [subprocess.Popen([sys.executable, str(RANK), str(tmp_path)],
+    procs = [subprocess.Popen([sys.executable, str(RANK), str(out)],
                               env={**base, "WORLD_SIZE": "2", "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
                                    "MASTER_PORT": str(port), "OMP_NUM_THREADS": "1"},
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -63,13 +61,67 @@ def test_two_processes_split_a_samplers_denoiser_and_give_one_processs_actions(t
             if p.poll() is None:
                 p.kill()
     assert [p.returncode for p in procs] == [0, 0], outs
-    got = [json.loads((tmp_path / f"{rank}.json").read_text()) for rank in range(2)]
+    return [json.loads((out / f"{rank}.json").read_text()) for rank in range(2)]
+
+
+def test_two_processes_split_a_samplers_denoiser_and_give_one_processs_actions(tmp_path):
+    """Each rank runs the sampler whole, split and whole again (tests/engine/_cfg_parallel_rank.py): split, its actions
+    are one process's within a millionth, the same on both ranks, from the denoiser called with 3 of the doubled 6 on
+    each; the dict it returns is gathered whole (its step too); "model.nothing" is said and not split; uninstall puts
+    the model's own forward back."""
+    got = _ranks(tmp_path)
     for one in got:
         assert one["seen_alone"] == [6, 6, 6, 6] and one["seen_split"] == [3, 3, 3, 3] and one["seen_again"] == [6] * 4
         assert one["max_abs"] <= 1e-6, one["max_abs"]
         assert one["again"] == one["alone"] and one["restored"] and one["patched"] == ["model"]
         assert one["said"] == ["cfg_parallel: model.nothing is not in this model: not split"]
     assert got[0]["split"] == got[1]["split"] and got[0]["alone"] == got[1]["alone"]
+
+
+def test_the_halves_cross_by_a_send_and_a_receive_and_each_process_ends_as_its_script_ends(tmp_path):
+    """Each call's two halves of an output go from one process to the other without a collective of torch.distributed's:
+    gloo frees a collective's tensors on a thread of its own after the call has returned, and a process whose Python is
+    ending by then is aborted, its work done (exit -6, on Python 3.12 and before:
+    https://github.com/pytorch/pytorch/issues/179238). Both exit 0 (_ranks), and cfg_parallel called none."""
+    got = _ranks(tmp_path)
+    ours = [{key: n for key, n in one["collectives"].items() if key.startswith(f"{cfg_parallel.__name__} ")}
+            for one in got]
+    assert ours == [{}, {}], got
+
+
+def test_the_halves_cross_with_their_own_card_the_processs_current_one(monkeypatch):
+    """Over NCCL, torch's batch_isend_irecv may hang where the current card is not the tensors' (its docs: "users must
+    set the current GPU device with `torch.cuda.set_device`"): a policy that puts its model on cuda:1 by itself has
+    cuda:0 for the current one. The halves cross with theirs, and the one before is current again. With no card here, a
+    tensor that says it is on one, torch.cuda.device and the exchange stood in for."""
+    import contextlib
+
+    import torch.distributed as dist
+
+    class OnItsCard(torch.Tensor):
+        is_cuda, device = True, torch.device("cuda:1")
+
+    current, crossed_on = ["cuda:0"], []
+
+    @contextlib.contextmanager
+    def device(card):
+        before, current[0] = current[0], str(card)
+        yield
+        current[0] = before
+
+    def crosses(ops):
+        crossed_on.append(current[0])
+        for kind, tensor, *_ in ops:
+            if kind is dist.irecv:
+                tensor.fill_(7.0)
+        return []
+
+    monkeypatch.setattr(torch.cuda, "device", device)
+    monkeypatch.setattr(dist, "P2POp", lambda *op: op)
+    monkeypatch.setattr(dist, "batch_isend_irecv", crosses)
+    whole = cfg_parallel._gathered(torch.ones(1, 2).as_subclass(OnItsCard), None, 1)
+    assert (crossed_on, current) == (["cuda:1"], ["cuda:0"])
+    assert whole.tolist() == [[7.0, 7.0], [1.0, 1.0]]           # rank 0's half first
 
 
 def test_a_group_of_any_size_but_two_is_refused_saying_how_to_start_it(monkeypatch):
@@ -176,8 +228,10 @@ class _Servers:
         base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT",
                                                                   "SEQ_SERVE_RANKS_PORT", "LOCAL_RANK")}
         for rank in range(world):
+            # rank 0 listens on every address for the others, which may be on another machine
             ranked = {} if world == 1 else {"WORLD_SIZE": str(world), "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
-                                            "MASTER_PORT": str(master), "SEQ_SERVE_RANKS_PORT": str(rankport)}
+                                            "MASTER_PORT": str(master), "SEQ_SERVE_RANKS_PORT": str(rankport),
+                                            "SEQ_TESTS_EVERY_ADDRESS": "1"}
             log = tmp / f"server-{world}-{rank}.log"
             self.logs.append(log)
             with open(log, "w") as out:

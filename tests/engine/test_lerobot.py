@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A LeRobot dataset read to train on (engine/lerobot.py): each example's pictures, numbers and actions are its own
 frame's, in both of LeRobot's forms, and a dataset this package wrote gives back what the robot sent."""
+import copy
 import gc
 import io
 import json
@@ -21,9 +22,16 @@ pq = pytest.importorskip("pyarrow.parquet")
 av = pytest.importorskip("av")
 
 from sequence_ai._core.dataset import write_steps  # noqa: E402
-from sequence_ai.engine import compiled, load  # noqa: E402
+from sequence_ai.engine import compiled, load, stack  # noqa: E402
 from sequence_ai.engine import lerobot as reader  # noqa: E402
-from sequence_ai.engine.lerobot import Episodes, Together, held_out, numbered, stats  # noqa: E402
+from sequence_ai.engine.lerobot import (  # noqa: E402
+    Episodes,
+    Together,
+    UntoldTask,
+    held_out,
+    numbered,
+    stats,
+)
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 
 FPS, LENGTHS = 20, (9, 14)                        # two episodes, one after the other
@@ -109,6 +117,64 @@ def test_each_example_is_its_own_frames(tmp_path, version, hz):
         wanted = [i, i + step, i + 2 * step]
         assert x["actions"].tolist() == [[min(t, last), -min(t, last)] for t in wanted]
         assert x["mask"].tolist() == [t <= last for t in wanted]
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_a_camera_is_read_under_the_name_it_is_given(tmp_path, version):
+    """`cameras`: {the name a policy, or its arm, reads: the dataset's own}."""
+    folder = lerobot(tmp_path / "d", version)
+    plain = Episodes(folder, hz=20, horizon=2)
+    data = Episodes(folder, hz=20, horizon=2, cameras={"up": "top"})
+    for i in (0, 7, TOTAL - 1):
+        seen, own = data[i]["observation"], plain[i]["observation"]
+        assert (seen.pop("observation.images.up") == own.pop("observation.images.top")).all()
+        assert sorted(seen) == sorted(own) == ["observation.state", "task"]
+    # another dataset, as far as going on with a run is concerned; and with none given, the one it always was
+    assert data.fingerprint() != plain.fingerprint() == Episodes(folder, hz=20, horizon=2, cameras={}).fingerprint()
+    # one of several datasets that has it under that name already is read as it is
+    assert Episodes(folder, hz=20, horizon=2, cameras={"top": "up"}).fingerprint() == plain.fingerprint()
+
+
+@pytest.mark.parametrize("cameras, says", [
+    ({"up": "front"}, "has no camera front to read as up: its cameras are side and top"),
+    ({"top": "side"}, "has a camera top of its own: to read its side as top, say which its top is read as too"),
+    ({"up": "top", "over": "top"}, "has one camera top, to be read as both up and over")])
+def test_a_camera_that_cannot_be_read_so_is_said_with_those_it_has(tmp_path, cameras, says):
+    with pytest.raises(InvalidRequest) as refused:
+        Episodes(two_cameras(tmp_path / "d"), hz=20, horizon=2, cameras=cameras)
+    assert str(refused.value) == f"{tmp_path / 'd'} {says}"
+
+
+def test_a_camera_named_as_openpis_scripts_name_one_is_read_by_a_name_of_that_kind(tmp_path):
+    """wrist_image_left, with no observation.images. before it, nor before the one it is read by."""
+    held = {name: np.full((3, 24, 32, 3), shade, np.uint8) for name, shade in (("wrist_image_left", 40), ("over", 200))}
+    data = Episodes(stills(tmp_path / "d", held), hz=FPS, horizon=1, cameras={"exterior_image_1_left": "over"})
+    seen = data[1]["observation"]
+    assert sorted(seen) == ["exterior_image_1_left", "task", "wrist_image_left"]
+    assert (seen["exterior_image_1_left"] == 200).all() and (seen["wrist_image_left"] == 40).all()
+    with pytest.raises(InvalidRequest, match="has no camera front to read as up: its cameras are over and wrist_im"):
+        Episodes(tmp_path / "d", hz=FPS, horizon=1, cameras={"up": "front"})
+
+
+def test_two_cameras_change_places(tmp_path):
+    folder = two_cameras(tmp_path / "d")
+    plain, turned = (Episodes(folder, hz=20, horizon=2, cameras=c)[3]["observation"] for c in (
+        None, {"top": "side", "side": "top"}))
+    assert (plain["observation.images.top"] != plain["observation.images.side"]).any()
+    for a, b in (("top", "side"), ("side", "top")):
+        assert (turned[f"observation.images.{a}"] == plain[f"observation.images.{b}"]).all()
+
+
+def two_cameras(folder):
+    """lerobot()'s, with a second camera whose picture is another."""
+    lerobot(folder, "v2.1")
+    info = json.loads((folder / "meta/info.json").read_text())
+    info["features"]["observation.images.side"] = info["features"]["observation.images.top"]
+    (folder / "meta/info.json").write_text(json.dumps(info))
+    for e, (first, last) in enumerate([(0, LENGTHS[0]), (LENGTHS[0], TOTAL)]):
+        video(folder / f"videos/chunk-000/observation.images.side/episode_{e:06d}.mp4",
+              [TOTAL - 1 - i for i in range(first, last)])
+    return folder
 
 
 def test_an_episode_is_a_failure_where_the_dataset_says_so(tmp_path):
@@ -439,8 +505,25 @@ def test_two_datasets_are_one_after_the_other_and_alike(tmp_path):
         Together([*parts, wide], ["hf://org/a", "./b", "./wide"])
 
 
-def test_a_robots_own_steps_with_no_task_say_what_to_record(tmp_path):
-    """Beside a dataset that has one: what its robot is told to send is what makes the two alike."""
+def test_what_robots_sent_as_plain_numbers_is_alike(tmp_path):
+    def sent(name, **said):
+        rows = []
+        for step in range(4):
+            rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20, "observation": {
+                          "state": np.array([step], np.float32), **said}},
+                     {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                      "outputs": {"actions": [[step, 0.5]]}}]
+        write_steps({"e": rows}, {}, str(tmp_path / name), hz=20)
+        return Episodes(tmp_path / name, hz=20, horizon=2)
+
+    one, other = (sent(name, gripper=0.5, closed=False) for name in ("one", "other"))
+    assert [Together([one, other])[i]["observation"]["gripper"] for i in (0, 7)] == [0.5, 0.5]
+    with pytest.raises(InvalidRequest, match=r"differ in gripper \(\(\) and none\)"):
+        Together([one, sent("without", closed=False)])
+
+
+def test_a_task_that_one_of_them_has_not_is_told_of_none_and_what_to_record_is_said(tmp_path):
+    """A policy that reads no task is trained on both; one that does is told what its robot is to send."""
     def sent(name, **said):
         rows = []
         for step in range(4):
@@ -456,9 +539,18 @@ def test_a_robots_own_steps_with_no_task_say_what_to_record(tmp_path):
     again = ": have the robot of ./runs send {} in its observations, and record it again"
     none, prompt = sent("none"), sent("prompt", prompt="fold")
     wrist = sent("wrist", **{"observation.wrist": np.zeros(2, np.float32)})
+    for one, other in ((public, none), (none, public)):
+        both = Together([one, other], ["hf://org/a" if data is public else "./runs" for data in (one, other)])
+        assert both.untold.dataset == "./runs"
+        assert both.untold.why == ("./runs says nothing of what its robot was asked to do, and the policy's loss reads "
+                                   "the task" + again.format('"task"') + ", or have the loss read none")
+        for i in (0, len(one) - 1, len(one), len(both) - 1):
+            assert both[i]["observation"]["task"] is both.untold
+        assert public[0]["observation"]["task"] == "fold", "each is as it was by itself"
+        assert "task" not in none[0]["observation"]
+    assert Together([public, none, sent("more")]).untold.dataset == none.folder
+    assert Together([none, sent("again")]).untold is None
     for one, other, differs in (
-            (public, none, "task (text and none)" + again.format('"task"')),
-            (none, public, "task (none and text)" + again.format('"task"')),
             (public, prompt, "prompt (none and text), task (text and none)" + again.format('"prompt" as "task"')),
             # a task would not make these alike
             (public, wrist, "observation.wrist (none and (2,)), task (text and none)"),
@@ -467,7 +559,24 @@ def test_a_robots_own_steps_with_no_task_say_what_to_record(tmp_path):
         with pytest.raises(InvalidRequest) as said:
             Together([one, other], named)
         assert str(said.value) == f"{named[0]} and {named[1]} cannot be trained on together: they differ in {differs}"
-    assert len(Together([public, sent("task", task="fold")])) == TOTAL + 4
+    told = Together([public, sent("task", task="fold")])
+    assert told.untold is None and [told[i]["observation"]["task"] for i in (0, TOTAL)] == ["fold", "fold"]
+
+
+def test_an_untold_task_is_handed_on_and_never_read():
+    """A loss may hold it, copy it and hand it to a model that reads none; whatever it does with its words stops it."""
+    task = UntoldTask("./runs", "send it")
+    batch = stack.stack([{"state": np.zeros(2, np.float32), "task": task}] * 2)["task"]
+    for held in (batch, copy.copy(batch), copy.deepcopy(batch), pickle.loads(pickle.dumps(batch)), batch[:2]):
+        assert [(type(one), one.why) for one in held] == [(UntoldTask, "send it")] * 2
+    assert task is not None and not any(hasattr(task, name) for name in ("to", "shape", "dtype", "__array__"))
+    reads = [str, repr, bool, len, list, set, hash, "{}".format, lambda t: f"Task: {t}", lambda t: "Task: %s" % t,
+             lambda t: "Task: " + t, lambda t: t + ".", lambda t: t == "", lambda t: "" != t, lambda t: t or "",
+             lambda t: {"fold": 1}.get(t), lambda t: "fold" in t, lambda t: t[0], lambda t: t.strip(),
+             lambda t: " ".join([t]), lambda t: [t] == [""], json.dumps, sorted]
+    for n, read in enumerate(reads):
+        with pytest.raises((InvalidRequest, AttributeError, TypeError)):
+            pytest.fail(f"read {n} got {type(read([task, task] if read in (set, sorted) else task)).__name__}")
 
 
 def test_what_this_package_wrote_is_what_the_robot_sent(tmp_path):
@@ -598,6 +707,11 @@ def test_what_it_does_not_read_is_left_out_and_named(tmp_path, mark):
     assert set(data.unread) == {"observation.images.depth", "observation.subtask"}
     assert "depth" in data.unread["observation.images.depth"]
     assert Episodes(lerobot(tmp_path / "plain", "v3.0"), hz=20, horizon=1).unread == {}
+    # one that says of a camera in words what it is, as sriramsk/droid_lerobot does
+    del info["features"]["observation.images.depth"], info["features"]["observation.subtask"]
+    info["features"]["observation.images.top"]["info"] = "Wrist camera image"
+    (folder / "meta/info.json").write_text(json.dumps(info))
+    assert Episodes(folder, hz=20, horizon=1).cameras == ["observation.images.top"]
 
 
 @pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="counts the files this process has open in /dev/fd")
@@ -881,6 +995,7 @@ def test_what_a_picture_is_decoded_from_is_kept_with_it(tmp_path, monkeypatch):
     moving(folder / VIDEO, frames=TOTAL, x264_params="keyint=1000:scenecut=0:bframes=0")
     data = Episodes(folder, hz=FPS, horizon=1)
     plain, decoded = pictures(data, range(TOTAL)), counted(monkeypatch, reader._Video, "at")
+    monkeypatch.setattr(reader, "_FILES", reader._Files())  # a video one of those threads left goes on where it is
     with reader._keeping(1 << 30):
         data[first + 5]
         assert {i for *_, i in reader._files().kept.held} == set(range(first, first + 6))

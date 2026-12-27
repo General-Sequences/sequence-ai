@@ -331,6 +331,7 @@ def test_two_lines_each_carry_the_stream_and_each_act_takes_the_first_answer():
             policy.observe({"k": np.int64(k)})
             answers.append(policy.act())
         each = policy.stats()["lines"]
+        assert policy._t._stream._by_lines              # one line may overtake the other (_asks_room)
         policy.close()
     assert answers == list(range(10))
     assert [line["line"] for line in each] == [_LOOPBACK, _LOOPBACK] and all(line["open"] for line in each)

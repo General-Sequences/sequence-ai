@@ -129,6 +129,10 @@ class CallMetrics:
     seen: Optional[tuple] = None
     let_go: bool = False
 
+
+    in_vain: bool = False
+    there: bool = False
+
     def finalize(self) -> None:
         """Derive `network_ms` from `rtt_ms` and the worker's `handler_ms`, applying None-not-zero.
 
@@ -306,16 +310,32 @@ class Reporter:
     def close(self, within_s: float = 5.0) -> None:
         """What is left sent, waited for `within_s` at most: on a network that is gone each batch takes its whole
         timeout, and what did not go by then is lost. Idempotent; never raises."""
+        thread = self._last()
+        if thread is not None:
+            thread.join(within_s)
+
+    def close_behind(self, within_s: float = 5.0) -> None:
+        """close(), waited for by the program's exit and not by its caller: what a connect() that failed has to report
+        goes beside its error, never before it."""
+        thread = self._last()
+        if thread is None:
+            return
+        try:
+            threading.Thread(target=thread.join, args=(within_s,), name="sequence-ai-reports").start()
+        except RuntimeError:
+            thread.join(within_s)
+
+    def _last(self) -> Optional[threading.Thread]:
+        """No report taken from here on, and the thread that sends what is left; None where nothing is sent."""
         with self._lock:
             if self._closed:
-                return
+                return None
             self._closed = True
             thread = self._thread
         self._wake.set()
         if thread is None:
             self._shut()
-        else:
-            thread.join(within_s)
+        return thread
 
     def _shut(self) -> None:
         """What it sent on closed, by the thread that sends once it has: never under a batch on its way."""

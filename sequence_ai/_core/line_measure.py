@@ -79,6 +79,11 @@ class Flow:
         elif at and (not self._took or at > self._took[-1][0]):
             self._took = _with(self._took, at, size)
 
+    @property
+    def late(self) -> bool:
+        """Whether answers come late now: none has come in time since the points began."""
+        return bool(self._came)
+
     def came(self, now: float) -> float:
         """What came a second: no more than was sent, so what the line carries only where that is more. 0: not
         measured."""

@@ -57,7 +57,6 @@ robot's first request. The observation is the one Octo's README names: `image_pr
 import sequence_ai
 
 policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")
-policy_user.wait_until_ready()
 prompt_user = "pick up the black block and put it in the box"
 policy_user.observe({"image": frame_user, "prompt": prompt_user})  # frame_user: the camera's
 chunk_user = policy_user.act()

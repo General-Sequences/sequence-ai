@@ -4,11 +4,13 @@ opened as the robot connects, its upgrade's answer saying what the worker takes;
 it while it opens, and for the next one after it breaks; what stopped it said - a network that lets no WebSocket through,
 a worker built before it took one, a worker that cannot be reached - and its observation posts queued on it with no thread
 waiting (submit_observe), the worker asked which it took when nothing else says it (ask_taken) - and one whose
-connection went silent dialed beside it, the robot's requests on the one that opens from there on (_dial_beside). The
+connection went silent dialed beside it, the robot's requests on the one that opens from there on (_dial_beside); one
+that shows no sign of an act sooner than that, the act going up both until either answers it (_act_beside). The
 stream itself is worker_stream's; the transport's own state - its lock and what is on its way - is the transport's.
 """
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import logging
@@ -18,7 +20,7 @@ import ssl
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
@@ -31,6 +33,7 @@ from . import redial as _redial
 from . import which as _which
 from . import worker_addresses as _addresses
 from . import worker_stream as _stream
+from .climb import GONE_S
 from .transport import Transport
 
 
@@ -57,8 +60,14 @@ SILENT_S = 3.0
 OUT_S, AGAIN_S, LEFT_S = 1.0, 0.5, 60.0
 
 
-_DIAL_S, _DIAL_LATER_S = 1.0, 5.0
+
+_DIAL_S, _DIAL_LATER_S, _DIAL_AGAIN_S = 1.0, 5.0, 0.5
 _OTHER = "its robot goes on on another connection"
+
+_RACE_S = 0.02
+
+
+_ACK_WAITS_S = 0.05
 
 _NO_WEBSOCKET = ("a robot's requests reach its worker on one WebSocket (wss, GET /stream), and the network between this "
                  "machine and its worker did not let it through")
@@ -125,6 +134,43 @@ _RUN_WITH_ONE = ("run it with `sequence serve`; an uvicorn of your own takes one
 def _takes(said: Mapping[str, str]) -> bool:
     """Whether the worker whose answer's headers are `said` says it takes a robot's messages as this side sends them."""
     return _stream.FORMAT in {part.strip().lower() for part in (said.get("x-seq-act-formats") or "").split(",")}
+
+
+def _ran_out(why: BaseException) -> bool:
+    """Whether nothing answered a dial in its time - and none said no."""
+    return isinstance(why, (TimeoutError, socket.timeout)) or getattr(why, "ran_out", False)
+
+
+def _reaches_s(dial: Any) -> float:
+    """How long a connection that `dial` got to its worker's machine is given to say more: three round trips, each as long
+    as TCP's took, _DIAL_S at least - a network left right after answers nothing on it, and another is dialed."""
+    return max(_DIAL_S, 3 * (dial.ms("connect_tcp") or 0.0) / 1000.0)
+
+
+def _says_of(stream: Any, rid: Optional[str], within_s: float, over: Callable[[], bool],
+             behind: int = 0) -> tuple[Optional[str], float]:
+    """(What the worker `stream` is open to says there of the act of request id `rid`: "running", "answered", "missing" -
+    or "idle", one from before it could say. None with no answer `within_s`, or once `over()`; how much longer it took
+    asked once again with `behind` bytes, as fast as the line is now. 0 where it has the act.)"""
+    def asks(size: int) -> tuple[Any, float]:
+        began = time.monotonic()
+        asked = stream.submit("GET", "/ping" + (f"?act={quote(rid)}" if rid else ""), [], bytes(size), control=True)
+        while not asked.done.wait(_RACE_S) and stream.alive and time.monotonic() - began < within_s and not over():
+            pass
+        return asked, time.monotonic() - began
+
+    asked, trip_s = asks(0)
+    if over() or not asked.done.is_set() or asked.answer is None:
+        return None, 0.0
+    try:
+        said = json.loads(asked.answer[2]) if asked.answer[0] == 200 else None
+    except ValueError:
+        said = None
+    act = said.get("act") if isinstance(said, dict) else None
+    act = act if isinstance(act, dict) and isinstance(act.get("running"), bool) else None
+    if act is not None and (act["running"] or act.get("answered")):
+        return "running" if act["running"] else "answered", 0.0
+    return "missing" if act is not None else "idle", asks(behind)[1] - trip_s if behind else 0.0
 
 
 def _is_local(host: str) -> bool:
@@ -226,19 +272,21 @@ class StreamLink:
                     asked = time.monotonic()
                     if self.dials:
                         bound = left
+                        dial, held, _ = self._dials_on(headers, [])
                         stream, trace, asked = _redial.first_dial(
-                            lambda bound, over: self._opened(headers, bound, quiet_s, on_quiet, self._new_trace(over)),
-                            lambda made: made[0].close("another connection to its worker opened first"),
-                            max(0.001, left), lambda: self._closed or self._given_up)
+                            dial, lambda made: made[0].close("another connection to its worker opened first"),
+                            max(0.001, left), lambda: self._closed or self._given_up,
+                            **({"every": lambda s: _DIAL_S, "hold": held, "stops": lambda why: not _ran_out(why)}
+                               if self.own else {}))
                     else:
                         stream, trace, asked = self._opened(headers, max(0.001, bound), quiet_s, on_quiet, trace)
                     self._warm_trace = trace
                 except Exception as exc:
                     trace = self._warm_trace = trace.went
-                    self.turned_away = self.dials and _redial.turned_away(exc)
+
+                    self.turned_away = self.dials and not self.own and _redial.turned_away(exc)
                     took = time.monotonic() - began
-                    ran_out = isinstance(exc, (TimeoutError, socket.timeout)) or getattr(exc, "ran_out", False)
-                    if ran_out and bound < left and not (self._closed or self._given_up):
+                    if _ran_out(exc) and bound < left and not (self._closed or self._given_up):
                         continue
                     self._stream_error = (exc if isinstance(exc, CertPinError)
                                           else _refused(exc, self._at, self._verify)
@@ -269,6 +317,8 @@ class StreamLink:
             opened_ms, tcp_ms = (time.monotonic() - asked) * 1000.0, trace.ms("connect_tcp")
             self.outside.ping_ms = (max(tcp_ms, opened_ms - tcp_ms - (trace.ms("start_tls") or 0.0)) if tcp_ms
                                     else opened_ms)
+            if not self._closed:
+                self._tell_untold(stream)
             with self._sends:
                 closed = self._closed
                 if not closed:
@@ -307,11 +357,17 @@ class StreamLink:
                         base: Optional[str] = None) -> Any:
         """The robot's stream at its worker's address (`base`: a line's own) - or, of several, at the first to open
         (worker_addresses.first_open), which its connections go by from here (_go_by). Of one it was never open at, the
-        platform is asked for another where this machine's network stops it (`ask`). `trace`: this try's, whose `went`
+        platform is asked for another where nothing answers there (`ask`). `trace`: this try's, whose `went`
         is left as the one that says how it went - None for a line's beside the first (_open_lines)."""
         def open_at(address: str, bound: float, told: Any) -> Any:
+            def goes_on(event: str, info: Any) -> None:
+                if event in _stream.STOPS_AT and self._closed:
+                    raise _stream.StreamClosed(_OTHER)
+                if told is not None:
+                    told(event, info)
+
             return _stream.open_stream(address, self._verify, headers, timeout_s=bound, options=self._stream_options,
-                                       quiet_s=quiet_s, on_quiet=on_quiet, trace=told, bind=bind)
+                                       quiet_s=quiet_s, on_quiet=on_quiet, trace=goes_on, bind=bind)
 
         before, ask = self._opened_at.get(bind), self.ask
         if len(self._addresses) == 1 and (ask is None or before is not None):
@@ -327,7 +383,7 @@ class StreamLink:
             mine = traces.setdefault(address, self._new_trace())
 
             def told(event: str, info: Any) -> None:
-                if event == "connection.start_tls.started" and over.is_set():
+                if event in _stream.STOPS_AT and over.is_set():
                     raise _stream.StreamClosed("another of its worker's addresses opened first")
                 mine(event, info)
                 further()
@@ -352,18 +408,18 @@ class StreamLink:
         def named() -> list:
             return [address for address in self._addresses if address not in order]
 
-        def more() -> Optional[list]:
-            if not stopped(order[0]):
-                return None
-            if not named() and not ask(self, bind):
+        def more(silent: bool) -> tuple:
+            if not all(map(stopped, order)):
+                return [], None
+            again_s = None if named() else ask(self, bind, silent)
+            if again_s is None and not named():
                 self.ask = None
-                return named() or None
-            return named()
+            return named(), again_s
 
         try:
             address, stream = _addresses.first_open(order, open_one, timeout_s, failed, uplink=bind,
                                                     again=before is not None, stopped=stopped,
-                                                    more=more if len(order) == 1 and ask is not None else None)
+                                                    more=more if ask is not None else None)
         except _addresses.NoneOpened as exc:
             if trace is not None:
 
@@ -436,15 +492,25 @@ class StreamLink:
             opening.set()
 
     def _route(self, request: Any) -> "_stream.WorkerStream":
-        """The stream a request goes on (worker_stream.StreamRouted): _open_stream, within the request's own bound."""
-        bounds = request.extensions.get("timeout") or {}
-        return self._open_stream(bounds.get("connect") or self._timeout_s)
+        """The stream a request goes on (worker_stream.StreamRouted): _open_stream, within the request's own bound. An
+        act that waited there for one to open, or on one that ended, is looked at once more: its episode may have ended
+        meanwhile, and its worker would wait for the observations that took back (_behind_frames)."""
+        within = (request.extensions.get("timeout") or {}).get("connect") or self._timeout_s
+        if _stream.AFTER in request.extensions and (_stream.AGAIN in request.extensions or not self.streaming):
+            self._open_stream(within)
+            self._behind_frames(request.extensions[_stream.AFTER], 0.0)
+        return self._open_stream(within)
 
     @property
     def streaming(self) -> bool:
         """Whether the robot's stream to this worker is open now."""
         stream = self._stream
         return stream is not None and stream.alive
+
+    @property
+    def reached(self) -> bool:
+        """Whether its robot ever had a connection open to this worker: this one, or one before it."""
+        return bool(self._opened_at) or self.was_reached
 
     @property
     def latest_only(self) -> bool:
@@ -499,12 +565,13 @@ class StreamLink:
         return False
 
     def submit_observe(self, body: bytes, episode: Optional[str] = None, *,
-                       done: Callable[[Optional[BaseException], Optional[float]], None]) -> bool:
+                       done: Callable[[Optional[BaseException], Optional[float]], None],
+                       again: Optional[Callable[[], bytes]] = None) -> bool:
         """One observation post queued on the robot's stream now, behind every request handed over before it, never
         waiting (observe_stream queues them under its lock, in the order it picks them): True, and `done(error,
         write_s)` called once it is taken - None - or refused or lost: what post_observe raises; and how long its
-        writing took, where it was written. False while no stream is open, or none this post was made for (compress.
-        Diffed): it waits for one by post_observe."""
+        writing took, where it was written. `again` makes `body` once more (WorkerStream.submit). False while no stream
+        is open, or none this post was made for (compress.Diffed): it waits for one by post_observe."""
         stream = self._stream
         if stream is None or not stream.alive:
             return False
@@ -533,7 +600,7 @@ class StreamLink:
         with self._sends:
             self._on_way += 1
         try:
-            stream.submit("POST", _observe.PATH, headers, body, silent=True, on_done=finished, key=episode)
+            stream.submit("POST", _observe.PATH, headers, body, silent=True, on_done=finished, key=episode, again=again)
         except _stream.StreamClosed:
             self._done()
             return False
@@ -573,9 +640,162 @@ class StreamLink:
         if stream.unheard_s() >= ASK_S and now - self._sought_at >= ASK_S:
             self._sought_at = now
             stream.ping()
-        if self._answers_pings and not self._beside and stream.silent_s() >= SILENT_S:
+        if self._answers_pings and stream.silent_s() >= SILENT_S:
+            if self._raced is stream:
+                self._raced = None
+            elif not self._beside:
+                self._beside = True
+                threading.Thread(target=self._dial_beside, args=(stream,), daemon=True, name="seq-stream-beside").start()
+
+    def climb(self, rid: Optional[str]) -> Any:
+        """The act of request id `rid` on its way up the robot's stream (climb.Climb). None where none is, or no
+        stream is open."""
+        stream = self._stream
+        return stream.climb(rid) if stream is not None and stream.alive else None
+
+    def beside(self, climb: Any, rid: Optional[str]) -> None:
+        """The worker of an act whose stream shows no sign of it, `climb`, dialed beside that (_act_beside), once at a
+        time: where the act goes on two already, and that stream is the newer, one of them is let go first. Not over
+        several lines: an act is on each of them."""
+        if self._stream is not climb.stream or not isinstance(climb.stream, _stream.WorkerStream):
+            return
+        if self._raced is climb.stream:
+            self._raced = None
+        elif not self._beside:
             self._beside = True
-            threading.Thread(target=self._dial_beside, args=(stream,), daemon=True, name="seq-stream-beside").start()
+            threading.Thread(target=self._act_beside, args=(climb, rid), daemon=True, name="seq-stream-beside").start()
+
+    def _act_beside(self, climb: Any, rid: Optional[str]) -> None:
+        """An act's worker dialed beside the stream it went on, and asked there whether it has it. What that stream has
+        not brought goes on both from there on - the act alone, where its worker has it, or answered it - and the one
+        that answers it first is the robot's, the other cut. A stream that goes on before that, or that its worker
+        answers something on, is kept: on a line that is only slow the dial comes behind what it brings. Once both have
+        some of it, the one with less of it left is - and so where the newer shows no sign of the act either: its robot
+        left its network, and both died with it. The next goes beside the one kept (beside, look_for_silence), and so on
+        for as long as the act is waited for.
+        WHY both: a line that stood still for a moment, or that others fill, may bring the rest of a picture sooner than
+        another connection all of it. And one that lost packets waits before it sends them again, for seconds, where
+        another goes at once.
+        WHY the new one is timed where a proxy on the way took all of it, or all it has room for: nothing on the old one
+        says whether it brings that on, slowly, and its pictures went up twice for that, or five times. A ping among each
+        would, and holds up every quick act's answer. Slow, the new one is kept till the old one had the time it takes."""
+        old, fresh, went, neither = climb.stream, None, False, False
+        began = since = time.monotonic()
+
+        def back() -> bool:
+            return (climb.moved() or 0.0) > since
+
+        def over() -> bool:
+            return (self._closed or self._given_up or self._stream is not old or not old.alive or climb.done() or back()
+                    or not self.running())
+
+        try:
+            fresh, dials = self._dialed(over)
+            self._beside_till = max(self._given(t, time.monotonic()) for t in dials)
+            takes = math.inf
+            while True:
+                part = _stream.PART_BYTES if climb.taken() else 0
+                says, took_s = _says_of(fresh, rid, max(map(_reaches_s, dials)), over, part) if _takes(
+                    fresh.said) else (None, 0.0)
+                if says is None:
+                    return
+                once, takes = takes == math.inf, min(takes, took_s)
+                if not part or says not in ("missing", "idle") or takes <= _ACK_WAITS_S:
+                    break
+                if once:
+                    continue
+                if not climb.gives(part / takes, SILENT_S):
+                    break
+                while not over() and not climb.lost(True):
+                    self._warm_stop.wait(_RACE_S)
+            past = self._tell_untold(fresh)
+            since = time.monotonic()
+            old.hands_over(fresh, functools.partial(self._goes_on, fresh),
+                           climb.pending if says in ("running", "answered") else None, past)
+            went, self._raced = True, fresh
+            while (climb.episode not in past and fresh.alive and old.alive and not self._closed and not climb.done()
+                   and old.climb(rid) is climb and not back() and self._raced is fresh):
+                self._warm_stop.wait(_RACE_S)
+            neither = self._raced is not fresh
+            more = climb.to_bring() - (fresh.climb(rid) or fresh).to_bring()
+
+            sooner = more < 0 if neither else more <= 0 and back()
+            if self._closed:
+                fresh.close(_OTHER, cut=True)
+            elif old.alive and (climb.pending.by is None if climb.done() else sooner or not fresh.alive):
+                went = False
+                if self._stream is fresh:
+                    fresh.hands_over(old, functools.partial(self._goes_on, old))
+            else:
+                _log.debug("an act's stream passed none of it on, and its worker answered on another connection: the "
+                           "robot goes on there")
+                old.left = True
+        except Exception as exc:
+            _log.debug("an act's worker dialed beside its stream: %s", why_not_opened(exc))
+        finally:
+            self._beside_till, self._raced = 0.0, None
+            if not went and old.alive and back():
+                old.went_on()
+            lost = old if went else fresh
+            if lost is not None:
+                lost.close(_OTHER, cut=True)
+            if went and self.on_open is not None:
+                self.on_open(self)
+            if not went and not neither and not over():
+                self._warm_stop.wait(max(0.0, began + _DIAL_S - time.monotonic()))
+            self._beside = False
+
+    def _goes_on(self, stream: Any) -> None:
+        """`stream` the robot's from here on."""
+        self._stream = stream
+        self._learn_formats(stream.said.get("x-seq-act-formats"))
+        self.runs = _which.opened(stream.said)
+
+    def given_beside(self) -> float:
+        """Till when a worker that a dial beside the robot's stream reached, its machine or a proxy, has to say more
+        there. 0 with none."""
+        return max([self._beside_till, *(self._given(t, t.began("connect_tcp") + t.ms("connect_tcp") / 1000.0)
+                                         for t in list(self._going) if t.ms("connect_tcp") is not None)])
+
+    def _given(self, dial: Any, since: float) -> float:
+        """Three round trips from `since`, each as long as `dial`'s TCP connection took - for TLS, the upgrade, and the
+        act asked after there -, and a question's time: a slow line holds each. GONE_S at most."""
+        return since + min(GONE_S, 3 * (dial.ms("connect_tcp") or 0.0) / 1000.0 + self.network_probe_budget())
+
+    def _dialed(self, over: Callable[[], bool]) -> tuple[Any, list]:
+        """The robot's stream opened once more while the last one is open yet, by dials one after another until `over()`
+        (redial.first_dial): it, and each dial's trace."""
+        dial, held, dials = self._dials_on(dict(self._headers), self._going)
+        return _redial.first_dial(dial, lambda late: late[0].close(_OTHER), math.inf, over,
+                                  every=lambda s: _DIAL_AGAIN_S if s < _DIAL_AGAIN_S else _DIAL_S if s < 60.0 else
+                                  _DIAL_LATER_S, hold=held)[0], dials
+
+    def _dials_on(self, headers: dict, going: list) -> tuple[Callable, Callable[[], bool], list]:
+        """For redial.first_dial: one dial of the robot's stream; whether those that got to its worker's machine may say
+        more yet; and each dial's trace, those not over in `going` too.
+        They may for _reaches_s - and for as long as that machine has all that was sent it: a worker held up whole answers
+        all of them at once, and one of the platform's keeps a robot 8 connections, the newest. Else the network went once
+        more."""
+        dials, waits = [], []
+        quiet_s, on_quiet = self.quiet if self.quiet is not None else (None, None)
+
+        def dial(bound: float, opened: threading.Event) -> tuple:
+            trace = self._new_trace(opened)
+            for each in (dials, waits, going):
+                each.append(trace)
+            try:
+                return self._opened(headers, bound, quiet_s, on_quiet, trace)
+            finally:
+                waits.remove(trace)
+                going.remove(trace)
+
+        def held() -> bool:
+            now = time.monotonic()
+            return any(t.ms("connect_tcp") is not None and
+                       (now < t.began("connect_tcp") + t.ms("connect_tcp") / 1000.0 + _reaches_s(t) or t.taken())
+                       for t in list(waits))
+
+        return dial, held, dials
 
     def _dial_beside(self, silent: Any) -> None:
         """The worker of a robot whose stream is `silent` dialed beside it, and the robot's requests on the connection
@@ -590,22 +810,8 @@ class StreamLink:
                     or silent.silent_s() < SILENT_S or not self.running())
 
         began, fresh, went = time.monotonic(), None, False
-        dials, going = [], []
-        quiet_s, on_quiet = self.quiet if self.quiet is not None else (None, None)
-
-        def dial(bound: float, opened: threading.Event) -> tuple:
-            trace = self._new_trace(opened)
-            dials.append(trace)
-            going.append(trace)
-            try:
-                return self._opened(dict(self._headers), bound, quiet_s, on_quiet, trace)
-            finally:
-                going.remove(trace)
-
         try:
-            fresh = _redial.first_dial(dial, lambda late: late[0].close(_OTHER), math.inf, over,
-                                       every=lambda s: _DIAL_S if s < 60.0 else _DIAL_LATER_S,
-                                       hold=lambda: any(t.ms("connect_tcp") is not None for t in list(going)))[0]
+            fresh, dials = self._dialed(over)
             until, out = time.monotonic() + AGAIN_S, any(t.took_s("connect_tcp") >= OUT_S for t in dials)
             if not out:
                 left = self._left_unseen[0] if began - self._left_unseen[1] < LEFT_S else 0
@@ -617,6 +823,7 @@ class StreamLink:
                 if fresh.unheard_s() >= ASK_S and not fresh.silent_s():
                     fresh.ping()
             if not over() and fresh.alive and fresh.silent_s() < SILENT_S and _takes(fresh.said):
+                self._tell_untold(fresh)
                 with self._sends:
                     went = not self._closed and self._stream is silent
                     if went:
@@ -707,14 +914,24 @@ class StreamLink:
                 with self._sends:
                     self._on_way += 1
             try:
-                asked.append(stream.submit("POST", "/act/episode_end", [["content-type", "application/json"]],
-                                           json.dumps({"episode_id": episode}).encode(),
-                                           on_done=(lambda _: self._done()) if on_way else None).done)
+                asked.append(self._end_on(stream, episode, self._done if on_way else None).done)
             except _stream.StreamClosed:
                 if on_way:
                     self._done()
                 break
         return asked
+
+    def _end_on(self, stream: Any, episode: str, done: Optional[Callable[[], None]] = None) -> Any:
+        """`episode`'s end queued on `stream`: `untold` no more once its worker answered it. `done()` once it is over."""
+        untold = self.untold
+
+        def over(end: Any) -> None:
+            if end.answer is not None:
+                untold.pop(episode, None)
+            if done is not None:
+                done()
+        return stream.submit("POST", "/act/episode_end", [["content-type", "application/json"]],
+                             json.dumps({"episode_id": episode}).encode(), on_done=over, key=episode)
 
     def post_heartbeat(self, body: dict) -> None:
         """The robot's SDK heard from (heartbeat.py): one message on the robot's stream, ahead of everything waiting - no

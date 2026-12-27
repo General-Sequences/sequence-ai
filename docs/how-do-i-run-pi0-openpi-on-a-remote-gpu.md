@@ -141,13 +141,42 @@ connect to it as it is. Two ways to move the server:
 
 - **openpi's own server in a container, the robot's code unchanged.** On General Sequences, your server's image runs as
   it is ([Containers](https://generalsequences.com/docs/container/)): `sequence connect` on the robot opens its port at
-  `localhost:8000`, and `WebsocketClientPolicy("localhost", 8000)` connects there. The image has to be public: one that
-  needs a login is refused.
+  `localhost:8000`, and `WebsocketClientPolicy("localhost", 8000)` connects there. The image has to be public, and so has
+  the checkpoint its server loads: an image that needs a login is refused, and a container is given no secret.
 - **The policy above, one call changed on the robot.** Where your code calls `client_user.infer(observation_user)`, call
   `policy_user.observe(observation_user)` and then `policy_user.act()`: the same keys go in, and what openpi's `infer()`
   returns comes back. Where it calls `reset()`, or starts a new episode, call `policy_user.end_episode()`.
+
+Where openpi-client's `ActionChunkBroker` or `Runtime` makes that call for you, `pip install sequence-ai` in the Python
+that has `openpi_client`, and change the line that makes the `WebsocketClientPolicy`:
+
+```python
+from openpi_client import action_chunk_broker, base_policy
+
+import sequence_ai
+
+
+class SequencesPolicy_user(base_policy.BasePolicy):     # in WebsocketClientPolicy's place
+    def __init__(self, address_user, **options_user):
+        self.policy_user = sequence_ai.connect(address_user, **options_user)
+
+    def infer(self, obs):
+        self.policy_user.observe(obs)
+        return self.policy_user.act()
+
+    def reset(self):
+        self.policy_user.end_episode()
+
+
+robot_user = action_chunk_broker.ActionChunkBroker(
+    SequencesPolicy_user("http://YOUR_GPU:8000", token="..."), action_horizon=8)
+```
 
 ## Where the GPU comes from
 
 Any GPU the robot can reach on port 8000. [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md)
 covers the case where you have none nearby. The robot connects to that GPU's address.
+
+On General Sequences, `sequence deploy` run in your openpi checkout makes the policy's image from the checkout's
+`uv.lock`. lerobot brings `evdev`, which reads a keyboard and has no wheel, so the build stops at it: leave it out with
+`image=sequence_ai.Image.from_project(exclude=["evdev", "pynput"])` in `@sequence_ai.policy`.

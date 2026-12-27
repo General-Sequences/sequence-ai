@@ -14,7 +14,8 @@ call is sent with the key alone.
 
 What a machine lacks for sequence-cloud is read off sequence-ai's own requirement on it - pyproject.toml's line, its
 marker as the installed metadata keeps it - with the marker's own grammar (PEP 508), so the machines named here are the
-ones pip brings sequence-cloud to, and no list of them is kept anywhere else (tests/test_dependency_markers.py).
+ones pip brings sequence-cloud to, and no list of them is kept anywhere else (tests/test_dependency_markers.py). But for
+a free-threaded Python, which no marker names: sequence-cloud's compiled modules load on none.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import os
 import platform
 import re
 import sys
+import sysconfig
 from importlib import metadata
 from typing import Any
 
@@ -79,16 +81,18 @@ def install() -> str:
 
 
 def lacks() -> list[str]:
-    """Each part of sequence-ai's requirement on sequence-cloud this machine does not meet, said: its Python, its
-    implementation, or the machine itself; [] where pip brings sequence-cloud, and where no marker limits it."""
-    marker = _marker()
+    """Each thing sequence-cloud needs that this machine does not have, said; [] where pip brings it. A Python with the
+    GIL, in the words its install stops with (sequence-cloud's tools/wheels/assemble.py); and each part of sequence-ai's
+    requirement on it - its Python, its implementation, or the machine itself -, none where no marker limits it."""
+    here, marker = _here(), _marker()
+    python = f"python{here['python_version']}"
+    lacking = [f"it needs a Python with the GIL: {python}, not {python}t"] if here.get("free_threaded") else []
     if marker is None:
-        return []
-    here = _here()
+        return lacking
     tree = _Marker(marker).parse()
 
     parts = tree[1] if tree[0] == "and" else [tree]
-    return [_said(part, here) for part in parts if not _holds(part, here)]
+    return lacking + [_said(part, here) for part in parts if not _holds(part, here)]
 
 
 def _marker() -> str | None:
@@ -106,8 +110,9 @@ def _marker() -> str | None:
     return None
 
 
-def _here() -> dict[str, str]:
-    """What a marker reads of this machine, by PEP 508's names, as pip reads them when it chooses what to install."""
+def _here() -> dict[str, Any]:
+    """What a marker reads of this machine, by PEP 508's names, as pip reads them when it chooses what to install - and
+    `free_threaded`, whether its Python was built without the GIL, which none reads."""
     v = sys.implementation.version
 
     tail = "" if v.releaselevel == "final" else f"{v.releaselevel[0]}{v.serial}"
@@ -117,7 +122,8 @@ def _here() -> dict[str, str]:
             "implementation_name": sys.implementation.name,
             "implementation_version": f"{v.major}.{v.minor}.{v.micro}{tail}",
             "sys_platform": sys.platform, "platform_machine": platform.machine(), "platform_system": platform.system(),
-            "platform_release": platform.release(), "platform_version": platform.version(), "os_name": os.name}
+            "platform_release": platform.release(), "platform_version": platform.version(), "os_name": os.name,
+            "free_threaded": bool(sysconfig.get_config_var("Py_GIL_DISABLED"))}
 
 
 

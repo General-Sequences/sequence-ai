@@ -54,13 +54,16 @@ class Trained(dict):
     """The weights training changes, {name: tensor}, with `lora` as trainable() was given it (None: the weights
     themselves), `dtypes`, the dtype each had before it was trained in float32, `began`, every weight of the policy as
     prints() told it before the training, its axes too, `over`, those that are not trained so told, which these are
-    nothing without, and `still`, the bits of those, added up: one that is another later moved with these."""
+    nothing without, and `still`, the bits of those, added up: one that is another later moved with these. `counts`,
+    where the policy takes its own steps (None: it does not): torch's count of the changes made to each of those, which
+    a step may put in another order and leave its sum as it was."""
 
     lora: Optional[dict] = None
     dtypes: dict = {}
     began: dict = {}
     over: dict = {}
     still: dict = {}
+    counts: Optional[dict] = None
 
 
 def tensors_of(policy: Any) -> dict:
@@ -347,10 +350,14 @@ def _marked(policy: Any, mark: str) -> Any:
 def changed(policy: Any, weights: Trained) -> dict:
     """{name: tensor} of all that `policy`, once its `weights` (trainable's) are trained, answers by and its own do not
     give: these, the buffers of its state, and each weight that takes no gradient and moved with them."""
-    rest = {n: t for n, t in tensors_of(policy).items() if n in weights.still}
-    moved = {n: rest[n] for n, bits in _bits(rest).items() if bits != weights.still[n]}
+    ours, counts = tensors_of(policy), weights.counts
+    rest = {n: t for n, t in ours.items() if n in weights.still}
+    moved = {n: rest[n] for n, bits in _bits(rest).items() if bits != weights.still[n]
+             or counts is not None and (rest[n].is_inference() or counts[n] != rest[n]._version)}
+    # a step of the policy's own may have made a network anew, a target one, whose weights are not those of `weights`
+    now = weights if counts is None else {n: ours.get(n, t) for n, t in weights.items()}
     buffers = {n: module._buffers[key] for n, (module, key) in buffers_of(policy).items()}
-    return {**weights, **moved, **{n: b for n, b in buffers.items() if b is not None}}
+    return {**now, **moved, **{n: b for n, b in buffers.items() if b is not None}}
 
 
 def save(policy: Any, weights: Trained, folder: str | os.PathLike, about: Optional[Mapping] = None,
@@ -486,7 +493,8 @@ def lay(folder: str | os.PathLike, policy: Any) -> int:
     """What training changed (`folder`, save's) laid over `policy`, built from the weights it was trained from, once the
     statistics of what it was trained on are handed to its @seq.stats method: how many weights changed. One that holds
     none of the module that was trained is handed them by its @seq.trained method (_handed). InvalidRequest, and none
-    changed, where it holds one the policy has no place for, or the policy was built from other weights."""
+    changed, where it holds one the policy has no place for, or the policy was built from other weights: but for those
+    of a module that the training alone had, and did not change, a teacher."""
     import torch
 
     said, held = about(folder), read(folder)
@@ -510,16 +518,42 @@ def lay(folder: str | os.PathLike, policy: Any) -> int:
                                  "        for name, change in changed.items():\n"
                                  "            self.params[name] = change(self.params[name])")
     lost = [*(n for n, (_, b) in pairs.items() if n not in ours or b is None), *_no_place(policy, rest)]
+    alone = _training_alone(policy, {*lost, *over}, began)
     if lost:
+        part = next((alone[n] for n in lost if n in alone), None)
         raise InvalidRequest(f"the trained weights are of another version of this policy: {len(lost)} of its "
-                             f"{len(pairs) + len(rest)} weights have no place in it, {lost[0]} among them")
-    _over_these(over, prints({n: ours[n] for n in over if n in ours}))
+                             f"{len(pairs) + len(rest)} weights have no place in it, {lost[0]} among them" + (
+                                 f". Training changed {part}, which this policy has none of: make it in the "
+                                 "constructor whether or not that is handed `training`" if part else ""))
+    _over_these({n: was for n, was in over.items() if n not in alone}, prints({n: ours[n] for n in over if n in ours}))
     put(policy, rest)
     with torch.inference_mode():
         for name, (a, b) in pairs.items():
             weight = ours[name]
             weight.copy_(_with(weight, a, b, lora))
     return len(pairs) + len(rest)
+
+
+def _training_alone(policy: Any, names: set, began: Mapping) -> dict:
+    """{name: its part of the policy} of those of `names` that are of a module only the training had, a teacher or a
+    critic, which `policy` makes where its constructor is handed `training`: none of its modules is where theirs was.
+    None of them where its constructor takes no `training`, or where it has a weight that is not one of those the
+    training `began` with, a module by another name: it is another version."""
+    from sequence_ai.base.construct import taken
+
+    if not taken(type(policy), {"training": True}) or not set(tensors_of(policy)) <= set(began):
+        return {}
+    has = [path for root, module in modules_of(policy).items()
+           for path in ([_name(root)] if root else [name for name, _ in module.named_children()])]
+    alone = [n for n in (*began, *names) if n in names and "." in n and not any(n.startswith(f"{p}.") for p in has)]
+
+    def part(name: str) -> str:
+        """The first of the modules it is in that none of the policy's are in too: nets.critic beside nets.actor."""
+        words = name.split(".")
+        return next(at for at in (".".join(words[:i + 1]) for i in range(len(words)))
+                    if not any(p == at or p.startswith(f"{at}.") for p in has))
+
+    return {name: part(name) for name in alone}
 
 
 def _with(weight: Any, a: Any, b: Any, lora: Mapping) -> Any:

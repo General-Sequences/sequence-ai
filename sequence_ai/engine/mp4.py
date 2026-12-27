@@ -37,10 +37,10 @@ def shown(path: str | os.PathLike) -> tuple:
             if kind == b"moof" or not at and kind != b"ftyp":
                 return _demuxed(path)
             if kind == b"moov":
+                if at + length > size:                  # before the rest of the file is read for it
+                    raise ValueError(_cut(size, at + length))
                 f.seek(at + skip)
                 moov = f.read(length - skip)
-                if at + length > size:
-                    raise ValueError(_cut(size, at + length))
             at += length
     if not moov:
         raise ValueError("it holds no list of its frames, as a video that was cut short does")

@@ -129,16 +129,17 @@ def shown_lines(shown: Mapping) -> list:
     return lines
 
 
-def column_lines(dataset: Any, data: Any, *, arm: bool = False) -> list:
+def column_lines(dataset: Any, data: Any, *, arm: bool = False, handed: Iterable[str] = ()) -> list:
     """What `sequence train` says of the columns of `dataset`, which `data` (engine.lerobot.Episodes) read: each that is
     not read, and, where none is named observation., what is taken for what its robot saw. An `arm` is handed every
-    column by its name, whatever it is taken for."""
-    from sequence_ai.engine.lerobot_check import passed_by
+    column by its name, whatever it is taken for, and the policy's loss those of its arguments `handed`."""
+    from sequence_ai.engine.lerobot_check import columns_named, passed_by
 
     features = data.info["features"]
     others, seen = passed_by(features), [*data.cameras, *data.numbers, *data.maps]
+    own = {column for name in handed for column in columns_named(features, name)}
     lines = [f"{dataset}: {column} is not read: {why}" for column, why in data.unread.items()
-             if not (arm and column in others)]
+             if not (arm and column in others) and column not in own]
     if arm or not seen or any(k.startswith("observation.") for k in features):
         return lines
     more = [f"{len(seen) - _LINES:,} more"] * (len(seen) > _LINES)

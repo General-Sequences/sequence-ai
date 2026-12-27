@@ -226,6 +226,45 @@ def test_an_episode_taken_on_from_its_saved_state_goes_on_without_a_start_its_lo
     assert [c[:2] for c in a._inst.calls] == [("end", "e1")]
 
 
+def _filmed(n: int, keyframes: set) -> list:
+    """`n` observations with a camera's picture each, as their robot's SDK encodes it: its keyframes those of
+    `keyframes`."""
+    np = pytest.importorskip("numpy")
+    camera, made = marked.encoder("video", clock=lambda: 0.0), []
+    for k in range(n):
+        if k in keyframes:
+            camera.force_keyframe()
+        made.append({"x": k, "cam": camera.encode(np.full((32, 32, 3), 40 + 9 * k, "uint8"))})
+    assert {k for k, frame in enumerate(made) if frame["cam"]["kf"]} == keyframes
+    return made
+
+
+def _taken_on(through: int, first: int, frames: list) -> tuple:
+    """What a copy says on its log, what it answers each frame, and what its policy saw: an episode saved through
+    `through`, its robot sending again all it kept, from `first`."""
+    a, said = _adapter(), []
+    a._obs._say = said.append
+    a.restore_episode("e1", state={"seen": list(range(through + 1))}, steps=1, through=through)
+    answers = [a.observe(frame, episode_id="e1", seq=n) for n, frame in enumerate(frames) if n >= first]
+    return a, said, answers
+
+
+def test_what_is_sent_again_from_before_the_saved_state_is_no_gap_told_wherever_it_begins():
+    """A robot sends all it kept, which begins between two keyframes as often as not: those up to the next are decoded
+    from nothing, and the state read back holds them already. Its owner is not told of frames left out."""
+    a, said, answers = _taken_on(through=8, first=3, frames=_filmed(12, {0, 6}))
+    assert said == [] and all(answer["ok"] for answer in answers), (said, answers)
+    assert a.infer(episode_id="e1")["seen"] == list(range(12))
+
+
+def test_a_frame_after_the_saved_state_that_follows_a_gap_is_told():
+    """No keyframe among those sent again: the first the policy has not had is read from nothing, and lost to it."""
+    _, said, answers = _taken_on(through=8, first=3, frames=_filmed(12, {0}))
+    assert said == ["episode e1: frame 9's cam follows a gap in its stream and is no keyframe - frames left out until "
+                    "its next keyframe"]
+    assert [answer["ok"] for answer in answers] == [True] * 6 + [False] * 3
+
+
 class _Counts(_Hooked):
     """No observe function, its acts together: counts them in its episode's state, which holds the server's record of
     the robot's observations, and raises, that count written, where one says so."""

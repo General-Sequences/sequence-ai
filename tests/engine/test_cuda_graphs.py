@@ -1081,6 +1081,28 @@ def test_a_module_that_reads_its_inputs_strides_answers_on_replay_as_in_eager_mo
     assert graphed.report()["shapes"] == 1 and torch.equal(replayed, torch.ones(3, 4)), replayed
 
 
+@pytest.mark.parametrize("given", [
+    lambda n: torch.arange(4.0).view(1, 4)[:, n], lambda n: torch.arange(4.0)[n].expand(1),
+    lambda n: torch.complex(torch.arange(4.0), torch.ones(4) * n).conj(),
+    lambda n: torch.complex(torch.zeros(1), torch.ones(1) * n).conj().imag],
+    ids=["a column of a table of one row", "expanded to a batch of one", "a conjugate", "its imaginary part"])
+def test_an_input_that_torch_reads_no_bytes_of_as_it_lies_is_captured_all_the_same(cuda_names, given):
+    """A denoiser's time, times[:, step] or t.expand(batch), where it acts for one robot; and one marked as another than
+    its memory. Each step's is told from the one its graph was captured on: held once more to eager mode (`unseen`)."""
+    graphed = cuda_graphs.Graphed(_AddOne(), "step", say=lambda line: None, capture=_replays_on_cpu)
+    with torch.inference_mode():
+        assert all([torch.equal(graphed(given(n)), given(n) + 1) for n in range(4)])
+    assert (graphed.report()["shapes"], graphed.report()["unseen"], graphed.report()["eager"]) == (1, [0], [])
+
+
+def test_a_tensors_bytes_are_those_it_is_read_as():
+    """Not those next to one another in its memory from its first on: of a transposed one, of every other of a row."""
+    table = torch.arange(6.0).view(2, 3)
+    for value in (table.t(), table[:, ::2], table[:, 1:2], table[1:]):
+        assert cuda_graphs._bytes(value).tolist() == list(value.contiguous().numpy().tobytes())
+    assert not cuda_graphs.same(table[:, 1], table[1, 1:]) and cuda_graphs.same(table[:, 1], torch.tensor([1.0, 4.0]))
+
+
 def test_a_dense_input_of_an_expanded_ones_size_is_a_shape_of_its_own_as_before(cuda_names):
     """A dense input the size of the expanded one: a shape of its own (its key holds its strides), its buffer its own
     strides over storage of its own size, and each answered as eager mode answers."""

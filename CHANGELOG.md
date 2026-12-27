@@ -3,6 +3,270 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.82.0 — 2026-12-25
+
+You can write a training loop of your own, a robot's program with ROS in it stops its arm itself when told to stop, and an act whose network breaks is answered sooner.
+
+### Added
+
+- A training loop of your own steps by your `@sequence_ai.step`, hands your loss dataset columns by name, and uploads with `sequence_ai.volume_put()`, as [`examples/training_loop/loop.py`](https://github.com/General-Sequences/sequence-ai/blob/main/examples/training_loop/loop.py) shows.
+
+### Fixed
+
+- While your arm moves, `policy.stats()` gives the last cost it heard, or none yet: called right after `end_episode()`, it waits for what the episode cost.
+- A denoiser given its time as `times[:, step]` or `t.expand(batch)` gets a CUDA graph where it acts for one robot too, where its capture failed before.
+
+### Upgrading
+
+A robot's program with ROS 2 in it ends by itself when `SIGTERM` or `SIGHUP` tells it to stop, as systemd and
+`docker stop` do: `rclpy.ok()` turns False, your loop ends, and what stops your arm runs. Since 0.36.6, `connect()` had
+it ended on the spot, and nothing of yours ran. So does one with ROS 1 that calls `rospy.init_node()` after `connect()`,
+by `rospy.is_shutdown()`. The program has 3 s: one still running then is ended, its slot given back. A loop that does
+not look at `rclpy.ok()` moves the robot for up to 3 s after the signal now, where it stopped at once: look at it in
+your loop. Where lowering your arm takes longer than that, take the signal yourself with `signal.signal()`: sequence-ai
+leaves a handler of your own as it is. A program with no ROS in it ends at once, as before.
+
+With ROS 1, a program told to stop while it observes no longer hangs where a function given to `rospy.on_shutdown()`
+calls `act()`, as it did now and then. One that waits for its policy to start, in `connect()` or its first `act()`,
+stops waiting with `Interrupted`, where it went on for up to 10 minutes. One whose loop never looks at
+`rospy.is_shutdown()` is told so on stderr, 3 s after the signal.
+
+A program that a container runs first, with no `--init`, ends when it is told to stop. It went on moving the robot
+until `docker stop` killed it 10 s later.
+
+A process that your program makes with `multiprocessing` ends by `terminate()` again. Once your program had called
+`connect()`, one ended right after its `start()` could go on, and on Python 3.13 and later so could any that another
+thread than the main one made.
+
+A network that your constructor makes only where it is handed `training`, and that the training does not change, a
+teacher, no longer keeps the trained policy from being served. It was refused as one trained from other weights. A policy
+that trained before trains to the same weights: an argument of its loss with a default, `weight=1.0`, keeps it, though
+your dataset has a column `weight`.
+
+Two datasets whose robots sent a plain number, `{"gripper": 0.5}`, train together. They ended in an `AttributeError`.
+
+Demonstrations train together with a recording whose robot sent no `task`, where your loss reads none. LeRobot's
+datasets have one at each frame, and `sequence train` refused the two: "they differ in task (text and none)". A loss
+that reads the task, `obs.get("task", "")` too, stops at its first step and says what your robot is to send. One that
+only hands it on, to a model that reads none, trains as it is.
+
+`sequence volume put` leaves out a folder's hidden files, any with a part of its path that starts with a dot, such as
+`.env`, `.git/` or `.DS_Store`, and says which before anything is sent; `--hidden` uploads them too. What zarr keeps its
+arrays by, `.zarray` and the like, and the `.metadata` of a sharded PyTorch checkpoint go up as before. Hidden files
+that earlier versions uploaded are still in your volumes, and go up again with the folder until you delete them there:
+`sequence volume files <name>` lists a volume's files, and `sequence volume rm <name> .env` deletes one, unless a
+deployment's weights use the volume.
+
+`sequence volume put` of a dataset over a checkpoint of the same name, or the other way round, says what it would replace
+and asks before anything is sent. A script that means to needs `--yes`; without it the command now stops, and nothing is
+sent. A new version of the same kind is never asked about.
+
+On a slow network behind a modem or a router that takes a picture at once and carries it after, your robot's camera
+pictures go up as small from the first as they do later. The first few could be up to 1.7 times that size.
+
+On a Mac, `connect()` has macOS check the video library while your policy starts, not at your robot's first
+`sequence_ai.Video` frame after an install.
+
+Where a stop button or a watchdog, on a thread of its own, ends an episode while an act runs, the next episode's first act
+is answered at once. About one such end in 60 held it for 3 s.
+
+A loop that calls `policy.stats()` while it moves your arm with `act()` or `move()` was held up for up to a second on the
+platform, and for up to 30 s with no network. `policy.stats()["cost_usd"]` is there at each step as before: it waits for
+an episode's first number alone.
+
+A script that prints what its run cost with `policy.stats().get("cost_usd")`, or writes down all of `policy.stats()`,
+calls `policy.end_episode()` first: until then it is told the last cost the platform said, or none yet.
+
+A loop that writes your motors itself, with neither `move()` nor `checked()`, is still held up by `policy.stats()` before
+an episode's first `act()` and after `end_episode()`.
+
+`sequence weights get <template>` downloads what `sequence serve` of that template reads: each of its weights, at the
+version its class names. It said that six of the eleven templates with weights do not exist, and of `pi05-droid` and the
+three MolmoAct2 ones it downloaded an older version, twice the size, that `sequence serve` does not read. A folder you
+gave with `--dir` before gets the newer files beside the older ones: name a new folder, and delete that one, to keep one
+copy. On stdout it prints the folder alone, the first time too: what it downloads is said on stderr, and there each of
+several weights as `NAME=FOLDER`.
+
+`sequence account` says your balance to the cent, rounded down, as the console, an error and our emails say it now: $0.09
+for $0.0953. It said $0.10, and an error said $0.0953.
+
+Ctrl-C ends `sequence weights get`, a `sequence serve` that is still downloading its weights and a `sequence train` its
+dataset, at once. Each ran on until the files on their way were whole, minutes of a large model's. The next run goes on
+from where it stopped. Of a download from Hugging Face it keeps the files that came whole, and downloads each one that
+had not from its start.
+
+`sequence arm init` writes your arm with `import sequence_ai`, as a policy is written. An arm that says `import seq`
+works on as it is.
+
+`sequence train --camera top=up` reads a camera that a dataset has under another name than your arm or your policy does:
+its `up` as your `top`. Your code and the dataset stay as they are, and the training's log says which is read as which.
+
+`sequence train` reads a dataset that says in words, in its `info.json`, what a camera of it is. It ended with a
+`TypeError`.
+
+`sequence train --gpu auto` picks the card for an official template as it is, or with only its steps changed: of the
+cards that can be had now, the fastest of those that cost at most a fifth more than the cheapest. As it begins, the
+command says which card that is, about how long the whole training takes and what it costs.
+
+In a training's `log.jsonl`, `steps_s` leaves out the run's first five steps and the time its checkpoints take.
+`data_share`, how much of its time it waits for its data, and `gib`, the most of its GPU's memory it held, are new.
+
+`sequence train --gpu <card> --method full --steps 30000`, and `sequence_ai.train(..., method=, steps=)`, train a policy
+another way than its code says: by `lora`, or `full` for all of its weights, and for the steps you name. `auto`, for
+either, leaves it to the platform.
+
+On an upload that slows down, the pictures before an act go up once: 2.0 s instead of 4.1 for a 240 KB one at 120 KB/s.
+Its worker, not answering in time, was taken for gone, and they were sent again from their first byte.
+
+A connection that passes none of an act on for 0.3 s has another opened beside it, and the act goes on by whichever
+answers it first. So has one whose picture a proxy on the way took whole and then lost: it was 15 to 31 s till the robot
+acted again, and is a few seconds. A camera that makes more than its network carries opens none.
+
+An act whose worker's machine went without a word while it ran it waited for the answer as long as your deployment allows
+one, 5 minutes by default. That worker is given up on within seconds: your robot goes on at once on the standby where your
+deployment keeps one (`buffer_workers`), else on the worker the platform names, about a minute later.
+
+Where `observe()`, on a thread of its own, takes your robot to another machine while an `act()` waits for the last one,
+that `act()` goes on there. Since 0.81.0 it could raise `RuntimeError: Cannot send a request, as the client has been
+closed.`, which ended a loop that waits for `Unavailable` alone.
+
+A robot given a worker that nothing answers at, its first or one named in place of its last, goes on within seconds of
+there being another: on the standby it is connected to where your deployment keeps one, else on the worker the platform
+names. It stood for a minute or more first, dialing the one that was gone.
+
+On a server of your own, a robot whose new connection broke too, right after a network drop, waited out that act and
+those after it, 30 s each unless you set `timeout_s=`. It acts again about 5 s later, and 0.6 s after a network that was
+out for 20 s or more is back, instead of 2.5.
+
+After a network that was out for 15 s, a robot whose policy reads every picture catches up in one go. While what it had
+kept filled the line, its worker was taken for gone, and all of it went up again from the first picture.
+
+An episode that ended while your network was out ends at your worker once the network is back, before anything of the
+next episode, whose first `act()` is no longer 2 to 3 s late for it, as in 0.80.0 and 0.81.0. After a longer outage it
+could stay open there for 5 minutes, holding a copy of your policy.
+
+Where another machine takes over before the first `act()` of an episode is answered, a policy that reads every
+observation gets each one your robot made of that episode, from the first. It got the newest alone, so a task your robot
+said in its first observation was lost, and the arm moved without it. So it does where your robot could not reach the
+first machines it was given, as on a network that lets out port 443 alone.
+
+Where another takes over later in an episode, that policy begins there with what your robot made in the last half a
+second: some 5 pictures of a 30 Hz camera where the platform names the next at once, and 0.81.0 left those out. Where
+there is no other for some seconds, 0.81.0 sent it the last 5 s, and your arm stood still until those were up and read:
+with two 640x480 cameras at 10 Hz, on a connection they half fill, it acts about 1 s after the next machine is there,
+where it took 6. Observations so small that the last 5 s of them come to 64 KB or less all go, as before. A warning says
+how many are left out, and which, as before. Where the platform first names the machine that just stopped once more, the
+warning that the episode began anew is given again: 0.81.0 gave none.
+
+Where a worker was started again on the same machine in the middle of an episode, that warning counts every observation
+your robot made since it went, those after it was back too, as no policy read them. 0.81.0 counted some of them.
+
+On a computer that runs programs of two accounts, the slot a crashed program held is given back as its own account's
+next program connects, whichever connects first. It was held for 60 s where the other account's did.
+
+The warning that another machine's policy did not read some of your robot's observations counts the newest too, where
+that one was not read either: with no `act()` called meanwhile, or after a wait of over 5 s.
+
+On a server of your own, an act whose policy takes longer than the act waits says that it is still running there, and
+how to wait longer. Since 0.67.1 it said that no server answered at the address, while the server was up. A loop that
+goes on at `details["reason"]` `"waited"` or `"network"` goes on as before. With `--token ""` the reason was
+`"act_still_running"`, and is `"waited"` now.
+
+An act that gives up on a server of your own that is away says why too: `details["reason"]` is `"network"` where nothing
+answers at its address, and `"waited"` where it is still starting or has no seat. It gave no reason, so a loop that goes
+on at those two alone, as the FAQ's did, ended your program there. It holds your arm and asks again now, for as long as
+your loop lets it.
+
+With `connect(max_observation_age_s=2.0)` and a policy that reads every observation, a robot whose camera makes more
+than its connection carries acts again. 5 s of pictures waited to go up, each act behind them was refused as too old,
+and it stood still. Once `observe()` has refused one and your camera's thread went on, about 1 s of them wait: on a
+connection half as fast as the camera, 25 acts of 27 were answered in 40 s, where 2 of 17 were. The first time
+on a connection it still stands still, for 4 to 10 s on one 1.5 to 3 times too slow, as `observe()` refuses the first
+picture no sooner than before. Pictures you compress yourself, such as JPEGs, are not held to it. Without that number
+nothing changes.
+
+A robot whose camera runs on a thread of its own, on a connection that takes seconds for each picture, is told within
+about 10 s that no answer it could move by will come: one act could wait a minute and a half for that. The error says
+how much is not up yet, how fast it goes and what would keep up. A loop that observes between its acts waits as before.
+
+`sequence gpu history` says in a sentence how each GPU that stopped on its own ended, one you removed after that among
+them. For some it printed a code, such as `out_of_credit`.
+
+On a free-threaded Python (3.14t), `models()`, `decide()`, `chat()` with a model of the platform's and `connect()` by
+name say that they need a Python with the GIL. They told you to run `pip install -U sequence-ai`, which stops there.
+`sequence doctor` says the same, and on any computer that `sequence-cloud` does not install on, what it lacks.
+
+A JAX policy that computes a part of itself on the CPU of a machine with a GPU, by `jax.jit(f, backend="cpu")` or
+`jax.default_device`, or whose code sets JAX to the CPU there, could answer wrong from its second start on, and nothing
+said so. On the platform, `sequence train --hold-out` could also be wrong on how such a policy did before the training.
+In a program for a CPU that jaxlib 0.5.1, 0.5.3 or 0.6.0 reads back from the disk, a loop whose length is not known as
+it compiles does not run: your own `jax.lax.while_loop`, or one inside JAX, as `jax.random.gamma` has. With one of them,
+your policy's process now compiles that part each time, on your own machine and, once you deploy the policy again, on
+the platform. In a process your policy starts itself, set `JAX_ENABLE_COMPILATION_CACHE=false`. What runs on the GPU is
+kept and read back as before.
+
+The warning that Wi-Fi power saving is on has the words the FAQ has, so a search of the FAQ finds it.
+
+The docs and the skill say that `connect()` itself waits for its policy, 10 minutes at most, where some pages said that
+`wait_until_ready()` or the first `act()` does. Given several names it returns at once, as it did: call
+`wait_until_ready()` on each.
+
+`sequence train` prints a run's first step, and writes it in `log.jsonl`, as soon as it is taken. A run of 20,000 steps
+said nothing before its twentieth, which is minutes in where a step takes seconds. A program of yours that reads the log
+finds one line more where a run has 2,000 steps or more: it is marked `first`, and the next line counts that step too.
+
+`sequence policy status` counts the connects that failed while a worker was started for them, which it left out.
+
+`sequence policy status` says why a policy's starts failed where its loading took too long or the platform could not start
+it: it said that they failed.
+
+`sequence policy status` and `sequence policy ls` say of a policy whose starts fail that loading it took longer than the
+startup limit, or that the platform could not start it, which nothing in your policy causes. 0.81.0 says `they failed` of
+both. `sequence policy status` also says in words why the platform ended an episode, where it printed `replaced` or
+`overran`.
+
+A policy on no GPU deployed with `--max-gpus` is told that it limits nothing there, and that `--max-robots` does.
+`sequence deploy` took it with nothing said, and `sequence policy status` showed it as a limit that held. The policy is
+deployed as before. From Python, `sequence_ai.deploy(..., gpu="cpu", max_gpus=1)` warns of it.
+
+In a container that has no time zones, as a slim `ubuntu` one, `sequence gpu ls`, `sequence training ls`, `sequence
+policy logs` and the other commands that print times say them in UTC. They ended in a `ZoneInfoNotFoundError`.
+
+A package in your folder that you built there once and have changed since is installed from its current source, as
+`docker build` does. An image's `pip install .` took the old `build/` folder for new, and installed the code of then.
+Where a C source has changed since you compiled it and the image has no compiler, its build fails now, as `docker
+build` does.
+
+Where a network that is out refuses each connection at once, as a router, a VPN or a firewall can, a robot on the platform
+acts again about a second after that network is back. It could stand still for up to 10 s more, as `act()` tried to reach
+the platform ever less often.
+
+With `connect(observe=)`, a loop that acted every 2 steps, or whose episode ended one step after its last act, could be
+warned that its own `observe()` sent each step a second time. Without that `observe()`, a policy that reads every step
+misses some, and nothing raises: if you took it out for that warning, put it back. The warning comes now only where
+`act()` reads the very observation your loop handed over right before it, four acts in a row.
+
+Where the first step after `policy.reset()` is further than its `max_step`, `StepRefused` says to take the arm to where
+the episode starts first, slowly. It said to reset where the arm stands, which leaves that step as far. Its message is a
+sentence longer there; `details["reason"]` is as it was.
+
+With `connect(observe=)`, `act()` raised a `TypeError` where your function hands back a tensor, lists or a dict marked
+`sequence_ai.Depth`, `Video` or `Tactile`. It sends them now, as `observe()` does.
+
+`sequence train` ends before it reads your data or your weights where the PyTorch you installed has no kernels for your
+GPU, and says which to install; `sequence serve` and `sequence doctor` say it too. One built for CUDA 12.6 has none for
+an RTX PRO 6000 or a GeForce RTX 5090. It was found out once the weights were down, as `no kernel image is available`.
+
+`gpu_usage(policy="system-pi05-droid")["total_usd"]`, of a policy or a robot-use agent the platform serves, is what your
+robots' time on it cost, and `use_seconds` how long that was. It said 0. Over a window that has ended, `until=` a day
+gone by, it is `None`, not 0: a script that adds such totals up ends with a `TypeError` there. Leave a `None` out of the
+sum, and read a past window's cost off your bill: `sequence usage --policy system-pi05-droid --since 2026-12-01 --until
+2026-12-10` says it.
+
+A robot that closes just as the platform moves it to another machine gives its seat there back before `close()` returns.
+It was held for up to a minute: that machine stopped a minute later, and `sequence policy rm` was refused meanwhile.
+`close()` takes a moment longer then, within the 5 s that it has for all of the network.
+
 ## 0.81.0 — 2026-12-24
 
 `sequence check` says whether your policy answers in time, a training can be tested on episodes held out of it, and `sequence deploy --dry-run` checks your project's requirements.
@@ -169,8 +433,7 @@ A policy that lists one batch size alone, `@sequence_ai.concurrent(sizes=[4])`, 
 many robots act with it, and each answer takes as long as four do.
 
 Pictures take fewer bytes where the server your robot connects to runs this release too, `sequence serve` as well as the
-platform; to one that does not, they go as they did. On a 20 Mbps upload, a round trip with three 224x224 pictures takes
-85 ms, where it took 157.
+platform; to one that does not, they go as they did.
 
 A large array on a slow upload is compressed also where a modem or a router on the way holds what your robot sent, where
 it went as it was.

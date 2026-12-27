@@ -29,6 +29,8 @@ _log = logging.getLogger("sequence_ai.move")
 
 _UNTIL = ("Nothing is written until policy.reset(<where the arm reads now>): a motor holding position stays at the "
           "last target written to it; one driven by velocity keeps going, so stop it yourself.")
+
+_FAR = "The arm is too far from this step: take it slowly to where the episode starts first, then reset and run again. "
 _KEYS = ("unit", "low", "high", "max_step")
 _DEGREE = math.pi / 180
 
@@ -399,7 +401,7 @@ class Gate:
             since = "where policy.reset() said the arm is" if self._from_reset else "the step written before it"
             why = (f"{limits.names[at]} would move {_d(move)} {limits.unit[at]} from {since} ({_n(before)} to "
                    f"{_n(value)}), {_d(move - most)} over its max_step {_n(most)}")
-            return values, ("max_step", why, f"not moved: {why}. {_UNTIL}",
+            return values, ("max_step", why, f"not moved: {why}. {_FAR if self._from_reset else ''}{_UNTIL}",
                             {"reason": "max_step", "cell": limits.names[at], "value": value, "before": before,
                              "max_step": most, "over": move - most, "unit": limits.unit[at]})
         return values, None
@@ -459,6 +461,7 @@ class _Moving:
         is moved all the same, and its episode is not kept. Without record=, `intervention` changes nothing of a step.
         """
         gate, recording = self._gated(), self._recording
+        self._cost.motion.stepped()
         if _by_no_one(intervention):
             gate.thread = threading.current_thread()
         if recording is None:

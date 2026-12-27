@@ -125,10 +125,9 @@ it: allow it 10 minutes. It exits 0 when ready, 5 when failed, 7 when still buil
 
 ```python
 import sequence_ai
-with sequence_ai.connect("<name>", pictures="exact") as policy_user:   # "exact" and the seed: for this check only
-    policy_user.wait_until_ready()                                     # the first start takes minutes
-    policy_user.observe(obs_user)                                      # seq_policy.py's own sample
-    answer_user = policy_user.act(seed=0)
+with sequence_ai.connect("<name>") as policy_user:     # waits until it can answer: the first start takes minutes
+    policy_user.observe(obs_user)                      # seq_policy.py's own sample
+    answer_user = policy_user.act(seed=0)              # the seed: for this check only
 ```
 
 Compare it with the answer of step 3, or of the repository's own script. If neither could run here, tell the user so.
