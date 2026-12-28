@@ -29,21 +29,27 @@ import time
 from typing import Any, Callable, Optional
 
 from .climb import GONE_S
+from .direct_observe import _fresh_s
 from .worker_link import SILENT_S
 from .worker_transport import _RESENDS, _STUCK_MIN_S, _WorkerGone
 
 
-LOOK_S = 0.05
+
+LOOK_S, STAYS_LOOK_S = 0.05, 0.01
 
 AGAIN_S = 1.0
 
 
-def unless_stuck(worker: Any, stuck_s: Optional[float]) -> Callable[..., dict]:
+def unless_stuck(worker: Any, stuck_s: Optional[float],
+                 leaves: Callable[[float], bool] = lambda stood_s: True) -> Callable[..., dict]:
     """worker.post_act, its answer waited for `stuck_s` (_WorkerTransport.stuck_after; None: for as long as any act may)
     on a thread of its own. Past that its worker is asked on another connection whether it runs the act (stuck_probe):
     - no answer in time: the worker is gone, _WorkerGone - but not while the act's line passes some of it on, nor within
       Climb.gone_s of the last it did, nor where the question is still behind what the line brings (Climb.mute): asked
-      again then;
+      again then. And with much of it on its way (WorkerStream.loaded), not before `leaves()` says that its robot goes
+      on elsewhere by now, asked at each look with how long nothing says that its worker is there: neither that line,
+      nor another connection dialed beside it (StreamLink.there_at). Going on, or slower than it was, the line brings
+      the rest, where another connection to the same worker has all of it to bring, from its first byte;
     - it runs it: the act waits on for its answer, as long as any act may, on whatever connection - and once that is
       silent for SILENT_S, no other opened beside it, its worker is asked again: its machine may be gone;
     - it does not run it - the act's request, or its answer, still on its way or lost with its connection: the worker is
@@ -51,7 +57,7 @@ def unless_stuck(worker: Any, stuck_s: Optional[float]) -> Callable[..., dict]:
       never reached it goes again under that id, and one it answered is waited for on its own - and goes again, answered
       once more, when the next question finds it answered still. At most _RESENDS times, the first answer taken.
     It is asked too once that connection is silent for SILENT_S, however long its robot's acts take - only then, with too
-    few of them answered there to say what is long.
+    few of them answered there to say what is long, and a server of the robot's own later (_not_its_policy).
     And where the line stands still, or a proxy on the way that had all of the act lost it (Climb.lost), or its answer was,
     or nothing comes down any more while its worker runs it (Climb.silent), up another connection too, dialed beside this
     one (StreamLink.beside).
@@ -94,7 +100,15 @@ def unless_stuck(worker: Any, stuck_s: Optional[float]) -> Callable[..., dict]:
         put: Optional[float] = None
         says: Optional[str] = None
         mute = False
+        stays = False
         climb: Any = None
+
+        def gone() -> _WorkerGone:
+            return _WorkerGone(f"its worker answered nothing in {(put - began) * 1000:.0f} ms, nor a question on "
+                               "another connection")
+
+        def stood_s() -> float:
+            return time.monotonic() - max(moved or on, on, worker.there_at)
         try:
             while True:
                 pending = [f for f, _ in tries if not f.done()]
@@ -120,19 +134,27 @@ def unless_stuck(worker: Any, stuck_s: Optional[float]) -> Callable[..., dict]:
                 before, climb = climb, worker.climb(rid)
                 if before is not None and climb != before and says != "running":
 
-                    question, put, says = None, None, None
+                    question, put, says, stays = None, None, None, False
                     on = asked = time.monotonic()
                 moved = climb.moved() if climb is not None else None
 
                 late = question is not None and time.monotonic() - put >= worker.network_probe_budget()
                 in_vain = question is None and put is not None and says in (None, "missing")
 
-                first = moved is None and says is None and stuck_s < AGAIN_S
+                first = moved is None and says is None and stuck_s < AGAIN_S and not stays
 
 
                 if climb is not None and (climb.still() and not first or says == "running" and climb.silent(GONE_S)
                                           or in_vain and climb.lost(moved is None or put >= moved)):
                     worker.beside(climb, rid)
+
+                stays = stays and (moved is None or moved <= put) and (question is None or not question.done())
+                worker.act_stays = stays
+                if stays:
+                    if leaves(stood_s()):
+                        raise gone()
+                    due = time.monotonic() + STAYS_LOOK_S
+                    continue
                 if question is None:
                     due = _due(worker, climb, moved, says, on, asked, put, stuck_s, len(tries) > 1)
                     if time.monotonic() < due:
@@ -156,14 +178,17 @@ def unless_stuck(worker: Any, stuck_s: Optional[float]) -> Callable[..., dict]:
                         says = "idle"
                 if says is None:
                     if mute or moved is None or time.monotonic() >= _gone_at(worker, climb, moved):
-                        raise _WorkerGone(f"its worker answered nothing in {(put - began) * 1000:.0f} ms, nor a question on "
-                                          "another connection")
+                        stays = not mute and climb is not None and climb.loaded()
+                        if not stays or leaves(stood_s()):
+                            raise gone()
+                    due = time.monotonic() + (STAYS_LOOK_S if stays else LOOK_S)
                 elif says == "missing" or says == "answered" and was == "answered":
                     if climb is not None and climb.brought() and says == "answered":
                         worker.beside(climb, rid)
-                    if len(tries) <= _RESENDS and (moved is None or climb.brought()):
+                    if len(tries) <= _RESENDS and (moved is None or climb.brought() or climb.silent_s() >= SILENT_S):
                         go()
         finally:
+            worker.act_stays = False
 
             tries.clear()
             pending = fut = fills = climb = before = question = None
@@ -198,14 +223,16 @@ def _due(worker: Any, climb: Any, moved: Optional[float], says: Optional[str], o
       more where its worker answered it already (not `again`);
     - one that its worker answered nothing about since is not asked about again: that time is all there is to wait for;
     - any once its connection is silent for SILENT_S, as one is given up at, however long its robot's acts take or few of
-      them were answered (`stuck_s` inf); one its worker runs, only then;
+      them were answered (`stuck_s` inf) - on a server of the robot's own, as _not_its_policy says; one its worker runs,
+      only then;
     - and any at once as the platform says that its robot's seat there is gone (unseated_at)."""
     if worker.unseated_at > asked and (says is not None or put is None):
         return asked
     if says == "running":
         return asked + AGAIN_S if climb is None or climb.silent(SILENT_S) else math.inf
-    if (climb is not None and (put is None or moved is not None and put < moved) and not worker.own
-            and climb.stream.silent_s() >= SILENT_S):
+    if (climb is not None and (put is None or moved is not None and put < moved) and climb.silent_s() >= SILENT_S
+            and (not worker.own or climb.stream.silent_s() < SILENT_S or _not_its_policy(worker, climb, on))):
+
 
 
         return asked
@@ -218,3 +245,13 @@ def _due(worker: Any, climb: Any, moved: Optional[float], says: Optional[str], o
         return asked + (_STUCK_MIN_S if says == "answered" and not again else min(stuck_s, AGAIN_S))
     first = since + max(_STUCK_MIN_S, 0.0 if climb.taken() else climb.gone_s() - worker.network_probe_budget())
     return max(on + stuck_s, first)
+
+
+def _not_its_policy(worker: Any, climb: Any, on: float) -> bool:
+    """Of an act that went at `on` to a server of the robot's own, silent since: whether its picture is too old to move by
+    now, and its policy is not what holds it. One that keeps Python to itself has its server answer no ping, but took the
+    act off the line (Climb.still), and takes half as long again as its longest at most (paces_s).
+    WHY not before: an act that reads the robot itself has its loop given its control back then (chained._overdue). Given
+    up on sooner, it would wait for the server to come back, for as long as any act may."""
+    waited_s = time.monotonic() - on
+    return waited_s >= _fresh_s() and (climb.still() or waited_s >= worker.paces_s())

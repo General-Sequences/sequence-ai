@@ -9,7 +9,7 @@ chunks' slack, and what share of their answers came in time, beside what slack's
 
 No GPU and no network: the policy is a stand-in that sleeps the time a batch of its size takes - 80, 150 and 250 ms
 for 1, 2 and 4, the batch times engine/slack.py's docstring takes - and each robot reaches the server through a proxy on
-this machine that holds each direction for half its round trip. The policy runs at 20 Hz, 15 valid steps, the next
+this machine that holds each direction for half its network latency. The policy runs at 20 Hz, 15 valid steps, the next
 asked for at step 8: a 350 ms buffer, an act every 400 ms.
 
 In one sentence: serve(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=8) times each batch size in its warm-up
@@ -45,7 +45,7 @@ from sequence_ai.errors import Unavailable
 
 TIMES_MS = {1: 80.0, 2: 150.0, 4: 250.0}
 HZ, VALID, REPLAN = 20.0, 15, 8
-ROBOTS = [("near-a", 20.0), ("near-b", 20.0), ("mid", 30.0), ("far", 60.0)]        # (its name, its round trip in ms)
+ROBOTS = [("near-a", 20.0), ("near-b", 20.0), ("mid", 30.0), ("far", 60.0)]        # (its name, its RTT in ms)
 OBSERVATION = {"state": [0.0] * 7}
 
 
@@ -147,7 +147,7 @@ def drive(policy, begin: float, until: float, counted_from: float, said: dict, s
 def run(seconds: float = 30.0, start: int = 7, robots: list = ROBOTS, times: dict = TIMES_MS) -> dict:
     """The fleet for `seconds`, the robots seated first starting at slack.starts' start number `start`: each robot's
     own count, what the server's /ping says at the end, and the clock's count for the robots seated. `robots`: (its
-    name, its round trip in ms), the last connecting after the others; `times`: the stand-in's batch times, in ms.
+    name, its RTT in ms), the last connecting after the others; `times`: the stand-in's batch times, in ms.
     However it ends - its time up, an error or Ctrl+C - every robot stops first: none sends another act, each act on
     its way is answered, and then each robot's connection is closed."""
     port = _free_port()

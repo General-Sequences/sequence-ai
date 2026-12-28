@@ -69,6 +69,28 @@ def test_a_model_timed_200_times_opens_with_one_capacity(median, same):
     assert opened.count(3) >= same, {n: opened.count(n) for n in sorted(set(opened))}
 
 
+@pytest.mark.parametrize("median", [{size: ms[0] for size, ms in L4.items()}, ANOTHER_L4,
+                                    {1: 195.0, 2: 312.0, 3: 429.0}, {1: 256.0, 2: 273.0, 4: 303.0, 8: 377.0},
+                                    {1: 60.0, 2: 80.0, 4: 120.0, 8: 200.0}],
+                         ids=["one", "another", "pi0.5", "SmolVLA", "a fast one"])
+def test_a_replica_whose_batches_all_take_about_as_long_is_seated_as_by_their_median(median):
+    """Its load is counted by the mean of what its batches took (Served.typical_ms): of batches a server ran, within 2%
+    of each other, it gives each robot the seat that their median does, at any distance."""
+    served, middle = slack.Served(), {}
+    for size, ms in median.items():
+        ran = [ms * RAN[(7 * i) % len(RAN)] for i in range(len(RAN))]
+        middle[size] = slack.quantile(ran, 0.5), slack.quantile(ran, 0.9)
+        for took in ran:
+            served.add(size, took, took)
+    for far in (0.0, 30.0, 100.0, 160.0):
+        robots = [(f"robot-{i}", far) for i in range(max(median))]
+        by_mean, by_median = (slack.Seating(table, BUFFER_MS, sizes=sorted(median), cycle_ms=CYCLE_MS, most=max(median),
+                                            step_ms=AT_15["step_s"] * 1000.0, served=how).seat(robots)
+                              for table, how in ((_of({size: (ms, ms) for size, ms in median.items()}), served),
+                                                 (_of(middle), None)))
+        assert by_mean == by_median
+
+
 def test_a_table_reports_the_p90_its_capacity_is_computed_from_beside_the_p95():
     """Ten runs: the p90 is the second slowest, the p95 the slowest, and a batch is taken to last the p90."""
     table = slack.Table()

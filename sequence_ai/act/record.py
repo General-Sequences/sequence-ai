@@ -55,6 +55,7 @@ _END_S = 30.0
 _SOON_S = 2.0
 
 _READ_S = 0.5
+_TELLS = 5
 
 
 def recording_of(record: Any, observe: Any, move: Any) -> "Recording":
@@ -162,6 +163,8 @@ class Recording:
         self._in: Optional[_Episode] = None
         self._keys: List[Tuple[Any, ...]] = []
         self._told = False
+        self._left: Set[Tuple[Any, ...]] = set()
+        self._tells = _TELLS
 
     def begin(self, hz: Optional[float], policy: str, arm: Any) -> None:
         """Open the folder, for steps at `hz`, of the policy of this name and of `arm`, the RobotArm this robot runs, or
@@ -379,9 +382,7 @@ class Recording:
                 raise InvalidRequest(f"a step of it came with intervention={person!r:.40}, which is True for one a "
                                      "person drove and False for one of the policy's")
             self._writer.add(_holds(what.seen), self._row(what.action), at=what.at, intervention=bool(person))
-            if not self._told:
-                self._told = True
-                self._tell(what.seen, what.action)
+            self._tell(what.seen, what.action)
             return
         before = self._writer.frames
         said = _which.row(what.answered.versions)
@@ -426,15 +427,19 @@ class Recording:
         return writer
 
     def _tell(self, seen: Any, action: Any) -> None:
-        """Say what the dataset has no place for: an observation's text but the robot's instruction, and what of a step
-        is no number."""
-        from ..engine.lerobot_writer import instruction
-
-        kept, _ = instruction(seen)
-        left = [_name(path) for path in _texts(seen) if path != kept]
+        """Say, once, what the dataset has no place for: an observation's text but the robot's instruction, as it comes,
+        and what of a step is no number."""
+        kept = self._writer.asked_at
+        left = [path for path in _texts(seen) if path != kept and path not in self._left] if self._tells else []
         if left:
+            self._tells -= 1
+            self._left.update(left)
             _log.warning("the recording in %s does not keep %s: a dataset holds one text, the robot's instruction, "
-                         "under a key named prompt, task or instruction", self.folder, ", ".join(left))
+                         "under a key named prompt, task or instruction%s", self.folder, ", ".join(map(_name, left)),
+                         f", and here that is {_name(kept)}" if kept else "")
+        if self._told:
+            return
+        self._told = True
         left = [_name(path) for path, value in _leaves(action) if not (_number(value) or isinstance(value, bool))]
         if left:
             _log.warning("the recording in %s does not keep %s of a step, which is no number: a policy trained on it "

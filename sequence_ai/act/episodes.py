@@ -41,6 +41,10 @@ def _id_for(name: Any) -> str:
 class _Episodes:
     """A Policy's episodes, for `Policy` (the module's docstring)."""
 
+    def _catches_up(self, yes: bool) -> None:
+        """connect(catch_up=), told to the connection (_core/direct_episode._skip_waited)."""
+        self._t.catches_up = yes
+
     def _episode_for(self, episode_id: str | None, *, acts: bool = False) -> str:
         """The id of the episode a call goes under: the one open under the name `episode_id`, or whose id that is -
         opened now under the name where none is (_id_for), and this handle's current episode from now on - else the

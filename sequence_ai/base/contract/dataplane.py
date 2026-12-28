@@ -68,7 +68,9 @@ The headers a worker sends:
                            STREAM_FORMAT; LATEST_FORMAT where its policy reads the latest observation
                            alone, RESUME_FORMAT where it reads an episode's checkpoint back, PICTURE_DIFF_FORMAT where
                            it turns back a camera's picture sent as its differences (codec.compressed), which a robot
-                           sends on no stream whose upgrade did not name it. A robot goes by the latest
+                           sends on no stream whose upgrade did not name it, TEXT_FORMAT where a text of an observation
+                           may come as a block however short it is (codec.blocks): sent again another way, it is the
+                           same observation to it. A robot goes by the latest
                            answer that says it, takes an error without it as one from in front of the worker, and uses
                            no worker that does not name STREAM_FORMAT
     X-Seq-Leaving          why its version no longer serves (LEAVING_MAX ASCII characters at most): its robots move to
@@ -142,7 +144,7 @@ __all__ = [
     "RESUME_FORMAT",
     "Reason", "SESSION_PATTERN", "SILENT", "STALE_REASONS", "STREAM_FORMAT", "STREAM_PATH",
     "STREAM_PING_EVERY_S", "STREAM_PING_TIMEOUT_S", "STREAM_QUEUED", "STREAM_REFUSED", "UNAUTHENTICATED_PATHS",
-    "UNREAD_PIECE", "answers_keep_s", "kept",
+    "TEXT_FORMAT", "UNREAD_PIECE", "answers_keep_s", "kept",
 ]
 
 
@@ -171,7 +173,8 @@ STREAM_PING_TIMEOUT_S = 310.0
 LATEST_FORMAT = "x-seq-latest/1"
 RESUME_FORMAT = "x-seq-resume/1"
 PICTURE_DIFF_FORMAT = "x-seq-picture-diff/1"
-FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT, PICTURE_DIFF_FORMAT)
+TEXT_FORMAT = "x-seq-text/1"
+FORMATS = (STREAM_FORMAT, LATEST_FORMAT, RESUME_FORMAT, PICTURE_DIFF_FORMAT, TEXT_FORMAT)
 
 
 SESSION_PATTERN = r"[A-Za-z0-9_-]{1,128}"

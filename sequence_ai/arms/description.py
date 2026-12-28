@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 sequence_ai.robot_description: what a robot is, as data an arm puts into its observations - its URDF whole and that
-file's sha256, its root link, each joint that moves with its limits, where its tools are, and how each of its cameras
-sees, as the arm's author says them.
+file's sha256, its root link, each joint that moves with its limits, where its tools are, the shape of each of its links
+(sequence_ai.arms.shapes), and how each of its cameras sees, as the arm's author says them.
 
 In one sentence: an arm's observation(raw) → {..., "robot_description": sequence_ai.robot_description(urdf,
 effectors=..., cameras=...)} → the policy reads the robot it serves from its episode's first frame, as data - never from
@@ -25,13 +25,29 @@ left_wrist or right_wrist.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
+import json
 import math
 import numbers
 import os
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 __all__ = ["VERSION", "VERSION_CAMERAS", "robot_description"]
+
+_KNOWN: "contextvars.ContextVar[bool]" = contextvars.ContextVar("known", default=False)
+
+
+@contextlib.contextmanager
+def shapes_known(known: bool = True) -> "Iterator[None]":
+    """A robot_description made meanwhile says no shapes: of one of the platform's own arms, whose agents have them. The
+    meshes of some come to 40 MB, which takes a small robot's computer seconds to read."""
+    was = _KNOWN.set(known)
+    try:
+        yield
+    finally:
+        _KNOWN.reset(was)
 
 # The format's version, the first key of every description: what a reader tells one format from another by. Format 2 is
 # format 1 with `cameras`, written only where cameras are given, so a description without them is the bytes it was.
@@ -179,6 +195,15 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
     `effectors` says, each {"tip": a link, "gripper": {"joint": a moving joint, "closed", "open"} or None}, [] where
     none is said}. One arm, two arms, a torso and a head: one description, no part named, no side.
 
+    After "effectors", "shapes": what each link looks like, read from the meshes the URDF names, for a policy that keeps
+    the robot off itself and off what is around it. It is JSON text, {link: [[x, y, z, x, y, z, ...], ...]}: for each of
+    the link's collision meshes - for each it is seen by, where it has none - up to 96 of the mesh's outermost vertices,
+    in the link's frame, whole numbers of half a millimetre; the convex hull round them is that part of the link. Spaces
+    after it make it long enough to go up once an episode, not with every frame. The meshes are STL or OBJ files, found
+    from the URDF's folder, by a package:// path too. A link is left out that has no mesh, or one that is not there or
+    does not read, and so is "shapes" where that is every link: no mesh raises, and all else said is the same. Nor is it
+    said of one of the platform's own arms, connected by its name: its agents have its shape.
+
     With `cameras`, format 2: format 1 with "version": 2 and, last, "cameras": each camera by its name in the
     observation's cameras - {"size": [width, height] of the picture the robot sends for it, whole pixels, after any
     rotate; "intrinsics": {"fx", "fy", "cx", "cy"} in pixels, the pinhole of that picture, undistorted; "mount":
@@ -206,7 +231,9 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
     measured. A relative `urdf_path` is read from the working folder, as any path is: an arm names its file from its own
     (`pathlib.Path(__file__).with_name(...)`)."""
     # imported here: arm_urdf needs numpy, which `import seq` never loads
+    from sequence_ai._core.blocks import MIN_BLOCK_BYTES
     from sequence_ai.arms.arm_urdf import MOVING, read_urdf
+    from sequence_ai.arms.shapes import link_shapes
 
     path = os.fspath(urdf_path)
     with open(path, "rb") as f:
@@ -240,6 +267,11 @@ def robot_description(urdf_path: Union[str, "os.PathLike[str]"],
                    for j in joints],
         "effectors": _effectors(effectors, set(robot.links), {j.name for j in joints}),
     }
+    shapes = {} if _KNOWN.get() else link_shapes(robot, os.path.dirname(os.path.abspath(path)))
+    if shapes:
+        # as long as a block, by spaces JSON reads past: a shorter text goes again with every frame, a block once an
+        # episode, and any worker knows a frame sent again by it, whether as a block or in the frame
+        described["shapes"] = json.dumps(shapes, separators=(",", ":")).ljust(MIN_BLOCK_BYTES)
     if cameras is not None:
         links = set(robot.links)
         described["cameras"] = {name: _camera(name, said, links, robot.root) for name, said in cameras.items()}

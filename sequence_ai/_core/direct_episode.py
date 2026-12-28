@@ -29,7 +29,7 @@ from .worker_transport import _EPISODE_END_S, _episode_ended, _WorkerTransport
 
 
 _COPY_STOPPED = frozenset({"gpu_out_of_memory", "host_out_of_memory", "crashed", "hung"})
-_EPISODE_LOST = "episode_lost"
+_EPISODE_LOST = _observe.EPISODE_LOST
 
 
 
@@ -41,6 +41,8 @@ _NOT_SAVED = "not_saved"
 
 
 _OBSERVATION_LOST = "observation_lost"
+
+_SKIPPED = "skipped"
 
 _PLACE_GIVEN = {"idle": "it had no act for so long that its copy of the policy went to another episode",
                 "replaced": "a newer episode of this robot took its copy of the policy, with no other free"}
@@ -78,6 +80,12 @@ def _hold_s(notice: Optional[dict]) -> Optional[float]:
 class _Episodes:
     """DirectConnection's episodes (the module's docstring)."""
 
+
+
+
+    catches_up: bool = True
+    _skips_from: Optional[int] = None
+
     def end_episode(self, episode_id: str) -> Optional[str]:
         """The robot's episode is over: the worker frees its state now (a stateful policy's @seq.on_episode runs
         and its replica returns to the pool) instead of after its TTL with no act. Never raises. Returns the id its
@@ -93,6 +101,7 @@ class _Episodes:
             self._episode_open = False
             if episode_id == self._caller_episode:
                 self._drop_resumed()
+                self._skips_from = None
             self._settle_params()
             self._over[episode_id] = None
             while len(self._over) > _SEEN_KEPT:
@@ -311,6 +320,7 @@ class _Episodes:
     def _apply_episode(self, payload: dict) -> None:
         """Remap the caller's episode id to the current worker-side id (in place). Raises for one that has ended
         (_episode_ended)."""
+        self._skip_waited(payload.get("episode_id"))
         with self._lock:
             caller = payload.get("episode_id")
             if caller is None:
@@ -325,6 +335,24 @@ class _Episodes:
                 self._settle_params()
             self._episode_open = True
             payload["episode_id"] = self._worker_episode
+
+    def _skip_waited(self, episode: Optional[str]) -> None:
+        """connect(catch_up=False), as each try of an act of `episode` goes: its network was out for long (_note_out) and is
+        back, so a new worker-side episode begins from the newest observation, and the one it leaves ends on the worker:
+        the act is answered at once. Not while nothing passes yet - an outage of minutes is one new episode, said once -:
+        an act that opens the connection meets it there (direct_observe._skips_first)."""
+        with self._lock:
+            worker = self._worker
+            if (self._skips_from is None or episode != self._caller_episode or episode in self._over or worker is None
+                    or getattr(worker, "out", False)):
+                return
+        worker.leaves_behind()
+        with self._lock:
+            if self._skips_from is None or episode != self._caller_episode or worker is not self._worker:
+                return
+            left = self._rotate_episode(stopped=_SKIPPED)
+        if left:
+            worker.post_episode_end(left)
 
     def _rotate_episode(self, notice: Optional[dict] = None, *, stopped: Optional[str] = None,
                         standby: Optional[str] = None, reached: bool = True) -> Optional[str]:
@@ -348,6 +376,7 @@ class _Episodes:
         self._worker_episode = uuid.uuid4().hex
         self._aliases.setdefault(self._caller_episode, []).append(self._worker_episode)
         self.episode_resets += 1
+        skips, self._skips_from = self._skips_from, None
         begins = stopped is None and self._still_begins(self._caller_episode)
         each = bool(getattr(self._worker, "reads_each", False))
         if begins and (each or not reached):
@@ -368,7 +397,9 @@ class _Episodes:
             last = self._numbers.get(self._caller_episode, 0) - 1
         elif self._dialed_back:
             first = None
-        if not each:
+        if stopped == _SKIPPED:
+            first, last = skips, self._numbers.get(self._caller_episode, 0) - 1
+        elif not each:
             first = None
         elif not reached:
             since = first
@@ -379,6 +410,8 @@ class _Episodes:
 
 
                 made = self._stream.made_since(left, max(first, since))
+            if stopped is not None:
+                self._stream.as_full(left, self._worker_episode)
             self._stream.end(left)
         if self._caller_episode in self._numbers:
             self._number_anew(self._caller_episode, left or "", made)
@@ -397,6 +430,9 @@ class _Episodes:
                 return ("episode was reset: the server it is on has none of what the policy kept of it - the server was "
                         "started again, or could not read the episode back - so the robot goes on in a new episode, its "
                         f"newest observation the first{left_out}")
+            if stopped == _SKIPPED:
+                return ("episode was reset: the network was out, and with connect(catch_up=False) the robot acts first; "
+                        f"it goes on in a new episode, its newest observation the first{left_out}")
             if stopped == _OBSERVATION_LOST:
                 which = ("one of its observations did not reach its policy" if let_go is None else
                          f"{let_go[2]} of its observations, from {let_go[0]} to {let_go[1]}, were let go of while no "
@@ -570,15 +606,19 @@ class _Episodes:
             self._stuck_unsaid = None
 
     def _lose_episode(self, worker: "_WorkerTransport", cause: Optional[str]) -> None:
-        """The copy that held the caller's episode stopped, or ended it for a batch that raised (_STATE_GONE): a new
-        worker-side episode, said with the cause (_rotate_episode), and the one it leaves ended on the worker - its lost
-        mark cleared, nothing else to free - so the act goes again under the new id. Best effort: an end that does not
-        arrive leaves the mark to run out."""
+        """The copy that held the caller's episode stopped, or ended it for a batch that raised (_STATE_GONE), or its
+        server was started again: a new worker-side episode, said with the cause (_rotate_episode), and the one it
+        leaves ended on the worker - its lost mark cleared, nothing else to free - so the act goes again under the new
+        id. Best effort: an end that does not arrive leaves the mark to run out."""
         with self._lock:
 
 
             if cause != "hung" or not isinstance(self._copy_stopped, Unavailable):
                 self._copy_stopped = cause if cause in _STATE_GONE else None
-            left = self._rotate_episode(stopped=cause or "unknown cause")
+            left, alone = self._rotate_episode(stopped=cause or "unknown cause"), len(self._open_episodes()) < 2
         if left:
+
+
+            if alone and cause != _SKIPPED:
+                worker.leaves_behind(1.0)
             worker.post_episode_end(left)

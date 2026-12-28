@@ -487,7 +487,7 @@ def unsaid(fd: int) -> int:
 
 class _Told(NamedTuple):
     """What this machine's kernel says of a connection, 0 for each it does not tell: Linux tells all of it, one from
-    before 4.18 not the last, from before 4.10 none of the three before `segment`; macOS the first and `shut` alone."""
+    before 4.18 not `came`, from before 4.10 none of the three before `segment`; macOS the first and the last two."""
     trip_us: int = 0
     least_us: int = 0
     takes: int = 0
@@ -498,6 +498,9 @@ class _Told(NamedTuple):
     behind: int = 0
     came: int = 0
     shut: bool = False
+
+
+    held: str = ""
 
 
 
@@ -517,7 +520,9 @@ def _tcp_info(sock: socket.socket) -> _Told:
         return struct.unpack_from("=" + kind, said, byte)[0] if len(said) >= byte + struct.calcsize(kind) else 0
 
     if mac:
-        return _Told(at(44) * 1000, shut=at(28) < at(16))
+        takes, room, has = at(24), at(28), at(32)
+        return _Told(at(44) * 1000, shut=room < at(16),
+                     held="" if has < min(takes, room) else "line" if takes < room else "end")
     least = at(148)
     of_time = [at(byte, "Q") for byte in (160, 168, 176)] if len(said) >= 184 else (0, 0, 0)
     return _Told(at(68), least if least < 0xFFFFFFFF else 0, *of_time, at(16), at(24), at(28), at(192))
@@ -588,7 +593,7 @@ class WorkerStream:
         self._parts: list = []
 
         self._read_wants_write = False
-        self.last_sent = time.monotonic()
+        self.opened_at = self.last_sent = time.monotonic()
 
 
 
@@ -609,6 +614,9 @@ class WorkerStream:
 
 
         self._put, self._record, self._count = 0, _record_adds(sock), threading.Lock()
+
+
+        self._held_at, self._held_s = 0.0, (0.0, 0.0)
         self._before: deque = deque(maxlen=1024)
         self._took_to = 0.0
 
@@ -688,6 +696,15 @@ class WorkerStream:
         self._wake()
         return pending
 
+    def drop(self, pending: _Pending) -> None:
+        """`pending` is never written, where the stream has not begun it, and what is behind it has its room."""
+        with self._lock:
+            if not pending.begun and self._waiting.pop(pending.number, None) is not None:
+                pending.dropped = True
+                self._out_bytes -= sum(len(entry[2]) for entry in self._bulk if entry[0] is pending)
+                self._bulk = deque(entry for entry in self._bulk if entry[0] is not pending)
+                self._room.notify_all()
+
     def answer(self, pending: _Pending, *, write_s: float, read_s: Optional[float]) -> tuple[int, list, bytes]:
         """The answer to `pending`: (status, headers, body). Unwritten when it was not begun within `write_s` - then it
         is never written, but where it is a question, which says something however late (asked_there) - or the stream
@@ -759,18 +776,19 @@ class WorkerStream:
             return (self._out_bytes, *self._sent_last)
 
     def hands_over(self, other: "WorkerStream", went: Callable[[], None], there: Optional[_Pending] = None,
-                   past: tuple = ()) -> None:
+                   past: tuple = (), begins: tuple = ()) -> None:
         """Each request here not answered yet goes on `other` too, in the order they came, and is ended by the first
         answer to it, on either: none is lost with this stream, nor made again by who made it. `went` is called once all
         of them are there, and before one more is queued here: it makes `other` the robot's stream. `there`: an act its
         worker says it has. What was written here before that is there with it, a stream's bytes coming in their order:
         it goes on no other, and is taken as the act is answered.
         What `other` does not take (_refuse_untaken) stays this stream's alone, as a question of it does, and as what is
-        of an episode in `past`: its worker was told on `other` that it is over, and would begin it again."""
+        of an episode in `past`: its worker was told on `other` that it is over, and would begin it again.
+        `begins`: what the first post of each episode there says besides, in headers."""
         with self._lock:
             with_it = frozenset() if there is None else frozenset(
                 n for n, p in self._waiting.items() if p.silent and p.sent.is_set() and p.upto <= there.upto)
-        last = 0
+        last, begun = 0, set()
         while True:
             with self._lock:
                 more = sorted(n for n in self._waiting if n > last)
@@ -785,6 +803,9 @@ class WorkerStream:
                 method, path, headers, body, silent, control, key, after, ends = asks
                 if key in past or after in past:
                     continue
+                if begins and silent and key not in begun:
+                    begun.add(key)
+                    headers = [*headers, *(h for h in begins if h not in headers)]
                 again = body if callable(body) else None
                 ended = functools.partial(self._ended_there, first, other, with_it if first is there else ())
                 try:
@@ -862,10 +883,40 @@ class WorkerStream:
         with self._count:
             return unwritten + _kernel_holds(self._sock)
 
+    def to_come(self) -> int:
+        """The bytes handed over here that are not with its worker, as far as that said: what another connection would
+        have to bring from the first."""
+        with self._lock:
+            return self._out_bytes + len(self._buf) + self._wrote - self._came[-1][1]
+
+    def loaded(self) -> bool:
+        """Whether those are PART_BYTES or more. WHY not how long they take: what the line carried till now says nothing
+        of one that slowed down just now."""
+        return self.to_come() >= PART_BYTES
+
     def passed_on(self) -> int:
         """The bytes put on the line here that it has brought to its other end, as the system says."""
         with self._count:
             return self._put - _kernel_holds(self._sock)
+
+    def line_has(self) -> Optional[tuple]:
+        """How much the line has yet to bring (to_bring), how much it brought (passed_on), and, in seconds, for how long
+        there was some to bring, for how long of that the other end had no room for more - both since the stream opened
+        on Linux, and on macOS since this was first asked -, and what a round trip takes now. None where the kernel does
+        not tell."""
+        told = _tcp_info(self._sock)
+        busy_s, shut_s = told.busy_us / 1e6, told.shut_us / 1e6
+        if sys.platform == "darwin":
+            with self._count:
+                busy_s, shut_s = self._holds_now()
+        return (self.to_bring(), self.passed_on(), busy_s, shut_s, told.trip_us / 1e6) if busy_s else None
+
+    def _holds_now(self) -> tuple:
+        """macOS: the time since the last look, counted as held up by what holds more up now (under self._count)."""
+        now, held, (busy_s, shut_s) = time.monotonic(), _tcp_info(self._sock).held, self._held_s
+        took = now - (self._held_at or now)
+        self._held_at, self._held_s = now, (busy_s + took * bool(held), shut_s + took * (held == "end"))
+        return self._held_s
 
     def delivered(self) -> int:
         """The segments its other end has said it has (_delivered)."""
@@ -963,6 +1014,11 @@ class WorkerStream:
         """The bytes a second the line brings its worker of what is on its way, as the slower of the last two parts of
         it came: 0 while none said so. Under self._lock."""
         return min(self._rates, default=0.0)
+
+    def brings_in(self, seconds: float) -> float:
+        """How many bytes its line brings its worker in `seconds` (carried): 0 while nothing said."""
+        with self._lock:
+            return seconds * self.carried()
 
     def measure(self) -> None:
         """The next observation post measured, and what is not written yet of those queued."""
@@ -1375,6 +1431,8 @@ class WorkerStream:
                 with self._count:
                     sent = self._sock.send(self._buf[:_WRITE_BYTES])
                     self._put += sent + self._record * -(-sent // _RECORD_BYTES)
+                    if self._held_at:
+                        self._holds_now()
             except (ssl.SSLWantWriteError, ssl.SSLWantReadError, BlockingIOError):
                 self._no_room = True
                 return

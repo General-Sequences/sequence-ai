@@ -29,7 +29,7 @@ python examples/components/slack.py
 ```
 
 **Terms.** A *request* is one robot's request for its next action chunk. A *replica* is one loaded model, which runs
-one batch at a time. A robot's *round-trip time (RTT)* is the time its requests spend outside the server: uplink,
+one batch at a time. A robot's *network latency (RTT)* is the time its requests spend outside the server: uplink,
 downlink, and the client's own encoding and decoding (`outside_ms` in the code). The *buffer* is the playback time left
 in the chunk a robot is executing at the moment it sends its next request. A request's *slack* is what is left of the
 buffer after everything the request spends before its response arrives: its robot's RTT, its wait for a batch, its
@@ -50,7 +50,9 @@ the margin before that.
   keeps the latest 64 forward passes of each size: their p90 is what a batch is taken to last, for waiting decisions
   and on the clock, and their p50 is what it counts for in the load.
   `Served` keeps what a batch took in the server once dispatched, including the handling around the forward pass; a
-  size with 8 answered requests is timed by that. Once a size has run no batch for ten minutes, the slow ones among its
+  size with 8 answered requests is timed by that: by their p90 and, in the load, by their mean, since batches run one
+  after another and fill a cycle by their sum. No request counts in that mean for more than their p90, nor for more than
+  the slowest batch but one took. Once a size has run no batch for ten minutes, the slow ones among its
   last no longer count: those more than 5% past the p90 of its timed runs, and for `Served` past that plus the p90 of
   the server's own handling. A replica that lost capacity to them has too few robots left to fill a batch of that size.
 - **Capacity, by latency.** A robot fits the largest listed batch size whose batch answers it in time: the batch's
@@ -123,7 +125,7 @@ class BatchedPolicy_user:
         return model_on_a_batch_user(observations_user)
 ```
 
-Each robot's `connect()` then names it on every request and reports its round trip and what is left of its chunk.
+Each robot's `connect()` then names it on every request and reports its network latency and what is left of its chunk.
 The server holds each request only as long as that robot's chunk allows, and seats a robot at its first act only if
 every seated robot stays in time however their requests fall. Any other robot gets a 503 that says why. Without `hz`,
 no request waits for another: a batch is what waited while the policy ran.
@@ -159,7 +161,7 @@ loop in about fifty lines, on a simulated clock.
 | `playback` | a policy's `hz`, N and k as `play_s`, `buffer_s`, `step_s` (and `wait_s`) |
 | `per_replica` | the capacity of a replica whose robots all have the same RTT |
 | `in_time`, `on_a_clock`, `starts`, `kept_only` | whether robots with these RTTs are answered in time, over the starts; one run on the clock; the starts a number of robots is run from; on one thread, answer only the verdicts already kept and raise `NotKept` for the rest, so a server's loop never runs the clock |
-| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower |
+| `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower; `at_most`: the seating of no more robots than that, whose `seat` asks only whether those it is given fit |
 | `Aligner` | `arrived`, `hold_s`, `split`, `answered`, `left`, `due`, `outsides_ms`, `replay` |
 | `outside_ms`, `left_ms` | what a robot reported, parsed as an integer number of ms, or `None` |
 
@@ -177,16 +179,16 @@ The first five were measured with this file, the fifth on a stand-in for a model
 serving stack it was taken from.
 
 - **The capacity it computes, on a real model.** π0.5 on one L4, in a test server built from this file around the
-  model's batched call, with simulated robots: 15 valid steps, the next request at the 8th, 60 s per cell. At 15 Hz
-  (a 467 ms buffer; batches of 1, 2 and 3 in 195, 312 and 429 ms) `per_replica` computed a capacity of 2: 2 robots
-  had no late response, 3 had 21% and 26%, and 4 had 99%. At 20 Hz (350 ms) it computed 1, and 2 robots had 40% and
-  90% late. The server admitted every robot, so the cells above the capacity show what `seat()` prevents.
-  `per_replica` then computed the load by a formula. On a clock, as now, those capacities are the same for robots
-  20 or 50 ms away.
+  model's batched call, with simulated robots: 15 valid steps, the next request at the 8th, 60 s per cell. At 15 Hz (a
+  467 ms buffer; batches of 2 and 3 took 1.6 and 2.2 times as long as one alone) `per_replica` computed a capacity of 2:
+  2 robots had no late response, 3 had 21% and 26%, and 4 had 99%. At 20 Hz (350 ms) it computed 1, and 2 robots had 40%
+  and 90% late. The server admitted every robot, so the cells above the capacity show what `seat()` prevents.
+  `per_replica` then computed the load by a formula. On a clock, as now, those capacities are the same for robots 20 or
+  50 ms away.
 - **The capacity, on three models.** One L4, simulated robots of a 15 Hz policy 20 ms away, 60 s per cell, with the load
   computed by that formula. For π0.5 and GR00T N1.6 it computed 2, and 2 robots had no late response (0.4% in one cell
-  of eight). For SmolVLA (batches of 1, 2, 4 and 8 in 256, 273, 303 and 377 ms) it computed 8, and 4 robots had 95% and
-  97% of their responses late, 8 had 99%. Computed on a clock, the three capacities are 2, 2 and 1.
+  of eight). For SmolVLA (batches of 2, 4 and 8 took 1.07, 1.18 and 1.47 times as long as one alone) it computed 8, and
+  4 robots had 95% and 97% of their responses late, 8 had 99%. Computed on a clock, the three capacities are 2, 2 and 1.
 - **The capacity on a clock, on a model.** SmolVLA on one L4 again, the same policy and test server, simulated robots
   about 30 ms away. The clock gave a capacity of 1, by the load: two robots' batches fill more than 0.9 of a cycle
   where each request runs alone. Two robots, one more than the capacity, had no late response in 226 (their
@@ -195,11 +197,11 @@ serving stack it was taken from.
   and 28.7% where they started evenly spread. Where the server asked `Seating.seat()` as each robot connected, it
   admitted one and refused the next two. One run per cell.
 - **A batch held for a robot that arrived just after it had to go.** The same run, SmolVLA, two robots whose requests
-  were 150 ms apart: the first request was held 115 ms for the second, which arrived 35 ms after the batch had to go,
-  and 55 of the second robot's 56 responses were late. None was late in a server that held no batch. A batch waited
-  for any robot that could arrive in time at the earliest, one control step sooner than it does. It now waits for a
-  robot whose request is due in time. Rerun on the model after the change, two robots 150 ms apart had no late
-  response in 226, and the least any response had to spare was 79 ms.
+  were 150 ms apart: the first request was held for the second, which arrived 35 ms after the batch had to go, and 55 of
+  the second robot's 56 responses were late. None was late in a server that held no batch. A batch waited for any robot
+  that could arrive in time at the earliest, one control step sooner than it does. It now waits for a robot whose
+  request is due in time. Rerun on the model after the change, two robots 150 ms apart had no late response in 226, and
+  the least any response had to spare was 79 ms.
 - **A batch held for a robot whose requests arrive a little early or late.** A stand-in for the same model on a laptop
   (each batch sleeps the model's time), two robots, 120 s per cell: 2 of 512 responses were late where their requests
   were up to 119 ms apart, none of 267 where they were 150 ms or more apart, and 31 of the second robot's 113 where
@@ -208,12 +210,11 @@ serving stack it was taken from.
   after it had to go. It now takes it that much later. On a clock with requests arriving 5 ms early or late (standard
   deviation), two such robots had 6.4% of their responses late before, and 0.02% after. Two robots further apart ran
   120 s at a load of 0.95 with no late response in 445.
-- **Four robots on one replica for two minutes**: 20 Hz, 15 valid steps, the next request at the 8th (a 350 ms
-  buffer), a stand-in model on a CPU. With every robot assumed to have one fixed RTT and a batch timed
-  by its forward pass alone, 459 of 1,114 responses arrived after their robot had run out of actions. A request
-  waited a median 58 ms for a batch and took 197 ms more in the server, and it spent longer outside the server than
-  the RTT assumed: in all, more than the 350 ms buffer. Per-robot RTT and batch times as served were added because of
-  that.
+- **Four robots on one replica for two minutes**: 20 Hz, 15 valid steps, the next request at the 8th (a 350 ms buffer),
+  a stand-in model on a CPU. With every robot assumed to have one fixed RTT and a batch timed by its forward pass alone,
+  459 of 1,114 responses arrived after their robot had run out of actions. A request waited a median 58 ms for a batch,
+  took 3.4 times that in the server, and spent longer outside the server than the RTT assumed: in all, more than the 350
+  ms buffer. Per-robot RTT and batch times as served were added because of that.
 - **Load.** Four robots, 300 s and about 2,100 requests per run: a stand-in on a CPU paced like a 15 Hz policy (15
   valid steps, the next request at the 8th: a 467 ms buffer, 533 ms between a robot's requests; batches of 1, 2 and 4
   in 234, 254 and 299 ms). All four on one replica, two batches of two in each 533 ms and a load of 0.95, had 85.7%
@@ -226,9 +227,9 @@ serving stack it was taken from.
   120 s per run): a robot 60 ms away, beside one much further away, was answered in time 80% and 83% of the time in two
   runs, and 88% and 92% once the far robot's request was dispatched separately. In a third run the replica was too
   loaded for the two and neither was answered in time, either way.
-- **A near robot behind a far robot's batch.** On a replica with two robots (15 Hz, a 467 ms buffer, batches of 1
-  and 2 in 230 and 250 ms), a robot 23 ms away beside one much further away ran out of actions 31 times in 240 s, and
-  not once alone. The one-step wait was added because of that; its effect afterwards is not recorded here.
+- **A near robot behind a far robot's batch.** On a replica with two robots (15 Hz, a 467 ms buffer, a batch of 2 taking
+  1.09 times as long as one alone), a robot 23 ms away beside one much further away ran out of actions 31 times in 240
+  s, and not once alone. The one-step wait was added because of that; its effect afterwards is not recorded here.
 
 ## Where it helps
 
@@ -277,7 +278,7 @@ Sequences serves with. It has not been compared with either.
 | `CLOCK_BITS`, `CLOCK_RTT_MS` | 6, 10 | the clock's resolution: a batch time rounded up to 6 significant bits (at most 1/32, about 3%), an RTT up to 10 ms |
 | `WINDOW` | 64 | the runs kept for each batch size |
 | `RUNS` | 10 | the timed runs of each size, after one untimed |
-| `SEAT_BAND` | 1.05 | how many times their median the batches are taken to last where `seat_banded` counts the free seats |
+| `SEAT_BAND` | 1.05 | how many times as long as they typically take the batches are taken to last where `seat_banded` counts the free seats |
 | `SERVED_MIN` | 8 | the answered requests after which a size is timed by what its batches took |
 | `AGED_S` | 600 | the seconds without a batch of a size after which the slow ones among its last no longer count |
 | `OUTSIDE_MAX_MS`, `LEFT_MAX_MS` | 5000, 600000 | the largest values a robot may report for its RTT, and for the playback time it has left |

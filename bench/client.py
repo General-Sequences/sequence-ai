@@ -16,7 +16,7 @@ WHY one connection: a robot keeps one long-lived connection open, and a measurem
 handshake, and whatever is left of the window after each pause.
 
 What runs, in order, on that one connection (its handshake is timed once, separately):
-    baseline    an empty frame and its ack, `samples` times: the median is the round-trip time (RTT) with no data
+    baseline    an empty frame and its ack, `samples` times: the median is the network latency (RTT) with no data
     idle        for each size: a frame, its ack, then `idle-ms` of silence, and the next
     ping        as idle, with the server sending a one-byte ping every `ping-ms` and this end replying to each with a
                 byte immediately, as a WebSocket library does with a ping

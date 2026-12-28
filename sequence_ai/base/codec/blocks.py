@@ -3,8 +3,10 @@ Observe blocks: an episode's large arrays, bytes and text crossing to its worker
 of one whose content its worker already holds, and what the worker turns back - so a sliding window of frames, or a
 large input sent again with every observation, goes up once.
 
-In one sentence: the SDK, packing an observation for its worker, cuts each unmarked numpy array, bytes or str of MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
-MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of its sha256 (block_id) → puts a reference
+In one sentence: the SDK, packing an observation for its worker, cuts each unmarked numpy array, bytes or str of
+MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
+MIN_BLOCK_BYTES or more, a block a slice; a str of MIN_TEXT_BYTES or more, for a worker that says it takes those
+(contract.dataplane TEXT_FORMAT) - each named by the first ID_BYTES of its sha256 (block_id) → puts a reference
 in its place (encode) → its post carries the content of each block its worker does not hold (ObserveRequest.blocks), as
 both sides count what the worker holds (Retention) → the worker keeps each episode's blocks and, as each observation's
 turn comes, in order, turns its references back into what the robot built (decode): arrays read-only, as msgpack_io
@@ -35,13 +37,16 @@ from typing import Any, Iterable, Mapping
 from sequence_ai.base.codec.compressed import is_compressed
 from sequence_ai.base.codec.marked import MARK, is_marked
 
-__all__ = ["ID_BYTES", "KEEP_OBSERVATIONS", "KINDS", "MIN_BLOCK_BYTES", "SPLIT_MAX", "VERSION", "BlocksError",
-           "MissingBlock", "Retention", "block_id", "cut", "decode", "encode", "ids_of", "is_reference"]
+__all__ = ["ID_BYTES", "KEEP_OBSERVATIONS", "KINDS", "MIN_BLOCK_BYTES", "MIN_TEXT_BYTES", "MOST_TEXTS", "SPLIT_MAX",
+           "VERSION", "BlocksError", "MissingBlock", "Retention", "block_id", "cut", "decode", "encode", "ids_of",
+           "is_reference"]
 
 KINDS = ("array", "bytes", "str")
 VERSION = 1
 ID_BYTES = 16
 MIN_BLOCK_BYTES = 16 * 1024
+MIN_TEXT_BYTES = 1024
+MOST_TEXTS = 1024
 SPLIT_MAX = 64
 KEEP_OBSERVATIONS = 8
 
@@ -70,16 +75,16 @@ def is_reference(value: Any) -> bool:
     return isinstance(value, dict) and value.get(MARK) in KINDS
 
 
-def cut(value: Any) -> "list[bytes] | None":
+def cut(value: Any, text_from: int = MIN_BLOCK_BYTES) -> "list[bytes] | None":
     """The blocks a value is sent as - its content, or an array stacked along its first axis a slice each - or None for
-    one that is no block: smaller than MIN_BLOCK_BYTES, of another type, or an array whose bytes do not stand for its
-    values (numpy's object dtype)."""
+    one that is no block: smaller than MIN_BLOCK_BYTES, or a str than `text_from`, of another type, or an array whose
+    bytes do not stand for its values (numpy's object dtype)."""
     if isinstance(value, (bytes, bytearray, memoryview)):
         data = bytes(value)
         return [data] if len(data) >= MIN_BLOCK_BYTES else None
     if isinstance(value, str):
         data = value.encode("utf-8")
-        return [data] if len(data) >= MIN_BLOCK_BYTES else None
+        return [data] if len(data) >= text_from else None
     np = _numpy()
     if np is None or not isinstance(value, np.ndarray) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
         return None
@@ -89,7 +94,7 @@ def cut(value: Any) -> "list[bytes] | None":
     return [data.tobytes()]
 
 
-def encode(value: Any) -> "tuple[Any, dict[bytes, bytes], list[bytes]]":
+def encode(value: Any, text_from: int = MIN_BLOCK_BYTES) -> "tuple[Any, dict[bytes, bytes], list[bytes]]":
     """`value` with every block it holds - in dicts, lists and tuples at any depth, never inside a marked or compressed
     item - put as its reference (tuples become lists, as msgpack writes them); the blocks' contents by id; and every id
     it used, in order, once each. A value that holds none is handed back as it is, the same object."""
@@ -105,7 +110,7 @@ def encode(value: Any) -> "tuple[Any, dict[bytes, bytes], list[bytes]]":
         if isinstance(v, (list, tuple)):
             out = [walk(x) for x in v]
             return out if isinstance(v, tuple) or any(a is not b for a, b in zip(out, v)) else v
-        parts = cut(v)
+        parts = cut(v, text_from if len(used) < MOST_TEXTS else MIN_BLOCK_BYTES)
         if parts is None:
             return v
         ids = []

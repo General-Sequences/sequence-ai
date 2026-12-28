@@ -15,7 +15,7 @@ from concurrent.futures import wait as _wait_futures
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 import httpx
 
@@ -108,6 +108,12 @@ def _gpu_said(gpu: Any, now: float | None = None) -> str | None:
 
 
 FRESH_S = 5.0
+
+
+
+NEW_S = 1.0
+
+UP_POLL_S = 0.05
 
 
 
@@ -703,10 +709,12 @@ class _Waits:
                     raise self._gave_up(_not_up(self._model, body, wait_for, gateway))
                 self._pause(min(poll_s, max(0.0, wait_for.deadline - time.monotonic())))
 
-    def _wait_out(self, exc: Unavailable, wait_for: _StartWait, t_wait0: float) -> None:
+    def _wait_out(self, exc: Unavailable, wait_for: _StartWait, t_wait0: float,
+                  up: Callable[[], bool] | None = None) -> None:
         """One answer of a worker not ready for the robot yet, met while waiting for it (an act, _await_connect):
         `queued` - in line for a slot - asked again at the pace the key's rate limit allows, `warming` at the server's
-        own retry_after_s, each said as it goes and within `wait_for`'s deadline; any other, or one past the deadline,
+        own retry_after_s - or once `up()` says that it takes what it turned away, as those seconds are a guess where it
+        has timed no start -, each said as it goes and within `wait_for`'s deadline; any other, or one past the deadline,
         raised. An interrupt() ends the wait (Interrupted)."""
         wait_for.saw(exc.details)
         if exc.queued:
@@ -763,8 +771,12 @@ class _Waits:
             self._on_warming(wait_for.waited(), wait)
 
 
-        if self._interrupt.wait(wait):
-            raise self._gave_up(self._stopped())
+        till = time.monotonic() + wait
+        while not self._interrupt.wait(wait if up is None else min(wait, UP_POLL_S)):
+            wait = till - time.monotonic()
+            if up is None or up() or wait <= 0:
+                return
+        raise self._gave_up(self._stopped())
 
     def _unreached(self, exc: Unavailable, tried_s: float) -> Unavailable:
         """unreached(), naming where this robot's calls go: the platform, or a server of the robot's own at its

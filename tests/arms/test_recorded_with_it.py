@@ -143,6 +143,56 @@ def test_what_it_recorded_is_what_its_policy_saw_and_answered(robots):
     alike(Recorded(data, arm), handed, gave)
 
 
+class Untold(Bench):
+    """One that is told what to do in its first episode alone."""
+
+    def read(self):
+        return {**super().read(), "task": "fold the towel" if self.took < 2 * STEPS else ""}
+
+
+def test_an_episode_it_was_told_nothing_in_is_learned_as_its_policy_was_handed_it(robots):
+    data, arm, handed, _ = robots(bench=Untold)
+    assert [seen["prompt"] for seen in handed] == ["fold the towel", "fold the towel", "", ""]
+    learned = Recorded(data, arm)
+    for act, seen in enumerate(handed):
+        assert learned[act * STEPS]["observation"]["prompt"] == seen["prompt"], act
+    assert learned.notes == ["1 of 2 episodes do not say what the robot was asked to do: 1. The policy learns from "
+                             "them with no instruction"]
+
+
+def told(*words, key=True):
+    """A robot that is told `words`, one at each of its four answers; `key`: whether what it sends holds a task while
+    it is told none."""
+    class Told(Bench):
+        def read(self):
+            seen, now = super().read(), words[min(self.took // STEPS, 3)]
+            seen["task"] = now
+            if not (now or key):
+                del seen["task"]
+            return seen
+    return Told
+
+
+FOLD, STACK = "fold the towel", "stack the cups"
+NEVER = "no episode says what the robot was asked to do"
+LATER = "1 of 2 episodes do not say what the robot was asked to do: 0"
+
+
+@pytest.mark.parametrize("key", [True, False], ids=["an empty one till then", "no key till then"])
+@pytest.mark.parametrize("words, tasks, says", [
+    (("", FOLD, FOLD, FOLD), ["unspecified", FOLD], None), (("", "", FOLD, FOLD), ["unspecified", FOLD], LATER),
+    (("", FOLD, STACK, FOLD), ["unspecified", FOLD, STACK], None), (("", "", "", ""), ["unspecified"], NEVER),
+], ids=["in its first episode", "in its second", "another each time", "never"])
+def test_one_that_is_told_what_to_do_later_is_learned_as_its_policy_was_handed_it(robots, words, tasks, says, key):
+    """The policy that was asked nothing at first acted on nothing, and what it was told then is in the dataset."""
+    data, arm, handed, _ = robots(arm=ARM.replace('raw["task"]', 'raw["task"]' if key else 'raw.get("task", "")'),
+                                  bench=told(*words, key=key))
+    assert tuple(seen["prompt"] for seen in handed) == words and list(data.tasks.values()) == tasks
+    learned = Recorded(data, arm)
+    assert tuple(learned[act * STEPS]["observation"]["prompt"] for act in range(4)) == words
+    assert learned.notes == ([f"{says}. The policy learns from them with no instruction"] if says else [])
+
+
 def test_joints_within_limits_and_a_hand_open_or_closed_are_turned_back(robots):
     step = '''motors = {n: float(np.clip(np.rad2deg(v) * s + o, -60, 150)) for n, v, s, o in zip(NAMES, row, SIGN, OFF)}
             out.append({"motors": motors, "hand": 100.0 * (row[3] <= 0.5)})'''

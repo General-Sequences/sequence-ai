@@ -204,10 +204,13 @@ def video(path: str, key: str, out: str, *, robot: Optional[str] = None, fps: fl
     source = av.open(io.BytesIO(b"".join(units)), format="h264")
     written = 0
     with av.open(out, "w", format="mp4") as sink:
-        stream = sink.add_stream_from_template(source.streams.video[0])
+        own = source.streams.video[0]
+        stream = sink.add_stream_from_template(own)
+        # PyAV does this itself from 15 on: 14 has the file's header say an encoder's parameters, not the robot's
+        stream.codec_context.flags = own.codec_context.flags
         stream.time_base = Fraction(1, 90000)
         step = int(90000 / fps)
-        for packet in source.demux(source.streams.video[0]):
+        for packet in source.demux(own):
             if packet.size == 0:
                 continue
             packet.stream = stream

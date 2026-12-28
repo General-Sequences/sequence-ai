@@ -3,6 +3,112 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.83.0 — 2026-12-27
+
+One command drives your SO-101 with the policy you trained, and a robot is back at work sooner after its network or server went down.
+
+### Added
+
+- `sequence run <policy>` moves your SO-100 or SO-101 once you press Enter, stops it at any key, and writes a program to complete for another robot ([the steps](https://generalsequences.com/docs/run/arm/)).
+- Your own training is handed actions relative to the observation (`@sequence_ai.stats`), several observations in a row (`@sequence_ai.loss(observation_chunk_len=)`) and your dataset's own action column (`action_column=`).
+- `connect(catch_up=False)` lets a robot whose policy reads every observation (one with `@sequence_ai.observe`) act on its newest at once when its network is back, in a new episode.
+
+### Upgrading
+
+Upgrade your server and your robots in any order, one at a time: 0.82 and 0.83 work with each other. A robot whose loop
+keeps asking goes on by itself once its server is up again.
+
+If your robot's loop stops after a number of errors in a row, have it count the seconds with no answer instead, as the
+quickstart's does. More errors come in the same time now, for two reasons.
+
+On a server of your own, where the server or the network goes silent, `act()` raises after about 5 s and from then on
+about every second, where it took 5 s each time before. Five errors in a row are 9 s now, not 25.
+
+After an act that raised, on the platform too, your robot moves on no picture that turned 1 s old as it waited for its
+connection. Where your loop calls `observe()` itself, one more act may raise for it.
+
+`sequence serve` may have room for fewer robots than before, where the frames your policy reads (`@sequence_ai.observe`)
+or batches that take uneven times, such as GR00T's, would keep the others waiting. To know before you upgrade, start
+this version once on the same GPU with no robot connected: its log says `seats about 10 robots`, and smaller or fewer
+frames make room for more.
+
+A robot that is acting keeps its place; one that is silent for some seconds may lose it to another. With none free,
+`connect()` waits for one, 10 minutes at most, and then raises `Unavailable` as `act()` does, which says why.
+
+On the platform, where your cameras make more than your connection carries, `observe()` of a policy that reads every
+observation raises `Unavailable`, `details.reason` `"backlog"`, sooner than it did. Catch it where your camera's thread
+observes: a thread that does not catch it ends.
+
+`sequence-ai` installs in one environment with Roboflow's `inference` on Python 3.10 too: run
+`pip install -U sequence-ai inference`.
+
+Where one of your robot's cameras is stuck, its picture the same for 3 s as the robot moves and another camera goes on, a
+warning in your program names it. `act()` answers as before.
+
+`sequence serve` runs your policy's code on the program's main thread, as the platform does, so what its constructor
+sets for its thread, such as `torch.set_default_device()`, holds as it answers. `sequence_ai.engine.serve.serve()` calls
+your function on the thread that calls it too, not on one of its own.
+
+A PyTorch policy that keeps its last few observations in a queue, as diffusion policies do, answers the same with its
+speed-ups (CUDA graphs) on as with them off. Deploy it again, or upgrade where you serve it, to have this.
+
+`docker stop` and systemd run your policy's `@sequence_ai.shutdown` too, and `sequence serve` ends within 9 s of either,
+done or not. Your shutdown function runs after the act under way, which gets a `KeyboardInterrupt` where it goes on for
+2 s more; a second Ctrl-C ends the program without it.
+
+`sequence_ai.robot_description()` says what each link of your robot looks like, as `"shapes"`, from the STL and OBJ
+meshes your URDF names.
+
+For a robot-use agent to keep an arm of your own off itself and off what is around it, have the arm's STL or OBJ meshes
+beside its URDF, or where its `package://` paths lead. Your code stays as it is.
+
+A policy trained on frames that say no task learns them with no instruction, where it learned the word `unspecified`. An
+arm's `recorded(row)` finds `""` in `row["task"]` for them.
+
+`connect(record=)` also keeps an instruction that your robot first gets after its first step. A recording made before
+does not hold it: record it again.
+
+On the platform, an observation that your robot sends before its policy is up, as after `connect(wait=False)`, always
+reaches a policy that reads every observation, and so does a task said in it alone.
+
+After its network stood still or was out, your robot acts again sooner, also where a proxy on the way lost its connection
+or your server was started again meanwhile. With `connect(lines=)`, an act whose line dies goes up the other within
+seconds.
+
+This one needs your server and your robot both at 0.83: where the server is started again in the middle of an episode,
+your robot acts again within about 2 s of its policy being up, however long that takes to load. With `connect(lines=)`
+nothing changes.
+
+On the platform, where your robot's worker is gone in the middle of an episode, a policy that reads every observation
+carries on at the next one from its `episode.state` as last saved.
+
+On the platform, an act that got no answer says why where your robot's connection has ended: a new version is live, the
+policy was stopped, or your credit is used up.
+
+On a slow connection, `pictures="auto"` no longer compresses your cameras more than it needs to where your robot sends
+the same large text or array with every observation, such as its description.
+
+On a worker that starts after this release, your robot sends 5 to 16 KB less with each observation where its arm puts its
+URDF into them, as the platform's arms do. Your policy is handed the whole of it each time, as before.
+
+On such a worker, a robot whose observations hold a depth map, a point cloud or a window of frames no longer loses its
+episode where it sends more than the worker has room for.
+
+`sequence data show` points out the episodes in which a joint's reading never changes while its action does, and those
+that do not say what the robot was asked to do.
+
+A policy trained on a dataset of fewer frames a second than its videos, such as 10 beside 30, learns each frame from the
+picture nearest to it, where it learned from one taken 33 ms before.
+
+`sequence train --task "fold the towel"` has the policy learn every episode as that instruction, in place of what the
+dataset says.
+
+On the platform, `sequence train --budget 20` trains for as many steps as $20 pays for, and `--online` deploys what the
+policy learned by itself. With `--dry-run` added, it says about how long all of that takes and what it costs, and begins
+nothing.
+
+`window.Warm` has no `check_in()` any more: it pings every `every_s` that nothing was sent.
+
 ## 0.82.0 — 2026-12-25
 
 You can write a training loop of your own, a robot's program with ROS in it stops its arm itself when told to stop, and an act whose network breaks is answered sooner.

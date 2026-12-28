@@ -125,7 +125,9 @@ def test_the_training_loop_learns_from_what_its_robot_did(tmp_path):
     command = tmp_path / "bin" / "sequence"
     command.write_text(f"#!{sys.executable}\nfrom seq_launch import main\nraise SystemExit(main())\n")
     command.chmod(0o755)
-    env = {**os.environ, "TMPDIR": str(tmp_path), "PATH": f"{command.parent}{os.pathsep}{os.environ['PATH']}",
+    # one thread: at a network this small torch's own wait for each other at every step, minutes of it on a busy machine
+    env = {**os.environ, "OMP_NUM_THREADS": "1", "TMPDIR": str(tmp_path),
+           "PATH": f"{command.parent}{os.pathsep}{os.environ['PATH']}",
            "PYTHONPATH": os.pathsep.join(filter(None, [str(EXAMPLES.parent), os.environ.get("PYTHONPATH")]))}
     done = subprocess.run([sys.executable, str(tmp_path / "loop.py")], capture_output=True, text=True, timeout=600,
                           cwd=tmp_path, env=env)

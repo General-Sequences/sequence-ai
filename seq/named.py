@@ -126,8 +126,8 @@ def per_step(cls: type) -> str | None:
         return None
     instead = chunk if callable(getattr(cls, chunk, None)) else "the method that returns a whole chunk"
     return (f"@infer marks {name}, which answers one action a control step from a queue it keeps, so every step "
-            f"would wait out a round trip to the worker; mark {instead} instead and let the robot play its rows in its "
-            "own loop.")
+            f"would wait out the network latency to the worker; mark {instead} instead and let the robot play its rows "
+            "in its own loop.")
 
 
 def inputs_by_name(cls: type, arg: str, name: str) -> ByName | None:

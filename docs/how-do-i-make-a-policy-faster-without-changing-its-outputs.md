@@ -45,8 +45,8 @@ A switch that changes the outputs, turned on without a tolerance, is refused bef
 - **Timed as it will run.** Acts are timed with and without the switch, in turns, and the switch stays on only when
   acts are at least 10% faster. Otherwise it is taken out and the model is as it was. A switch that changes the outputs
   is timed with `cuda_graphs` on in both turns, because it will run under the graphs, which take away the time each
-  kernel takes to launch: on GR00T N1.6 on an L4, `fp8` under the graphs took acts from 170 ms to 136 ms. Its outputs
-  are still compared with the model's own, without the graphs.
+  kernel takes to launch: on GR00T N1.6 on an L4, `fp8` under the graphs made acts 1.25 times faster. Its outputs are
+  still compared with the model's own, without the graphs.
 - **The graphs last.** The switches that change the outputs are tried first, and `cuda_graphs` and `whole_graph` are
   then captured from what runs and compared exactly with it.
 - **Under `torch.autocast`, the model's own weights.** A graph captured under autocast reads the model's weights, never
@@ -75,15 +75,17 @@ act, and each other value gets a graph of its own.
 ## Reading what it kept
 
 `sequence serve` prints one line for each switch as it is decided. On GR00T N1.7 (the gr00t-droid template, built as
-`sequence serve` builds it) on an L4, `cuda_graphs` said, its times the median of the acts it timed in turns:
+`sequence serve` builds it) on an L4, `cuda_graphs` made acts 1.27 times faster and said so. Each `…` stands for the
+median of the acts it timed in turns, without the graphs and with them:
 
 ```text
-optimize: cuda_graphs on - infer._policy.model.action_head.model (4 calls a run), infer._policy.model.action_head.action_encoder (4 calls a run), infer._policy.model.action_head.action_decoder (4 calls a run): the same outputs, bit for bit, on 8 runs; act 149.9 → 117.5 ms
+optimize: cuda_graphs on - infer._policy.model.action_head.model (4 calls a run), infer._policy.model.action_head.action_encoder (4 calls a run), infer._policy.model.action_head.action_decoder (4 calls a run): the same outputs, bit for bit, on 8 runs; act … → … ms
 ```
 
 A switch that is off says why. One that changes the outputs also gives the largest differences it found: on that model
 `--precision fp16` gave a `max_abs` of 0.0797659, a `mean_abs` of 0.0110621 and a `cosine` of 0.999861. A server's
-`/ping` lists the switches on, and `python -m sequence_ai.check http://<gpu>:8000` prints them on the robot.
+`/ping` lists the switches on, and `python -m sequence_ai.check http://<gpu>:8000 --token "..."` prints them on the
+robot.
 
 ## A JAX policy
 

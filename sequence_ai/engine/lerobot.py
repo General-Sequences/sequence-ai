@@ -48,6 +48,7 @@ import numpy as np
 from sequence_ai.base.codec.marked import on_one_thread
 
 from ..errors import InvalidRequest, MissingPackage
+from . import stack
 from .lerobot_check import (
     _DRIVEN,
     _VISUAL,
@@ -62,6 +63,7 @@ from .lerobot_check import (
     observed,
     one_number,
     read_info,
+    says_nothing,
     with_numpy,
 )
 
@@ -96,10 +98,12 @@ class Episodes:
     handed: dict = {}           # {an argument of the loss: what its column holds, a frame a row} (hand)
 
     def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int,
-                 cameras: Optional[Mapping[str, str]] = None) -> None:
+                 cameras: Optional[Mapping[str, str]] = None, action_column: str | None = None,
+                 state_column: str | None = None, camera_columns: set[str] | None = None) -> None:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
         `cameras`: {the name the policy, or the arm it is read with, has for a camera: the dataset's own for it}, for
-        those it is read under another name (default: none). InvalidRequest, saying why, for a folder that is no
+        those it is read under another name (default: none). `camera_columns` gives the views that the policy reads,
+        defaulting to all. InvalidRequest, saying why, for a folder that is no
         dataset, one whose rate `hz` does not divide, one with no episode to train on, or no such camera."""
         self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
@@ -111,12 +115,14 @@ class Episodes:
                 f"if its robot was to observe {meant:g} a second and ran late, write it again with sequence data "
                 f"export --fps {meant:g}" if self.exported and abs(self.fps - meant) < 0.15 * meant else
                 "train on a dataset whose frame rate is a whole multiple of the policy's hz"))
-        self.action_column = action_of(features)
+        self.action_column = action_column or action_of(features)
+        if action_column is not None and action_column not in features:
+            raise InvalidRequest(f"{folder} has no action column named {action_column!r}")
         if self.action_column is None:
             raise InvalidRequest(f"{folder} has {no_action(features)}")
         with _reading(self.folder):
             self._sent = self._sent_as()
-            self._read(features)
+            self._read(features, state_column=state_column, camera_columns=camera_columns)
             for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
                 values = self.numbers[column]
                 self.numbers[column] = values.reshape(len(values), *self._sent[column].get("shape", values.shape[1:]))
@@ -158,11 +164,27 @@ class Episodes:
         return len(self.action)
 
     def __getitem__(self, i: int) -> dict:
+        return self.example(i)
+
+    def observations_fit(self, frames: np.ndarray, length: int) -> np.ndarray:
+        """Whether each start has `length` observations at the policy's rate before its episode ends."""
+        return frames + (length - 1) * self.stride < self.end[self.episode[frames]]
+
+    def example(self, i: int, observation_chunk_len: int | None = None) -> dict:
+        """One example, with the starting observation or the requested complete window."""
         episode = int(self.episode[i])
         steps = i + np.arange(self.horizon) * self.stride
         last = int(self.end[episode]) - 1
         there = np.minimum(steps, last)
-        return {"observation": self._observation(i), "actions": self.action[there], "mask": steps <= last,
+        if observation_chunk_len is None:
+            observation = self._observation(i)
+        else:
+            stop = i + observation_chunk_len * self.stride
+            if stop - self.stride > last:
+                raise InvalidRequest(f"{self.folder}: this example needs {observation_chunk_len:,} observations "
+                                     "within its episode")
+            observation = stack.stack([self._observation(frame) for frame in range(i, stop, self.stride)])
+        return {"observation": observation, "actions": self.action[there], "mask": steps <= last,
                 "success": bool(self.success[episode]), "intervention": self.intervention[there],
                 **({"columns": {name: held[there] for name, held in self.handed.items()}} if self.handed else {})}
 
@@ -173,8 +195,26 @@ class Episodes:
             observation[column] = self._map(column, i)
         for camera in self.cameras:
             observation[self.called.get(camera, camera)] = self._picture(camera, int(self.episode[i]), i)
-        observation["task"] = self.tasks.get(int(self._task_index[i]), "")
+        observation["task"] = self.asked(i)
         return self._as_sent(observation) if self._sent else observation
+
+    def asked(self, i: int) -> str:
+        """What the robot was asked to do at frame i, in the dataset's words; "" where it does not say."""
+        words = self.tasks.get(int(self._task_index[i]), "")
+        return "" if says_nothing(words) else words
+
+    def ask(self, task: str) -> None:
+        """Every frame's robot was asked to do `task` from now on, whatever the dataset says: under the name it sent its
+        own by, or "task", where it sent none. InvalidRequest for a recording that has no place for one."""
+        if self._sent and "task" not in self._sent:
+            begins = {(*sent["key"], None)[0] for sent in self._sent.values()}
+            if None in begins:
+                raise InvalidRequest(f"{self.folder}'s observations are one array, with no place for a task: leave "
+                                     "--task out")
+            if "task" in begins:
+                raise InvalidRequest(f"{self.folder}'s robot sent numbers as its task, and no words: leave --task out")
+            self._sent = {**self._sent, "task": {"key": ["task"]}}
+        self.tasks, self.unasked, self._task_index = {0: task}, [], np.zeros(len(self), np.int64)
 
     @property
     def episodes(self) -> int:
@@ -216,6 +256,12 @@ class Episodes:
             at = among + step * self.stride
             held[at[at <= last]] = True
         return np.flatnonzero(held)
+
+    def steps(self, among: np.ndarray) -> tuple:
+        """(the frame whose action each step of the examples `among` is, by its number, an example a row: past its
+        episode's end, the last; whether each example has all of its steps before that)."""
+        at, last = among[:, None] + np.arange(self.horizon) * self.stride, self.end[self.episode[among]][:, None] - 1
+        return np.minimum(at, last), at[:, -1] <= last[:, 0]
 
     def columns(self) -> dict:
         """The numbers of every frame but its maps', a frame a row: {where an example has them, its keys in order:
@@ -283,7 +329,8 @@ class Episodes:
         return h.hexdigest()[:32]
 
     # --- the numbers of every frame ---------------------------------------------------------------------------------
-    def _read(self, features: dict) -> None:
+    def _read(self, features: dict, *, state_column: str | None = None,
+              camera_columns: set[str] | None = None) -> None:
         with_numpy()
         try:
             import pyarrow as pa
@@ -292,9 +339,13 @@ class Episodes:
             raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                                  hint="pip install 'sequence-ai[train]'") from None
 
-        found = check(self.folder)
+        found = check(self.folder, action_column=self.action_column, state_column=state_column,
+                      camera_columns=camera_columns)
         self.left_out, self.unread, self._between = found.left_out(), found.unread, found.between
-        seen = {k: f for k, f in observed(features).items() if k not in self.unread}
+        own = observed(features)
+        if state_column is not None:
+            own[state_column] = features[state_column]
+        seen = {k: f for k, f in own.items() if k not in self.unread}
         self.cameras = [k for k, f in seen.items() if f["dtype"] in _VISUAL]
         self.files = [f for f in data_files(self.folder) if f not in found.unread_files]
         numbers = [k for k in seen if k not in self.cameras]
@@ -329,6 +380,7 @@ class Episodes:
         self.end = np.r_[self.start[1:], len(index)]
         self.episode = np.repeat(np.arange(len(self.start)), self.end - self.start)
         self.tasks, self._episodes = found.tasks, found.said
+        self.unasked = [n for n in found.unasked() if n not in self.left_out]      # the episodes that say none
         self._own_index = index[self.start]                                 # each episode's number in the dataset
         waits = np.array([found.idle[int(e)] for e in self._own_index])
         self.waits_s = waits / self.fps                                     # how long each one's robot stands at first
@@ -432,7 +484,9 @@ class Episodes:
                 kept.keep((self.folder, camera, i - before), frame)
 
         with _reading(path), _files().video(path) as video:
-            return video.at(at, 0.5 / self.fps, None if kept is None or own in self._between else passed)
+            if own in self._between:
+                return video.nearest(at, 0.5 / self.fps)
+            return video.at(at, 0.5 / self.fps, None if kept is None else passed)
 
     def _still(self, camera: str, i: int) -> np.ndarray:
         from PIL import Image
@@ -503,8 +557,20 @@ class Together:
         return int(self.ends[-1])
 
     def __getitem__(self, i: int) -> dict:
+        return self.example(i)
+
+    def observations_fit(self, frames: np.ndarray, length: int) -> np.ndarray:
+        """Each window stays inside its dataset as well as its episode."""
+        fit = np.zeros(len(frames), dtype=bool)
+        for part, first, end in zip(self.parts, [0, *self.ends], self.ends):
+            its = (first <= frames) & (frames < end)
+            fit[its] = part.observations_fit(frames[its] - first, length)
+        return fit
+
+    def example(self, i: int, observation_chunk_len: int | None = None) -> dict:
+        """The example of frame `i` among all of theirs (Episodes.example)."""
         part = int(np.searchsorted(self.ends, i, side="right"))
-        example = self.parts[part][i - (int(self.ends[part - 1]) if part else 0)]
+        example = self.parts[part].example(i - (int(self.ends[part - 1]) if part else 0), observation_chunk_len)
         if self.untold is not None:
             example["observation"]["task"] = self.untold
         return example
@@ -554,6 +620,15 @@ class Together:
         """The frames whose actions the examples `among` hold, by their numbers."""
         return np.concatenate([p.acted(among[(among >= first) & (among < end)] - first) + first
                                for p, first, end in zip(self.parts, [0, *self.ends], self.ends)])
+
+    def steps(self, among: np.ndarray) -> tuple:
+        """The frame whose action each step of the examples `among` is, and which have them all (Episodes.steps)."""
+        out, whole = np.empty((len(among), self.horizon), int), np.empty(len(among), bool)
+        for p, first, end in zip(self.parts, [0, *self.ends], self.ends):
+            its = (among >= first) & (among < end)
+            at, whole[its] = p.steps(among[its] - first)
+            out[its] = at + first
+        return out, whole
 
     def fingerprint(self, *, hz: Optional[float] = None, horizon: Optional[int] = None,
                     columns: Optional[Sequence[str]] = None) -> str:
@@ -605,19 +680,50 @@ def numbered(data: Any, episodes: Sequence[int]) -> list:
 def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
     """The statistics of `data`'s numbers (Episodes, or Together) over the examples `among` (None: all), nested as an
     example's observation is, with the actions' of every step of their chunks: {"observation.state": {"mean", "std",
-    "min", "max", "q01", "q99"}, ..., "actions": {...}}, each an array of a frame's own shape."""
-    out: dict = {}
-    for at, values in data.columns().items():
-        frames = among if among is None or at != ("actions",) else data.acted(among)
-        values = (values if frames is None else values[frames]).astype(np.float64)
-        q01, q99 = np.quantile(values, [0.01, 0.99], axis=0)
-        held = {"mean": values.mean(0), "std": values.std(0), "min": values.min(0), "max": values.max(0),
-                "q01": q01, "q99": q99}
+    "min", "max", "q01", "q99"}, ..., "actions": {...}}, each an array of a frame's own shape. Nested the same under
+    "relative_actions", for each of the observation's numbers of an action's shape: those of every step of the actions
+    an example is handed less that number as the example has it. And under "relative_actions_by_step" those of each such
+    step apart, a row a step, over the examples whose every step is in their episode: not there where none is."""
+    columns, out = data.columns(), {}
+
+    def put(at: Sequence, held: dict) -> None:
         holder = out
         for key in at[:-1]:
             holder = holder.setdefault(key, {})
-        holder[at[-1]] = {k: np.asarray(v, dtype=np.float32) for k, v in held.items()}
+        holder[at[-1]] = held
+
+    for at, values in columns.items():
+        frames = among if among is None or at != ("actions",) else data.acted(among)
+        put(at, _statistics(values if frames is None else values[frames]))
+    actions = columns.pop(("actions",))
+    alike = {at: seen for at, seen in columns.items() if seen.shape[1:] == actions.shape[1:]}
+    # Preserve an observation with either name and its checkpoint metadata layout.
+    ours = {"relative_actions", "relative_actions_by_step"} - out.keys()
+    if alike and ours:
+        begins = np.arange(len(data)) if among is None else among
+        steps, whole = data.steps(begins)
+        for at, seen in alike.items():
+            held = {"relative_actions": [], "relative_actions_by_step": []}
+            # a number of theirs at a time: every step of every example of a large dataset is many
+            for n in np.ndindex(seen.shape[1:]):
+                went = actions[(steps, *n)].astype(np.float64) - seen[(begins, *n)][:, None]
+                held["relative_actions"].append(_statistics(went.reshape(-1)))
+                if whole.any():
+                    held["relative_actions_by_step"].append(_statistics(went[whole]))
+            for name, each in held.items():
+                if each and name in ours:
+                    put((name, *at), {k: np.stack([one[k] for one in each], -1).reshape(
+                        *each[0][k].shape, *seen.shape[1:]) for k in each[0]})
     return out
+
+
+def _statistics(values: np.ndarray) -> dict:
+    """`values`' own along their first axis, float32."""
+    values = np.asarray(values, np.float64)
+    q01, q99 = np.quantile(values, [0.01, 0.99], axis=0)
+    held = {"mean": values.mean(0), "std": values.std(0), "min": values.min(0), "max": values.max(0), "q01": q01,
+            "q99": q99}
+    return {k: np.asarray(v, dtype=np.float32) for k, v in held.items()}
 
 
 def _like(data: Episodes) -> dict:
@@ -679,6 +785,17 @@ class _Video:
                 passed(frame, round((t - self.time) / (2 * within)))
         self.frames = None
         raise InvalidRequest(f"{self.path} has no frame at {t:.3f} s")
+
+    def nearest(self, t: float, within: float) -> Any:
+        """The frame shown nearest `t` seconds, of the several a video of more frames than its episode shows within
+        `within` seconds of it: the first of them is from before the robot was where the episode's numbers say."""
+        frame = self.at(t, within)
+        while self.time < t and (after := next(self.frames, None)) is not None:
+            off, self.time = t - self.time, self._shown(after)
+            if self.time - t >= off:
+                break
+            frame = after
+        return frame
 
     def _decoded(self, after: float, before: float) -> Iterator:
         """The frames from the last keyframe on that the one shown between `after` and `before` needs: what is before it

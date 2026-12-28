@@ -18,12 +18,12 @@ A connection's send window, kept through the pauses between a robot's uploads.
 On Linux a connection that has sent nothing for longer than its retransmission timeout (at least its RTT plus 200 ms)
 restarts its congestion window before it sends again, halved for each such timeout it was idle, down to 10 packets
 (net.ipv4.tcp_slow_start_after_idle, on by default; tcp_output.c tcp_cwnd_restart). So a robot sending a request every
-0.53 s with 24 KB of frames (19 packets) uploaded each request in two round trips instead of one. BBR on the
+0.53 s with 24 KB of frames (19 packets) uploaded each request in twice the RTT, not once. BBR on the
 connection's own socket, where the robot allows it, keeps the window through the pauses: BBR has its own cong_control,
 so the idle restart and the application-limited decay are both skipped (include/net/tcp.h
 tcp_slow_start_after_idle_check, tcp_output.c tcp_cwnd_validate). Measured on kernels 7.0 and 6.8, a request every 0.53
-s, an RTT of about 21 ms: 40 of 40 requests took one more round trip without it (21.5 ms); with BBR 0.5 to 3.0 ms, and
-40 of 40 in one round trip.
+s, an RTT of about 21 ms: 40 of 40 requests waited out the RTT once more without it (21.5 ms); with BBR 0.5 to 3.0 ms,
+and none of 40 did.
 
 ── a connection kept warm while the robot runs: Warm ──
 After every `every_s` in which the robot sent nothing, a ping is sent on its connection, for `for_s` after its last
@@ -37,7 +37,7 @@ ping's acknowledgment comes within one. What it cannot keep: a connection silent
 its pong, so a server that answers none while it works leaves the robot silent until it does: with openpi's own server,
 during inference, Linux halved the window once before most uploads; BBR or tcp_slow_start_after_idle=0 keeps the window
 through that. macOS keeps its window for three minutes of idle time regardless.
-Measured: on a long link, 162 KB uploads 3 s apart on one pinged connection took over a round trip to arrive without
+Measured: on a long link, 162 KB uploads 3 s apart on one pinged connection took longer than the RTT to arrive without
 the pings and under 1 ms with them; on a shorter one, 2.36 MB after a 2 s pause took about a fifth longer at the median
 without a ping every 100 ms than with it, and a little longer with it than sent immediately: three of each, too few to
 be sure of the last.
@@ -158,7 +158,8 @@ def restarts_after_idle() -> bool:
 def check(size: int = BIG_UPLOAD + 1) -> bool:
     """For an upload of `size` bytes on a machine that restarts a connection's send window after each pause and whose
     sockets cannot use BBR: warns once per process, with how to keep the window, since such an upload after a pause
-    takes several round trips. Returns whether the warning was issued now. Nothing on the machine is changed."""
+    takes several times the network latency. Returns whether the warning was issued now. Nothing on the machine is
+    changed."""
     if size <= BIG_UPLOAD or _WARNED.is_set() or bbr_options() is not None or not restarts_after_idle():
         return False
     with _LOCK:
@@ -166,8 +167,8 @@ def check(size: int = BIG_UPLOAD + 1) -> bool:
             return False
         _WARNED.set()
     warn(f"this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle "
-         f"is 1), so an upload of {size / 1e6:.1f} MB sent after one takes several round trips, unless the "
-         "connection is pinged while idle (window.Warm). "
+         f"is 1), so an upload of {size / 1e6:.1f} MB sent after one takes several times the network latency, unless "
+         "the connection is pinged while idle (window.Warm). "
          "`sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in "
          "/etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which "
          "window.socket_options() then sets on your connections")
@@ -187,7 +188,6 @@ class Warm:
                  clock: Callable[[], float] = time.monotonic) -> None:
         self._ping, self.every_s, self.for_s, self._clock = ping, every_s, for_s, clock
         self._used_at: Optional[float] = None
-        self._sooner: Optional[float] = None           # when the next iteration comes, if sooner than its turn
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
@@ -226,20 +226,8 @@ class Warm:
             self.pings += 1
         return True
 
-    def check_in(self, seconds: float) -> None:
-        """Have the next iteration come `seconds` from now, if that is sooner than its turn: a ping left out for now, as
-        one that yields to a request, is asked about again by the time it may no longer wait."""
-        self._sooner = self._clock() + max(0.0, seconds)
-
-    def _wait(self) -> float:
-        """How long until the next iteration: `every_s`, or less where check_in() asked for one sooner."""
-        sooner, self._sooner = self._sooner, None
-        if sooner is None:
-            return self.every_s
-        return max(0.0, min(self.every_s, sooner - self._clock()))
-
     def _run(self) -> None:
-        while not self._stop.wait(self._wait()):
+        while not self._stop.wait(self.every_s):
             if not self.tick():
                 # the ping raised: this connection looked dead, so the thread ends - but it forgets itself, so a later
                 # used() (a send that got through: the connection is alive again) starts a fresh thread, rather than

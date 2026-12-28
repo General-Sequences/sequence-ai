@@ -54,7 +54,7 @@ connection. It is far too slow to keep a connection from going idle between a ro
 ## Why it matters
 
 On Linux, a connection that has sent nothing for longer than its retransmission timeout has its congestion window
-restarted, so the robot's next observation can take more round trips to upload. What restarts it is the robot's own
+restarted, so the robot's next observation can take several times the network latency to upload. What restarts it is the robot's own
 silence, which is why a ping the robot must answer fixes it from the server side.
 [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md) has the
 mechanism in full.
@@ -74,7 +74,7 @@ response: observation
 the server measured the connection's RTT from its pings: 0.17 ms
 ```
 
-The second line is a side benefit: each pong tells the server the connection's round-trip time (RTT), which `websockets`
+The second line is a side benefit: each pong tells the server the connection's network latency (RTT), which `websockets`
 keeps as `connection.latency`.
 
 ## Why 100 ms
@@ -85,21 +85,21 @@ implementation), so the robot is silent for the interval plus one RTT at most. A
 ping that is lost still leaves the next one inside the limit.
 
 Measured on an RTT of 11.7 ms: pings 190 ms apart still kept the window (an upload after a pause took 1.18
-round trips), and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms apart measured the same.
+times the RTT), and pings 250 ms apart did not (2.04). Anything from 25 to 190 ms apart measured the same.
 
 ## What was measured
 
 | Link | Upload | Without the ping | With it |
 |---|---|---|---|
-| Machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB after 500 ms of silence | 3.0 round trips | 1.1 |
+| Machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB after 500 ms of silence | 3.0 times the RTT | 1.1 |
 | the same | 500 KB | 3.0 | 1.1 |
 | the same | 1 MB | 3.0 | 1.25 |
-| Two cloud machines, RTTs of 11, 21 and 41 ms and a longer one, 40 uploads per cell, over a WebSocket whose server has `ping.websockets_options()` | 100 KB, 0.53 s after each response | 3.3, 2.1, 2.0 and 2.0 round trips | 1.2, 1.1, 1.0 and 1.0 |
+| Two cloud machines, RTTs of 11, 21 and 41 ms and a longer one, 40 uploads per cell, over a WebSocket whose server has `ping.websockets_options()` | 100 KB, 0.53 s after each response | 3.3, 2.1, 2.0 and 2.0 times the RTT | 1.2, 1.1, 1.0 and 1.0 |
 
 The pings keep the whole window, however little of it they use: each answer is acknowledged within the timeout, and
 Linux shrinks a window it is not using only a timeout after its last acknowledgment of new data. A link that loses
 packets shrinks the window on each loss all the same. BBR on the robot keeps it there: `window.keep(sock)`, or
-`connect()`. With 1% loss, BBR kept the window: none of 40 uploads took an extra round trip
+`connect()`. With 1% loss, BBR kept the window: none of 40 uploads waited longer after a pause
 ([Measurements](measurements.md#with-1-packet-loss)).
 
 ## When the server cannot ping

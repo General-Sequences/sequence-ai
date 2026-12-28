@@ -71,6 +71,8 @@ _TCP_CONGESTION = getattr(socket, "TCP_CONGESTION", None)
 
 _EPISODE_END_S = 5.0
 
+_LAST_WORD_S = 0.3
+
 
 _UNTOLD_MOST = 64
 
@@ -189,8 +191,8 @@ class _WorkerGone(Exception):
 
 
 class _StillOpening(Exception):
-    """Internal: the picture an act goes on grew too old to move by as its connection opened (open_till). The opening
-    goes on, and the robot's next act waits for it: none is dialed again for that."""
+    """Internal: the picture an act goes on grew too old to move by as its connection opened (open_till, goes_till). The
+    opening goes on, or it is open, for the robot's next act: none is dialed again for that."""
 
 
 
@@ -294,6 +296,9 @@ class _WorkerTransport(StreamLink):
 
 
         self.open_till: Optional[float] = None
+
+
+        self.goes_till: Optional[float] = None
         self._playing_asked: Optional[float] = None
 
         self.gone = False
@@ -303,6 +308,7 @@ class _WorkerTransport(StreamLink):
 
 
         self.unseated_at = 0.0
+        self.stayed_s = 0.0
 
 
         self.dials = False
@@ -345,6 +351,8 @@ class _WorkerTransport(StreamLink):
 
 
         self._going, self._beside_till = [], 0.0
+        self.there_at = 0.0
+        self.act_stays = False
         self._raced: Any = None
         self._left_unseen, self._observed_at = (0, 0.0), 0.0
 
@@ -376,9 +384,15 @@ class _WorkerTransport(StreamLink):
 
         self._says_room = False
 
+        self._takes_texts = False
+        self._says_lost = False
+
 
 
         self.frames_first: Optional[Callable[[Optional[str], float], bool]] = None
+
+
+        self.skips_first: Optional[Callable[[], Optional[Exception]]] = None
 
 
         self.quiet: Optional[tuple[float, Callable[[], None]]] = None
@@ -415,6 +429,7 @@ class _WorkerTransport(StreamLink):
 
         self._trips: deque = deque(maxlen=_STUCK_TRIPS)
         self._nets: deque = deque(maxlen=_STUCK_TRIPS)
+        self._longest_s = 0.0
 
 
 
@@ -444,7 +459,7 @@ class _WorkerTransport(StreamLink):
         fresh.dials, fresh.own = True, self.own
         fresh.unanswered, fresh.read_each, fresh.untold = self.unanswered, self.reads_each, self.untold
         fresh._opened_at = dict(self._opened_at)
-        fresh._answers_pings = self._answers_pings
+        fresh._answers_pings, fresh._says_lost = self._answers_pings, self._says_lost
         fresh._go_by(self._at)
         fresh.outside, fresh.switched = self.outside, self.switched
         fresh.chunk_s, fresh._playing_asked = self.chunk_s, self._playing_asked
@@ -595,6 +610,12 @@ class _WorkerTransport(StreamLink):
             ct.opened(tcp_ms=getattr(metrics, "tcp_ms", None), tls_ms=getattr(metrics, "tls_ms", None))
         ct.served((time.monotonic() - began) * 1000.0)
 
+    def _opened_late(self) -> None:
+        """For an act whose connection is open now: _StillOpening where the picture that it goes on was too old for it
+        as that opened (goes_till). What else the act waits for is judged as ever."""
+        if self.goes_till is not None and self.streams_since > self.goes_till:
+            raise _StillOpening()
+
     def _behind_frames(self, episode: Optional[str], timeout_s: float) -> None:
         """Wait, `timeout_s` at most, until `episode`'s observations handed over are queued on the stream
         (frames_first: observe_stream.picked), so the act goes behind them. frames_first is read once - a stream switch
@@ -603,6 +624,7 @@ class _WorkerTransport(StreamLink):
         every exception the act raised, and kept the old stream and its pictures alive.
         Raises where the episode ended meanwhile (_episode_ended): it took back what was not on the stream yet, which
         the worker would wait for."""
+        self._leaves_waited()
         frames_first = self.frames_first
         goes = frames_first is None or frames_first(episode, timeout_s)
         del frames_first
@@ -654,6 +676,7 @@ class _WorkerTransport(StreamLink):
             opened_by = warm.wait(within)
             waited = (t0, time.monotonic())
             if not opened_by and self.open_till is not None and waited[1] >= self.open_till:
+                self._used = not first
                 raise _StillOpening()
         stream: Any = None
         try:
@@ -666,12 +689,16 @@ class _WorkerTransport(StreamLink):
             stream = self._stream
             if stream is not None and rid is not None and not again:
                 stream.expects_act(rid)
-            self._behind_frames(payload.get("episode_id"), min(timeout_s or self._timeout_s, _OBSERVE_STALL_S))
+            self._behind_frames(payload.get("episode_id"),
+                                self._opens_within(min(timeout_s or self._timeout_s, _OBSERVE_STALL_S)))
 
             network_started = time.monotonic()
             if self._closed:
                 raise _WorkerGone("the robot went on to another worker")
             r = self._send_act(payload, timeout_s, headers, opened, answer_s=answer_s)
+        except _StillOpening:
+            self._used = not first
+            raise
         except httpx.ReadTimeout:
 
 
@@ -681,6 +708,10 @@ class _WorkerTransport(StreamLink):
         except _stream.Ended:
             raise _episode_ended() from None
         except _stream.NotOpened as exc:
+            if self.own and self.opening and self.open_till is not None and time.monotonic() >= self.open_till:
+
+
+                raise (self._stream_error or _StillOpening()) from None
             raise _WorkerGone(str(exc)) from None
         except _WORKER_GONE:
 
@@ -732,6 +763,8 @@ class _WorkerTransport(StreamLink):
 
             wire_trip = now - (request_started or network_started)
             metrics.net_s = max(0.0, wire_trip - handler / 1000.0) + (waited[1] - waited[0] if waited else 0.0)
+        with self._sends:
+            self._longest_s = max(self._longest_s, trip)
         if again or first:
 
 
@@ -757,6 +790,14 @@ class _WorkerTransport(StreamLink):
         gaps = sorted(b - a for a, b in zip(starts, starts[1:]))
         period = gaps[len(gaps) // 2] if gaps else 0.0
         return max(_STUCK_PERIODS * period, _STUCK_P99 * p99, _STUCK_MIN_S)
+
+    def paces_s(self) -> float:
+        """_STUCK_P99 x the longest that an act took here, its first too, in which a policy may work out what it answers the
+        next ones from: past that, what holds one is not its policy's pace. No end until one was answered here.
+        WHY not what a connection before this one took: a policy slower from now on would have each act given up on, one
+        after another. The act after one given up on goes on a new connection, and is waited for."""
+        with self._sends:
+            return _STUCK_P99 * self._longest_s or math.inf
 
     def reopens(self) -> bool:
         """Whether its stream was open and is not now: the next act waits for it to open again (_REOPEN_S)."""
@@ -854,6 +895,8 @@ class _WorkerTransport(StreamLink):
         self._resumes = _observe.RESUME_FORMAT in formats
         self._latest = _observe.LATEST_FORMAT in formats
         self._says_room = _observe.ROOM_FORMAT in formats
+        self._takes_texts = _observe.TEXT_FORMAT in formats
+        self._says_lost = _observe.LOST_FORMAT in formats
 
     def _send_act(self, payload: dict, timeout_s: Optional[float], headers: Optional[dict], opened: Any, *,
                   answer_s: Optional[float] = None) -> Any:
@@ -904,7 +947,7 @@ class _WorkerTransport(StreamLink):
         """The robot's stream open, or what stops it raised, as post_observe meets it before its post."""
         self._open_stream(_OBSERVE_STALL_S)
 
-    def post_observe(self, body: bytes, episode: Optional[str] = None) -> None:
+    def post_observe(self, body: bytes, episode: Optional[str] = None, *, asks: bool = False) -> None:
         """One POST /observe of a msgpack body (observe_stream.ObserveStream's, from any of its threads), of `episode`,
         that found no stream open as it was picked: the stream opened, the post queued on it, and waited for until taken
         - the worker asked at once, as an act that comes waits for this post before it goes (observe_stream.picked), and
@@ -920,7 +963,7 @@ class _WorkerTransport(StreamLink):
             said.append(exc)
             finished.set()
 
-        if not self.submit_observe(body, episode, done=done):
+        if not self.submit_observe(body, episode, done=done, asks=asks):
             raise httpx.ReadError("the stream to the worker ended before this observation's post was written")
         self.ask_taken()
         while not finished.wait(_OBSERVE_STALL_S):
@@ -1024,7 +1067,10 @@ class _WorkerTransport(StreamLink):
 
     def end_episodes_by(self, episode_ids: list, until: float) -> None:
         """Each episode's end told as its robot closes, the answers waited for until `until` (monotonic): together, on
-        the stream open now - else one after another, on one opened for it."""
+        the stream open now - else one after another, on one opened for it. For _LAST_WORD_S by a server of the robot's
+        own that left its act unanswered: a seat there goes with the robot's stream."""
+        if self.own and self.unanswered:
+            until = min(until, time.monotonic() + _LAST_WORD_S)
         asked = self.end_episodes(episode_ids)
         for told in asked:
             told.wait(max(0.0, until - time.monotonic()))

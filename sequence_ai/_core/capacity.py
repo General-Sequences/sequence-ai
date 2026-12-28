@@ -149,6 +149,35 @@ def card_out_said(details: Optional[Mapping[str, Any]], folder: str = FOLDER, *,
     return f"Keep waiting, or {instead}. {card[0].upper()}{card[1:]}." if instead else f"Keep waiting: {card}."
 
 
+
+SHOWN_MS = 60.0
+
+
+def frames_said(facts: Any, max_gpus: bool = True, keeps_up: bool = True) -> Optional[str]:
+    """Why one GPU keeps up with no more robots than it does, where a policy reads every frame as it comes (@seq.observe),
+    and what its owner may do, of the platform's `frames`: {"ms": one frame's time on the GPU, "per_s": how many a second
+    each robot sends, "robots": how many one GPU keeps up with}. None where the platform says none of it: a policy whose
+    frames cost it no robot, or a gateway from before. A robot its deployment's max_gpus has no seat for is told it
+    (explain), and `sequence policy status` prints it, both this one sentence; `max_gpus` False: a deployment with none
+    to raise. serve() says it of its own GPU; `keeps_up` False: one robot's acts beside its frames are more than it."""
+    f = facts if isinstance(facts, Mapping) else {}
+    ms, per_s, robots = (_positive(f.get(key)) for key in ("ms", "per_s", "robots"))
+    if ms is None or per_s is None or robots is None or robots != int(robots):
+        return None
+    each = f"{ms:g} ms each and " if ms <= SHOWN_MS else ""
+    so = f"Every frame is read on the GPU, {each}{per_s:g} a second from each robot, so one GPU"
+    if ms * per_s >= 1000.0 or not keeps_up:
+
+        return f"{so} does not keep up with even one robot. Send smaller frames or fewer of them."
+    return (f"{so} keeps up with {int(robots)} robot{'s' if robots != 1 else ''}. Send smaller frames or fewer of them"
+            f"{', or raise max_gpus' if max_gpus else ' to fit more on one'}.")
+
+
+def _positive(value: Any) -> Optional[float]:
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return float(value) if number and 0 < value < math.inf else None
+
+
 def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[float] = None) -> Optional[str]:
     """The sentence for a shortfall `details` block, or None when its reason is not one of SHORTFALL.
 
@@ -189,9 +218,11 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
         return f"{again[0].upper()}{again[1:]}, or {instead}. {said}." if instead else f"{said}; {again}."
     if reason == "deployment_full":
         cap = f"max_gpus={count(d.get('max_gpus'))}"
+        frames = frames_said(d.get("frames"))
         return (f"This deployment already holds its {cap} GPUs and every slot is taken; "
                 + (f"{in_line}." if queued else
-                   "raise its max_gpus with `sequence policy set <name> max_gpus=N`, or try again when a robot finishes."))
+                   "raise its max_gpus with `sequence policy set <name> max_gpus=N`, or try again when a robot finishes.")
+                + (f" {frames}" if frames else ""))
     if reason == "robots_full":
 
 

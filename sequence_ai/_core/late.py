@@ -52,7 +52,7 @@ RUN_REPORT_S = 300.0
 
 _SAID = threading.Event()
 _LOCK = threading.Lock()
-_REST = "a longer action_chunk_valid_len or a shorter round trip does"
+_REST = "a longer action_chunk_valid_len or a lower latency does"
 WAIT = "max_wait_for_batch"
 
 

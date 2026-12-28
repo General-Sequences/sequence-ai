@@ -4,8 +4,8 @@ Replay the module your policy calls many times per run, its denoiser, from CUDA 
 kernels. `sequence serve` does that by default while it warms the policy up: it finds the modules, captures them, and
 keeps the graphs only when the outputs on its `@sequence_ai.sample` episode equal eager mode's byte for byte and acts
 are at least 10% faster. On GR00T N1.7 on an L4, `sequence serve` graphed its diffusion transformer and the action
-encoder and decoder beside it, and acts went from 149.9 ms to 117.5 ms (1.28 times faster) with exactly the same
-actions. It gains nothing on a model that already fuses and graphs its kernels.
+encoder and decoder beside it, and acts were 1.27 times faster with exactly the same actions. It gains nothing on a
+model that already fuses and graphs its kernels.
 
 ```bash
 # its warm-up prints a line for each switch it tries: on or off, the modules, why
@@ -32,9 +32,9 @@ model and GPU:
 
 | Approach | Speed | Outputs |
 |---|---|---|
-| `torch.compile(backend="cudagraphs")` | 1.00× (225 ms) | unchanged |
+| `torch.compile(backend="cudagraphs")` | 1.00× | unchanged |
 | `torch.compile`, inductor | 1.45× | changed: 0.0051 apart on average |
-| `cuda_graphs` | 1.54× (224 ms to 146 ms) | exactly the same, on inputs it was not captured on |
+| `cuda_graphs` | 1.54× | exactly the same, on inputs it was not captured on |
 
 GR00T N1.7 on one L4, 2026-11-01: its DiT alone captured by hand, each approach timed against eager mode in the same
 process.
@@ -73,8 +73,10 @@ A module is graphed only when a graph can capture it. Write your model so that o
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
-  Or serve with `--no-cuda-graphs --no-whole-graph`.
+  another LoRA, a number set on it, an instruction's features kept until the next one, and it goes on answering as
+  before the change. A call that keeps pictures for its next acts is looked for as it is checked, and is not graphed;
+  one that writes them over in place, or begins to keep them only some acts into an episode, may not be found.
+  Where yours is one of those, serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
 
@@ -93,7 +95,7 @@ after that while the version that serves has them on. Where a capture failed, it
 
 Its warm-up lines are the check: each switch that is on was compared with eager mode on every observation, byte for
 byte, and timed against it. A server's `/ping` lists the switches on, and
-`python -m sequence_ai.check http://<gpu>:8000` prints them on the robot.
+`python -m sequence_ai.check http://<gpu>:8000 --token "..."` prints them on the robot.
 
 [`examples/check_on_a_gpu.py`](../examples/check_on_a_gpu.py) runs `optimize()` on a real GPU and compares every output
 with eager mode's: on inputs it never saw, the model's random noise unchanged, a new batch size captured on its first

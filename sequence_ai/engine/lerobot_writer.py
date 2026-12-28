@@ -46,7 +46,7 @@ import numpy as np
 
 from .._core import marked_observe
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import _inside, _reading, with_numpy
+from .lerobot_check import UNASKED, _inside, _reading, with_numpy
 
 __all__ = ["VERSION", "Writer", "instruction"]
 
@@ -63,7 +63,7 @@ _STATS = ("min", "max", "mean", "std", *_QUANTILES)
 _LOCK = "lock"
 _NAME = 250                         # bytes of a camera's column, which names files: a name of one has 255 at most
 _EPISODE_KEYS = ("episode_index", "tasks", "length", "dataset_from_index", "dataset_to_index", "success")
-_CAPTURE_KEYS = ("observed_fps", "sent_as")
+_CAPTURE_KEYS = ("observed_fps", "sent_as", "empty_task")
 _FRAME = {"timestamp": "float32", "frame_index": "int64", "episode_index": "int64", "index": "int64",
           "task_index": "int64", "next.done": "bool", "observed_at": "float32"}
 # the keys an instruction is under, by the last part of a key; and the words another key holds one under
@@ -139,7 +139,8 @@ class Writer:
             self._widen(episode)
         for column, camera in episode.cameras.items():
             camera.add(row.pop(column))
-        episode.task = task or layout.instruction(observation) or episode.task or "unspecified"
+        asked = layout.instruction(observation)
+        episode.task = (task if (task or "").strip() else asked) or episode.task or UNASKED
         row.update({"timestamp": episode.frames / self.fps, "frame_index": episode.frames, "next.done": False,
                     "episode_index": self.episodes, "index": self.frames + episode.frames,
                     "task_index": self._tasks.setdefault(episode.task, len(self._tasks)),
@@ -184,7 +185,8 @@ class Writer:
             self._paces.append((episode.frames - 1) / (episode.last - episode.began))
         pace = {"observed_fps": round(sum(self._paces) / len(self._paces), 1)} if self._paces else {}
         # its row of meta/episodes is what puts it in the dataset: after all it names, before what sums the dataset up
-        self._keep([(self._json("capture.json", {**self.about, **pace, "sent_as": self._layout.sent_as}),
+        empty = {"empty_task": list(self._layout.empty)} if self._layout.empty else {}
+        self._keep([(self._json("capture.json", {**self.about, **pace, "sent_as": self._layout.sent_as, **empty}),
                      "meta/capture.json"),
                     (self._task_table(), "meta/tasks.parquet"), *videos,
                     (self._parts / "data.parquet", _DATA.format(**place))],
@@ -194,6 +196,11 @@ class Writer:
                     (self._json("info.json", self._info(episodes, frames)), "meta/info.json")])
         self.episodes, self.frames, self._stats = episodes, frames, whole
         return episodes - 1
+
+    @property
+    def asked_at(self) -> tuple:
+        """The keys its robot's instruction is under; () while none was sent."""
+        return self._layout.asked_at if self._layout else ()
 
     def takes(self, name: str) -> bool:
         """Whether an episode may say `name` as one that says None of it begins its column (_said_as): the dataset holds
@@ -372,7 +379,8 @@ class Writer:
         if capture.get("observed_fps"):
             self._paces = [capture["observed_fps"]] * self.episodes
         self._features, self._schema = info["features"], _data_schema(self._pa, info["features"])
-        self._layout = _Layout({k: f for k, f in info["features"].items() if k.startswith("observation.")}, sent_as)
+        self._layout = _Layout({k: f for k, f in info["features"].items() if k.startswith("observation.")}, sent_as,
+                               capture.get("empty_task", ()))
         self._hint = f"{self.folder} holds a dataset already: name another folder"
         stats = json.loads((meta / "stats.json").read_text())
         self._stats = {name: {stat: np.asarray(v) for stat, v in held.items()} for name, held in stats.items()}
@@ -443,8 +451,9 @@ class _Episode:
 class _Layout:
     """The column of each item of an observation, by the item's keys in it."""
 
-    def __init__(self, features: dict, sent_as: dict) -> None:
-        """As a dataset's info.json and capture.json say it."""
+    def __init__(self, features: dict, sent_as: dict, empty: Sequence = ()) -> None:
+        """As a dataset's info.json and capture.json say it. `empty`: where a robot that was asked nothing yet sends an
+        instruction with no word in it."""
         self.features, self.sent_as = features, sent_as
         sent = {column: held for column, held in sent_as.items() if column != "task"}
         self._columns = {tuple(held["key"]): column for column, held in sent.items()}
@@ -452,7 +461,7 @@ class _Layout:
                                             tuple(held["shape"]) or (1,))
                        for column, held in sent.items() for dtype in (features[column]["dtype"],)}
         self._state = [] if "observation.state" in sent else _state(self._columns, self._kinds)
-        self._task = sent_as.get("task", {}).get("key", ())
+        self.asked_at, self.empty = tuple(sent_as.get("task", {}).get("key", ())), tuple(empty)
 
     def row(self, observation: Any) -> dict:
         """{column: its value} of one observation. InvalidRequest, naming it, for an item that is not as it was."""
@@ -493,9 +502,20 @@ class _Layout:
         return wider
 
     def instruction(self, observation: Any) -> str:
-        """The instruction `observation` holds where the robot's observations hold it; empty for none."""
+        """The instruction `observation` holds where the robot's observations hold it; empty for none. That is where the
+        first one with words is, whenever it comes: a robot may be asked long after it began. One under a key named so
+        takes the place of one that was not: a prompt that was empty till then, beside a task_id."""
+        if not _named(self.asked_at):
+            keys, text = instruction(observation)
+            if text and (not self.asked_at or _named(keys)):
+                self.asked_at, self.empty = keys, ()
+                self.sent_as["task"] = {"key": list(keys)}
+            elif keys and not self.asked_at:
+                self.empty = keys
+        if not self.asked_at:
+            return ""
         value = observation
-        for key in self._task:
+        for key in self.asked_at:
             value = value.get(key) if isinstance(value, Mapping) else None
         return value.strip() if isinstance(value, str) else ""
 
@@ -527,10 +547,9 @@ def _layout(example: Any, fps: float) -> _Layout:
             features[column].update(shape=[h, w, 3], names=["height", "width", "channels"], info={
                 "video.height": h, "video.width": w, "video.codec": "h264", "video.pix_fmt": "yuv420p",
                 "video.fps": fps, "video.channels": 3, "has_audio": False, "is_depth_map": False})
-    said, _ = instruction(example)
-    if said is not None:
-        sent_as["task"] = {"key": list(said)}
-    return _Layout(features, sent_as)
+    layout = _Layout(features, sent_as)
+    layout.instruction(example)
+    return layout
 
 
 def _state(columns: dict, kinds: dict) -> list:
@@ -603,25 +622,28 @@ def _cut(name: str) -> str:
     return whole[:_NAME - 9].decode(errors="ignore") + "-" + hashlib.sha256(whole).hexdigest()[:8]
 
 
+def _named(keys: tuple) -> bool:
+    """Whether what is under `keys` is named an instruction, and not by a word of one alone: a task, and no task_id."""
+    return bool(keys) and re.split(r"[./]", str(keys[-1]))[-1].lower() in _TASK_KEYS
+
+
 def instruction(observation: Any) -> tuple:
     """(its keys, the text) of an observation's instruction, at any depth: under a key named instruction, task, prompt
-    or language_instruction, else under one that holds one of those words. (None, None) where there is none."""
-    named, worded = [], []
+    or language_instruction, else under one that holds one of those words. Where each of those is empty, the first of
+    them, and ""; (None, None) where there is none."""
+    found: list = []
 
     def look(value: Any, at: tuple) -> None:
         for key, v in value.items():
-            last = re.split(r"[./]", str(key))[-1].lower()
+            keys, last = (*at, key), re.split(r"[./]", str(key))[-1].lower()
             if isinstance(v, Mapping):
-                look(v, (*at, key))
-            elif isinstance(v, str) and v.strip():
-                if last in _TASK_KEYS:
-                    named.append(((*at, key), v.strip()))
-                elif any(word in last for word in _TASK_WORDS):
-                    worded.append(((*at, key), v.strip()))
+                look(v, keys)
+            elif isinstance(v, str) and (_named(keys) or any(word in last for word in _TASK_WORDS)):
+                found.append((not v.strip(), not _named(keys), keys, v.strip()))
 
     if isinstance(observation, Mapping):
         look(observation, ())
-    return (named + worded + [(None, None)])[0]
+    return min(found, key=lambda one: one[:2], default=(True, True, None, None))[2:]
 
 
 def _dotted(keys: tuple) -> str:
@@ -690,7 +712,10 @@ class _Camera:
         if self._sink is None:
             self._sink = av.open(str(self.path), "w", format="mp4", options={"movflags": "faststart"})
             with av.open(io.BytesIO(unit), format="h264") as first:
-                self._stream = self._sink.add_stream_from_template(first.streams.video[0])
+                own = first.streams.video[0]
+                self._stream = self._sink.add_stream_from_template(own)
+                # PyAV does this itself from 15 on: 14 has the file's header say an encoder's parameters, not its own
+                self._stream.codec_context.flags = own.codec_context.flags
             self._stream.time_base = 1 / self._rate
         packet = av.Packet(unit)
         packet.stream, packet.time_base, packet.duration = self._stream, 1 / self._rate, 1

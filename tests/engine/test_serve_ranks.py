@@ -7,8 +7,8 @@ and rank 0 answering with its own; a rank that raised where rank 0 did not, or l
 that raised on every rank is the policy's own error, and an act that failed alone on every rank its own; rank 0's stop
 reaching each rank after a call under way and each rank's word on it, and no call running after it; and, in processes
 of their own as torchrun starts them, a classifier-free-guidance policy split across two ranks over gloo answering a
-robot bit for bit as one process does, every rank running every call of a policy of numpy alone, and an act after a
-rank died refused with why.
+robot bit for bit as one process does, every rank running every call of a policy of numpy alone, an act after a rank
+died refused with why, and each rank's policy shut down as a SIGTERM stops them all.
 
     python -m pytest -q tests/engine/test_serve_ranks.py
 """
@@ -217,14 +217,14 @@ def test_a_stop_while_a_call_runs_reaches_each_rank_after_the_call_and_its_word_
 class _Servers:
     """The processes of one server, each one's output to a file of its own (never a pipe no one reads)."""
 
-    def __init__(self, tmp: pathlib.Path, mode: str, world: int, **env) -> None:
+    def __init__(self, tmp: pathlib.Path, mode: str, world: int, *, started: "int | None" = None, **env) -> None:
         self.port, master, rankport = _free_port(), _free_port(), _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.logs, self.procs = [], []
         base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT",
                                                                   ranks.RANKS_PORT_ENV, "LOCAL_RANK")}
         base["HOME"] = str(tmp)                    # what a server keeps for its next start (engine.kept) is the test's
-        for rank in range(world):
+        for rank in range(world if started is None else started):
             ranked = {} if world == 1 else {"WORLD_SIZE": str(world), "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
                                             "MASTER_PORT": str(master), ranks.RANKS_PORT_ENV: str(rankport)}
             log = tmp / f"{mode}-{world}-{rank}.log"
@@ -363,6 +363,89 @@ def test_a_policy_class_under_seq_serve_runs_its_observe_function_acts_and_episo
     assert rank0 == rank1                                            # every observe, act and episode's end, on both
     acts = [line for line in rank0 if line.startswith("act ") and not line.startswith("act seq-")]
     assert len(acts) == len(states) and [line for line in rank0 if line.startswith("observe ")]
+
+
+def test_each_ranks_policy_is_shut_down_before_a_sigterm_ends_it(tmp_path):
+    """As a launcher told to stop, or systemd, sends it to every one of its processes."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("sequence_ai.base")
+    written = tmp_path / "class-calls"
+    servers = _Servers(tmp_path, "class", 2, SEQ_TEST_CALLS=str(written), SEQ_TEST_FOLDER=str(tmp_path / "folders"))
+    try:
+        servers.ready()
+        for proc in servers.procs:
+            proc.send_signal(signal.SIGTERM)
+        ended = [proc.wait(30) for proc in servers.procs]
+    finally:
+        servers.stop()
+    assert ended == [-signal.SIGTERM] * 2, [log.read_text()[-2000:] for log in servers.logs]
+    for rank in range(2):
+        lines = pathlib.Path(f"{written}.{rank}").read_text().splitlines()
+        assert lines[-1] == "shutdown" and lines.count("shutdown") == 1, (rank, lines[-3:])
+
+
+@pytest.mark.parametrize("sent, ends", [(signal.SIGTERM, -signal.SIGTERM), (signal.SIGINT, 0)],
+                         ids=["sigterm", "ctrl-c"])
+def test_rank_0_told_to_stop_while_it_waits_for_the_others_ends_with_its_policy_shut_down(tmp_path, sent, ends):
+    """One that never comes, as a rank whose weights did not load, is waited for no more."""
+    pytest.importorskip("numpy")
+    pytest.importorskip("sequence_ai.base")
+    written = tmp_path / "class-calls"
+    servers = _Servers(tmp_path, "class", 2, started=1, SEQ_TEST_CALLS=str(written),
+                       SEQ_TEST_FOLDER=str(tmp_path / "folders"))
+    rank_0 = servers.procs[0]
+    try:
+        until = time.monotonic() + 60
+        while "Application startup complete." not in servers.logs[0].read_text():
+            assert time.monotonic() < until and rank_0.poll() is None, servers.logs[0].read_text()[-2000:]
+            time.sleep(0.05)
+        time.sleep(1.0)
+        began = time.monotonic()
+        rank_0.send_signal(sent)
+        ended = rank_0.wait(30)
+        took = time.monotonic() - began
+    finally:
+        servers.stop()
+    said = servers.logs[0].read_text()
+    assert ended == ends and took < 6, (ended, took, said[-2000:])
+    assert pathlib.Path(f"{written}.0").read_text().splitlines()[-1:] == ["shutdown"], said[-2000:]
+
+
+def test_a_ctrl_c_to_every_rank_has_the_request_in_hand_answered_and_each_policy_shut_down(tmp_path):
+    """As a terminal sends it, and torchrun once more: rank 0 answers, then tells the others that it stopped."""
+    np = pytest.importorskip("numpy")
+    pytest.importorskip("sequence_ai.base")
+    import httpx
+
+    from sequence_ai.network import msgpack_io
+
+    written = tmp_path / "class-calls"
+    servers = _Servers(tmp_path, "class", 2, SEQ_TEST_CALLS=str(written), SEQ_TEST_FOLDER=str(tmp_path / "folders"),
+                       SEQ_TEST_ACT_S="3")
+    answered: list = []
+    try:
+        servers.ready()
+        posted = httpx.post(f"{servers.url}/observe", headers={"Content-Type": msgpack_io.MEDIA_TYPE},
+                            content=msgpack_io.pack({"episode_id": "e-1", "skipped": [], "frames": [
+                                {"seq": 0, "inputs": {"state": np.ones(7, np.float32)}}]}))
+        assert posted.status_code == 200, posted.text
+        asking = threading.Thread(target=lambda: answered.append(httpx.post(
+            f"{servers.url}/act", json={"call": "act", "episode_id": "e-1", "seq": 1}, timeout=30)))
+        asking.start()
+        until = time.monotonic() + 30
+        while "act e-1" not in pathlib.Path(f"{written}.1").read_text():
+            assert time.monotonic() < until
+            time.sleep(0.02)
+        for proc in servers.procs * 2:
+            proc.send_signal(signal.SIGINT)
+        asking.join(30)
+        ended = [proc.wait(30) for proc in servers.procs]
+    finally:
+        servers.stop()
+    said = [log.read_text()[-2000:] for log in servers.logs]
+    assert ended == [0, 0] and answered and answered[0].status_code == 200, (ended, answered, said)
+    for rank in range(2):
+        assert pathlib.Path(f"{written}.{rank}").read_text().splitlines()[-1] == "shutdown", (rank, said)
 
 
 def test_each_rank_of_a_launcher_sees_its_own_card_alone():

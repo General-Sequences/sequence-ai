@@ -67,7 +67,7 @@ chunk_user = policy_user.act()
 
 ## Return an action chunk
 
-The robot plays a chunk while it asks for the next one, so a round trip can pass while the arm moves. A policy that
+The robot plays a chunk while it asks for the next one, so the arm keeps moving until that one comes. A policy that
 returns one step at a time leaves the arm waiting for each step:
 [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md#your-model-in-a-class)
 

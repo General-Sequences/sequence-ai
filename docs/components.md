@@ -32,18 +32,18 @@ window.check()                                           # warns once: what this
 ```
 
 **Why.** On Linux a connection that sends nothing for longer than its retransmission timeout has its congestion window
-restarted, so the next upload takes one extra round trip. A robot that sends a request every half second incurs it on
-every request.
+restarted, so the next upload waits out the network latency (RTT) once more. A robot that sends a request every half
+second pays that on every request.
 
 **Measured.**
 
-- **BBR.** A robot sending a request every 0.53 s with 24 KB of frames, on a round-trip time (RTT) of about 21 ms: 40 of
-  40 requests took one more round trip without it (21.5 ms), and none with it (0.5 to 3.0 ms).
-- **Where the pause cost nothing.** On two much longer links the same robot took no extra round trip
+- **BBR.** A robot sending a request every 0.53 s with 24 KB of frames, on an RTT of about 21 ms: 40 of 40 requests
+  waited it out once more without BBR (21.5 ms), and none with it (0.5 to 3.0 ms).
+- **Where the pause cost nothing.** On two much longer links the same robot waited no longer after a pause
   with the default settings (0 or 1 of 40 requests), until the link lost packets (38 to 40 of 40 at 1% loss) or the size
   of the request varied.
-- **A ping while idle.** On a long link, 162 KB uploads 3 s apart took over a round trip to arrive without the
-  pings, and under 1 ms with them.
+- **A ping while idle.** On a long link, 162 KB uploads 3 s apart took longer than the network latency to arrive
+  without the pings, and under 1 ms with them.
 
 A ping keeps the whole window, however little of it the pings use, as long as each is acknowledged within the
 retransmission timeout: Linux shrinks an unused window only a timeout after its last acknowledgment of new data. What a
@@ -137,8 +137,8 @@ in, from the newest. What it does by default:
 | token | `$SEQ_SERVE_TOKEN` where it is set, else none | `token="..."` |
 
 Your server is `sequence serve`: it takes the robot's stream, and says so on every answer
-(`X-Seq-Act-Formats`). `python -m sequence_ai.check http://your-gpu:8000` reaches it as the robot does and says what is
-on.
+(`X-Seq-Act-Formats`). `python -m sequence_ai.check http://your-gpu:8000 --token "..."` reaches it as the robot does and
+says what is on.
 
 **One connection, kept open.** This is one line in any client: create one `httpx.Client` and reuse it. Measured: a
 new connection for each call took about two and a half times as long, at the median, as one reused connection: the
@@ -177,7 +177,7 @@ A WebSocket library answers a ping with a pong by itself. A server that pings th
 bytes each interval, and the robot's kernel never counts the connection idle. Nothing changes on the robot.
 
 **Measured.** On an RTT of 11.7 ms and on a longer one, an upload after 500 ms
-of silence took 3.0 round trips; with the server pinging every 100 ms it took 1.1 (100 KB and 500 KB) and 1.25 (1 MB).
+of silence took 3.0 times the RTT; with the server pinging every 100 ms it took 1.1 (100 KB and 500 KB) and 1.25 (1 MB).
 
 A server that answers one HTTP request with one response cannot send anything unsolicited. There the ping comes from the
 robot: `window.Warm`, or the same pings `connect()` sends on its own stream. [How do I keep a WebSocket policy server's connection
@@ -202,10 +202,10 @@ uvicorn.run(WholeResponse(app_user), http=one_write_http())
 `app_user` is any ASGI app: FastAPI's and Starlette's too.
 
 uvicorn writes a response in pieces. A tunnel or proxy in front of the server can delay every piece after the first
-until the client has acknowledged the first, so each request takes one more round trip than necessary.
+until the client has acknowledged the first, so each request waits out the network latency once more than it has to.
 
 **Measured.** Behind such a tunnel, counted in the time a TCP connect took there: headers then body, a GET took about
-two round trips at the median; the same response in one write, about one.
+twice that at the median; the same response in one write, about that.
 
 `python examples/components/one_write.py` printed `response: b'ok'`.
 

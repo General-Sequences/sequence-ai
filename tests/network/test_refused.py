@@ -363,6 +363,13 @@ class _Ways:
             self.cut(line)
 
 
+def _until(there) -> None:
+    end = time.monotonic() + 20.0
+    while not there():
+        assert time.monotonic() < end, "it never came"
+        time.sleep(0.005)
+
+
 @_bound
 def test_a_robot_on_two_lines_has_each_observation_read_after_its_server_had_no_room():
     """One goes up its slow line alone, as the fast one is cut for a moment, and takes longer than an act's server waits
@@ -372,13 +379,6 @@ def test_a_robot_on_two_lines_has_each_observation_read_after_its_server_had_no_
     app = serving.App(copy.call, copy=copy)
     app._plane.store._max_frames, app._plane.store._wait_s = 2, 1.0      # 3 s, as it is: the slow line takes 4 here
     held = _Held(app)
-
-    def until(there) -> None:
-        end = time.monotonic() + 20.0
-        while not there():
-            assert time.monotonic() < end, "it never came"
-            time.sleep(0.005)
-
     with _serving(app) as url:
         ways = _Ways(url)
         policy = sequence_ai.connect(ways.url, lines=[_LOOPBACK, _LOOPBACK], timeout_s=30)
@@ -386,19 +386,45 @@ def test_a_robot_on_two_lines_has_each_observation_read_after_its_server_had_no_
             for k in range(4):
                 policy.observe({"x": np.int64(k)})
             stream = policy._t._stream
-            until(lambda: stream._full and len(ways.lines) == 2)         # no room for some of them, as none is read
+            _until(lambda: stream._full and len(ways.lines) == 2)         # no room for some of them, as none is read
             held.go.set()
-            until(lambda: not any(stream._pending.values()))
+            _until(lambda: not any(stream._pending.values()))
             fast, slow = ways.lines
             ways.back.clear()
             ways.cut(fast)
             slow.rate = 250_000
             policy.observe({"x": np.int64(4), "cam": np.random.default_rng(0).integers(0, 256, 1_000_000, np.uint8)})
-            until(lambda: any(4 in flying for flying in stream._flying.values()))
+            _until(lambda: any(4 in flying for flying in stream._flying.values()))
             ways.back.set()
-            until(lambda: len(ways.lines) == 3 and all(line["open"] for line in policy.stats()["lines"]))
+            _until(lambda: len(ways.lines) == 3 and all(line["open"] for line in policy.stats()["lines"]))
             policy.observe({"x": np.int64(5)})
             assert policy.act()["seen"] == list(range(6))
+        finally:
+            policy.close()
+            ways.close()
+
+
+@_bound
+def test_a_robot_on_two_lines_goes_on_as_soon_as_one_of_them_says_there_is_no_room():
+    """A post goes up each line. Its fast one had the server's word at once, and what it had no room for went again only
+    once the slow one had brought it there too, to be refused as well: a robot of a fast line and a slow one went at the
+    slow one's pace, whenever its server was full."""
+    copy = _copy(_Keeps, {SeqFlags.INFER: "act", SeqFlags.OBSERVE: "update", SeqFlags.ON_EPISODE: "begin"})
+    app, rng = serving.App(copy.call, copy=copy), np.random.default_rng(0)
+    app._plane.store._max_frames = 2                                     # refuses each post of more
+    with _serving(app) as url:
+        ways = _Ways(url)
+        policy = sequence_ai.connect(ways.url, lines=[_LOOPBACK, _LOOPBACK], timeout_s=30)
+        try:
+            policy.observe({"x": np.int64(0)})
+            assert policy.act()["seen"] == [0]
+            _until(lambda: len(ways.lines) == 2 and all(line["open"] for line in policy.stats()["lines"]))
+            ways.lines[1].rate = 40_000                                  # 8 s for what follows
+            began = time.monotonic()
+            for k in range(1, 9):
+                policy.observe({"x": np.int64(k), "cam": rng.integers(0, 256, 40_000, np.uint8)})
+            assert policy.act()["seen"] == list(range(9))
+            assert time.monotonic() - began < 4.0
         finally:
             policy.close()
             ways.close()

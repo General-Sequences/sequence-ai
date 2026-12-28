@@ -40,7 +40,7 @@ This is where the network layer differs most from both, so it is described in fu
 | Tells you what the machine does | No | No | `window.check()`: whether the kernel restarts a window after a pause; `wifi_power.check()`: Wi-Fi power saving |
 
 Why the interval matters: on Linux, a connection that has sent nothing for longer than its retransmission timeout (at
-least its round-trip time (RTT) plus 200 ms) has its congestion window restarted. A ping every 20 seconds, or a frame
+least its network latency (RTT) plus 200 ms) has its congestion window restarted. A ping every 20 seconds, or a frame
 every 1.5 seconds, is longer than that, so neither keeps a window through a robot's sub-second pauses. That is a
 statement about the mechanism. Measure your own link with [`bench/`](../bench/).
 

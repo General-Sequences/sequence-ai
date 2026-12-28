@@ -289,6 +289,9 @@ class DataPlane:
         self._known: "collections.OrderedDict[str, tuple]" = collections.OrderedDict()
         self._most = most
         self.copy = copy if copy is not None else _Copy(on_frame=on_frame)
+        # told of each post's observations as it comes: whose they are - its robot, or its episode where it names none -
+        # and how many
+        self.on_came: Optional[Callable[[str, int], None]] = None
         self.store = store if store is not None else StreamStore(
             every=lambda: not getattr(self.copy, "takes_latest", True))
 
@@ -305,12 +308,13 @@ class DataPlane:
             self._known.popitem(last=False)
         return kept
 
-    async def observe(self, raw: bytes, content_type: str, *, robot: str = "") -> int:
+    async def observe(self, raw: bytes, content_type: str, *, robot: str = "", asks: bool = False) -> int:
         """POST /observe: a post of one episode's observations kept and forwarded; how far its episode is whole.
         Refused 400 (invalid_request) for a body that does not read, whose episode, where the body says which,
         answers no act until it ends; 413 (payload_too_large) post_too_large for one holding more compressed than a
         post may (compressed.past_post_limits), its episode whole, and frames_over_limit for an episode or a server
-        past what it keeps."""
+        past what it keeps. One that `asks` (serve.ASKS_LOST) is refused as its episode's act would be where the episode
+        is lost here: 409 episode_lost."""
         body = post = None
         try:
             body = msgpack_io.unpack(raw) if content_type == msgpack_io.MEDIA_TYPE else json.loads(raw)
@@ -337,6 +341,14 @@ class DataPlane:
             through = self.store.put(episode, frames, post.skipped, len(raw) + grew, blocks=contents, sent=len(raw))
         except StreamError as e:
             raise Refused(ErrorCode.PAYLOAD_TOO_LARGE, str(e), details={"reason": FRAMES_OVER_LIMIT}) from None
+        if frames and self.on_came is not None:
+            self.on_came(robot or episode, len(frames))
+        if asks:
+            try:
+                self.store.check(episode)
+            except EpisodeFailed as e:
+                if e.kind == "lost":
+                    raise Refused.of(e) from None
         if post.frames or post.skipped:
             asyncio.ensure_future(self.store.forward(episode, self.copy.observe))
         return through

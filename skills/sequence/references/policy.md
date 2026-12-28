@@ -1,8 +1,7 @@
 # Write the policy
 
 [In and out](#what-goes-in-and-out) · [LeRobot](#a-lerobot-checkpoint) · [The three numbers](#the-three-numbers) ·
-[Past frames](#a-model-that-reads-past-frames) · [Check its answer](#check-its-answer) ·
-[Several robots](#several-robots-on-one-gpu)
+[Past frames](#a-model-that-reads-past-frames) · [Check its answer](#check-its-answer) · [Several robots](#several-robots-on-one-gpu)
 
 ## What goes in and out
 
@@ -16,7 +15,7 @@
 
 ## A LeRobot checkpoint
 
-Any whose `config.json` says `"n_obs_steps": 1`. The robot sends the keys in its `input_features`.
+Use a checkpoint with `"n_obs_steps": 1`. The robot sends the real inputs in `input_features`.
 
 ```python
 IMAGE_user = (
@@ -24,7 +23,6 @@ IMAGE_user = (
     .apt_install("ffmpeg", "libgl1", "libglib2.0-0")
     .uv_pip_install("lerobot[<type>]==<version>")        # config.json's "type"; its training's version or later
 )
-
 
 @sequence_ai.policy(name="<name>", hz=30, action_chunk_valid_len=50, image=IMAGE_user,
                     weights="hf://<org>/<checkpoint>@<commit>", init={"checkpoint": "{weights}"})
@@ -47,7 +45,10 @@ class LeRobot_user:
         if seed is not None:
             torch.manual_seed(seed)
         config_user, batch_user = self.policy_user.config, {"task": [obs.get("task", "")]}
+        empty_user = {f"observation.images.empty_camera_{i}" for i in range(getattr(config_user, "empty_cameras", 0))}
         for key_user in config_user.input_features:
+            if key_user in empty_user and key_user not in obs:  # LeRobot pads and masks these slots.
+                continue
             value_user = torch.from_numpy(obs[key_user].copy()).float()
             batch_user[key_user] = (value_user.permute(2, 0, 1) / 255 if key_user in config_user.image_features
                                     else value_user)[None]
@@ -56,9 +57,8 @@ class LeRobot_user:
         return rows_user[0].float().cpu().numpy()
 ```
 
-`action_chunk_valid_len` is `n_action_steps`. `hz` is the dataset's `fps`: `train_config.json` names the dataset, whose
-`meta/info.json` has it. Look in `config.json` for a backbone named by its Hub name: LeRobot downloads it as it loads, so
-make it a part of `weights=`: [image-and-weights.md](image-and-weights.md#code-that-downloads-as-it-loads).
+`action_chunk_valid_len` is `n_action_steps`. For `hz`, read `fps` in the dataset's `meta/info.json` (`train_config.json` names the dataset).
+Include any Hub backbone named in `config.json` in [`weights=`](image-and-weights.md#code-that-downloads-as-it-loads).
 
 ## The three numbers
 

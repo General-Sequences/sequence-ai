@@ -84,6 +84,11 @@ saves only launches by a saving the graphs make anyway. Its outputs are still he
 accuracy are judged apart.
 WHY the switches that change the outputs before the graphs: a graph replays the kernels it captured, so it is captured
 of what runs - the compiled module, the fused kernels, the float16 copy - and checked bit for bit against that.
+WHY a call is looked at before a graph is put in front of it (_Trial.moved, outside.py): a graph reads what the call was
+not given where that was as it was captured. One that goes by what the policy keeps, its last frames say, would answer
+by the old ones, or read memory given back since, which ends the process. A sample of one observation shows none of it,
+and a replay to compare may be what ends the process; what the call reads shows it in eager mode, on two robots' first
+two acts: 4 acts, and a third robot's where a call does go by it.
 WHY at least 10% faster: a speed-up within the noise of the timing is no reason to run anything but the model's own
 kernels.
 WHY the random states are put back afterwards: the checks draw from the global generators, and the policy's own draws
@@ -136,6 +141,8 @@ import time
 import types
 from typing import Any, Callable, Iterable, NamedTuple, Optional
 
+from . import in_front
+
 __all__ = ["optimize", "apply", "Optimized", "check_switches", "differences", "SWITCHES", "MIN_SPEEDUP"]
 
 SWITCHES = ("cuda_graphs", "whole_graph", "torch_compile", "fused_kernels", "tensorrt", "precision")
@@ -171,15 +178,23 @@ REPLAYS = "{} replays CUDA graphs of its own, and one cannot be captured around 
 # it on the CPU of a machine with a GPU, and reads it here
 ON_CPU = ("the policy's modules compute nothing on the GPU: they run on the CPU, and a graph replays the GPU's work "
           "alone")
+# Why a call has no graph put in front of it, though one could be captured (_Trial.moved), after its path: it goes by
+# what the policy keeps; or what tells that raised
+MOVED = ("goes by what the policy keeps between two acts, or sets on its model before one - its last frames, maybe -, "
+         "which a graph would go on reading where it was as it was captured: hand the call that as an argument, and it "
+         "can have a graph")
+UNTOLD = "may go by what the policy keeps between two acts, and what tells whether it does raised {}"
+LOOKED = 12           # the calls looked at for that, at the most, the outermost first, beside the modules graphed
 
 
 class Optimized:
     """The policy optimize() made faster: calling it calls the policy, whose modules now run what the switches turned
     on (in place: the policy itself runs it too). `report` says what is on, what is not and why, and the act's times;
-    `on` is its list of the switches on."""
+    `on` is its list of the switches on. `put`: what apply() put in front of the policy's own calls, each with a
+    take_out() that says whether it is out (take_out)."""
 
-    def __init__(self, policy: Callable[..., Any], report: dict) -> None:
-        self.policy, self.report = policy, report
+    def __init__(self, policy: Callable[..., Any], report: dict, put: Iterable[Any] = ()) -> None:
+        self.policy, self.report, self._put = policy, report, list(put)
         self.__wrapped__ = policy
         self.__qualname__ = getattr(policy, "__qualname__", None) or type(policy).__name__
         self.__name__ = getattr(policy, "__name__", None) or self.__qualname__
@@ -187,6 +202,20 @@ class Optimized:
     @property
     def on(self) -> list[str]:
         return list(self.report["on"])
+
+    def take_out(self) -> bool:
+        """What apply() put in place taken out again while the policy serves: from its next call on it runs as it was
+        written, and the GPU memory of its graphs is given back. Called between two of its calls, on the thread that
+        makes them. False where one stays, as it cannot be out by the next call (xla.Buffered.take_out)."""
+        if not all([one.take_out() for one in reversed(self._put)]):
+            return False
+        self._put.clear()
+        self.report["on"] = []
+        for name in EXACT:
+            if self.report["switches"][name]["on"]:
+                self.report["switches"][name] = {"on": False, "why": "taken out again"}
+        in_front.give_back()
+        return True
 
     def __call__(self, *args, **kwargs):
         return self.policy(*args, **kwargs)
@@ -349,7 +378,7 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     try:
         trial = _Trial(policy, runs, budget_s, min_speedup, say, limits, _digest(examples), batched=sizes is not None,
                        episode=len(examples))
-        trial.compiled = graphs.compiled_in(names)
+        trial.compiled, trial.names = graphs.compiled_in(names), names
         # its checks begun again from the first act where the error was the policy's first try's alone - once, at the
         # most (the module's notes)
         for again in (False, True):
@@ -450,6 +479,7 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
     """
     switches = dict((report or {}).get("switches") or {})
     out: dict = {"on": [], "switches": {}, "applied": True}
+    put: list = []
     for name in SWITCHES:
         kept = switches.get(name) or {}
         why = ("turned off" if not kept.get("on")
@@ -470,7 +500,8 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
                 out["switches"][name] = {"on": False, "why": "no function jax.jit made was found"}
             return Optimized(policy, out)
         for place in found.jitted:
-            place.set(xla.Buffered(place.value, options))
+            put.append(xla.Buffered(place.value, options))
+            place.set(put[-1])
         for name in wanted:
             out["switches"][name] = {"on": True, "xla_options": dict(switches[name].get("xla_options") or options)}
     else:
@@ -483,7 +514,9 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
             whole = name == "whole_graph"
             named = switches[name].get("call") if whole else switches[name].get("modules")
             paths = ([named] if named else []) if whole else list(named or [])
+            own = in_front.there()
             installed = graphs.install(names, paths, say=say, capture=capture, whole=whole) if paths and gpu else {}
+            put += [one for one in installed.values() if one not in own]         # its author's stay (take_out)
             if installed:
                 out["switches"][name] = {"on": True, **({"call": paths[0]} if whole else {"modules": list(installed)})}
             else:
@@ -493,7 +526,7 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
     out["on"] = [name for name in SWITCHES if out["switches"][name]["on"]]
     if out["on"]:
         say(f"optimize: {', '.join(out['on'])} on, as an earlier check kept them")
-    return Optimized(policy, out)
+    return Optimized(policy, out, put)
 
 
 def _raised(exc: Exception) -> str:
@@ -688,6 +721,9 @@ class _Trial:
         self.stack: Optional[_Stack] = None      # the graphs a switch that changes the outputs is timed under, if any
         self._reference: Optional[list] = None
         self._reference_why: Any = False
+        self.names: dict = {}                    # what the policy's modules are reached from, by name
+        self._moved: Optional[dict] = None       # what `moved` says, once it was asked
+        self.queued = False                      # whether a pass has acts played from a queue that one before filled
 
     # ── running ─────────────────────────────────────────────────────────────────────────────────────────────────────
     def play(self, run: _Run, counted: Callable[[], Any] = contextlib.nullcontext) -> tuple[Any, float]:
@@ -817,6 +853,7 @@ class _Trial:
         ran = [bool(act) for act in acts]
         if len(ran) != len(self.runs) or all(ran) or not any(ran):
             return
+        self.queued = True
         self.census.acts = [act for act in acts if act]
         timed = [run._replace(timed=run.timed and r) for run, r in zip(self.runs, ran)]
         if any(run.timed for run in timed):          # a timed run that ran the model is left to time on
@@ -1219,6 +1256,46 @@ class _Trial:
         return result
 
     # ── the switches that keep the outputs exactly ──────────────────────────────────────────────────────────────────
+    def moved(self) -> dict[str, Optional[str]]:
+        """The path of each call that a graph may be put in front of: None, or why none is - it reads what it is not
+        given, and that is somewhere else at the next act, or in the next episode (outside.Look). Looked at once, in
+        eager mode, before a graph is on: two robots' acts, two each; and where those showed it, a third's, as what they
+        made may be there for good (a table, made once)."""
+        if self._moved is None:
+            from .outside import Look
+
+            rows = [*self.census.candidates(most=None), *self.calls.outermost(most=LOOKED)]
+            paths = [path for path in dict.fromkeys(row["path"] for row in rows)
+                     if path not in self.calls.compiled and not self.calls.replays(path)]     # none is tried of either
+            look, robots = Look(self.names, paths), 2
+            try:
+                with look.on():
+                    self._robot(look), self._robot(look)
+                    if look.moved():
+                        robots += 1
+                        self._robot(look)
+                moved, why = look.moved(), MOVED
+                with self.passing():             # on to a pass' end: a queue that no episode empties stands as it did
+                    for run in self.runs[2 * robots:] if self.queued else ():
+                        self.play(run)
+            except Exception as exc:  # noqa: BLE001 (its own code refused the look: it runs as it did)
+                # none of a whole call then; a module of it is held to eager mode's answers, as ever
+                modules = {row["path"] for row in self.census.candidates(most=None)}
+                moved, why = [path for path in paths if path not in modules], UNTOLD.format(_said(exc))
+                self.captured = True          # what that left half done stays: a server serves from another process
+            self._moved = {path: why if path in moved else None for path in paths}
+        return self._moved
+
+    def _robot(self, look) -> None:
+        """Two acts of a robot, one after the other, in one episode where the policy keeps them: the sample's first two,
+        or its one act twice."""
+        run, again = self.runs[:2]
+        if self.around_pass is not None and self.episode == 1:
+            again = run._replace(item=[*map(_after_itself, run.item)] if self.batched else _after_itself(run.item))
+        with look.episode(), self.passing():
+            self.play(run, look.act)
+            self.play(again, look.act)
+
     def cuda_graphs(self, names: dict, graphs, capture) -> tuple[dict, list[str]]:
         """Every module the census found, graphed; kept, all of them, when the outputs stay the same and the act is
         faster."""
@@ -1226,8 +1303,9 @@ class _Trial:
             return self._off("cuda_graphs", ON_CPU), []
         found, own = self.graphable()
         if not found:
-            return self._off("cuda_graphs", REPLAYS.format(own[0]["path"]) if own else self._beside_compiled(
-                "no module is called more than once a run with the same shapes")), []
+            why = next((f"{row['path']} {why}" for row in own if (why := self.moved().get(row["path"]))), None)
+            return self._off("cuda_graphs", why or (REPLAYS.format(own[0]["path"]) if own else self._beside_compiled(
+                "no module is called more than once a run with the same shapes"))), []
         paths = [row["path"] for row in found]
         installed = graphs.install(names, paths, say=_quiet, capture=capture)
         if not installed:
@@ -1242,6 +1320,7 @@ class _Trial:
             """Every module that kept no graph taken out again; why none did, when none did."""
             idle = [path for path, graphed in installed.items() if not graphed.graphs]
             why = _none_kept(installed) if len(idle) == len(installed) else None
+            self._note_failed(installed)          # before one is taken out, which lets go of what it noted
             graphs.uninstall(names, idle)
             for path in idle:
                 installed.pop(path)
@@ -1262,10 +1341,10 @@ class _Trial:
 
     def graphable(self) -> tuple[list[dict], list[dict]]:
         """The modules worth a graph (the census' candidates) that one can be put in front of - none that is called in
-        what the policy compiled -, and those that replay CUDA graphs of their own, which none can be captured
-        around."""
+        what the policy compiled -, and those that none can: one that replays CUDA graphs of its own, which none can be
+        captured around, or that goes by what the policy keeps (moved)."""
         rows = [row for row in self.census.candidates(most=None) if row["path"] not in self.calls.compiled]
-        own = [row for row in rows if self.calls.replays(row["path"])]
+        own = [row for row in rows if self.calls.replays(row["path"]) or self.moved().get(row["path"])]
         return [row for row in rows if row not in own], own
 
     def _beside_compiled(self, why: str) -> str:
@@ -1284,11 +1363,13 @@ class _Trial:
             return self._off("whole_graph", ON_CPU)
         rows = [row for row in self.calls.outermost(most=None) if row["path"] not in modules]
         own = [row for row in rows if self.calls.replays(row["path"])]
-        tried = [row for row in rows if row not in own][:WHOLE_TRIES]
+        may = [row for row in rows if row not in own and row["path"] in self.moved()]
+        whys = [f"{row['path']} {why}" for row in may if (why := self.moved()[row["path"]])]
+        tried = [row for row in may if not self.moved()[row["path"]]][:WHOLE_TRIES]
         if not tried:
-            return self._off("whole_graph", REPLAYS.format(own[0]["path"]) if own else self._beside_compiled(
-                "the model's calls were not found"))
-        whys, passed, best = [], [], None         # best: the fastest of those that `passed`: its graphs and verdict
+            return self._off("whole_graph", "; ".join(whys) or (REPLAYS.format(own[0]["path"]) if own else
+                             self._beside_compiled("the model's calls were not found")))
+        passed, best = [], None                   # best: the fastest of those that `passed`: its graphs and verdict
         for row in tried:
             path = row["path"]
             if any(outer in row["within"] for outer in passed):
@@ -1307,6 +1388,7 @@ class _Trial:
                 self.play(self.runs[0])                   # its first shape captured, or why not
             except Exception as exc:  # noqa: BLE001 (its own code refused it: the next call is tried)
                 whys.append(f"{path}: the policy raised with it on: {_said(exc)}")
+                self._note_failed({path: graphed})        # before it is taken out, which lets go of what it noted
                 graphs.uninstall(names, [path])
                 continue
             finally:
@@ -1610,6 +1692,13 @@ def _seed_all(seed: int) -> None:
     torch = sys.modules.get("torch")
     if torch is not None:
         torch.manual_seed(seed)                        # every GPU's too, where CUDA is in use
+
+
+def _after_itself(example: Any) -> Any:
+    """The example of an act right after it, in the same episode, and on the same observations handed over again
+    (seq.serve_local's: {"calls": the calls up to its act}); any other example, as it is."""
+    calls = example.get("calls") if isinstance(example, dict) else None
+    return {**example, "calls": [*calls, ("act",), *calls]} if isinstance(calls, list) else example
 
 
 def _digest(value: Any) -> str:

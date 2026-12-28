@@ -75,8 +75,10 @@ REFUSAL_CODES: dict[ChangeRefusal, ErrorCode] = {
 
 
 
-SPEEDUPS_TRIAL = "trial"
-SpeedupsAsk = Literal["trial"]
+
+
+SPEEDUPS_TRIAL, SPEEDUPS_OFF = "trial", "off"
+SpeedupsAsk = Literal["trial", "off"]
 
 
 class DeploymentChange(BaseModel):
@@ -100,15 +102,27 @@ class DeploymentChange(BaseModel):
     rebuild: bool = False
 
 
+
     speedups: SpeedupsAsk | None = None
 
+
+    no_cache: Literal[True] | None = None
+
     @model_validator(mode="after")
-    def _trial_with_a_check(self) -> "DeploymentChange":
-        """`speedups` asks the check of a change built anew: a change put in place - `--dev`'s, `hot` or not - opens
-        none, so a trial asked of it is refused, never passed over nor taken as a rebuild."""
+    def _no_cache_with_a_build(self) -> "DeploymentChange":
+        """`no_cache` runs an image's steps, and a change put in place runs none of them: refused, never passed over."""
+        if self.no_cache and not self.rebuild:
+            raise ValueError("no_cache runs every step of an image again, and a change put in place (rebuild False) runs "
+                             "none: send no_cache with rebuild True")
+        return self
+
+    @model_validator(mode="after")
+    def _asked_of_a_check(self) -> "DeploymentChange":
+        """`speedups` is asked of the check of a change built anew: a change put in place - `--dev`'s, `hot` or not -
+        opens none, so either word sent with it is refused, never passed over nor taken as a rebuild."""
         if self.speedups is not None and not self.rebuild:
-            raise ValueError("speedups asks a new build's check to try the speed-ups again, and a change put in place "
-                             "(rebuild False) opens no check: send speedups with rebuild True")
+            raise ValueError("speedups is asked of a new build's check, and a change put in place (rebuild False) opens "
+                             "none: send speedups with rebuild True")
         return self
 
     @model_validator(mode="after")
@@ -199,13 +213,15 @@ SPEEDUPS_LIMIT_S = 900.0
 
 
 class SpeedupsOrder(BaseModel):
-    """`POST /speedups` on an up worker no robot is on, behind its version's own secret as /change is: `try` the
-    speed-ups that keep its answers bit for bit, in a process of its own beside its copies, or `put` `switches` in
-    place. A try puts nothing in place: what it finds is compared with what runs before a put is sent."""
+    """`POST /speedups` on an up worker, behind its version's own secret as /change is: while no robot is on it, `try`
+    the speed-ups that keep its answers bit for bit, in a process of its own beside its copies, or `put` `switches` in
+    place; or turn them `off`, as its owner asked (the setting `speedups`), whether or not a robot is on it. A try puts
+    nothing in place: what it finds is compared with what runs before a put is sent. An off is answered once every copy
+    runs with none, each from its next act on; one sent again is answered the same."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["try", "put"]
+    kind: Literal["try", "put", "off"]
 
 
     episode: bool = False
@@ -218,6 +234,8 @@ class SpeedupsOrder(BaseModel):
 
     @model_validator(mode="after")
     def _each_kind_its_own(self) -> "SpeedupsOrder":
+        if self.kind == "off" and (self.switches is not None or self.episode or self.remeasure):
+            raise ValueError("an off takes every speed-up out: it names no switches, and has no episode or timing")
         if self.kind == "put" and (self.switches is None or self.episode):
             raise ValueError("a put names the switches it puts in place ({} for none) and tries no episode")
         if self.kind == "try" and self.switches is not None:
@@ -232,12 +250,13 @@ class SpeedupsState(BaseModel):
     verdict, on or off); putting, then kept (its copies run its switches, their sample played) or failed (they did not
     serve on them: back on what ran); or stopped (a robot came, or its limit passed: it serves as it ran) - and what
     its copies graph now. A robot that comes while it tries stops the trial before its first act is served; one that
-    comes while it puts is answered reloading."""
+    comes while it puts is answered reloading. An off's answer alone: kept, every one of its `copies` runs with none;
+    or putting, so many do and the others will, `why` says when - a JAX policy's is compiled without them first."""
 
     model_config = ConfigDict(extra="forbid")
 
     state: Literal["none", "trying", "tried", "putting", "kept", "stopped", "failed"]
-    kind: Literal["try", "put"] | None = None
+    kind: Literal["try", "put", "off"] | None = None
 
     verdict: dict[str, Any] | None = None
     on: list[str] = Field(default_factory=list)
@@ -246,6 +265,8 @@ class SpeedupsState(BaseModel):
 
 
     measured: dict[str, Any] | None = None
+
+    copies: int | None = Field(default=None, ge=0)
 
 
 class RebuildState(BaseModel):

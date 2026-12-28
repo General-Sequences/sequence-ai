@@ -8,7 +8,6 @@ columns that the dataset's owner added to it, by their names.
 import inspect
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -30,6 +29,7 @@ from sequence_ai.engine.stack import stack  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 from tests.engine._openpi_dataset import TOTAL as OPENPI  # noqa: E402
 from tests.engine._openpi_dataset import written  # noqa: E402
+from tests.engine._without import without  # noqa: E402
 from tests.engine.test_lerobot import LENGTHS, TOTAL, add, lerobot  # noqa: E402
 
 ADVANTAGE = np.linspace(-1, 1, TOTAL)                                   # 64 bits, as pandas and numpy work one out
@@ -247,22 +247,32 @@ def test_a_column_beside_an_observation_that_is_one_array(tmp_path):
         handed("(self, obs, actions, state)", data, ["./demos"])
 
 
-def test_a_column_that_info_json_does_not_list_is_said_to_be_there(tmp_path, monkeypatch):
-    """Written into the data files alone, as pandas does; on a machine without pandas too."""
-    monkeypatch.setitem(sys.modules, "pandas", None)
+def unlisted(folder):
+    """What is said of each column in the data files of `folder` that its meta/info.json does not list."""
+    said = []
+    for argument in ("advantage", "goal", "reward", "note"):
+        with pytest.raises(InvalidRequest) as no:
+            handed(f"(self, obs, actions, {argument})", of(folder), ["./demos"])
+        said.append(str(no.value))
+    return said
+
+
+@pytest.mark.parametrize("pandas", ["as this machine has it", "not installed"])
+def test_a_column_that_info_json_does_not_list_is_said_to_be_there(tmp_path, pandas):
+    """Written into the data files alone, as pandas does."""
     more = {"advantage": ADVANTAGE, "goal": GOAL, "next.reward": REWARD}
     folder = add(lerobot(tmp_path / "d", "v3.0"), more)
     path = folder / "data/chunk-000/file-000.parquet"
     pq.write_table(pq.read_table(path).append_column("note", pa.array(["good"] * TOTAL)), path)
     said_to_hold(folder, advantage=None, goal=None, next__reward=None)
-    for name, argument, says in (("advantage", "advantage", '"dtype": "float64", "shape": [1]'),
-                                 ("goal", "goal", '"dtype": "float32", "shape": [3]'),
-                                 ("next.reward", "reward", '"dtype": "float32", "shape": [1]'),
-                                 ("note", "note", '"dtype": "string", "shape": [1]')):
-        with pytest.raises(InvalidRequest) as no:
-            handed(f"(self, obs, actions, {argument})", of(folder), ["./demos"])
-        assert str(no.value) == (f"./demos keeps a column {name} in its data files that its meta/info.json does not "
-                                 f'list: add "{name}": {{{says}, "names": null}} to its "features"')
+    said = unlisted(folder) if pandas != "not installed" else json.loads(without(
+        "pandas", "import json, sys; from tests.engine.test_handed import unlisted; "
+                  "print(json.dumps(unlisted(sys.argv[1])))", str(folder)))
+    assert said == [f"./demos keeps a column {name} in its data files that its meta/info.json does not list: "
+                    f'add "{name}": {{{says}, "names": null}} to its "features"' for name, says in (
+                        ("advantage", '"dtype": "float64", "shape": [1]'), ("goal", '"dtype": "float32", "shape": [3]'),
+                        ("next.reward", '"dtype": "float32", "shape": [1]'),
+                        ("note", '"dtype": "string", "shape": [1]'))]
 
 
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])

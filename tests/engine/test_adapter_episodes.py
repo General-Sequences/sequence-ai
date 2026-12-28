@@ -226,6 +226,20 @@ def test_an_episode_taken_on_from_its_saved_state_goes_on_without_a_start_its_lo
     assert [c[:2] for c in a._inst.calls] == [("end", "e1")]
 
 
+def test_what_it_kept_is_of_the_types_it_was_on_the_server_it_goes_on_at():
+    """Saved by one server and handed another as JSON carries it, the types beside the state: said by none, as an older
+    server's is, the state is what JSON made of it."""
+    first, second, older = _adapter(), _adapter(), _adapter()
+    first.observe({"x": 1}, episode_id="e1", seq=0)
+    first._episodes["e1"].state.update(grip=(0.5, 2), held={3: "cup"})
+    kept = json.loads(json.dumps(first.state_snapshot(["e1"])["e1"]))
+    assert kept["state"] == {"seen": [1], "grip": [0.5, 2], "held": {"3": "cup"}}
+    second.restore_episode("e1", state=kept["state"], types=kept["types"], through=kept["through"])
+    older.restore_episode("e1", state=kept["state"], through=kept["through"])
+    held = [{k: a._episodes["e1"].state[k] for k in kept["state"]} for a in (second, older)]
+    assert held == [{"seen": [1], "grip": (0.5, 2), "held": {3: "cup"}}, kept["state"]]
+
+
 def _filmed(n: int, keyframes: set) -> list:
     """`n` observations with a camera's picture each, as their robot's SDK encodes it: its keyframes those of
     `keyframes`."""

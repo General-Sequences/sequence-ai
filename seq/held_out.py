@@ -87,13 +87,21 @@ def asked_at(data: Any, episodes: Sequence[int], plays: int, skip_idle: bool = F
     return [out[i] for i in np.unique(np.linspace(0, len(out) - 1, min(ASKS, len(out))).round().astype(int))]
 
 
+class _OtherNumbers(Exception):
+    """An answer that cannot be held against what was done, in words of its own."""
+
+
 def _told(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int) -> tuple:
-    """(_off's, None), or (None, why it cannot be told)."""
+    """(_off's, None), or (None, why it cannot be told). `over` None: of the policy before any training."""
     try:
         return _off(built, over, asks, plays), None
     except KeyboardInterrupt:
         return None, "stopped"
+    except _OtherNumbers as exc:
+        return None, str(exc)
     except Exception as exc:
+        if over is None and isinstance(exc, InvalidRequest):
+            return None, "it answers only once it is trained"
         return None, f"{type(exc).__name__}: {getattr(exc, 'message', None) or exc}"
 
 
@@ -129,6 +137,7 @@ def _answers(adapter: Any, asks: Sequence) -> Iterator[tuple]:
     import torch
 
     from sequence_ai.engine.batcher import output_of
+    from sequence_ai.engine.robot_io import RobotEpisodes
     from sequence_ai.engine.serve import _numpy
 
     at = name = None
@@ -140,7 +149,10 @@ def _answers(adapter: Any, asks: Sequence) -> Iterator[tuple]:
             at, name, coming = (part, first), f"held-out-{k}", first + (i - first) % part.stride
         for frame in range(i if adapter.takes_latest else coming, i + 1, part.stride):
             example = part[frame]
-            adapter.observe(example["observation"], episode_id=name, seq=(frame - first) // part.stride)
+            observation = example["observation"]
+            if isinstance(part, RobotEpisodes):
+                observation = part.for_serving(observation)
+            adapter.observe(observation, episode_id=name, seq=(frame - first) // part.stride)
         coming = i + part.stride
         random.seed(k)
         np.random.seed(k)
@@ -157,12 +169,13 @@ def _steps(part: Any, i: int, example: Mapping, answer: Any) -> tuple:
     is sent them by its arm, or in the policy's own units where the dataset is read without one."""
     from sequence_ai._core.dataset import _ACTION_KEYS, _rows_of
     from sequence_ai.act.gate import _name, _numbers_in
-    from sequence_ai.arms.recorded import Recorded, _names
+    from sequence_ai.arms.recorded import Recorded
+    from sequence_ai.engine.lerobot_check import names_of
 
     done, rows = example["actions"], _rows_of(answer)
     if rows is None:
-        raise InvalidRequest(f"the policy answered {type(answer).__name__}, which holds no rows of actions")
-    names = _names(part.info["features"][part.action_column])
+        raise _OtherNumbers(f"the policy answered {type(answer).__name__}, which holds no rows of actions")
+    names = names_of(part.info["features"][part.action_column])
     names = names if len(set(names)) == len(names) else ()
 
     def named(step: Any) -> dict:
@@ -176,8 +189,8 @@ def _steps(part: Any, i: int, example: Mapping, answer: Any) -> tuple:
             done = {**answer, next(k for k in (*_ACTION_KEYS, *answer) if _rows_of(answer.get(k)) is not None): done}
         return tuple([named(step) for step in part.sent(i, one)] for one in (done, answer))
     if rows.shape[1] != done.shape[1]:
-        raise InvalidRequest(f"the policy answers {rows.shape[1]} numbers a step, and the dataset's actions have "
-                             f"{done.shape[1]}")
+        raise _OtherNumbers(f"the policy answers {rows.shape[1]} numbers a step, and the dataset's actions have "
+                            f"{done.shape[1]}")
     return tuple([named(step) for step in one] for one in (done, rows))
 
 

@@ -1491,6 +1491,11 @@ def test_a_weight_that_takes_no_step_is_named(tmp_path):
         "the optimizer was not given 1 of the 13 weights, which stay as they are: head.2.bias"]
     assert torch.equal(policy.words.weight, before.words.weight)
     assert torch.equal(policy.head[2].bias, before.head[2].bias)
+    for named, left in ((r"words\.", []), (r"head\.", ["the loss does not reach 1 of the 13"])):   # one it did not name
+        again = Some()
+        again.loss_never_reaches = named
+        _, said = run(again, tmp_path / named[:4])
+        assert [s[:35] for s in said if s.startswith("the loss does not reach")] == left
 
 
 def test_the_gradients_norm_is_held_to_the_one_asked_for(tmp_path):

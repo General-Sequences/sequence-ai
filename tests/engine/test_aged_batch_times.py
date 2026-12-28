@@ -59,7 +59,7 @@ class _Replica:
                              cycle_ms=CYCLE_S * 1000.0, step_ms=AT_20["step_s"] * 1000.0).seat([])[0]
 
     def reads(self, size: int) -> tuple:
-        """What a batch of `size` is taken to last, typically and at its slower."""
+        """What a batch of `size` is taken to last: on average, as its load is counted, and at its slower."""
         return self.served.typical_ms(size, self.table), self.served.post_ms(size, self.table)
 
 
@@ -88,7 +88,7 @@ def test_a_size_still_run_is_timed_by_its_batches_however_long_ago_they_were_slo
     for _ in range(7):
         clock[0] += 540.0
         assert replica.run(2).run(4).seats() == 2
-    assert replica.reads(4) == (65.0, 265.0)
+    assert replica.reads(4) == (90.0, 265.0)                          # 8 answers of 64 took 200 ms more
 
 
 def test_a_size_slow_again_after_its_ten_minutes_costs_the_seats_at_once(replica, clock):
@@ -120,14 +120,14 @@ def test_a_size_whose_last_batches_were_not_slow_is_read_as_ever(replica, clock)
     clock[0] += 6 * TEN_MINUTES
     assert replica.reads(4) == (63.0, 63.0)
     assert replica.run(4, handling=6.0).reads(4) == (63.0, 63.0)      # 4 answers of 60 slower: its p90 does not move
-    assert replica.run(4, handling=6.0).reads(4) == (63.0, 71.0)      # ... and 8 of 64 do
+    assert replica.run(4, handling=6.0).reads(4) == (64.0, 71.0)      # ... and 8 of 64 do
 
 
 def test_a_size_let_go_of_its_slow_batches_is_timed_by_the_rest_of_its_own(replica):
     """As above, two slow ones among them: 63 ms again, not the 69 of its forward pass and the 9 ms of batches of 2."""
     replica.run(4, 14, handling=-2.0).run(4, 2, forward=200.0)
     replica.run(2, round(TEN_MINUTES / CYCLE_S) - 5, handling=4.0)
-    assert replica.reads(4) == (63.0, 265.0)
+    assert replica.reads(4) == (88.25, 265.0)
     assert replica.run(2, 10, handling=4.0).reads(4) == (63.0, 63.0)
 
 
@@ -137,7 +137,7 @@ def test_one_slow_batch_too_few_to_cost_a_seat_stays_among_a_sizes_last(replica,
     assert replica.reads(4) == (65.0, 65.0)
     clock[0] += TEN_MINUTES + 1.0
     assert replica.reads(4) == (65.0, 65.0)
-    assert replica.run(4, forward=200.0).reads(4) == (65.0, 265.0)
+    assert replica.run(4, forward=200.0).reads(4) == (90.0, 265.0)
 
 
 @pytest.mark.parametrize("slower, reads", [(3.0, 68.0), (4.0, 65.0)])

@@ -527,6 +527,27 @@
           "default": null,
           "title": "Clear Entrypoint"
         },
+        "clones": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})?$",
+                "type": "string"
+              },
+              "maxProperties": 16,
+              "propertyNames": {
+                "maxLength": 512,
+                "minLength": 3
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clones"
+        },
         "dockerfile": {
           "anyOf": [
             {
@@ -1073,6 +1094,19 @@
       "title": "Hot",
       "type": "boolean"
     },
+    "no_cache": {
+      "anyOf": [
+        {
+          "const": true,
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "No Cache"
+    },
     "rebuild": {
       "default": false,
       "title": "Rebuild",
@@ -1084,7 +1118,10 @@
     "speedups": {
       "anyOf": [
         {
-          "const": "trial",
+          "enum": [
+            "trial",
+            "off"
+          ],
           "type": "string"
         },
         {
@@ -1100,5 +1137,5 @@
   ],
   "title": "DeploymentChange",
   "type": "object",
-  "x-contract-version": "0.5.79"
+  "x-contract-version": "0.5.81"
 }

@@ -57,8 +57,11 @@ shortens one inference with the speed-ups that keep its outputs exactly the same
 ## Install
 
 ```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 ```
+
+On Ubuntu, first: `sudo apt update && sudo apt install python3-venv`.
 
 The same package goes on the GPU and on the robot: Python 3.10 or later, on Linux or macOS (a robot can `connect()` from
 3.9). A policy deployed to the platform runs on the Python its image names: 3.10, 3.11 (the default), 3.12 or 3.13 -
@@ -197,27 +200,27 @@ waiting, `slack` computes how long each may wait and how many robots a replica c
 replica per GPU.
 
 **A robot pauses, and Linux restarts its connection.** A robot executes a chunk between requests, and Linux restarts a
-TCP connection's congestion window after an idle period. The upload after a pause then takes one extra round trip, at
-every RTT measured from 12 ms up but the longest. `window`, `ping` and `connect` keep the window open.
+TCP connection's congestion window after an idle period. The upload after a pause then waits out the network latency
+(RTT) once more, at every RTT measured from 12 ms up but the longest. `window`, `ping` and `connect` keep the window open.
 
-**A request carries more round trips and bytes than it needs.** A response split across writes can wait a round trip
-behind a tunnel, and a camera frame is 50 to 100 KB. `one_write` sends each response in one write, `connect()` sends each
+**A request waits on the network more often than it needs to, and carries more bytes.** A response split across writes
+can wait out the network latency once more behind a tunnel, and a camera frame is 50 to 100 KB. `one_write` sends each response in one write, `connect()` sends each
 camera picture as it is, compressed losslessly, or as video where you choose that, and compresses a large array only when
 that shortens the upload, and `frames` resizes a frame before it is sent.
 
-**GPUs are in short supply.** Few are near any given robot, and every millisecond of round-trip time comes out of the
+**GPUs are in short supply.** Few are near any given robot, and every millisecond of network latency comes out of the
 slack an action chunk leaves. Getting a GPU near the robot is the routing layer, which is outside this package.
 
 ## Inference layer
 
 | Component | What it does | To add it | Requires |
 |---|---|---|---|
-| [`sequence serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@sequence_ai.policy` class to robots elsewhere: on a thread of its own, pings answered at once, a warm-up on its `@sequence_ai.sample`, pictures and compressed arrays restored, a `@sequence_ai.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
+| [`sequence serve`](https://github.com/General-Sequences/sequence-ai/blob/main/seq/serve_local.py) | Serves a `@sequence_ai.policy` class to robots elsewhere: pings answered at once while it answers an act, a warm-up on its `@sequence_ai.sample`, pictures and compressed arrays restored, a `@sequence_ai.concurrent` policy's acts in batches. | one command | what `pip install sequence-ai` installs |
 | [`optimize`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/optimize.py) | Makes a policy faster on its GPU: each speed-up is kept only when its outputs on your observations stay exactly the same and acts are at least 10% faster. `sequence serve` runs it on the `@sequence_ai.sample` episode. The speed-ups that change the outputs run with the difference you accept. | nothing with `sequence serve`, else one call | torch 2.4 or later and a CUDA GPU, or JAX |
 | [`load`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/load.py) | Reads a model's weights onto the GPU from one contiguous file in parallel reads, through the page cache where memory holds it: in about 60% of the time of a checkpoint read tensor by tensor from a cold disk, every tensor the bytes it was packed with. | one call to pack, one to load | torch for a GPU, or JAX |
 | [`batcher`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/batcher.py) | Batches the calls waiting for a model into one call, in the batch sizes the model lists. | one object, one `await` | nothing |
 | [`replicas`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/replicas.py) | Runs replicas of a model, each in its own process on the GPU assigned to it, and replaces one that dies. | one object, one `await` | nothing |
-| [`slack`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/slack.py) | Schedules by the slack an action chunk leaves: how many robots a replica can serve, each by its own round-trip time (RTT), how long a request may wait for a batch, and which requests are dispatched first. | a few calls in your server's loop | nothing |
+| [`slack`](https://github.com/General-Sequences/sequence-ai/blob/main/sequence_ai/engine/slack.py) | Schedules by the slack an action chunk leaves: how many robots a replica can serve, each by its own network latency (RTT), how long a request may wait for a batch, and which requests are dispatched first. | a few calls in your server's loop | nothing |
 
 ```python
 from sequence_ai.engine import optimize, slack
@@ -311,7 +314,7 @@ Inference layer:
 
 | Component | Result | Measured on |
 |---|---|---|
-| `cuda_graphs` | 1.54× faster (224 → 146 ms), exactly the same outputs | GR00T N1.7's diffusion transformer, one L4, 2026-11-01 |
+| `cuda_graphs` | 1.54× faster, exactly the same outputs | GR00T N1.7's diffusion transformer, one L4, 2026-11-01 |
 | `cuda_graphs` against `torch.compile` | 1.54×, against 1.45× with different outputs (inductor) and 1.00× (cudagraphs) | the same model and GPU |
 | `cuda_graphs` | 6.7× faster (16.1 → 2.4 ms), byte for byte | a small model of many small kernels, one T4 |
 | Batching | up to 1.78× the requests per second (5.99 → 10.66) | π0.5, one L4, batch 16 |
@@ -321,11 +324,11 @@ Network layer:
 
 | Component | Result | Measured on |
 |---|---|---|
-| `window`, `ping` | an upload after a pause in 1.0 round trips, not 2.0 | a 24 KB upload, every RTT measured from 12 ms up but the longest |
-| `window`: BBR | no extra round trip after a pause, also with 1% loss | a 24 KB upload, RTT about 21 ms |
-| `ping`, the server's | 1.1 to 1.25 round trips, not 3.0 | 100 KB to 1 MB after 500 ms of silence |
-| `window.Warm`, the robot's ping | an upload arrived in under 1 ms, not in over a round trip | 162 KB uploads 3 s apart, a long RTT |
-| `one_write` | a response in about one round trip, not two | a GET through a tunnel |
+| `window`, `ping` | an upload after a pause in 1.0 times the network latency, not 2.0 | a 24 KB upload, every RTT measured from 12 ms up but the longest |
+| `window`: BBR | an upload after a pause waits no longer than any other, also with 1% loss | a 24 KB upload, RTT about 21 ms |
+| `ping`, the server's | an upload in 1.1 to 1.25 times the network latency, not 3.0 | 100 KB to 1 MB after 500 ms of silence |
+| `window.Warm`, the robot's ping | an upload arrived in under 1 ms, not in more than the network latency | 162 KB uploads 3 s apart, a long RTT |
+| `one_write` | a response in about the network latency, not twice it | a GET through a tunnel |
 | `sequence_ai.Video` | about 2.5 KB a frame, not 921,600 bytes as an array | a 640×480 camera, a textured background and three moving discs |
 
 [Measurements](https://github.com/General-Sequences/sequence-ai/blob/main/docs/measurements.md) lists the network layer's commands, and [`bench/`](https://github.com/General-Sequences/sequence-ai/tree/main/bench/) measures your own link.
@@ -341,7 +344,7 @@ sequence_ai/
                    server: one_write · ping · tcp_link
                    both:   msgpack_io · latency_stats
   arms/          an arm, one robot: its package and sha256, its checks, its load on the robot (connect(arm=)),
-                 robot_description, and any URDF read into memory (arm_urdf)
+                 robot_description, each link's shape from its meshes (shapes), and any URDF read into memory (arm_urdf)
   chat/          chat() and Conversation at a server of your own (server=); with a platform model, sequence-cloud's
   check.py       python -m sequence_ai.check: which defaults are on between a robot and its server
   doctor.py      python -m sequence_ai.doctor (sequence doctor): what this machine has for sequence-ai, and what it lacks

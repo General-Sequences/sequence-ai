@@ -25,10 +25,12 @@ is a few megabytes laid over weights a machine already has.
 """
 from __future__ import annotations
 
+import copy
 import json
+import math
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, Optional
 
@@ -39,7 +41,7 @@ from .cuda_graphs import modules_of
 from .kept import PIECE
 
 __all__ = ["FILE", "Trained", "about", "apart", "begin", "buffers_of", "changed", "hand_stats", "holds", "lay",
-           "others", "prints", "put", "read", "save", "stats_of", "tensors_of", "trainable"]
+           "others", "prints", "put", "read", "save", "stats_of", "takes_stats", "tensors_of", "trainable"]
 
 FILE = "trained.safetensors"
 _A, _B = ".lora_A", ".lora_B"
@@ -333,12 +335,31 @@ def put(policy: Any, held: Mapping, as_it_was: bool = False) -> None:
                 module._buffers[key] = value.to(like.device, like.dtype if as_there else value.dtype, copy=True)
 
 
+def takes_stats(policy: Any) -> bool:
+    """Whether `policy` has a @seq.stats method."""
+    return _marked(policy, "__seq_stats__") is not None
+
+
 def hand_stats(policy: Any, stats: Mapping) -> bool:
     """`stats`, of the data a policy is trained on, handed to its @seq.stats method; False for a policy with none."""
     takes = _marked(policy, "__seq_stats__")
     if takes is not None:
         takes(stats)
     return takes is not None
+
+
+def hand_robot_io(policy: Any, profile: Mapping) -> bool:
+    """Hand a policy its recorded I/O once its base weights are loaded."""
+    takes = getattr(policy, "use_robot_io", None)
+    if not callable(takes):
+        return False
+    if not isinstance(profile, Mapping) or type(profile.get("version")) is not int or profile["version"] != 1:
+        raise InvalidRequest("Its trained robot I/O contract has an unknown version.")
+    fps = profile.get("fps")
+    if type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0:
+        raise InvalidRequest("Its trained robot I/O contract has no valid frame rate.")
+    takes(copy.deepcopy(profile))
+    return True
 
 
 def _marked(policy: Any, mark: str) -> Any:
@@ -489,7 +510,7 @@ def _arrays(listed: list) -> dict:
     return out
 
 
-def lay(folder: str | os.PathLike, policy: Any) -> int:
+def lay(folder: str | os.PathLike, policy: Any, *, on_robot_io: Callable[[Mapping], None] | None = None) -> int:
     """What training changed (`folder`, save's) laid over `policy`, built from the weights it was trained from, once the
     statistics of what it was trained on are handed to its @seq.stats method: how many weights changed. One that holds
     none of the module that was trained is handed them by its @seq.trained method (_handed). InvalidRequest, and none
@@ -498,6 +519,8 @@ def lay(folder: str | os.PathLike, policy: Any) -> int:
     import torch
 
     said, held = about(folder), read(folder)
+    if "robot_io" in said and hand_robot_io(policy, said["robot_io"]) and on_robot_io is not None:
+        on_robot_io(said["robot_io"])
     if said.get("stats") is not None:
         hand_stats(policy, stats_of(folder))                    # first: a policy may make a module of them
     ours, lora, over = tensors_of(policy), said.get("lora"), said.get("over") or {}

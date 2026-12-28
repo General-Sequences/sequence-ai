@@ -104,6 +104,7 @@ that server's own settings and health report.
 from __future__ import annotations
 
 import contextlib
+import copy
 import heapq
 import itertools
 import math
@@ -214,6 +215,14 @@ def quantile(values: Iterable[float], q: float) -> float:
     """The nearest-rank quantile: the p95 of three runs is the slowest of them."""
     s = sorted(values)
     return s[min(len(s) - 1, max(0, math.ceil(q * len(s)) - 1))]
+
+
+def _mean(took: Iterable[float], of_one: int = 1) -> float:
+    """What a batch fills of a cycle, by those that `took` as long: their mean, none counted past the p90 of them, nor
+    past the slowest batch but one where `of_one` of them are of each (Served.typical_ms says why)."""
+    s = sorted(took)
+    most = s[-1 - min(max(len(s) // 10, of_one), len(s) - 1)]
+    return math.fsum(min(ms, most) for ms in s) / len(s)
 
 
 class _Runs:
@@ -392,12 +401,18 @@ class Served:
         return quantile(answers, 0.9) if answers else self._handled(table.p90(size), 0.9)
 
     def typical_ms(self, size: int, table: Table) -> float | None:
-        """The p50 time of a batch of `size` once dispatched, in ms: how much of a cycle it fills, which the load is
-        counted by (not its post_ms p90, which the waiting rule and a run on a clock use). The median of the smallest
-        size at or above it that was served SERVED_MIN times, else its forward pass's median from `table` plus the
-        server's own handling, or nothing while none was served. None when neither was timed."""
+        """The time a batch of `size` takes once dispatched, in ms, as it fills a cycle, which the load is counted by
+        (not its post_ms p90, which the waiting rule and a run on a clock use): the mean of the smallest size at or
+        above it that was served SERVED_MIN times, none of its requests counted past the p90 of them, nor past the
+        slowest batch but one; else its forward pass's median from `table` plus the server's own handling, or nothing
+        while none was served. None when neither was timed.
+        WHY the mean: batches run one after another, and fill a cycle by their sum. On one GPU a policy's batches of 2
+        took one of two times, 1.3 times apart, by which two robots shared one: twelve robots' filled 98% of it, and
+        their requests queued up. By the middle one of those times that was 88%, which has room for all twelve.
+        WHY none past those: a batch or two of 2 s among the latest is no load that comes again each cycle, and one is
+        more than a tenth of the requests where they are few, or its size large."""
         answers = self._answers(size, table)
-        return quantile(answers, 0.5) if answers else self._handled(table.p50(size), 0.5)
+        return _mean(answers, of_one=self._read(size)) if answers else self._handled(table.p50(size), 0.5)
 
     def seen(self, size: int) -> int:
         """How many of the latest answered requests post_ms and typical_ms read for `size`: those of the size they read
@@ -743,6 +758,13 @@ class Seating:
         return Seating(_of_times((b, usual, max(usual, slow)) for b, usual, slow in times), self._buffer_ms,
                        sizes=self._timed, cycle_ms=self._cycle_ms, most=self._most, wait_ms=self._wait_ms,
                        step_ms=self._step_ms, worst=self._worst)
+
+    def at_most(self, most: int) -> "Seating":
+        """This seating of `most` robots at most, so `seat` counts none past them: given that many, it says which are
+        over capacity and asks nothing of robots still to come, whose questions to the clock take seconds (in_time)."""
+        fewer = copy.copy(self)
+        fewer._most = max(1, min(int(most), self._most))
+        return fewer
 
     def seat_banded(self, robots: list[tuple[str, float | None]], room: "Seating | None" = None,
                     ) -> tuple[int, list[str]]:

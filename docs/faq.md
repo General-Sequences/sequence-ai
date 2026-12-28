@@ -305,8 +305,9 @@ sequence_ai.errors.InvalidRequest: observation 1 of this episode was refused (it
 ### `Unavailable: no answer to this act came for ... s, and the observation it would be answered from was made ... s ago ...`
 
 The act waited: its connection dropped, or its server was busy or starting again, or the answer itself took long. By
-then its picture was more than 5 s old, so `act()` hands back no action: the arm would move by a scene that is gone.
-Nothing is broken, and the connection is made again on its own. Hold the arm, read the robot again, and act, as below.
+then its picture was more than 5 s old - or 1 s, where the act before it raised as well and this one waited for the
+connection - so `act()` hands back no action: the arm would move by a scene that is gone. Nothing is broken, and the
+connection is made again on its own. Hold the arm, read the robot again, and act, as below.
 Where it adds that the act waits behind observations that are not up yet, your robot makes more than its connection
 carries, or than its busy server reads: send smaller pictures, or fewer. The error says how much waits, and how fast it
 goes.
@@ -430,12 +431,35 @@ The server was started again in the middle of the episode, so the policy there h
 observe function saw, its `episode.state`, its plans. Your robot goes on in a new episode, with its newest observation
 as the first one, and acts as before. A policy that reads the newest observation alone, handed no `episode`, goes on
 in the same episode. Over HTTP, this is a 409 whose `details.reason` is `episode_lost` and `details.cause` is
-`not_saved`. A client of your own numbers an episode's observations from 0: where a server never had the episode, a
-first one past 0 is taken for one begun elsewhere, and the episode is lost in the same way.
+`not_saved`, on the episode's act, and on a `POST /observe` sent with `X-Seq-Asks-Lost: 1`. A client of your own
+numbers an episode's observations from 0: where a server never had the episode, a first one past 0 is taken for one
+begun elsewhere, and the episode is lost in the same way.
 
 ```text
 UserWarning: episode was reset: the server it is on has none of what the policy kept of it - the server was started again, or could not read the episode back - so the robot goes on in a new episode, its newest observation the first
 ```
+
+### My robot stands still for seconds after its network is back
+
+A policy with a `@sequence_ai.observe` method reads every observation, so each one your robot made while the network was
+out goes up first, in order, and the episode goes on with none missing. With two 320×240 cameras at 10 pictures a second,
+which fill half of a 4.6 MB/s connection, that takes 10 to 15 s after 15 s, and some 20 s after 45 s or after 3 minutes,
+as no more than 960 observations or 60 MB wait. Where they fill a quarter, it takes half as long. On the platform,
+`observe()` refuses what your robot makes past that. On a server of your own, those over 5 s old are let go, and your
+policy begins a new episode, which a warning says.
+
+Where standing still is worse than a policy that begins again, have your robot act first. It acts once it is connected
+again, within a second there after 15 s:
+
+```python
+import sequence_ai
+
+policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", catch_up=False)
+```
+
+After a network that was out for more than 5 s, what your robot made meanwhile is left out then. A warning says how many
+observations, and which, and its policy begins a new episode from the newest one: what it remembered is gone. So send
+what your robot is to do with every observation, not with an episode's first alone.
 
 ### My policy's `episode.id` is not the `episode_id` my robot gave
 
@@ -520,7 +544,7 @@ silences the warning without changing anything. The text below is the package's 
 simulated; it is issued on Linux only.
 
 ```text
-UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several round trips, unless the connection is pinged while idle (window.Warm). `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
+UserWarning: this machine restarts a connection's send window after each pause (net.ipv4.tcp_slow_start_after_idle is 1), so an upload of 0.3 MB sent after one takes several times the network latency, unless the connection is pinged while idle (window.Warm). `sudo sysctl -w net.ipv4.tcp_slow_start_after_idle=0` keeps the window through pauses (a line in /etc/sysctl.d/ keeps it after a reboot), as does loading BBR (`sudo modprobe tcp_bbr`), which window.socket_options() then sets on your connections
 ```
 
 [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md) explains it.
@@ -659,10 +683,10 @@ On Linux, `window.keep(sock)` is `False` until the kernel's BBR module is loaded
 
 What a network component saves depends on the link:
 
-- On two long links, a robot sending a request every 0.53 s took no extra round trip
+- On two long links, a robot sending a request every 0.53 s waited no longer
   after its pauses with the default settings, so there was nothing for BBR or a ping to save.
-- On loopback, or between two machines on one switch, a round trip costs almost nothing, so saving one saves almost
-  nothing.
+- On loopback, or between two machines on one switch, the network latency is almost nothing, so waiting it out once less
+  saves almost nothing.
 
 The README has the [results](../README.md#results).
 [Measure your own link](how-do-i-measure-the-link-between-my-robot-and-my-gpu.md) before and after.
@@ -760,6 +784,13 @@ from its input on itself. Hand it to the call as an argument, and it can be grap
 The policy's own code refused its call once it was replayed from a graph, with its own error after the colon: code
 that reads a value back from the GPU in the middle of a run cannot be captured whole. The modules `cuda_graphs` graphs
 are unaffected.
+
+### `optimize: whole_graph off - ... goes by what the policy keeps between two acts, or sets on its model before one ...`
+
+Your policy keeps something of its own from one act to the next, its last pictures for example, and a graph of the call
+that the line names would go on reading that as it was when the graph was captured. It answers right, without that graph;
+a call inside it that is handed all it reads can still have one. Hand the call what it goes by as an argument, and it can
+be graphed too.
 
 ### `optimize: cuda_graphs off - 1% faster (act ... ms), under the 10% it needs`
 
@@ -867,11 +898,19 @@ is no time in which to wait for a batch. See "Rules and requirements" in [`docs/
 ### `503 ... this server cannot answer this robot within the 350 ms left of each answer`
 
 The policy declares `action_chunk_valid_len` or `action_chunk_replan_at`, so its server seats only the robots it
-answers in time, each by its own round trip. The message says how long an answer may take and what a batch takes
+answers in time, each by its own network latency. The message says how long an answer may take and what a batch takes
 there. Serve the robot from a GPU nearer it, or act again once another robot has stopped: a robot gives its place up as
 it closes its connection (the end of its `with`), or a few seconds after its last act. Meanwhile `connect()` waits for a
 seat, 10 minutes at most, and then raises `Unavailable` with this message. `GET /ping` shows the robots seated, the
 seats, and each batch size's time.
+
+### `503 ... this server has no time for another robot beside the 3 robots it serves`
+
+The policy reads every frame a robot sends (`@sequence_ai.observe`), on the GPU that answers its robots' acts. The
+message says how long one takes, how many a second each robot sends, and how many robots the GPU keeps up with: one more
+would leave it no time to spare, and all of them would stand still after any delay. Send smaller frames, or observe
+fewer times a second, or serve the robot from another GPU. A policy whose act reads its newest observation alone needs
+no `@sequence_ai.observe`, and its frames take none of that time.
 
 ## General
 

@@ -160,7 +160,7 @@ def pages(found: Found, files: Collection[str]) -> Iterator[list]:
             if path in files and 0 <= begin <= end < math.inf:
                 videos[name] = [path, round(begin, 6), round(end, 6)]
 
-        tasks = [found.tasks.get(t) for t in found.episode_tasks.get(n, ())] or found.said.get(n, {}).get("tasks") or ()
+        tasks = [found.tasks.get(t) for t in found.tasks_of(n)] or found.said.get(n, {}).get("tasks") or ()
         each = {"episode": n, "task": _cut("; ".join(str(t) for t in tasks if t), _TASK) or None, "frames": frames,
                 "seconds": round(frames / fps, 3), "success": found.success.get(n), "video": videos}
         held = len(json.dumps(each, ensure_ascii=False).encode()) + 2

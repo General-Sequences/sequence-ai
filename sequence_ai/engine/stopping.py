@@ -36,6 +36,8 @@ def server(config: Any) -> Any:
             letting_go = asyncio.ensure_future(_let_go(self.server_state.connections))
             try:
                 await super().shutdown(sockets)
+                if self.force_exit:              # uvicorn tells the app nothing then: its plans go on, its ranks wait
+                    await self.lifespan.shutdown()
             finally:
                 letting_go.cancel()
 

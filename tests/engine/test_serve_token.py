@@ -119,7 +119,7 @@ def test_a_rank_that_serves_no_robot_makes_no_token(monkeypatch, capsys):
     monkeypatch.delenv("SEQ_SERVE_TOKEN", raising=False)
     monkeypatch.setattr(ranks, "from_env", lambda environ=None: Rank())
     followed: list = []
-    monkeypatch.setattr(serving, "_follow", lambda app, log_level: followed.append(app))
+    monkeypatch.setattr(serving, "_follow", lambda app, log_level, shutdown: followed.append(app))
     serving.serve(lambda observation: 0, port=0, log_level=None)
     followed[0].close()                                     # as _follow closes it once rank 0 stops
     assert followed[0]._token is None

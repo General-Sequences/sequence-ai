@@ -851,14 +851,14 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
     held weakly, as left_out_of holds it."""
     ref = weakref.ref(conn)
 
-    def submit(body: bytes, episode: Optional[str] = None, *, done: Any, again: Any = None) -> bool:
+    def submit(body: bytes, episode: Optional[str] = None, *, done: Any, again: Any = None, **asks: bool) -> bool:
         held = ref()
         marks = held.__dict__.get("_marked") if held is not None else None
         line, size, on = marks.line if marks is not None else None, len(body), getattr(worker, "_stream", None)
         if line is None and held is not None:
             of(held).plain.went(size)
         if line is None or on is None:
-            return worker.submit_observe(body, episode, done=done, again=again)
+            return worker.submit_observe(body, episode, done=done, again=again, **asks)
 
         def came(exc: Optional[BaseException], took: Optional[float]) -> None:
             line.came(size, on)
@@ -871,7 +871,7 @@ def counted(conn: Any, worker: Any) -> "Callable[..., bool]":
         for first in line.asks_first():
             worker.ask_taken(first)
         said = line.went(size, on)
-        if not worker.submit_observe(body, episode, done=came, again=again):
+        if not worker.submit_observe(body, episode, done=came, again=again, **asks):
             line.came(size, on)
             if said is not None:
                 said(False)

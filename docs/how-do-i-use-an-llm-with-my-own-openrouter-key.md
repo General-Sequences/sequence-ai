@@ -5,6 +5,7 @@ goes from your machine to that server and returns the same result as any chat: `
 `.reasoning`, `.usage`.
 
 ```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 # your own OpenRouter key
 export OPENROUTER_API_KEY=...

@@ -19,14 +19,14 @@ In one sentence: serve() listens on every address of this machine → a robot op
 WebSocket) → each observation goes on it as it is made (POST /observe: a sequence_ai.Video item as video), kept in order
 by episode and turned back on a thread of its own (engine.data_plane) → each act names how many observations of its
 episode came before it (POST /act, {"call": "act", "episode_id", "seq"}) → once those are in, the policy is called with
-the newest on a thread of its own, one call at a time (with `batch`, on a list of the observations waiting) → its
-output goes back in msgpack, numpy arrays as arrays, with how long the server took ({"outputs", "perf"}) - in JSON, its
-arrays as lists, to a request whose Accept does not name msgpack.
+the newest on the thread that called serve(), one call at a time (with `batch`, on a list of the observations waiting) →
+its output goes back in msgpack, numpy arrays as arrays, with how long the server took ({"outputs", "perf"}) - in JSON,
+its arrays as lists, to a request whose Accept does not name msgpack.
 
 What each part does by default, and how to change it:
 
-    one call at a time   the policy runs on one thread of its own, one call at a time; acts that arrive  -
-                         meanwhile wait their turn, in order
+    one call at a time   the policy runs on the thread that called serve(), one call at a time; acts     -
+                         that arrive meanwhile wait their turn, in order
     batching             off; with batch, the acts that wait while the policy runs go in one call,    batch=[1, 2, 4, 8]
                          none held back for more
     addresses            every address of this machine: 0.0.0.0, and :: where it has IPv6             host="127.0.0.1"
@@ -86,29 +86,33 @@ What each part does by default, and how to change it:
 Each robot's time and its seat (`hz`, with `action_chunk_valid_len` or `action_chunk_replan_at`, as @seq.policy declares
 them; `example` times the batches): the warm-up times each listed batch size (engine.slack.measure's rules: one untimed
 run, then slack.RUNS) → a robot's Policy takes them from /ping and names its robot on each request (X-Seq-Session: a
-robot's episodes are its own by it, data_plane.kept_id), with, on each act, the round trip its acts spend outside the
-server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks (X-Seq-Chunk-Left-Ms) → at a robot's first
-act it is seated if the robots seated and it are all answered in time
-however their acts fall, each by its own round trip (slack.Seating, which runs them on a clock from every start), none
-of them put out for it; else that act is refused 503, unavailable, reason not_seated, with why, and so is each next one
-until there is room (before the warm-up has timed the batches, each is answered 503, warming, and asked again) → each
-act of a seated robot waits for the others' only as long as its own answer leaves it time
+robot's episodes are its own by it, data_plane.kept_id), with, on each act, the network latency its acts spend outside
+the server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks (X-Seq-Chunk-Left-Ms) → at a robot's
+first act it is seated if the robots seated and it are all answered in time
+however their acts fall, each by its own network latency (slack.Seating, which runs them on a clock from every start),
+none of them put out for it; else that act is refused 503, unavailable, reason not_seated, with why, and so is each next
+one until there is room (before the warm-up has timed the batches, each is answered 503, warming, and asked again) →
+each act of a seated robot waits for the others' only as long as its own answer leaves it time
 (slack.Aligner.hold_s), and goes first, apart, where one batch with them would make it late (Aligner.split) → each
 forward pass and each answer's time goes into the times its seats and waits are counted by (slack.Table, slack.Served).
 A robot gives its seat up as the last of its streams closes (the end of its Policy's `with`), or as its act in flight
 then ends; a robot that keeps no stream open, once it has no act in flight and has sent none for slack.GONE_PERIODS of
 its answers' N steps. Its ready poll (GET /ping naming it) says 503 not_seated, with why, while it has no seat and none
 is free for it, so its wait_until_ready() waits for one; the poll only looks, and its first act takes the seat.
+A policy with an observe function reads every frame its robots send, on the thread that answers their acts: the
+warm-up times one too, until the GPU is done with it, and a robot is seated only where the frames of all of them, as
+many as they are counted to send, and their batches leave that thread time (engine.frames); where they do not, that is
+the why. The frames of a robot that waits for a seat are read as that thread has nothing else to do (_Fleet.turn).
 An act that names no robot is served as without `hz`: not seated, and not held. Without `hz` no act waits for another:
 what goes in one batch is what waited while the policy ran. The platform's workers seat and hold robots by these rules;
 engine/slack.py has the measurements behind them.
 
-WHY a thread of its own: a model's forward pass blocks for tens of milliseconds, and on the event loop it would hold
-every ping and every upload in progress for as long: with a 200 ms stand-in model, a ping's p50 was 153 ms with the
-model on the event loop and 1.0 ms with it on its own thread. It makes no act faster: with one policy, acts wait their
-turn either way (316 ms against 320 ms there), and what serves several robots sooner is `batch`. CUDA and JAX keep
-state per thread (the current device and stream, a trace's context), so the policy always runs on the same one, its
-warm-up included.
+WHY the policy and the event loop each have a thread: a model's forward pass blocks for tens of milliseconds, and on the
+event loop it would hold every ping and every upload in progress for as long: with a 200 ms stand-in model, a ping's p50
+was 153 ms with the model on the event loop and 1.0 ms with it on another thread. It makes no act faster: with one
+policy, acts wait their turn either way (316 ms against 320 ms there), and what serves several robots sooner is `batch`.
+CUDA, JAX and PyTorch keep state per thread (the current device and stream, a trace's context), so the policy always
+runs on the same one, its warm-up included: the one it was built on, where serve() is called on that (engine.here).
 WHY /ping answers from the event loop: a robot asks it while it waits for the server to be ready
 (wait_until_ready()), and a ping queued behind the model would tell it nothing until the model is done.
 WHY torch and JAX outputs are copied to numpy on the policy's thread: copying a GPU tensor waits for the GPU to finish
@@ -116,7 +120,7 @@ it, which must not happen on the event loop; msgpack carries numpy arrays.
 
 `App` is the ASGI app serve() runs, for an ASGI server of your own: uvicorn.run(WholeResponse(App(policy)),
 http=one_write_http(), ws=network.websocket.protocol()) is serve() without its listening sockets, logging, limits and
-how it stops (engine.stopping).
+how it stops (engine.stopping), the policy on a thread of the App's own.
 
 Needs Python 3.10 or later, where the contract it reads a robot's stream with, sequence_ai.base, comes with sequence-ai;
 uvicorn, which sequence-ai installs, is imported when serve() starts.
@@ -126,6 +130,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import concurrent.futures
+import contextlib
 import errno
 import hmac
 import inspect
@@ -137,15 +142,18 @@ import socket
 import sys
 import time
 import urllib.parse
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, AsyncIterator, Callable, Iterable, Iterator, Optional
 
 from .._core import which as _which
+from .._core.capacity import frames_said
+from .._core.daemons import Daemons
 from .._core.observe_stream import MAX_POST_BYTES
 from .._core.outside import HEADER as OUTSIDE_HEADER
 from .._core.outside import LEFT_HEADER
 from .._core.server_token import TOKEN_ENV, token_of
 from ..network import msgpack_io
 from ..network.loop import steps as _steps
+from . import frames as _frames
 from . import ranks as _ranks
 from . import recorder as _record
 from . import slack, split_trials
@@ -158,6 +166,8 @@ except ImportError:                     # none: App() says what to install (_dat
     class _Refused(Exception):          # type: ignore[no-redef]
         """Never raised: with no data plane there is no App to refuse anything."""
 from .batcher import Batcher, Failed, output_of
+from .here import Here, beside, following, serving
+from .here import NoThread as _NoThread
 from .owned import own
 from .stream_intake import FORMAT as STREAM_FORMAT
 from .stream_intake import INFLIGHT_BYTES, Admission, StreamIntake
@@ -201,9 +211,13 @@ _RID = b"x-seq-request-id"
 _SERVER = SERVER_HEADER.lower().encode()
 # What X-Seq-Act-Formats names on every answer - the platform's own words: the stream's format, that a robot may ask
 # whether there is room for an observation (GET /observe/room), that a camera's picture may come as its differences
-# (contract.dataplane), and that the policy reads each act's newest observation alone, so a robot leaves out a frame a
-# newer one stood behind before it was sent (never a video's).
+# (contract.dataplane), that a text may come as a block however short it is, and that the policy reads each act's newest
+# observation alone, so a robot leaves out a frame a newer one stood behind before it was sent (never a video's).
 ROOM_FORMAT, PICTURE_DIFF_FORMAT, LATEST_FORMAT = "x-seq-room/1", "x-seq-picture-diff/1", "x-seq-latest/1"
+TEXT_FORMAT = "x-seq-text/1"
+# ... and that an observation post that asks (ASKS_LOST) is refused where its episode is lost here, as the episode's act
+# would be: a robot back at a server that was started again sends none of the rest it held.
+LOST_FORMAT, ASKS_LOST = "x-seq-lost/1", b"x-seq-asks-lost"
 # Each path answered, and the methods it is answered by.
 _METHODS = {"/act": "POST", "/ping": "GET, HEAD", "/observe": "POST", "/observe/room": "GET",
             "/act/episode_end": "POST", "/example": "GET"}
@@ -212,12 +226,20 @@ SESSION_MAX = 128          # the longest robot name X-Seq-Session is read as; a 
 NOT_SEATED_REASON = "not_seated"   # why a robot with no seat is refused, as the platform's refusal (ErrorBody) names it
 # A count of seats runs on a thread of its own, and the interpreter passes from it to the event loop every
 # COUNT_SWITCH_S while it runs (_count), where Python's own switch interval (5 ms) is set.
-# WHY: a count takes from about 5 ms for 2 robots to seconds for 16 and more (engine/slack.py, in_time). In the serving
+# WHY: a count's questions take from about 5 ms for 2 robots to 90 for 16 (engine/slack.py, in_time). In the serving
 # stack these rules were taken from, a count on the event loop held every robot's request for as long (33 ms for a
 # server that seated 3, 161 ms for 8); on a thread at Python's own interval, the loop's steps were 16 ms apart while it
 # ran, and 1.9 ms at 0.2 ms, against 1.3 ms idle.
 _PYTHON_SWITCH_S = 0.005
 COUNT_SWITCH_S = 0.0002
+# How long after a robot was told there is a seat for it, or took one, the seats are not counted: its first act follows
+# its ready poll, and a fleet's robots start one after another.
+COMING_S = 2.0
+# How many frames are timed again after each batch size of the warm-up, the least of the times standing (App._warm_up):
+# a machine busy for a moment makes a frame look slower, never quicker
+FRAMES_AGAIN = 5
+# How much the part of the policy's time one robot's frames take moves before the seats are counted again (_Fleet.read)
+FRAMES_MOVED = 0.05
 
 
 class _Seat:
@@ -236,7 +258,9 @@ class _Fleet:
     """The robots App schedules by the slack their chunks leave (engine.slack), told how they play an answer: the time
     each batch size takes, as the warm-up timed it and then as served (slack.Table, slack.Served); each robot's
     requests as they arrive and its answers as they leave (slack.Aligner); and the robots seated, each by the round trip
-    it reports (slack.Seating), with why a robot is not."""
+    it reports (slack.Seating), with why a robot is not. Where the policy reads every frame a robot sends (an observe
+    function), what those take of its thread is no batch's (engine.frames): how long one takes and how many a robot
+    sends (came, read), and the acts' own times, less what they waited for frames."""
 
     def __init__(self, play: "slack.Playback", plays: dict, sizes: list) -> None:
         self.play, self.plays, self.sizes = play, plays, sizes
@@ -247,22 +271,59 @@ class _Fleet:
                                      seats=lambda: self.capacity)
         self.seating: Optional[slack.Seating] = None       # once the warm-up has timed each size (timed)
         self.capacity: Optional[int] = None                # the seats the latest count gave
+        self.frames: Optional[_frames.FrameTime] = None    # once the warm-up has timed one; None: it reads the newest
+        self._left, self._acts = _frames.LeftToGpu(), slack.Served()
+        self._waited = (0.0, 0.0, 0.0)                     # the latest batch: when dispatched, behind frames, for them
+        self._share = 0.0                                  # one robot's frames' part, as the seats were last counted by
+        self._said_over = 0                                # the robots past its seats that its log last said
+        self._at_work = 0                                  # the calls on the policy's thread, or in line for it
+        self._came_back: Optional[asyncio.Event] = None    # one of them is back: who waits for a turn looks again
         self.gone_s = slack.GONE_PERIODS * play["play_s"]  # how long a robot with no act in flight keeps its seat
         self._lock: Optional[asyncio.Lock] = None
-        self._counter = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence_ai-seats")
+        self._counting: Optional[asyncio.Task] = None      # the seats being counted again (_recount)
+        self._moved = False                                # since they were: who is seated, or what their frames take
+        self._asking, self._came = 0, 0.0                  # robots asking for a seat now, and when one last had one
+        self._counter = Daemons(1, "sequence_ai-seats")    # no program that ends waits for a count
 
-    def timed(self) -> None:
+    def timed(self, frame_ms: Optional[float] = None, ahead_ms: Optional[dict] = None) -> None:
         """The seating, once the warm-up has timed each listed size: the capacity of this one policy by the rules the
-        platform's workers seat robots by, its largest listed size the most robots it seats."""
-        play = self.play
-        self.seating = slack.Seating(self.table, play["buffer_s"] * 1000.0, sizes=self.sizes, served=self.served,
-                                     cycle_ms=(play["play_s"] - play["buffer_s"]) * 1000.0, most=self.sizes[-1],
-                                     wait_ms=play["wait_s"] * 1000.0 if "wait_s" in play else None,
-                                     step_ms=play["step_s"] * 1000.0)
+        platform's workers seat robots by, its largest listed size the most robots it seats. `frame_ms`: what one frame
+        takes its observe function, `ahead_ms` of each size's time the frames of its acts; None: it reads the newest."""
+        if frame_ms is not None:
+            self.frames = _frames.FrameTime(frame_ms, ahead_ms)
+        self.seating = slack.Seating(self.table, most=self.sizes[-1], sizes=self.sizes, **self._how(),
+                                     served=self.served if self.frames is None else self._acts)
 
-    async def count(self, robots: list) -> tuple:
-        """seating.seat(robots) - (seats, the robots over them) - on the thread counts run on."""
-        return await _taken(self._counter, _count, self.seating, robots)
+    def _how(self) -> dict:
+        """How its robots play an answer, as a seating is told it."""
+        play = self.play
+        return {"buffer_ms": play["buffer_s"] * 1000.0, "cycle_ms": (play["play_s"] - play["buffer_s"]) * 1000.0,
+                "wait_ms": play["wait_s"] * 1000.0 if "wait_s" in play else None, "step_ms": play["step_s"] * 1000.0}
+
+    def _with_frames(self, share: float, most: float = _frames.FRAMES_MOST) -> "slack.Seating":
+        """The seating with `share` of the policy's time taken by each robot's frames, `most` of it by them and its
+        batches."""
+        if self.frames is None:
+            return self.seating
+        return _frames.seating(self.seating, share, _frames.acts_alone(self.table, self.frames.acts_ms), most=most,
+                               sizes=self.sizes, **self._how())
+
+    def _share_now(self) -> float:
+        return 0.0 if self.frames is None else self.frames.share(self.plays["hz"], time.perf_counter())
+
+    async def count(self, robots: list, seating: "Optional[slack.Seating]" = None) -> tuple:
+        """A seating's seat(robots) - (seats, the robots over them) - on the thread counts run on: `seating`'s, or by
+        what its robots' frames take now (_with_frames), which its seats are then counted by."""
+        if seating is None:
+            self._share = self._share_now()
+            seating = self._with_frames(self._share)
+        return await _taken(self._counter, _count, seating, robots)
+
+    async def _over(self, robots: list, seating: "Optional[slack.Seating]" = None) -> set:
+        """Which of `robots` this server would not answer in time beside the others, none to come asked about: by
+        `seating`, or by what their frames take now."""
+        _, over = await self.count(robots, (seating or self._with_frames(self._share_now())).at_most(len(robots)))
+        return set(over)
 
     async def admit(self, robot: str, outside: Optional[float], *, look: bool = False) -> Optional[str]:
         """None once `robot` is seated - now, or at an earlier act - its act in flight from here until it ends (done),
@@ -275,34 +336,120 @@ class _Fleet:
         and a robot nearer than that may fit where they leave none. The platform's workers ask the seats as well, as its
         gateway sends robots to them by the seats; a robot reaches serve() by itself.
         WHY in flight from its admission: the act waits for its observation before it arrives (arrived), and a seat
-        given up meanwhile - let go, or its stream closed - would leave the act no seat to arrive at."""
+        given up meanwhile - let go, or its stream closed - would leave the act no seat to arrive at.
+        WHY the seats are not counted here, but after (_recount): a robot is seated by whether it and those seated fit,
+        and the first whatever fits beside it. How many more there is room for took 6 s to count at each robot's first
+        act where the largest batch holds 16, and again as soon as a batch's time had moved. Where the policy sets how
+        long a robot waits, that count runs no clock, and a first act's batch waits by it (Aligner): counted here."""
         if robot in self.seats:
             self._admitted(robot, look)
             return None
         if self._lock is None:
             self._lock = asyncio.Lock()        # made on the loop that serves: Python 3.9 binds a lock to a loop as made
+        self._asking += 1
+        try:
+            why = await self._seat(robot, outside, look)
+            if why is None:
+                self._came = asyncio.get_running_loop().time()
+                if self._moved and "wait_s" not in self.play:
+                    self._count_again()
+            return why
+        finally:
+            self._asking -= 1
+
+    async def _seat(self, robot: str, outside: Optional[float], look: bool) -> Optional[str]:
+        """admit's answer for a robot with no seat."""
         async with self._lock:                 # one robot's count at a time: two counted at once would both be seated
             if robot in self.seats:
                 self._admitted(robot, look)
                 return None
             self.let_go(time.perf_counter())
-            robots = [(name, seat.outside) for name, seat in self.seats.items()]
-            seats, over = await self.count(robots)
-            self.capacity = seats
+            robots = self._seated()
+            if "wait_s" in self.play:
+                self.capacity, _ = await self.count(robots)
             if len(robots) >= self.sizes[-1]:
                 return self._full(robots)
-            _, beside = await self.count(robots + [(robot, outside)])
-            put_out = set(beside) - set(over) - {robot}
+            others = robots + [(robot, outside)]
+            beside = await self._over(others)
+            over = await self._over(robots) if beside else set()
+            put_out = beside - over - {robot}
             if robot in beside or put_out:
+                await self._free_beside(robots)
+                if self.frames is not None and not await self._over(others, self.seating) - over:
+                    return self._no_time(robots, self.capacity)
                 return self._late(outside, robots, sorted(put_out))
             if look:
                 return None
             self.seats[robot] = _Seat(outside, time.perf_counter())
             self._admitted(robot, look)
-            log.info("seated a robot %s (%d seated, %d seats)",
-                     "that has reported no round trip yet" if outside is None else "by the round trip it reported",
-                     len(self.seats), seats)
+            log.info("seated a robot %s (%d seated)",
+                     "that has reported no network latency yet" if outside is None else
+                     "by the network latency it reported",
+                     len(self.seats))
+            self._moved = True
+            if not beside and "wait_s" not in self.play:
+                self.capacity = max(self.capacity or 0, len(self.seats))
             return None
+
+    def _seated(self) -> list:
+        """The robots seated, each with the network latency it last reported, as a count takes them."""
+        return [(name, seat.outside) for name, seat in self.seats.items()]
+
+    async def _free_beside(self, robots: list) -> None:
+        """Whether one more robot, at a default network latency, has a seat beside `robots`, asked as another is
+        refused and kept in `capacity`: that one asks again and again, and its frames wait for the others' while there
+        is none (_waits)."""
+        seats, _ = await self.count(robots, self._with_frames(self._share_now()).at_most(len(robots) + 1))
+        self.capacity = seats if seats <= len(robots) else max(seats, self.capacity or 0)
+
+    def _count_again(self) -> None:
+        """The seats counted again (_recount) - or, where they are being counted, that begun again."""
+        self._moved = True
+        if self._counting is None or self._counting.done():
+            self._counting = asyncio.get_running_loop().create_task(self._recount())
+
+    async def _recount(self) -> None:
+        """`capacity` counted again, while no robot is coming (COMING_S): the robots seated and as many more as fit,
+        asked about one more at a time on the one thread counts run on, so one that comes waits for one question of this
+        at most. By the batches' times and what the robots' frames take as it began, which move as robots act; begun
+        again where a robot is seated or gives its seat up meanwhile, or its frames come to take more or less (_moved).
+        Then said once where those are too much for the robots seated (FRAMES_OVER): none of them is sent away, and its
+        owner is told why they stand still."""
+        loop = asyncio.get_running_loop()
+
+        async def asked(seating: "slack.Seating", most: int) -> tuple:
+            while self._asking or loop.time() < self._came + COMING_S:
+                await asyncio.sleep(max(0.05, self._came + COMING_S - loop.time()))
+            return await self.count(robots, seating.at_most(most))
+
+        try:
+            while True:
+                self._moved, self._share, robots, seats = False, self._share_now(), self._seated(), 0
+                now, stay, alone = (seating.slower(1.0) for seating in (
+                    self._with_frames(self._share), self._with_frames(self._share, _frames.FRAMES_OVER), self.seating))
+                # all at once where the policy sets a wait: that runs no clock, and more may fit where fewer do not
+                fewest = self.sizes[-1] if "wait_s" in self.play else max(1, len(robots))
+                for most in range(fewest, self.sizes[-1] + 1):
+                    seats, _ = await asked(now, most)
+                    if seats < most or self._moved:
+                        break
+                if self._moved:
+                    continue
+                if seats != self.capacity:
+                    log.info("%d seated, %d seats", len(robots), seats)
+                self.capacity = seats
+                if self.frames is not None:
+                    _, over = await asked(stay, len(robots))
+                    _, late = await asked(alone, len(robots))
+                    past = len(over) - len(late)            # those its batches alone would answer in time
+                    if past > self._said_over:
+                        log.warning("this server serves %s, more than it keeps up with. %s", _robots(len(robots)),
+                                    self._why(seats))
+                    self._said_over = past
+                if not self._moved:
+                    return
+        except (_Closed, _NoThread):
+            pass                       # the server is closing, or has no thread to count on: the seats as last counted
 
     def _admitted(self, robot: str, look: bool) -> None:
         """An act of seated `robot` admitted, a look aside: in flight until it ends (done)."""
@@ -331,6 +478,8 @@ class _Fleet:
             self.streams[robot] = open_
             return
         self.streams.pop(robot, None)
+        if self.frames is not None:
+            self.frames.left(robot)
         seat = self.seats.get(robot)
         if seat is None:
             return
@@ -342,6 +491,7 @@ class _Fleet:
     def _leave(self, robot: str) -> None:
         """`robot`'s seat given up: no batch waits for it from now on (Aligner.left)."""
         del self.seats[robot]
+        self._moved = True
         self.aligner.left(robot)
         log.info("a robot gave its seat up (%d seated)", len(self.seats))
 
@@ -376,6 +526,71 @@ class _Fleet:
             seat.episode = None
             self.aligner.pause(robot)
 
+    def _waits(self, robot: str) -> bool:
+        """Whether `robot` waits for a seat, with none free: never one that names itself on none of its requests, which
+        is served unseated."""
+        return (bool(robot) and robot not in self.seats
+                and self.capacity is not None and len(self.seats) >= self.capacity)
+
+    @contextlib.asynccontextmanager
+    async def turn(self, robot: str) -> AsyncIterator[None]:
+        """Entered as a frame of `robot` may be read: at once - but of one that waits for a seat with its camera on
+        (_waits), once the policy has nothing of the seated robots' to do.
+        WHY then: read as they come, the fourth robot's frames beside three that take 77% of a GPU had all three stand
+        still. WHY not once it is seated: all that came as it waited would be read first, and its own arm wait."""
+        while self._waits(robot):
+            if not self._at_work:
+                left_s = self._left.over_in(time.perf_counter())
+                if not left_s:
+                    break
+                await asyncio.sleep(left_s)
+                continue
+            if self._came_back is None:
+                self._came_back = asyncio.Event()          # made on the loop that serves, as _lock is
+            self._came_back.clear()
+            await self._came_back.wait()
+        with self.at_work():
+            yield
+
+    @contextlib.contextmanager
+    def at_work(self) -> Iterator[None]:
+        """A call on the policy's thread, from its being handed over until it is back: who waits for a turn then looks
+        again."""
+        self._at_work += 1
+        try:
+            yield
+        finally:
+            self._at_work -= 1
+            if self._came_back is not None:
+                self._came_back.set()
+
+    def came(self, robot: str, n: int) -> None:
+        """`robot` sent `n` frames."""
+        if self.frames is not None:
+            self.frames.came(robot, n, time.perf_counter())
+
+    def read(self, began: float, ms: float) -> None:
+        """The observe function read a frame in `ms`, from `began` on. The seats counted again once that, or how many
+        come, has moved what one robot's frames take."""
+        if self.frames is None:
+            return
+        now = time.perf_counter()
+        self.frames.ran(1, ms, now)
+        self._left.read(began, self.frames.taken(1, ms))
+        if abs(self._share_now() - self._share) > FRAMES_MOVED * self._share:
+            self._count_again()
+
+    def ran(self, acts: int, forward_ms: float, dispatched: float, began: float) -> None:
+        """A batch of `acts` acts, dispatched at `dispatched` and begun on the policy's thread at `began`, took
+        `forward_ms` there: into the times robots are held and seated by - and what it waited for frames, those before
+        it on the thread and those they left to the GPU, into none that the acts alone take."""
+        size = self.size_of(acts)
+        self.table.ran(size, forward_ms)
+        if self.frames is not None:
+            left = self._left.ms(began)
+            self.frames.batch(size, forward_ms, left)
+            self._waited = (dispatched, (began - dispatched) * 1000.0, left)
+
     def size_of(self, acts: int) -> int:
         """The batch size a call for `acts` acts is timed as: theirs, or the one size alone its policy lists, which its
         copy fills fewer acts up to (engine.adapter)."""
@@ -387,6 +602,10 @@ class _Fleet:
         the server once dispatched into slack.Served, and its robot's answer, leaving now, into the Aligner."""
         now = time.perf_counter()
         self.served.add(self.size_of(size), (now - dispatched) * 1000.0, model_s * 1000.0)
+        of, behind, left = self._waited
+        if self.frames is not None and of == dispatched:
+            self._acts.add(self.size_of(size), max(0.0, (now - dispatched) * 1000.0 - behind - left),
+                           max(0.0, model_s * 1000.0 - left))
         seat = self.seats.get(robot) if robot is not None else None
         # An answer still in flight when its episode ended must not mark the next episode as playing.
         if seat is not None and seat.episode == episode:
@@ -402,7 +621,9 @@ class _Fleet:
                 self._leave(robot)
 
     def close(self) -> None:
-        self._counter.shutdown(wait=False, cancel_futures=True)
+        if self._counting is not None and not self._counting.done():
+            self._counting.cancel()
+        self._counter.shutdown()
 
     def _chunk(self) -> str:
         """What a robot's answers must come within, for a refusal."""
@@ -422,16 +643,43 @@ class _Fleet:
     def _again(self) -> str:
         return f"a robot gives its place up as its connection closes, or {self.gone_s:.0f} s after its last act"
 
+    def _keeps_up(self) -> bool:
+        """Whether it keeps up with one robot, its frames and its acts: it seats one whether it does or not."""
+        seating = self._with_frames(self._share_now())
+        return not isinstance(seating, _frames.Framed) or seating.keeps_up(1)
+
+    def _why(self, seats: int) -> str:
+        """Why its robots' frames keep it to `seats` of them, and what may be done about it: the platform's words
+        (_core/capacity.py)."""
+        now = time.perf_counter()
+        ms, per_s = self.frames.ms(now), self.frames.per_s(self.plays["hz"], now)
+        facts = {"ms": max(0.1, round(ms, 1)), "per_s": max(0.1, round(per_s, 1)), "robots": seats}
+        return frames_said(facts, max_gpus=False, keeps_up=self._keeps_up())
+
+    async def say_frames(self, seats: int) -> None:
+        """Said in its log where its robots' frames keep it to `seats`, counted with no robot on it: why (_why)."""
+        if self.frames is None:
+            return
+        if not self._keeps_up():
+            log.warning("%s", self._why(seats))
+        elif seats < (await self.count([], self.seating))[0]:
+            log.info("%s", self._why(seats))
+
+    def _no_time(self, robots: list, seats: int) -> str:
+        return (f"this server has no time for another robot beside the {_robots(len(robots))} it serves. "
+                f"{self._why(seats)} Or serve this robot from another GPU, or act again once one of them has stopped: "
+                f"{self._again()}")
+
     def _full(self, robots: list) -> str:
         return (f"this server already serves {_robots(len(robots))}, as many as its largest batch holds "
                 f"({self.sizes[-1]}). Serve this robot from another GPU, or act again once one of them has stopped: "
                 f"{self._again()}")
 
     def _late(self, outside: Optional[float], robots: list, put_out: list) -> str:
-        """Why a robot is not seated, in words its robot is shown: by the round trip it reports, or a default one where
-        it reported none, each said without a number."""
-        away = ("at the round trip it reports" if outside is not None else
-                "at a default round trip, having reported none")
+        """Why a robot is not seated, in words its robot is shown: by the network latency it reports, or a default one
+        where it reported none, each said without a number."""
+        away = ("at the network latency it reports" if outside is not None else
+                "at a default network latency, having reported none")
         if put_out:
             n = len(put_out)
             why = (f"seated beside the {_robots(len(robots))} it serves, this robot, {away}, would leave "
@@ -655,20 +903,6 @@ class _Closed(Exception):
                 "a Ctrl+C makes it")
 
 
-class _NoThread(RuntimeError):
-    """A call an executor of this server's took but could not start a thread for - the policy's, the seats' count's or
-    the event loop's own: its submit raised Thread.start's "can't start new thread", the system starting no more
-    threads for this process. Nothing the policy did, and nothing that passes: the warm-up fails on it, saying so, its
-    server stops (App._fail) and serve() raises it.
-    WHY: in a container run with --pids-limit 5, `sequence serve` said "the policy failed on the example (RuntimeError:
-    can't start new thread)" - the policy blamed for the container's limit - and never stopped."""
-
-    def __str__(self) -> str:
-        return (f"this server could not start a thread of its own ({self.__cause__}): the system starts no more "
-                "threads for this process - a container's --pids-limit, ulimit -u or its memory limits them; raise "
-                "that limit")
-
-
 async def _taken(executor: Optional[concurrent.futures.Executor], call: Callable[..., Any], *args: Any) -> Any:
     """`call(*args)` run on `executor` (None: the event loop's own) and awaited, what it raises raised, as
     loop.run_in_executor runs it - but one the executor does not take raises _Closed, and one it could not start a
@@ -718,6 +952,8 @@ class App:
                seated by it (the module's docstring), with `example` to time the batches. max_wait_for_batch: how long
                a robot waits for an answer at most, in seconds from when it sent its act, which it is held and seated
                by instead
+    thread     an executor of one thread, which every call of the policy's code runs on: serve()'s, the thread that
+               called it (engine.here.Here); None: one of the App's own
     """
 
     def __init__(self, policy: Callable[[Any], Any], *, batch: Optional[Iterable[int]] = None,
@@ -727,13 +963,14 @@ class App:
                  examples: Optional[list] = None, cuda_graphs: Optional[bool] = None,
                  whole_graph: Optional[bool] = None, torch_compile: bool = False, fused_kernels: bool = False,
                  tensorrt: bool = False, precision: Optional[str] = None, tolerance: Any = None,
-                 cfg_parallel: bool = False, pipeline_parallel: bool = False) -> None:
+                 cfg_parallel: bool = False, pipeline_parallel: bool = False,
+                 thread: Optional[concurrent.futures.Executor] = None) -> None:
         if not callable(policy):
             hint = ": an object with an infer method is served as policy.infer" if hasattr(policy, "infer") else ""
             raise TypeError(f"serve() takes the policy as a function, an observation in and its output out; it was "
                             f"given a {type(policy).__name__}{hint}")
         if inspect.iscoroutinefunction(policy) or inspect.iscoroutinefunction(type(policy).__call__):
-            raise TypeError("the policy is an async function: serve() calls it on a thread of its own, so pass a plain "
+            raise TypeError("the policy is an async function: serve() calls it on no event loop, so pass a plain "
                             "function")
         self._policy = policy
         self._sizes = None if batch is None else sorted({int(n) for n in batch})
@@ -806,6 +1043,14 @@ class App:
         # plane (engine.data_plane); the robots' steps for whoever records them, the last minute in memory
         # (engine.recorder)
         self._plane = _data_plane(copy, most=self._limit)
+        # a policy that reads every frame its robots send (its observe function): what those take of its thread, told as
+        # they come and are read
+        self._reads_frames = (self._fleet is not None and hasattr(self._plane.copy, "time_a_frame")
+                              and not self._plane.copy.takes_latest)
+        if self._reads_frames:
+            self._plane.on_came, self._plane.copy.on_read = self._fleet.came, self._fleet.read
+            self._plane.copy.turn = lambda episode: self._fleet.turn(self._plane.whose(episode)[0])
+        self._called = 0.0                       # when the policy's latest call began, on its thread
         self._window = _record.Window() if record else None
         if self._window is not None:
             self._plane.copy.on_frame = lambda episode, seq, frame: self._window.observe(
@@ -817,7 +1062,7 @@ class App:
         # how a robot sends to it: on its stream - and that each act reads its episode's latest observation alone, so a
         # robot behind may leave one out, only where it does: a policy with an observe function is sent every one
         latest = getattr(self._plane.copy, "takes_latest", False)
-        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, PICTURE_DIFF_FORMAT,
+        self._formats = ", ".join([STREAM_FORMAT, ROOM_FORMAT, PICTURE_DIFF_FORMAT, TEXT_FORMAT, LOST_FORMAT,
                                    *([LATEST_FORMAT] if latest else [])]).encode()
         # what all its robots' streams hold at once: eight times its limit where that is more, so that a server given a
         # larger one has room for a request that large
@@ -831,7 +1076,8 @@ class App:
         # its name, and what `sequence serve` says of its copy: the name its class gives it, its code and its weights
         self._runs = {"policy": _which.name_of(self._name), **(getattr(copy, "runs", None) or {})}
         self._identity = f"sequence-ai/{self._version}".encode()
-        self._thread = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="sequence_ai-policy")
+        self._thread = thread or concurrent.futures.ThreadPoolExecutor(max_workers=1,
+                                                                       thread_name_prefix="sequence_ai-policy")
         # one rank of several, where a launcher started this process so (engine.ranks: WORLD_SIZE, RANK): every call of
         # the policy goes to every rank; rank 0 serves robots, each other rank follows it (serve()). None: alone
         self._group = _ranks.from_env()
@@ -860,12 +1106,13 @@ class App:
         """Whether /ping says 200: the server has started and the warm-up, if any, is done."""
         return self._state == "ready"
 
-    # ── the policy, on its own thread ────────────────────────────────────────────────────────────────────────────────
+    # ── the policy, on its thread ────────────────────────────────────────────────────────────────────────────────────
     def _call(self, items: list) -> list:
         """On the policy's thread: the policy's outputs for `items`, each with arrays of other libraries as numpy
         arrays, and how long that took, as [(output, seconds)] - on rank 0 of a group, `items` sent to every rank first,
         each rank's policy called on them, and rank 0's outputs (engine.ranks: GroupHalted where a rank failed it). An
         act of the batch the policy failed alone is Failed in its output's place (engine.batcher)."""
+        self._called = time.perf_counter()
         if self._group is None:
             return self._call_here(items)
         try:
@@ -901,11 +1148,12 @@ class App:
         """The batcher's call: each item's (output, the policy's seconds, when its batch was dispatched, its size) - or
         Failed - the forward pass into the times robots are held and seated by, where it ran every item."""
         dispatched = time.perf_counter()
-        answered = await asyncio.get_running_loop().run_in_executor(self._thread, self._call, items)
+        with self._fleet.at_work() if self._fleet is not None else contextlib.nullcontext():
+            answered = await asyncio.get_running_loop().run_in_executor(self._thread, self._call, items)
         got = [output if isinstance(output, Failed) else (output, took, dispatched, len(items))
                for output, took in answered]
         if self._fleet is not None and not any(isinstance(one, Failed) for one in got):
-            self._fleet.table.ran(self._fleet.size_of(len(items)), answered[0][1] * 1000.0)
+            self._fleet.ran(len(items), answered[0][1] * 1000.0, dispatched, self._called)
         return got
 
     def _start(self) -> None:
@@ -964,7 +1212,11 @@ class App:
                 return
             self.optimized = _with_tried(self.optimized, tried)
         runs = 2 if self._fleet is None else 1 + slack.RUNS       # timed as slack.measure times a size
+        copy, frame_ms, ahead = self._plane.copy, None, {}
         try:
+            if self._reads_frames:
+                frames = [own(msgpack_io.unpack(msgpack_io.pack(observation))) for observation in self._examples]
+                frame_ms = await copy.time_a_frame(frames)
             for n in self._sizes or [1]:
                 took, forward = [], []
                 for _ in range(runs):
@@ -974,6 +1226,10 @@ class App:
                         msgpack_io.pack(output_of(output))   # one that cannot be sent fails here, not at a robot
                     took.append(time.perf_counter() - started)
                     forward.append(answered[0][1])
+                    if frame_ms is not None:
+                        ahead.setdefault(n, []).append(copy.ahead_ms)
+                if frame_ms is not None:
+                    frame_ms = min(frame_ms, await copy.time_a_frame(frames, FRAMES_AGAIN) or frame_ms)
                 what = "one observation" if self._sizes is None else f"a batch of {n}"
                 if self._fleet is None:
                     log.info("warm-up: %s took %s, then %s", what, _duration(took[0]), _duration(took[1]))
@@ -985,14 +1241,16 @@ class App:
                              _duration(sorted(took[1:])[len(took[1:]) // 2]), len(took) - 1)
             if self._fleet is not None:
                 self._say_short(answered[0][0])
-                self._fleet.timed()
+                self._fleet.timed(frame_ms, {n: slack.quantile((_frames.taken_ms(n, ms, frame_ms) for ms in read[1:]),
+                                                               0.5) for n, read in ahead.items()})
                 seats, _ = await self._fleet.count([])
                 self._fleet.capacity = seats
                 # an estimate, and said to be one: count([]) has no robot on it, so it reads a default round trip and
                 # the warm-up's batch times, and it changes as robots connect and report theirs
-                log.info("seats about %d robot%s (an estimate: a default round trip, the warm-up's batch times); it "
-                         "changes as robots connect, each seated by the round trip it reports",
+                log.info("seats about %d robot%s (an estimate: a default network latency, the warm-up's batch times); "
+                         "it changes as robots connect, each seated by the network latency it reports",
                          seats, "" if seats == 1 else "s")
+                await self._fleet.say_frames(seats)
         except Exception as e:  # noqa: BLE001 (whatever the policy raised: serve() raises it once the server stops)
             self._fail(e)
             return
@@ -1009,13 +1267,16 @@ class App:
     def time_acts(self, runs: int = 100) -> dict:
         """`sequence serve --time`: the warm-up as the server runs it - every rank joined, the speed-ups tried on the
         examples and kept where they are as fast and as exact (a capture or a compile in it), each batch size called on
-        the example - then `runs` more calls of each size on the policy's thread, nothing served: {"warm_s": the
-        warm-up's seconds, "sizes": {n: {"ms": the runs' times, in order}}, "on": the speed-ups kept, "card_bytes",
-        "torch_bytes": _gpu_memory's}. The policy's error, or a rank's, is raised."""
+        the example - then `runs` more calls of each size on the policy's thread, this one where its `thread` is a Here,
+        nothing served: {"warm_s": the warm-up's seconds, "sizes": {n: {"ms": the runs' times, in order}}, "on": the
+        speed-ups kept, "card_bytes", "torch_bytes": _gpu_memory's}. The policy's error, or a rank's, is raised."""
         if self._example_body is None:
             raise ValueError("timing a policy takes an observation to time it on: example=, or its @sample")
-        began = time.perf_counter()
-        asyncio.run(self._warm_up())
+        began, on_this_one = time.perf_counter(), isinstance(self._thread, Here)
+        if on_this_one:
+            beside(lambda: asyncio.run(self._warm_up()), self._thread)
+        else:
+            asyncio.run(self._warm_up())
         warm_s = time.perf_counter() - began
         if self._state == "failed":
             raise self.failure
@@ -1025,7 +1286,10 @@ class App:
             ms = []
             for _ in range(runs):
                 started = time.perf_counter()
-                self._thread.submit(self._call, [example] * n).result()
+                if on_this_one:
+                    self._call([example] * n)
+                else:
+                    self._thread.submit(self._call, [example] * n).result()
                 ms.append((time.perf_counter() - started) * 1000.0)
             sizes[n] = {"ms": sorted(ms)}
         card_bytes, torch_bytes = _gpu_memory()
@@ -1284,7 +1548,7 @@ class App:
         kind = _header(scope, b"content-type").split(b";")[0].strip().lower().decode("latin-1")
         robot = _robot(scope) or ""
         try:
-            through = await self._plane.observe(body, kind, robot=robot)
+            through = await self._plane.observe(body, kind, robot=robot, asks=bool(_header(scope, ASKS_LOST)))
         except _Refused as e:
             await self._refuse(send, e, robot)
             return
@@ -1604,7 +1868,7 @@ def time_policy(policy: Callable[[Any], Any], *, runs: int = 100, say: Callable[
     lines go to `say` as they are tried (print: before its times), the words `sequence serve` logs them in.
     WHY: those lines went to this module's logger, which only a server gives a handler, so up to 0.71.11 `--time` said
     none of them - not why a speed-up stayed off, nor which line of the policy's kept it so."""
-    app = App(policy, record=False, **options)
+    app = App(policy, record=False, thread=Here(), **options)
     app.said = lambda line: say(line)            # optimize()'s lines, where the server's log would take them
     try:
         return app.time_acts(runs)
@@ -1621,7 +1885,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
           examples: Optional[list] = None, cuda_graphs: Optional[bool] = None, whole_graph: Optional[bool] = None,
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: Optional[str] = None, tolerance: Any = None, cfg_parallel: bool = False,
-          pipeline_parallel: bool = False) -> None:
+          pipeline_parallel: bool = False, shutdown: Optional[Callable[[], Any]] = None) -> None:
     """
     Serve `policy` to robots elsewhere until the process is stopped (Ctrl-C), the module's docstring having what each
     part does by default:
@@ -1633,7 +1897,8 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
 
     policy     a function: an observation in - a dict, as the robot sent it, numpy arrays as arrays, each its own to
                write into - and what the robot gets back out: a dict, an array, a list; torch tensors and JAX arrays
-               are sent as numpy
+               are sent as numpy. It is called on the thread that calls serve(), so what PyTorch keeps for each thread,
+               such as torch.set_grad_enabled, is as that thread set it
     host       None: every address of this machine (0.0.0.0, and :: where it has IPv6). "127.0.0.1": this machine only
     port       the port, 8000
     batch      None: one observation per call. A list of batch sizes, 1 among them: `policy` takes a list of
@@ -1681,11 +1946,15 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
                how many of them it may play (N; None: action_chunk_replan_at) and the step, counted from when an act was
                sent, at which it sends the next (k; None: N, a robot asking once an answer is played out, which leaves
                its acts no time to wait for others). Given, each robot's acts wait for a batch only as long as its own
-               answer leaves it time, and only the robots it answers in time are seated, each by its own round trip
-               (the module's docstring). Needs `example`, to time the batches
+               answer leaves it time, and only the robots it answers in time are seated, each by its own network
+               latency (the module's docstring). Needs `example`, to time the batches
     max_wait_for_batch
                how long a robot waits for an answer at most, in seconds from when it sent its act: its acts are held and
                its robots seated by that instead of what is left of the answer it plays (its actions may run out)
+    shutdown   run on this thread once a SIGTERM has stopped the server, before the process ends by it, all of that in
+               9 s (engine.here.ENDS_S): a @seq.policy class's @shutdown, which `sequence serve` gives it. After a
+               Ctrl-C serve() returns, and its caller runs it - as it may where the SIGTERM ends no process, a
+               container's first: give one that does its work once, however often it is called
 
     Raises what the policy raised on the example, once the server has stopped - a RuntimeError that says so where the
     system would not start a thread of the server's; OSError when the port is taken;
@@ -1708,14 +1977,15 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
     # the fingerprint robots pin - had before anything is built, so a certificate that cannot be had is said first
     certificate = _tls.files(tls) if tls is not False and tls is not None and leads else None
     pin = _tls.fingerprint(certificate[0]) if certificate else None
+    here = Here()
     app = App(policy, batch=batch, token=token, example=example, limit=limit, record=record, copy=copy, hz=hz,
               action_chunk_valid_len=action_chunk_valid_len, action_chunk_replan_at=action_chunk_replan_at,
               max_wait_for_batch=max_wait_for_batch, examples=examples, cuda_graphs=cuda_graphs,
               whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels, tensorrt=tensorrt,
               precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-              pipeline_parallel=pipeline_parallel)
+              pipeline_parallel=pipeline_parallel, thread=here)
     if app._group is not None and not app._group.leads:
-        _follow(app, log_level)                       # a rank other than 0: no port of robots', rank 0's calls alone
+        _follow(app, log_level, shutdown)             # a rank other than 0: no port of robots', rank 0's calls alone
         return
     server = _uvicorn(app, log_level, limit=limit, certificate=certificate)
     sockets = _listen(host, port)
@@ -1765,7 +2035,7 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
         log.warning("no token: anyone who can reach port %d can run the policy (a token given, or $%s, asks for one)",
                     sockets[0].getsockname()[1], TOKEN_ENV)
     try:
-        server.run(sockets=sockets)
+        serving(server, sockets, here, shutdown)
     except KeyboardInterrupt:
         pass                                          # Ctrl-C: uvicorn has shut down, and says so; as uvicorn.run()
     finally:
@@ -1776,9 +2046,9 @@ def serve(policy: Callable[[Any], Any], *, host: Optional[str] = None, port: int
         raise app.failure
 
 
-def _follow(app: App, log_level: Optional[str]) -> None:
+def _follow(app: App, log_level: Optional[str], shutdown: Optional[Callable[[], Any]]) -> None:
     """A rank other than 0 of a group (engine.ranks): rank 0 joined, then each call of the policy it sends run on this
-    rank's policy thread - as rank 0 runs its own - until rank 0 stops."""
+    thread - as rank 0 runs its own on the one that called serve() - until rank 0 stops."""
     group = app._group
     _log_with(log_level)
     log.info("%s: following rank 0 at %s:%d - it serves the robots, and sends this rank each call of the policy",
@@ -1786,19 +2056,19 @@ def _follow(app: App, log_level: Optional[str]) -> None:
 
     def run_one(op: str, args: list) -> Any:
         if op == "call":                              # a batch of acts, or the warm-up's
-            return _ranks.whole(app._thread.submit(app._call_here, app._unwire(args[0])).result())
+            return _ranks.whole(app._call_here(app._unwire(args[0])))
         if op == "cfg_parallel":                      # the split put in place, or taken out, as on rank 0
-            return app._thread.submit(split_trials.cfg_toggle, app, *args).result()
+            return split_trials.cfg_toggle(app, *args)
         if op == "pipeline_parallel":                 # the blocks' stages put in place, or taken out, as on rank 0
-            app._thread.submit(split_trials.pp_toggle, app, *args).result()
+            split_trials.pp_toggle(app, *args)
             return None
         fn = app._mirrored.get(op)                    # an episode's frames to its observe function, its end, ...
         if fn is None:
             raise ValueError(f"rank 0 sent a call this rank does not know: {op!r}")
-        return app._thread.submit(fn, *args).result()
+        return fn(*args)
 
     try:
-        group.follow(run_one)
+        following(lambda: group.follow(run_one), shutdown)
     except KeyboardInterrupt:
         pass
     finally:

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import sys
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from typing import Any
 
 import numpy as np
@@ -167,14 +167,49 @@ def storable(value: Any, path: str = "") -> tuple[Any, list[str]]:
     of what it cannot carry, left out: a torch tensor as a numpy array of its dtype (copied once, wherever it is;
     bfloat16 and the float8 types as float32, complex32 as complex64), a model's fields as a dict, a map's keys as
     strings; a model object, an open file or anything else that is no data is skipped and named."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value, []
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(memoryview(value)), []         # bytes(value) of bytes is value itself, which torch writes into
-    if isinstance(value, np.ndarray):
-        return (np.array(value, copy=True), []) if value.dtype != object else (None, [path or "."])
+    said = _Said()
+    kept, _ = _stored(value, path, said)
+    return (None if kept is _LEFT_OUT else kept), said.skipped
+
+
+class _Said:
+    """Of a value made storable, the paths of what is left out of it, and of what as_it_was cannot make what it was."""
+
+    __slots__ = ("skipped", "changed")
+
+    def __init__(self) -> None:
+        self.skipped: list[str] = []
+        self.changed: list[str] = []
+
+
+_LEFT_OUT = object()
+_MAPS = {"OrderedDict": OrderedDict, "Counter": Counter, "defaultdict": defaultdict}
+# What a defaultdict makes a missing item of, by its name: another, a function of the policy's, is not told
+_FACTORIES = {made.__name__: made for made in (bool, dict, float, int, list, set, str, tuple)}
+
+
+def _stored(value: Any, path: str, said: _Said) -> tuple[Any, dict | None]:
+    """(`value` as storable has it, _LEFT_OUT for one it cannot carry; its type, where what it is made is of another -
+    {"is", ...}, JSON itself, which as_it_was reads - None where it is its own)."""
+    kind = type(value)
     if isinstance(value, np.generic):
-        return value.copy(), []
+        return value.copy(), {"is": "scalar", "dtype": value.dtype.str}
+    if value is None or isinstance(value, (bool, int, float, str)):
+        if kind not in (type(None), bool, int, float, str):             # an Enum's member: read back its value alone
+            said.changed.append(path or ".")
+        return value, None
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        if kind not in (bytes, bytearray):
+            said.changed.append(path or ".")
+        # bytes(value) of bytes is value itself, which torch writes into
+        return bytes(memoryview(value)), {"is": "bytearray"} if kind is bytearray else None
+    if isinstance(value, np.ndarray):
+        if value.dtype == object:
+            said.skipped.append(path or ".")
+            return _LEFT_OUT, None
+        if kind is not np.ndarray or value.dtype.names:
+            said.changed.append(path or ".")
+        return np.array(value, copy=True), {"is": "array", "dtype": value.dtype.str} if value.ndim == 0 else None
     torch = sys.modules.get("torch")
     if torch is not None and isinstance(value, torch.Tensor):
         t = value.detach()
@@ -184,38 +219,118 @@ def storable(value: Any, path: str = "") -> tuple[Any, list[str]]:
             t = t.to(torch.complex64)
         elif t.device.type == "cpu":
             t = t.clone()           # .cpu() of one already there is the same memory: a policy may answer in it again
-        return t.cpu().numpy(), []
+        try:
+            array = t.cpu().numpy()
+        except (NotImplementedError, RuntimeError, TypeError):           # a sparse or quantized one, or one of no data
+            said.skipped.append(path or ".")
+            return _LEFT_OUT, None
+        return array, {"is": "tensor", "dtype": str(value.dtype).removeprefix("torch."), "device": str(value.device)}
     dump = getattr(value, "model_dump", None)
-    if callable(dump) and hasattr(type(value), "model_fields"):
-        return storable(dump(mode="python"), path)
+    if callable(dump) and hasattr(kind, "model_fields"):
+        said.changed.append(path or ".")
+        return _stored(dump(mode="python"), path, said)
     if isinstance(value, dict):
-        out, skipped = {}, []
+        out, keys, types = {}, {}, {}
         for k, v in value.items():
-            kept, more = storable(v, f"{path}.{k}" if path else str(k))
-            skipped += more
-            if not more or kept is not None:
-                out[str(k)] = kept
-        return out, skipped
+            at, name = f"{path}.{k}" if path else str(k), str(k)
+            kept, its = _stored(v, at, said)
+            if kept is _LEFT_OUT:
+                continue
+            if type(k) is not str:
+                keys[name] = _key_told(k)
+            if name in out or name in keys and keys[name] is _LEFT_OUT:  # 1 beside "1", or a key of a class of its own
+                said.changed.append(at)
+                keys.pop(name, None)
+            out[name] = kept
+            types.pop(name, None)
+            if its:
+                types[name] = its
+        its = {**({"keys": keys} if keys else {}), **_alike(types, len(out))}
+        if kind.__name__ in _MAPS and kind is _MAPS[kind.__name__]:
+            its["is"] = kind.__name__
+            made = getattr(value, "default_factory", None)
+            if made is not None and _FACTORIES.get(getattr(made, "__name__", "")) is made:
+                its["makes"] = made.__name__
+            elif made is not None:
+                said.changed.append(path or ".")
+        elif kind is not dict:
+            said.changed.append(path or ".")
+        return out, its or None
     if isinstance(value, (list, tuple)):
-        out, skipped = [], []
+        out, types = [], {}
         for i, v in enumerate(value):
-            kept, more = storable(v, f"{path}[{i}]")
-            skipped += more
-            out.append(kept)
-        return out, skipped
-    return None, [path or "."]
+            kept, its = _stored(v, f"{path}[{i}]", said)
+            out.append(None if kept is _LEFT_OUT else kept)
+            if its:
+                types[str(i)] = its
+        if kind not in (list, tuple):
+            said.changed.append(path or ".")
+        its = {**({"is": "tuple"} if kind is tuple else {}), **_alike(types, len(out))}
+        return out, its or None
+    said.skipped.append(path or ".")
+    return _LEFT_OUT, None
+
+
+def _alike(types: dict, items: int) -> dict:
+    """The types of a list's or a map's items, said once where all of them are alike: {"each"}, else {"of"} by place."""
+    if not types:
+        return {}
+    first = next(iter(types.values()))
+    if len(types) == items and all(its == first for its in types.values()):
+        return {"each": first}
+    return {"of": types}
+
+
+def _key_told(key: Any) -> Any:
+    """A map's key as JSON says it - a number, a bool, None, or a tuple of those and of strings as a list - or
+    _LEFT_OUT."""
+    if isinstance(key, np.generic) and key.dtype.kind in "biuf":
+        key = key.item()                                                 # which finds the same item in a map
+    if key is None or type(key) in (bool, int, float, str):
+        return key
+    if type(key) is tuple:
+        told = [_key_told(k) for k in key]
+        return _LEFT_OUT if any(k is _LEFT_OUT for k in told) else told
+    return _LEFT_OUT
+
+
+def _key_read(told: Any) -> Any:
+    return tuple(_key_read(k) for k in told) if isinstance(told, list) else told
+
+
+def as_it_was(kept: Any, types: dict | None) -> Any:
+    """What storable made of a value, that value again: of the types said beside it (state_of), a tensor on the
+    device it was on."""
+    if not types:
+        return kept
+    what = types.get("is")
+    if what == "tensor":
+        import torch
+
+        return torch.tensor(kept).to(device=types["device"], dtype=getattr(torch, types["dtype"]))
+    if what in ("scalar", "array"):
+        array = np.asarray(kept, dtype=types["dtype"])
+        return array[()] if what == "scalar" else array
+    if what == "bytearray":
+        return bytearray(kept)
+    each, of = types.get("each"), types.get("of") or {}
+    if isinstance(kept, list):
+        items = [as_it_was(v, each or of.get(str(i))) for i, v in enumerate(kept)]
+        return tuple(items) if what == "tuple" else items
+    keys = types.get("keys") or {}
+    read = {_key_read(keys[k]) if k in keys else k: as_it_was(v, each or of.get(k)) for k, v in kept.items()}
+    if what == "defaultdict":
+        return defaultdict(_FACTORIES.get(types.get("makes")), read)
+    return _MAPS[what](read) if what in _MAPS else read
 
 
 def state_of(episode: Any) -> dict:
-    """What storage keeps of an episode at its end: {"state": every key of episode.state but the record's own two - what
-    the user's code kept, and seq.plans - made storable, none of it cut, "skipped": the paths of what could not be}. The
-    record's observations and answers were stored step by step already."""
-    out, skipped = {}, []
-    for k, v in list(episode.state.items()):
-        if k in (OBSERVATIONS, ACTIONS):
-            continue
-        kept, more = storable(v, str(k))
-        skipped += more
-        if not more or kept is not None:
-            out[str(k)] = kept
-    return {"state": out, "skipped": skipped}
+    """What storage keeps of an episode: {"state": every key of episode.state but the record's own two - what the user's
+    code kept, and seq.plans - made storable, none of it cut, "skipped": the paths of what could not be} - and, where
+    there is any, "types", what as_it_was makes each part of it the type it was by, and "changed", the paths of what
+    comes back as another all the same. The record's observations and answers were stored step by step already."""
+    said = _Said()
+    own = {k: v for k, v in list(episode.state.items()) if k not in (OBSERVATIONS, ACTIONS)}
+    kept, types = _stored(own, "", said)
+    return {"state": kept, "skipped": said.skipped, **({"types": types} if types else {}),
+            **({"changed": said.changed} if said.changed else {})}

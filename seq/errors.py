@@ -106,7 +106,7 @@ def transport_said(exc: Exception) -> str:
 
 def no_api_key() -> AuthError:
     """Refused before any request: nothing is ever sent without a key."""
-    return AuthError("no API key: set SEQUENCES_API_KEY (keys are made at https://app.generalsequences.com/)")
+    return AuthError("no API key: set SEQUENCES_API_KEY (keys are made at https://app.generalsequences.com/keys/)")
 
 
 

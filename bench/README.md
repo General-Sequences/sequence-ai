@@ -25,7 +25,7 @@ every sample and the kernel's state of the connection around each upload.
 | `stream` | frames at a fixed rate, without waiting for acks | the cost per frame of a camera stream |
 | `twowrite` | a frame in two writes with Nagle on | the cost of writing a header and a body separately |
 
-`x rtt` in the table is a block's median over the baseline round-trip time (RTT): how many round trips an upload took.
+`x rtt` in the table is a block's median over the baseline network latency (RTT): how many times over an upload waited it out.
 
 ## Two measurements to repeat
 
@@ -46,7 +46,7 @@ python3 bench/client.py --host HOST
 To try other distances from one pair of machines, add delay or loss where the client sends from (Linux, root):
 
 ```bash
-# about 40 ms more on the round trip
+# about 40 ms more network latency
 sudo tc qdisc add dev eth0 root netem delay 40ms
 sudo tc qdisc change dev eth0 root netem delay 40ms loss 1%
 sudo tc qdisc del dev eth0 root
@@ -61,26 +61,26 @@ sudo sysctl -w net.ipv4.tcp_no_metrics_save=1 && sudo ip tcp_metrics flush all
 These are the runs behind the numbers in the top-level README. Each states its conditions, because each result changed
 with them.
 
-**After a pause, an upload took three round trips; with a ping it took about one.** Three machines, a
-near link of 11.7 ms and a far one, this tool, 20 samples per cell:
+**After a pause, an upload waited out the RTT three times; with a ping, about once.** Three machines, a near link of
+11.7 ms and a far one, this tool, 20 samples per cell:
 
 | Upload | After 500 ms of silence | Server pinging every 100 ms | One after another |
 |---|---|---|---|
-| 100 KB | 3.0 round trips | 1.1 | 1.05 |
+| 100 KB | 3.0 times the RTT | 1.1 | 1.05 |
 | 500 KB | 3.0 | 1.1 | 1.1 |
 | 1 MB | 3.0 | 1.25 | 1.3 |
 
 The ping must be sent more often than the sender's retransmission timeout, which is about its RTT plus 200 ms.
-On the near link, pings 190 ms apart still kept the window (1.18 round trips) and pings 250 ms apart did not (2.04).
+On the near link, pings 190 ms apart still kept the window (1.18 times the RTT) and pings 250 ms apart did not (2.04).
 Anything from 25 to 190 ms apart measured the same.
 
-**A robot sending a request every 0.53 s took one extra round trip on every request, on a short link.** Two Linux
+**On a short link, a robot sending a request every 0.53 s waited out the RTT once more on every request.** Two Linux
 machines (kernels 6.8 and 7.0), an HTTP server, 24 KB per request, 40 requests per cell, the RTT set with netem. This
 was measured with an earlier tool; the first command above repeats it.
 
 | Setting | a short link, about 21 ms | a longer link | a much longer link |
 |---|---|---|---|
-| default | 40 of 40 requests took one extra round trip | 0 of 40 | 0 or 1 of 40 |
+| default | 40 of 40 requests waited out the RTT once more | 0 of 40 | 0 or 1 of 40 |
 | `tcp_slow_start_after_idle=0` | 0 | 0 | 0 |
 | a small request about every 100 ms between requests | 0 | 0 | 0 |
 | BBR as the system's default | 0 | 0 | 0 |
@@ -115,8 +115,8 @@ library and Zenoh as openpi and LeRobot 0.7 do; they are not openpi's or LeRobot
 ## The run made with these tools
 
 On 2026-11-15 the three tools were run between two cloud machines 12 ms apart, with delay added for longer links. A
-24 KB upload after a 0.53 s pause took two round trips on 40 of 40 uploads at every RTT but the longest, and one with
-the server's ping, the robot's ping, BBR on the robot's socket or the kernel option at 0. On the longest it took one
-either way. Over a WebSocket and over Zenoh, a 100 KB upload took two to three round trips as they are and one with the
+24 KB upload after a 0.53 s pause waited out the RTT twice on 40 of 40 uploads at every RTT but the longest, and once with
+the server's ping, the robot's ping, BBR on the robot's socket or the kernel option at 0. On the longest it waited once
+either way. Over a WebSocket and over Zenoh, a 100 KB upload waited two to three times as they are and once with the
 components. With 1% loss, BBR kept the window.
 [`docs/measurements.md`](../docs/measurements.md) has every table, the commands and the scope of these measurements.

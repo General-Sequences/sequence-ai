@@ -53,9 +53,9 @@ _CODE_BYTES = 256 * 2 ** 20
 class Served:
     """What `sequence serve` hands the engine's serve(): the call, its batch sizes (None: one act a call), an observation to warm
     it with, what to run when it stops, the copy each robot's stream goes to (its adapter: episodes, observe,
-    on_episode, plans), the observations its speed-ups are checked on (its sample episode's), and how its answers play
-    on its robots as serve() takes it (hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch; empty
-    where it declares too little to hold or seat its robots by)."""
+    on_episode, plans), the observations its speed-ups are checked on (its sample episode's), how its answers play on
+    its robots as serve() takes it (hz, action_chunk_valid_len, action_chunk_replan_at, max_wait_for_batch; empty where
+    it declares too little to hold or seat its robots by), and whether its class has a @seq.shutdown."""
     name: str
     call: Callable[[Any], Any]
     batch: list[int] | None
@@ -64,6 +64,7 @@ class Served:
     copy: Any = None
     examples: list = field(default_factory=list)
     plays: dict | None = None
+    shuts_down: bool = False
 
 
 def part_and_folder(given: str) -> tuple[str | None, str]:
@@ -242,7 +243,8 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     copy = PolicyCopy(adapter, checked=checked, checked_on=_examples(sample, checked))
     copy.runs = _runs(spec, folder, own, over, dirs)
     return Served(spec.name, copy.call, copy.batch, examples[0] if examples else None, adapter.shutdown, copy,
-                  examples, _plays(spec))
+                  examples, _plays(spec, hz=(adapter.declared_plays or {}).get("hz")),
+                  SeqFlags.SHUTDOWN in reg.bindings)
 
 
 def _files(folder: Path, dirs: Any, over: str | None) -> list:
@@ -301,11 +303,11 @@ def _code(folder: Path) -> str | None:
         return None
 
 
-def _plays(spec: Any) -> dict:
+def _plays(spec: Any, *, hz: float | None = None) -> dict:
     """How the policy's answers play on its robots, as serve() takes it, from what it declares: its hz, with its
     action_chunk_valid_len or action_chunk_replan_at, and its max_wait_for_batch where set; empty where it declares no
     hz or neither number, whose robots the platform holds for no batch."""
-    hz, valid, replan = spec.hz, spec.action_chunk_valid_len, spec.action_chunk_replan_at
+    hz, valid, replan = hz or spec.hz, spec.action_chunk_valid_len, spec.action_chunk_replan_at
     if not hz or (valid is None and replan is None):
         return {}
     plays = {"hz": hz, "action_chunk_valid_len": valid, "action_chunk_replan_at": replan,
@@ -701,10 +703,11 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           torch_compile: bool = False, fused_kernels: bool = False, tensorrt: bool = False,
           precision: str | None = None, tolerance: Any = None, cfg_parallel: bool = False,
           pipeline_parallel: bool = False) -> int:
-    """`sequence serve`: build the folder's policy and serve it until stopped (Ctrl-C), then run its @seq.shutdown. Before it
-    says it is ready, the speed-ups that keep its answers the same are tried on its sample episode's observations and
-    kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph` False leave one untried. What
-    JAX compiles, and what those checks turned on, are kept on disk for the next start (sequence_ai.engine.kept).
+    """`sequence serve`: build the folder's policy and serve it until stopped (a Ctrl-C, a SIGTERM), then run its
+    @seq.shutdown. Before it says it is ready, the speed-ups that keep its answers the same are tried on its sample
+    episode's observations and kept where they are faster (sequence_ai.engine.optimize); `cuda_graphs`, `whole_graph`
+    False leave one untried. What JAX compiles, and what those checks turned on, are kept on disk for the next start
+    (sequence_ai.engine.kept).
     torch_compile, fused_kernels, tensorrt, precision, cfg_parallel (two processes, torchrun --nproc-per-node 2) and
     pipeline_parallel (two or more) change the answers, and are tried only with `tolerance`. `tls`: HTTPS on this
     user's own certificate (sequence_ai.engine.tls), its fingerprint in the line that says how a robot connects."""
@@ -766,12 +769,20 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
           flush=True)
     if leads and elsewhere:
         print(elsewhere, flush=True)
+    ran: list[bool] = []
+
+    def shutdown() -> None:
+        if not ran:
+            ran.append(True)
+            served.shutdown()
+
     try:
         engine_serve(served.call, host=host, port=port, batch=served.batch, example=served.example, token=token,
                      tls=certificate or False, examples=served.examples, cuda_graphs=cuda_graphs,
                      whole_graph=whole_graph, torch_compile=torch_compile, fused_kernels=fused_kernels,
                      tensorrt=tensorrt, precision=precision, tolerance=tolerance, cfg_parallel=cfg_parallel,
-                     pipeline_parallel=pipeline_parallel, copy=served.copy, **plays)
+                     pipeline_parallel=pipeline_parallel, copy=served.copy,
+                     shutdown=shutdown if served.shuts_down else None, **plays)
     except OSError as failed:
         if failed.errno != errno.EADDRINUSE:
             raise
@@ -779,5 +790,5 @@ def serve(folder: str | os.PathLike, name: str | None = None, *, host: str | Non
     except _NoThread as refused:
         raise Conflict(str(refused)) from None
     finally:
-        served.shutdown()
+        shutdown()
     return 0

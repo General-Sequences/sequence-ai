@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 pytest.importorskip("sequence_ai.base")
-pytest.importorskip("pyarrow")
+pa = pytest.importorskip("pyarrow")
+pq = pytest.importorskip("pyarrow.parquet")
 pytest.importorskip("av")
 
 from sequence_ai.arms import robot  # noqa: E402
@@ -87,12 +88,42 @@ def test_each_example_is_its_frame_through_the_arm(tmp_path, made, version):
         assert x["mask"].tolist() == [t <= last for t in (i, i + 1, i + 2)]
 
 
+@pytest.mark.parametrize("words", ["", "unspecified"])
+def test_what_does_not_say_what_it_was_asked_is_told_of_where_the_arm_reads_it(tmp_path, made, words):
+    """A policy that is asked in words learns those frames with none, and no error says so."""
+    dataset(tmp_path / "d")
+    dataset(tmp_path / "labelled", labels=[True, False])
+
+    def read(arm, *tasks, of="d"):
+        pq.write_table(pa.table({"task_index": [0, 1], "task": list(tasks)}), tmp_path / of / "meta" / "tasks.parquet")
+        return Recorded(Episodes(tmp_path / of, hz=FPS, horizon=3), arm)
+
+    some = read(made(), "fold", words)
+    assert [some[i]["observation"]["prompt"] for i in (0, LENGTHS[0])] == ["fold", ""]
+    learns = "The policy learns from them with no instruction"
+    assert some.notes == [f"1 of 2 episodes do not say what the robot was asked to do: 1. {learns}"]
+    assert read(made(), words, words).notes == [f"no episode says what the robot was asked to do. {learns}"]
+    assert read(made(), "fold", "stack").notes == []
+    assert read(made(), "fold", words, of="labelled").notes == []           # nothing is learned from a failure
+    for own in ('"hold"', 'row["task"] or "hold"'):                         # nor told nothing by an arm that says it
+        assert read(made(say=('"say": row["task"]', f'"say": {own}')), "fold", words).notes == []
+
+
 def test_its_statistics_are_of_the_numbers_the_policy_reads(tmp_path, made):
     held = stats(Recorded(dataset(tmp_path / "d"), made()))
     assert held["lift"]["mean"] == pytest.approx([RADIANS.mean()])
     assert held["lift"]["max"] == pytest.approx([RADIANS[0]])
     assert held["actions"]["min"] == pytest.approx([RADIANS[-1], 1 - TOTAL])
     assert sorted(held) == ["actions", "lift"]                  # none of a picture, nor of the columns it was made from
+
+
+def test_how_far_each_step_goes_is_in_the_policys_own_units(tmp_path, made):
+    joints = '"arm": {"joints": [np.deg2rad(90 - raw["lift"]), 7.0]}'
+    data = Recorded(dataset(tmp_path / "d"), made(changed=('"lift": [np.deg2rad(90 - raw["lift"])]', joints)))
+    went = np.concatenate([data[i]["actions"] - data[i]["observation"]["arm"]["joints"] for i in range(TOTAL)])
+    held = stats(data)["relative_actions"]["arm"]["joints"]
+    assert held["min"] == pytest.approx(went.min(0), rel=1e-5) and held["mean"] == pytest.approx(went.mean(0), rel=1e-5)
+    assert held["max"] == pytest.approx([0.0, -7.0], abs=1e-6)  # it lifts all along, and each episode ends where it is
 
 
 @pytest.mark.parametrize("changed, says", [

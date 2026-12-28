@@ -5,7 +5,8 @@ packages on a robot's act path).
 
 In one sentence: observe() cuts each unmarked numpy array, bytes or str of
 MIN_BLOCK_BYTES or more into blocks - an array stacked along its first axis, 2 to SPLIT_MAX slices each of
-MIN_BLOCK_BYTES or more, a block a slice - each named by the first ID_BYTES of its sha256, on the robot's own thread
+MIN_BLOCK_BYTES or more, a block a slice; a str of MIN_TEXT_BYTES or more, to a worker that says it takes those
+(observe_stream.TEXT_FORMAT) - each named by the first ID_BYTES of its sha256, on the robot's own thread
 (Cut) → its frame carries references in their place → its post (observe_stream) carries the content of each block its
 worker does not hold, as this side counts it (Held: what the last KEEP_OBSERVATIONS observations that used a block
 used), each compressed where that pays (compress.Squeeze) → the worker turns each frame back as its turn comes; one that
@@ -29,6 +30,10 @@ KINDS = ("array", "bytes", "str")
 VERSION = 1
 ID_BYTES = 16
 MIN_BLOCK_BYTES = 16 * 1024
+
+
+MIN_TEXT_BYTES = 1024
+MOST_TEXTS = 1024
 SPLIT_MAX = 64
 KEEP_OBSERVATIONS = 8
 
@@ -43,15 +48,15 @@ def block_id(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()[:ID_BYTES]
 
 
-def cut(value: Any) -> "Optional[list[bytes]]":
+def cut(value: Any, text_from: int = MIN_BLOCK_BYTES) -> "Optional[list[bytes]]":
     """The blocks a value is sent as - its content, or an array stacked along its first axis a slice each - or None for
-    one that is no block (sequence_ai.base codec.blocks.cut, the same rule)."""
+    one that is no block, a str one from `text_from` bytes on (sequence_ai.base codec.blocks.cut, the same rule)."""
     if isinstance(value, (bytes, bytearray, memoryview)):
         data = bytes(value)
         return [data] if len(data) >= MIN_BLOCK_BYTES else None
     if isinstance(value, str):
         data = value.encode("utf-8")
-        return [data] if len(data) >= MIN_BLOCK_BYTES else None
+        return [data] if len(data) >= text_from else None
     np = sys.modules.get("numpy")
     if np is None or not isinstance(value, np.ndarray) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
         return None
@@ -61,7 +66,8 @@ def cut(value: Any) -> "Optional[list[bytes]]":
     return [data.tobytes()]
 
 
-def encode(value: Any) -> "tuple[Any, dict[bytes, bytes], list[bytes], dict[bytes, tuple]]":
+def encode(value: Any, text_from: int = MIN_BLOCK_BYTES
+           ) -> "tuple[Any, dict[bytes, bytes], list[bytes], dict[bytes, tuple]]":
     """`value` - an observation, its markers encoded - with every block it holds, in dicts, lists and tuples at any
     depth and never inside a map of the observation format's own (a marked or compressed item), put as its reference
     (tuples become lists, as msgpack writes them); the blocks' contents by id; every id it used, in order, once each;
@@ -70,21 +76,21 @@ def encode(value: Any) -> "tuple[Any, dict[bytes, bytes], list[bytes], dict[byte
     contents: dict[bytes, bytes] = {}
     used: list[bytes] = []
     paths: dict[bytes, tuple] = {}
-    return _put(value, (), contents, used, paths), contents, used, paths
+    return _put(value, (), contents, used, paths, text_from), contents, used, paths
 
 
-def _put(v: Any, path: tuple, contents: dict, used: list, paths: dict) -> Any:
+def _put(v: Any, path: tuple, contents: dict, used: list, paths: dict, text_from: int) -> Any:
     """encode's, of the value at `path`. A function of its own: one inside encode would hold itself, and what each
     observation was cut into, till the garbage collector came by."""
     if isinstance(v, dict):
         if MARK in v:
             return v
-        out = {k: _put(x, path + (k,), contents, used, paths) for k, x in v.items()}
+        out = {k: _put(x, path + (k,), contents, used, paths, text_from) for k, x in v.items()}
         return out if any(out[k] is not v[k] for k in v) else v
     if isinstance(v, (list, tuple)):
-        out = [_put(x, path + (i,), contents, used, paths) for i, x in enumerate(v)]
+        out = [_put(x, path + (i,), contents, used, paths, text_from) for i, x in enumerate(v)]
         return out if isinstance(v, tuple) or any(a is not b for a, b in zip(out, v)) else v
-    parts = cut(v)
+    parts = cut(v, text_from if len(used) < MOST_TEXTS else MIN_BLOCK_BYTES)
     if parts is None:
         return v
     ids = []
@@ -103,9 +109,12 @@ def _put(v: Any, path: tuple, contents: dict, used: list, paths: dict) -> Any:
 
 
 def decode(value: Any, contents: dict) -> Any:
-    """`value` with every reference turned back from `contents` into what was cut (inline)."""
+    """`value` with every reference that names a block of `contents` turned back from it into what was cut (inline); one
+    of a block that is not there stays."""
     if isinstance(value, dict):
         if value.get(MARK) in KINDS:
+            if bytes(value["blocks"][0]) not in contents:
+                return value
             data = b"".join(bytes(contents[bytes(b)]) for b in value["blocks"])
             if value[MARK] == "bytes":
                 return data
@@ -132,8 +141,8 @@ def inline(frame: bytes, contents: dict) -> bytes:
 
 
 def whole(inputs: bytes, contents: dict, squeeze: Any = None) -> bytes:
-    """An observation's packed inputs with each reference in them turned back, packed again: its large items compressed
-    where that pays (`squeeze`), as they go where nothing is cut."""
+    """An observation's packed inputs with each reference in them to a block of `contents` turned back, packed again:
+    its large items compressed where that pays (`squeeze`), as they go where nothing is cut."""
     value = decode(_msgpack.unpack(inputs), contents)
     return _msgpack.pack(value if squeeze is None else squeeze.apply(value))
 
@@ -196,11 +205,11 @@ class Cut:
     blocks put as references, then the rest compressed where that pays (`squeeze`); what it cut kept for the stream (`last`: used, contents, paths) - again if its observation is
     encoded again before it is numbered."""
 
-    def __init__(self, squeeze: Any = None) -> None:
-        self._squeeze = squeeze
+    def __init__(self, squeeze: Any = None, text_from: int = MIN_BLOCK_BYTES) -> None:
+        self._squeeze, self._text_from = squeeze, text_from
         self.last: "Optional[tuple[list[bytes], dict[bytes, bytes], dict[bytes, tuple]]]" = None
 
     def apply(self, value: Any) -> Any:
-        encoded, contents, used, paths = encode(value)
+        encoded, contents, used, paths = encode(value, self._text_from)
         self.last = (used, contents, paths) if used else None
         return encoded if self._squeeze is None else self._squeeze.apply(encoded)

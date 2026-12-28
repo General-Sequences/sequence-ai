@@ -39,9 +39,9 @@ def table(folder, glob):
     return pa.concat_tables([pq.read_table(p) for p in sorted(folder.glob(glob))])
 
 
-def slices(unit):
+def slices(unit, kinds=(1, 5)):
     """The coded picture of an access unit: its NAL units but the parameter sets, which an MP4 keeps in its header too,
-    each whatever way it is marked off."""
+    each whatever way it is marked off. With `kinds` (7, 8) those alone."""
     unit = bytes(unit)
     if unit[:3] == b"\0\0\1" or unit[:4] == b"\0\0\0\1":
         parts = [p.rstrip(b"\0") for p in unit.split(b"\0\0\1")]
@@ -50,7 +50,7 @@ def slices(unit):
         while at < len(unit):
             size = int.from_bytes(unit[at:at + 4], "big")
             parts, at = [*parts, unit[at + 4:at + 4 + size].rstrip(b"\0")], at + 4 + size
-    return [p for p in parts if p and p[0] & 31 in (1, 5)]
+    return [p for p in parts if p and p[0] & 31 in kinds]
 
 
 def held(folder, camera=TOP, episode=0):
@@ -235,6 +235,93 @@ def test_a_place_in_a_list_that_held_nothing_holds_nothing(tmp_path):
     assert none is None and all(np.abs(got.astype(int) - scene(i)).mean() < 4 for got, i in ((first, 1), (last, 9)))
 
 
+def test_each_frame_is_of_what_its_robot_was_asked_by_then(tmp_path):
+    """However late it is asked, and however often in one episode: LeRobot has a task at every frame."""
+    sent = [[{}, {"prompt": ""}, {"prompt": "fold"}, {}, {"prompt": " stack "}, {"prompt": "fold"}],
+            [{"prompt": ""}, {"prompt": "stack"}], [{}, {}]]
+    asked = [["", "", "fold", "fold", "stack", "fold"], ["", "stack"], ["", ""]]
+    with Writer(tmp_path / "d", fps=10) as out:
+        for steps in sent:
+            for i, more in enumerate(steps):
+                out.add({"q": [float(i)], **more}, [0.0])
+            out.end_episode()
+    data = Episodes(tmp_path / "d", hz=10, horizon=1)
+    assert [data[i]["observation"]["prompt"] for i in range(len(data))] == [words for each in asked for words in each]
+    rows = table(tmp_path / "d", "meta/episodes/*/*.parquet").to_pydict()
+    assert rows["tasks"] == [["unspecified", "fold", "stack"], ["unspecified", "stack"], ["unspecified"]]
+    assert data.unasked == [2]
+
+
+@pytest.mark.parametrize("first, then, key", [
+    ({}, {"prompt": "fold"}, "prompt"), ({"prompt": ""}, {"prompt": "fold"}, "prompt"),
+    # words are the instruction wherever they come first, and an empty one says no more than where one may come
+    ({"prompt": ""}, {"prompt": "", "task_name": "fold"}, "task_name"),
+], ids=["no key at first", "an empty one", "another key"])
+def test_where_its_robots_task_is_is_looked_for_until_one_is_said(tmp_path, first, then, key):
+    """Over episodes, and by a writer that goes on with a folder where none was."""
+    for more in first, then, {}:
+        with Writer(tmp_path / "d", fps=10) as out:
+            out.add({"q": [0.0], **more}, [0.0])
+            out.end_episode()
+    capture = json.loads((tmp_path / "d/meta/capture.json").read_text())
+    assert capture["sent_as"]["task"] == {"key": [key]} and "empty_task" not in capture
+    data = Episodes(tmp_path / "d", hz=10, horizon=1)
+    assert [data[i]["observation"][key] for i in range(3)] == ["", "fold", ""]
+
+
+@pytest.mark.parametrize("sent, keys", [
+    ([{"robot": {"prompt": ""}}, {}], ["robot", "prompt"]), ([{"task_name": "", "instruction": " "}], ["instruction"]),
+    ([{}, {}], None),
+], ids=["an empty one", "two, one of them named so", "none"])
+def test_a_robot_that_was_asked_nothing_says_where_its_empty_task_was_and_has_none(tmp_path, sent, keys):
+    """Its arm reads it there, as on the robot (arms/taken.py). Beside another dataset it is one with no task."""
+    for more in sent:
+        with Writer(tmp_path / "d", fps=10) as out:
+            out.add({"q": [0.0], **more}, [0.0])
+            out.end_episode()
+    capture = json.loads((tmp_path / "d/meta/capture.json").read_text())
+    assert capture.get("empty_task") == keys and "task" not in capture["sent_as"]
+    assert Episodes(tmp_path / "d", hz=10, horizon=1)[0]["observation"].keys() == {"q"}
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["one writer", "a writer an episode"])
+def test_a_text_that_only_holds_a_tasks_word_gives_way_to_the_instruction_as_it_comes(tmp_path, again):
+    """A run's number under task_id stands for the instruction only where there is none: a prompt that is empty till its
+    robot is asked is kept from then on, as where an observation holds words under both."""
+    sent = [[{"prompt": "", "task_id": "17"}, {"prompt": "fold", "task_id": "17"}, {"prompt": "", "task_id": "17"}],
+            [{"prompt": "", "task_id": "18"}, {"prompt": "stack", "task_id": "18"}]]
+    for steps in (sent if again else [None]):
+        with Writer(tmp_path / "d", fps=10) as out:
+            for each in ([steps] if again else sent):
+                for more in each:
+                    out.add({"q": [0.0], **more}, [0.0])
+                out.end_episode()
+    data = Episodes(tmp_path / "d", hz=10, horizon=1)
+    assert [data[i]["observation"]["prompt"] for i in range(5)] == ["17", "fold", "fold", "", "stack"]
+
+
+def test_a_task_of_blanks_is_none(tmp_path):
+    with Writer(tmp_path / "d", fps=10) as out:
+        for more, task in ({}, " "), ({"prompt": "fold"}, " "), ({"prompt": "fold"}, "stack"):
+            out.add({"q": [0.0], **more}, [0.0], task=task)
+        out.end_episode()
+    data = Episodes(tmp_path / "d", hz=10, horizon=1)
+    assert list(data.tasks.values()) == ["unspecified", "fold", "stack"]
+
+
+def test_once_its_robot_was_asked_something_that_is_where_its_task_is(tmp_path):
+    """What another key says after that is no task: a run's number, beside an instruction that is empty for a while."""
+    with Writer(tmp_path / "d", fps=10) as out:
+        for more in {"prompt": "fold"}, {"prompt": "", "task_id": "17"}, {"task_id": "18"}:
+            out.add({"q": [0.0], **more}, [0.0])
+        out.end_episode()
+    with Writer(tmp_path / "d", fps=10) as out:
+        out.add({"q": [0.0], "prompt": "", "task_id": "19"}, [0.0])
+        out.end_episode()
+    data = Episodes(tmp_path / "d", hz=10, horizon=1)
+    assert [data[i]["observation"]["prompt"] for i in range(4)] == ["fold", "fold", "fold", ""]
+
+
 def test_the_files_are_lerobots(tmp_path):
     with Writer(tmp_path / "d", fps=10) as out:
         for e, (length, success) in enumerate(((7, True), (4, None), (5, False))):
@@ -318,6 +405,9 @@ def test_a_robots_own_video_goes_in_as_it_was_sent(tmp_path):
     assert [t for _, _, t in video] == pytest.approx([i / 15 for i in range(34)])
     assert [i for i, (_, k, _) in enumerate(held(tmp_path / "d", "observation.images.wrist")) if k] == \
         list(range(0, 34, 2))
+    with av.open(str(tmp_path / "d/videos/observation.images.head/chunk-000/file-000.mp4")) as video:
+        header, own = video.streams.video[0].codec_context.extradata, slices(sent[0]["data"], (7, 8))
+    assert len(own) == 2 and all(one in header for one in own)      # all that a player has that reads them once
     data, streams = Episodes(tmp_path / "d", hz=15, horizon=1), marked.Streams()
     for i, frame in enumerate(sent):
         handed = marked.decode({"head": frame}, streams)["head"]                    # what a policy was handed then

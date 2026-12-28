@@ -36,13 +36,16 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import itertools
 import logging
-from typing import Any, Callable, Optional
+import time
+from typing import Any, AsyncContextManager, Callable, Optional
 
 from sequence_ai.base import SeqFlags
 
-from . import obs_format
+from . import frames as _frames
+from . import obs_format, slack
 from .convert import ConversionError
 from .plan_clock import PlanClock, drain_events
 
@@ -54,6 +57,17 @@ log = logging.getLogger("sequence_ai.serve")
 PLATFORM_EPISODES = "seq-"
 # How long close() waits for the plans under way: a stopped server does not hang on a model's slow answer.
 PLAN_STOP_S = 2.0
+# How many frames its observe function is timed on, after a first that is not counted, and for how long at most
+FRAMES_TIMED, FRAMES_TIMED_S = 12, 5.0
+
+
+def _settled_ms() -> float:
+    """On the policy's thread: how long the GPU was still at work, in ms - less what asking takes once it is not."""
+    began = time.perf_counter()
+    _frames.settle()
+    done = time.perf_counter()
+    _frames.settle()
+    return max(0.0, (done - began) - (time.perf_counter() - done)) * 1000.0
 
 
 class _Act:
@@ -101,6 +115,13 @@ class PolicyCopy:
         self.checked: Optional[Callable[..., Any]] = checked
         self.checked_on: Optional[list] = checked_on
         self.on_frame: Optional[Callable[[str, int, Any], None]] = None   # each frame as sent, in order: a recorder
+        # told of each frame its observe function read: when it was handed it, and how long that took in ms
+        self.on_read: Optional[Callable[[float, float], None]] = None
+        # entered for each frame of an episode that its observe function is handed: when it may be (serve._Fleet.turn)
+        self.turn: Callable[[str], AsyncContextManager] = lambda episode_id: contextlib.nullcontext()
+        # how long the frames its latest call observed ahead of its acts took, in ms (an act that carried its own)
+        self.ahead_ms = 0.0
+        self._going: dict[str, object] = {}       # each episode whose frames are being handed over, until it ends
         self._once = itertools.count()
         sizes = (adapter.batch or {}).get("sizes")
         # the sizes serve() times it at and seats its robots by; None: one act a call
@@ -182,12 +203,31 @@ class PolicyCopy:
     async def observe(self, episode_id: str, frames: list, handed: Callable[[], None]) -> list:
         """An episode's frames, (seq, inputs) in order, each to the adapter on the policy's thread; their answers, in
         order ({"ok": True}, {"ok": True, "dropped": True} for a video frame after a gap, {"ok": False, "error"}). Each
-        it took tells the plan clock - at once for one that holds a key of wake_on."""
+        it took tells the plan clock - at once for one that holds a key of wake_on.
+        One a call to an observe function, every episode's in turn: another robot's act waits for the one being read,
+        not for all that this robot sent at once as its line came back. None of an episode that ended meanwhile."""
         if self.on_frame is not None:
             for seq, inputs in frames:
                 self.on_frame(episode_id, seq, inputs)
         self._say_plans()
-        answers = await self._on_policy_thread(self._observed, episode_id, frames)
+        if self.takes_latest:
+            answers = await self._on_policy_thread(self._observed, episode_id, frames)
+        else:
+            answers, going = [], object()
+            self._going[episode_id] = going
+            try:
+                for n, frame in enumerate(frames):
+                    async with self.turn(episode_id):
+                        if self._going.get(episode_id) is not going:
+                            answers += [{"ok": True, "dropped": True}] * (len(frames) - n)
+                            break
+                        took, began, ms = await self._on_policy_thread(self._timed, self._observed, episode_id, [frame])
+                    answers += took
+                    if self.on_read is not None:
+                        self.on_read(began, ms)
+            finally:
+                if self._going.get(episode_id) is going:
+                    del self._going[episode_id]
         if not all(took.get("ok") for took in answers):
             from .data_plane import say_failed
 
@@ -219,6 +259,7 @@ class PolicyCopy:
     def end(self, episode_id: str) -> None:
         """The episode ended: its on_episode run with phase "end", on the policy's thread after any call of it already
         there, and the episode dropped; its plans end with it."""
+        self._going.pop(episode_id, None)
         if self._executor is None:
             self._adapter.episode_reset(episode_id)
             return
@@ -230,6 +271,27 @@ class PolicyCopy:
         if self._clock is not None:
             self._clock.stop(grace=PLAN_STOP_S)
             self._say_plans()
+
+    async def time_a_frame(self, examples: list, frames: int = FRAMES_TIMED) -> Optional[float]:
+        """What one frame takes its observe function, in ms: the middle of `frames` of `examples`, handed to it as a
+        robot's are, in an episode of their own, each until the GPU is done with it (frames.settle) - an observe
+        function mostly hands the GPU its work and returns. FRAMES_TIMED_S at most. None without an example, or where
+        its function raises on them, which its act on the example then says."""
+        if not examples:
+            return None
+        episode, took, until = f"{PLATFORM_EPISODES}frames", [], time.perf_counter() + FRAMES_TIMED_S
+        try:
+            for seq in range(frames + 1):
+                (answer,), _, ms = await self._on_policy_thread(self._timed, self._observed, episode,
+                                                                [(seq, examples[seq % len(examples)])])
+                if not answer.get("ok"):
+                    return None
+                took.append(ms + await self._on_policy_thread(_settled_ms))
+                if len(took) > 3 and time.perf_counter() > until:
+                    break
+        finally:
+            self.end(episode)
+        return slack.quantile(took[1:], 0.5)
 
     def _say_plans(self) -> None:
         """Each plan's outcome the clock noted since the last time, said in the server's log: a plan's answer at info,
@@ -266,6 +328,7 @@ class PolicyCopy:
         `batch`, a list of them, answered in order. `seed`: what the speed-ups' checks pass (engine.optimize), one or a
         list of them, so a policy's noise repeats from one run to the next; where they pass none, each act's own, the
         one its robot asked for."""
+        self.ahead_ms = 0.0
         if self.batch is None:
             return self._one(handed, seed)
         items = list(handed)
@@ -276,7 +339,7 @@ class PolicyCopy:
         try:
             for item, eid in zip(items, own):
                 if eid is not None:
-                    self._adapter.observe(item, episode_id=eid, seq=0)
+                    self._ahead(item, eid)
             return self._adapter.infer_batch(
                 seeds=(list(seed) if seed is not None else
                        [item.seed if isinstance(item, _Act) else None for item in items]),
@@ -294,13 +357,27 @@ class PolicyCopy:
         # then acted on, and ended
         episode_id = f"{PLATFORM_EPISODES}once-{next(self._once)}"
         try:
-            self._adapter.observe(handed, episode_id=episode_id, seq=0)
+            self._ahead(handed, episode_id)
             return self._adapter.infer(seed=seed, episode_id=episode_id)
         finally:
             self._adapter.episode_reset(episode_id)
 
+    def _ahead(self, observation: Any, episode_id: str) -> None:
+        """The observation an act carried, observed in its own episode ahead of it, its time in ahead_ms."""
+        began = time.perf_counter()
+        self._observed(episode_id, [(0, observation)])
+        self.ahead_ms += (time.perf_counter() - began) * 1000.0
+
     def _observed(self, episode_id: str, frames: list) -> list:
         return [self._adapter.observe(inputs, episode_id=episode_id, seq=seq) for seq, inputs in frames]
+
+    def _timed(self, call: Callable, *args: Any) -> tuple:
+        """On the policy's thread: (what call(*args) returns, when it began, how long it took in ms) - as every rank of
+        a group runs it, what it takes to send them its arguments in it (ranks.Mirrored.run)."""
+        run = getattr(self._executor, "run", None)
+        began = time.perf_counter()
+        answer = call(*args) if run is None else run(call, *args)
+        return answer, began, (time.perf_counter() - began) * 1000.0
 
     async def _on_policy_thread(self, fn: Callable, *args: Any) -> Any:
         if self._executor is None:

@@ -54,7 +54,7 @@ def video(path, frames):
         out.mux(stream.encode())
 
 
-def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENGTHS):
+def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENGTHS, action_column="action"):
     """Two episodes as LeRobot lays them out: v3.0 with both in one video and one parquet, v2.1 with files of their own.
     Frame i's state is i, its action [i, -i]. `labels`: each episode's in meta/episodes; `won`: the episodes whose last
     frame says next.success; `lengths`: each episode's, of v2.1's."""
@@ -62,14 +62,14 @@ def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENG
     wins = {starts[e + 1] - 1 for e in won or ()}
     features = {"observation.images.top": {"dtype": "video", "shape": [48, 64, 3], "names": None},
                 "observation.state": {"dtype": "float32", "shape": [1], "names": ["x"]},
-                "action": {"dtype": "float32", "shape": [action_width], "names": None},
+                action_column: {"dtype": "float32", "shape": [action_width], "names": None},
                 "next.success": {"dtype": "bool", "shape": [1], "names": None}}
 
     def rows(first, last):
         n = range(first, last)
         return pa.table({"observation.state": pa.array([float(i) for i in n], pa.float32()),
-                         "action": pa.array([[float(i), -float(i), 0.0][:action_width] for i in n],
-                                            pa.list_(pa.float32(), action_width)),
+                         action_column: pa.array([[float(i), -float(i), 0.0][:action_width] for i in n],
+                                                  pa.list_(pa.float32(), action_width)),
                          "next.success": [i in wins for i in n],
                          "episode_index": [int(np.searchsorted(starts, i, side="right")) - 1 for i in n],
                          "task_index": [(int(np.searchsorted(starts, i, side="right")) - 1) % 2 for i in n]})
@@ -120,6 +120,93 @@ def test_each_example_is_its_own_frames(tmp_path, version, hz):
 
 
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_training_observation_windows_follow_the_policy_rate_inside_each_episode(tmp_path, version):
+    from sequence_ai.engine.train import Batches
+
+    data = Episodes(lerobot(tmp_path / "d", version), hz=10, horizon=3)
+    assert data.observations_fit(np.array([4, 5, 9, TOTAL - 4]), 3).tolist() == [True, False, True, False]
+    with pytest.raises(InvalidRequest, match="3 observations"):
+        data.example(5, observation_chunk_len=3)
+    assert data[4]["observation"]["observation.images.top"].shape == (48, 64, 3)
+
+    batches = Batches(data, 2, steps=1, among=np.array([4, 9]), observation_chunk_len=3)
+    observations, actions, mask, _ = next(iter(batches))
+    assert observations["observation.images.top"].shape == (2, 3, 48, 64, 3)
+    np.testing.assert_array_equal(observations["observation.state"][..., 0], actions[..., 0])
+    assert mask.all()
+    for images, steps in zip(observations["observation.images.top"], actions[..., 0]):
+        np.testing.assert_allclose(images.mean(axis=(1, 2, 3)), [shade(int(i)) for i in steps], atol=4.5)
+
+
+def test_sequence_train_reads_complete_windows_and_replays_held_out_episodes_one_frame_at_a_time(tmp_path):
+    import seq
+
+    torch = pytest.importorskip("torch")
+    trained_on, replayed = [], []
+
+    @seq.policy(name="test-complete-observation-windows", hz=10, action_chunk_valid_len=3)
+    class Watches:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.infer
+        def infer(self, obs):
+            state = torch.as_tensor(obs["observation.state"])
+            replayed.append(tuple(state.shape))
+            return {"actions": self.model(state).repeat(3, 1)}
+
+        @seq.loss(steps=3, batch_size=2, observation_chunk_len=3)
+        def loss(self, obs, actions):
+            state = torch.as_tensor(obs["observation.state"], device=actions.device)
+            assert obs["observation.images.top"].shape == (2, 3, 48, 64, 3)
+            assert all(len(tasks) == 3 and all(task == tasks[0] for task in tasks) for tasks in obs["task"])
+            torch.testing.assert_close(state[..., 0], actions[..., 0])
+            trained_on.append(tuple(state.shape))
+            return (self.model(state) - actions).square().mean()
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-4)
+
+    folders = [lerobot(tmp_path / "first", "v3.0"), lerobot(tmp_path / "second", "v2.1", lengths=(11, 16))]
+    seq.train(Watches, dataset=folders, hold_out=1, out=tmp_path / "trained")
+    assert trained_on == [(2, 3, 1)] * 3
+    assert replayed and set(replayed) == {(1,)}
+
+
+def test_a_policy_can_name_the_datasets_commanded_pose_column(tmp_path):
+    import seq
+
+    torch = pytest.importorskip("torch")
+    steps = []
+
+    @seq.policy(name="test-commanded-pose-column", hz=10)
+    class Commands:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.infer
+        def infer(self, obs):
+            return {"actions": self.model(torch.as_tensor(obs["observation.state"]))}
+
+        @seq.loss(steps=2, batch_size=1, action_chunk_len=3, observation_chunk_len=3,
+                  action_column="action.cartesian_position")
+        def loss(self, obs, actions):
+            state = torch.as_tensor(obs["observation.state"], device=actions.device)
+            torch.testing.assert_close(torch.cat((state, -state), dim=-1), actions)
+            steps.append(actions.shape)
+            return (self.model(state) - actions).square().mean()
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-4)
+
+    folder = lerobot(tmp_path / "droid", "v2.1", action_column="action.cartesian_position")
+    seq.train(Commands, dataset=folder, out=tmp_path / "trained")
+    assert steps == [(1, 3, 2)] * 2
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
 def test_a_camera_is_read_under_the_name_it_is_given(tmp_path, version):
     """`cameras`: {the name a policy, or its arm, reads: the dataset's own}."""
     folder = lerobot(tmp_path / "d", version)
@@ -133,6 +220,73 @@ def test_a_camera_is_read_under_the_name_it_is_given(tmp_path, version):
     assert data.fingerprint() != plain.fingerprint() == Episodes(folder, hz=20, horizon=2, cameras={}).fingerprint()
     # one of several datasets that has it under that name already is read as it is
     assert Episodes(folder, hz=20, horizon=2, cameras={"top": "up"}).fingerprint() == plain.fingerprint()
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_every_episode_is_asked_the_task_it_is_given_and_nothing_else_of_it_changes(tmp_path, version):
+    folder = lerobot(tmp_path / "d", version)
+    plain, data, again, other = (Episodes(folder, hz=20, horizon=2) for _ in range(4))
+    data.ask("fold the towel")
+    for i in range(TOTAL):
+        (seen, asked), (own, was) = ((x, x.pop("observation")) for x in (data[i], plain[i]))
+        assert (asked.pop("task"), was.pop("task")) == ("fold the towel", "fold" if i < LENGTHS[0] else "stack")
+        for a, b in ((asked, was), (seen, own)):
+            assert a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) for k in a)
+    # a run is gone on with where it is asked the same
+    again.ask("fold the towel")
+    other.ask("fold a towel")
+    assert data.fingerprint() == again.fingerprint()
+    assert len({data.fingerprint(), other.fingerprint(), plain.fingerprint()}) == 3
+
+
+def runs(folder, **said):
+    """What a robot recorded, `said` in each of its observations beside its state."""
+    rows = []
+    for step in range(4):
+        rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20,
+                  "observation": {"observation.state": np.array([step], np.float32), **said}},
+                 {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                  "outputs": {"actions": [[step, 0.5]]}}]
+    write_steps({"e": rows}, {}, str(folder), hz=20)
+    return Episodes(folder, hz=20, horizon=2)
+
+
+def test_a_robots_own_recording_has_the_task_it_is_given_where_its_robot_said_one(tmp_path):
+    for name, said, at in (("prompt", {"prompt": "so101_test"}, "prompt"), ("none", {}, "task")):
+        data = runs(tmp_path / name, **said)
+        data.ask("fold the towel")
+        seen = [data[i]["observation"] for i in range(len(data))]
+        assert [x.pop(at) for x in seen] == ["fold the towel"] * 4 and data.unasked == [], name
+        assert [{k: v.tolist() for k, v in x.items()} for x in seen] == [{"observation.state": [i]} for i in range(4)]
+
+
+def test_a_recording_with_no_place_for_a_task_is_refused_one(tmp_path):
+    """One of a number where a task goes, and one whose observations are one array."""
+    numbered_task = runs(tmp_path / "numbered", task=np.array([3], np.int64))
+    with pytest.raises(InvalidRequest) as refused:
+        numbered_task.ask("fold the towel")
+    assert str(refused.value) == (f"{tmp_path / 'numbered'}'s robot sent numbers as its task, and no words: leave "
+                                  "--task out")
+    rows = []
+    for step in range(3):
+        rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20,
+                  "observation": np.array([step, 0], np.float32)},
+                 {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                  "outputs": {"actions": [[step, 0.5]]}}]
+    write_steps({"e": rows}, {}, str(tmp_path / "bare"), hz=20)
+    with pytest.raises(InvalidRequest, match="/bare's observations are one array, with no place for a task"):
+        Episodes(tmp_path / "bare", hz=20, horizon=2).ask("fold the towel")
+
+
+def test_datasets_asked_one_task_are_alike_in_it(tmp_path):
+    """One that says none beside one that says two: a loss that reads its task learns from both."""
+    parts = [Episodes(lerobot(tmp_path / "public", "v2.1"), hz=20, horizon=2),
+             runs(tmp_path / "runs", **{"observation.images.top": np.zeros((48, 64, 3), np.uint8)})]
+    assert Together(parts).untold is not None
+    for part in parts:
+        part.ask("fold the towel")
+    both = Together(parts)
+    assert both.untold is None and {both[i]["observation"]["task"] for i in range(len(both))} == {"fold the towel"}
 
 
 @pytest.mark.parametrize("cameras, says", [
@@ -405,6 +559,59 @@ def test_the_statistics_are_of_what_is_learned(tmp_path):
         for stat in ("mean", "std", "min", "max"):
             assert held["actions"][stat] == pytest.approx(getattr(acted, stat)(axis=0)), stat
         assert acted.shape[0] > len(among)
+
+
+@pytest.mark.parametrize("hz", [20, 10])
+@pytest.mark.parametrize("folders", ["d", "de"], ids=["one dataset", "two"])
+def test_how_far_each_step_goes_is_from_the_frame_its_answer_began_at(tmp_path, hz, folders):
+    """Of every step together as a loss is handed them, past an episode's end its last action again; of each step apart,
+    over the examples that have all of theirs in their episode."""
+    pose = np.stack([np.arange(TOTAL) * 3.0, np.arange(TOTAL)[::-1] ** 2], 1).astype(np.float32)
+    parts = [Episodes(add(lerobot(tmp_path / name, "v3.0"), {"observation.pose": pose + n}), hz=hz, horizon=4)
+             for n, name in enumerate(folders)]
+    for n, part in enumerate(parts):
+        part.action = (part.action + n) ** 2                            # no two of its steps go as far
+    data = parts[0] if len(parts) == 1 else Together(parts)
+    for among in (None, np.arange(1, len(data), 3), np.array([len(data) - 1, 4, 0])):
+        frames = np.arange(len(data)) if among is None else among
+        taught = [data[int(i)] for i in frames]
+        went = np.stack([x["actions"].astype(float) - x["observation"]["observation.pose"] for x in taught])
+        ends = np.where(frames % TOTAL < LENGTHS[0], LENGTHS[0], TOTAL)
+        whole = frames % TOTAL + 3 * FPS // hz < ends
+        assert 0 < whole.sum() < len(frames)
+        held = stats(data, among)
+        for name, steps in (("relative_actions", went.reshape(-1, 2)), ("relative_actions_by_step", went[whole])):
+            assert held[name].keys() == {"observation.pose"}            # its state is one number, an action two
+            got, (q01, q99) = held[name]["observation.pose"], np.quantile(steps, [0.01, 0.99], axis=0)
+            wanted = {"mean": steps.mean(0), "std": steps.std(0), "min": steps.min(0), "max": steps.max(0),
+                      "q01": q01, "q99": q99}
+            assert got.keys() == wanted.keys()
+            for k, value in wanted.items():
+                assert (got[k].shape, got[k].dtype) == (steps.shape[1:], np.float32), (name, k)
+                assert got[k] == pytest.approx(value, rel=1e-5, abs=1e-5), (name, k)
+    held = stats(data, np.array([len(data) - 1]))                       # it has none of its steps after the first
+    assert "relative_actions" in held and "relative_actions_by_step" not in held
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["array", "namespace"])
+@pytest.mark.parametrize("name, other", [("relative_actions", "relative_actions_by_step"),
+                                         ("relative_actions_by_step", "relative_actions")])
+def test_an_existing_observation_keeps_its_relative_actions_name(tmp_path, name, other, nested):
+    """An exported observation's own keys survive normalization and the checkpoint metadata round trip."""
+    from sequence_ai.engine import trained
+
+    rows = []
+    for step in range(4):
+        absolute = np.array([100 + step, 200 + step], np.float32)
+        seen = {"pose": np.ones(2, np.float32), name: {"pose": absolute} if nested else absolute}
+        rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20, "observation": seen},
+                 {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                  "outputs": {"actions": [[step, step * 2]]}}]
+    write_steps({"e": rows}, {}, str(tmp_path / "training"), hz=20)
+    held = stats(Episodes(tmp_path / "training", hz=20, horizon=3))
+    restored = trained._arrays(trained._listed(held))
+    assert (restored[name]["pose"] if nested else restored[name])["mean"] == pytest.approx([101.5, 201.5])
+    assert restored[other]["pose"]["max"].max() == pytest.approx(5.0)       # 6 sent, from 1
 
 
 def test_a_dataset_nobody_took_over_in_is_the_one_it_was(tmp_path):
@@ -842,7 +1049,7 @@ class Counted:
 @pytest.mark.parametrize("codec, every", [("libx264", 2), ("libsvtav1", 2), ("libx264", 5), ("libx264", 1)])
 def test_no_frame_is_decoded_that_a_picture_does_not_need(tmp_path, codec, every):
     """Those from the last keyframe on, and it alone where it is the picture: every other frame of LeRobot's is one."""
-    path, count = moving(tmp_path / "a.mp4", codec, g=every, bf=0), []
+    path, count = moving(tmp_path / "a.mp4", codec, height=64, g=every, bf=0), []       # PyAV 14 makes no AV1 lower
     with av.open(str(path)) as video:
         keys = [i for i, packet in enumerate(video.demux(video=0)) if packet.is_keyframe]
     held = reader._Video(path)
@@ -896,7 +1103,8 @@ def test_a_picture_is_turned_by_the_thread_that_asks_for_it_alone(tmp_path):
     assert whole < 1.5 * own
 
 
-VIDEOS = {"AV1, as LeRobot's": dict(codec="libsvtav1", g=2, crf=30), "a keyframe every other frame": dict(g=2, bf=0),
+VIDEOS = {"AV1, as LeRobot's": dict(codec="libsvtav1", height=64, g=2, crf=30),
+          "a keyframe every other frame": dict(g=2, bf=0),
           "two in a hundred frames": dict(g=80, frames=100), "one in a hundred": dict(g=1000, frames=100),
           "frames decoded in another order": dict(g=12, bf=3),
           "HEVC, whose keyframe the frame before it needs": dict(codec="libx265", g=2, x265_params="log-level=none"),
@@ -943,6 +1151,21 @@ def counted(monkeypatch, of, name):
     calls, method = [], getattr(of, name)
     monkeypatch.setattr(of, name, lambda self, *a: calls.append(a) or method(self, *a))
     return calls
+
+
+@pytest.mark.parametrize("times", [2, 2.5, 3, 5, 6])
+def test_a_picture_is_the_one_nearest_its_moment_where_the_video_holds_more(tmp_path, times):
+    """Of an arm that says ten times a second where it is and is filmed at thirty: none from before it was there."""
+    folder = lerobot(tmp_path / "d", "v3.0")
+    path = moving(folder / VIDEO, rate=int(times * FPS), frames=int(times * TOTAL), g=4)
+    with av.open(str(path)) as film:
+        whole = [(float(f.pts * f.time_base), f.to_ndarray(format="rgb24")) for f in film.decode(video=0)]
+    data = Episodes(folder, hz=FPS, horizon=1)
+    for order, threads in ((np.random.default_rng(0).permutation(TOTAL).tolist(), 8), (range(TOTAL), 1)):
+        for i, seen in pictures(data, order, threads).items():
+            off = min(abs(at - i / FPS) for at, _ in whole) + 1e-6           # two may be as near as each other
+            assert any(np.array_equal(seen["observation.images.top"], picture)
+                       for at, picture in whole if abs(at - i / FPS) < off), i
 
 
 KINDS = {"as most are": {}, "three times the dataset's rate": dict(rate=3 * FPS, frames=3 * TOTAL),
@@ -1047,7 +1270,7 @@ def test_an_episode_whose_first_frames_need_what_its_video_does_not_hold_is_left
     with av.open(str(whole)) as held, av.open(str(folder / VIDEO), "w", options=form) as cut:
         packets = [p for p in held.demux(video=0) if p.pts is not None]
         begins = next(i for i, p in enumerate(packets) if p.is_keyframe and any(q.pts < p.pts for q in packets[i:]))
-        packets, stream = packets[begins:], cut.add_stream_from_template(held.streams.video[0])
+        packets, stream = packets[begins:], cut.add_stream_from_template(held.streams.video[0], opaque=True)
         first = min(p.pts for p in packets)
         assert first < packets[0].pts
         for p in packets:

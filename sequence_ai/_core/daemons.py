@@ -1,7 +1,9 @@
 
 
 """
-An executor whose threads hold up no program that ends: what an act's request waits on (act/waits.py, lines_stream.py).
+An executor whose threads hold up no program that ends: what an act's request waits on (act/waits.py, lines_stream.py),
+what a download runs on (seq/hub.py, seq/weights_get.py), and serve()'s server, beside its policy (engine/here.py), and
+its counts of seats (engine/serve.py).
 
 WHY not concurrent.futures' own: Python waits, as it ends, for every thread of every ThreadPoolExecutor, and from 3.13
 on a second Ctrl+C does not end that wait. A robot's program on a network that was gone stood there, stopped, for as

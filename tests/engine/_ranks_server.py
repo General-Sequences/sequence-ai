@@ -69,10 +69,11 @@ def plain_policy():
     return policy_on_a_list
 
 
-# A class whose act answers what its observe function kept of its episode, every observe, act and episode's end written
-# down by the rank that ran it.
+# A class whose act answers what its observe function kept of its episode, every observe, act and episode's end, and its
+# shutdown, written down by the rank that ran it.
 COUNTING = '''
 import os
+import time
 
 import numpy as np
 import seq
@@ -104,7 +105,13 @@ class CountingUser(seq.Policy):
     def infer(self, episode) -> dict:
         seen = episode.state.get("seen_user", [])
         _written(f"act {episode.id} {seen}")
+        if not episode.id.startswith("seq-"):              # a robot's: the warm-up's takes no time
+            time.sleep(float(os.environ.get("SEQ_TEST_ACT_S", "0")))
         return {"actions": np.asarray([sum(seen), len(seen)], np.float32)}
+
+    @seq.shutdown
+    def shutdown(self) -> None:
+        _written("shutdown")
 '''
 
 

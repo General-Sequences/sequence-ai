@@ -157,10 +157,16 @@ class Group:
         threading.Thread(target=self._take, args=(server,), daemon=True, name="sequence_ai-ranks").start()
 
     def _take(self, server: socket.socket) -> None:
-        server.settimeout(self.join_s)
+        server.settimeout(_RETRY_S)
+        until = time.monotonic() + self.join_s
         try:
-            while len(self._peers) < self.size - 1:
-                conn, _ = server.accept()
+            while len(self._peers) < self.size - 1 and not self._closed:
+                try:
+                    conn, _ = server.accept()
+                except socket.timeout:                # TimeoutError, from Python 3.10 on
+                    if time.monotonic() > until:
+                        raise
+                    continue
                 conn.settimeout(self.join_s)
                 hello = _recv(conn)
                 rank = hello.get("rank") if isinstance(hello, dict) else None
@@ -244,9 +250,13 @@ class Group:
 
     def close(self) -> None:
         """Rank 0: every rank told the server stopped, and let go - each returns from follow(); a call under way first
-        runs on every rank, and none after it (run). Never waits: the call under way tells the ranks once it is done."""
+        runs on every rank, and none after it (run); one still to join is waited for no more (wait_joined). Never waits:
+        the call under way tells the ranks once it is done."""
         with self._lock:
             self._closed, running = True, self._running
+        if not self._joined.is_set():
+            self.halted = self.halted or "the server stopped"
+            self._joined.set()
         if not running:
             self._stop()
 
@@ -313,11 +323,15 @@ class Mirrored(concurrent.futures.Executor):
         self._names = {_key(fn): name for name, fn in ops.items()}
 
     def submit(self, fn: Callable, /, *args: Any, **kwargs: Any) -> concurrent.futures.Future:
-        """`fn(*args, **kwargs)` on the policy thread - sent to every rank first where it is one of the ops."""
+        """`fn(*args, **kwargs)` on the policy thread, as `run` runs it."""
+        return self._thread.submit(self.run, fn, *args, **kwargs)
+
+    def run(self, fn: Callable, /, *args: Any, **kwargs: Any) -> Any:
+        """On the policy thread: `fn(*args, **kwargs)` - sent to every rank first where it is one of the ops."""
         name = self._names.get(_key(fn))
         if name is None:
-            return self._thread.submit(fn, *args, **kwargs)
-        return self._thread.submit(self._group.run, name, list(args), functools.partial(fn, *args, **kwargs))
+            return fn(*args, **kwargs)
+        return self._group.run(name, list(args), functools.partial(fn, *args, **kwargs))
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
         """The policy thread's own shutdown."""

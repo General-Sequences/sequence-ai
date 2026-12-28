@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 Each client connection's transport-level state, read from the server's own kernel (Linux's TCP_INFO): the smoothed
-round-trip time (RTT) and its variance, the retransmitted segments (unacknowledged now, and in total), the congestion
+network latency (RTT) and its variance, the retransmitted segments (unacknowledged now, and in total), the congestion
 window and the delivery rate. Also how long a request's upload took, from the bytes that carried its head to those that
 carried the last part of its body: about one RTT when it was sent in two flights.
 
@@ -16,7 +16,7 @@ whenever bytes arrive on it (register, Connection.came: one_write.py) → a requ
 the arrival of its head and the arrival of the last part of its body (Arrival, upload_ms), and its connection's TCP_INFO
 is read once its body has arrived (of) → a server keeps each client's recent values in a Window (Window.add) and
 summarizes them (Window.summary: the RTT's p50 and p95, retransmitted segments per minute, the share of uploads that
-took two round trips or more).
+waited out the RTT twice or more).
 
 WHY on the server: a client's own OS may not expose its counters to the process that runs there (macOS withholds them
 from an unprivileged process), and the server reads every client the same way: these are the numbers a network change is
@@ -191,8 +191,8 @@ class Window:
     def summary(self, session: str | None, now: float) -> dict | None:
         """A summary of `session`'s robot over its retained requests: how many and over how long, its RTT p50 and p95,
         its retransmitted segments per minute (computed over at least one minute, so two requests a second apart do not
-        appear as a burst), and the share of its uploads that took two round trips or more. An upload counts as two
-        round trips when it took at least half its RTT and at least TWO_TRIP_MIN_MS; the second bound keeps the event
+        appear as a burst), and the share of its uploads that waited out the RTT twice or more. An upload counts as one
+        when it took at least half its RTT and at least TWO_TRIP_MIN_MS; the second bound keeps the event
         loop's own jitter from counting on a link with an RTT of a fraction of a millisecond, where a second flight
         costs nothing. None for a robot with no requests."""
         acts = self._by.get(session) if session else None

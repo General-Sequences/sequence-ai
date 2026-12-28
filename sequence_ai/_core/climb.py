@@ -158,6 +158,10 @@ class Climb:
         there, now = self.stream.asked_there(), time.monotonic()
         return self.heard(since) and (there is not None and now - there >= HAD_S or now - self.stream.came_at() >= COMES_S)
 
+    def silent_s(self) -> float:
+        """How long the connection it went up is silent (WorkerStream.silent_s)."""
+        return self.stream.silent_s()
+
     def silent(self, for_s: float) -> bool:
         """Of an act its worker said that it runs: whether a ping on its way is `for_s` past its time. Nothing else says that
         its line died."""
@@ -174,3 +178,7 @@ class Climb:
         up_s = self._before - self._since - (ACK_S if brought else 0.0)
         given = max(GONE_S, 1.5 * self.stream.trip_s()) if up_s >= STILL_S else max(0.0, up_s)
         return given if brought else max(given, min(2 * self.stream.pauses_s(), 2 * GONE_S))
+
+    def loaded(self) -> bool:
+        """WorkerStream.loaded of the connection it went up."""
+        return self.stream.loaded()

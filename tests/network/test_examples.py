@@ -269,7 +269,7 @@ _PRESSED = textwrap.dedent("""
                 os._exit(3)
             time.sleep(0.01)
         time.sleep(0.3 if when == "connecting" else 1.0)
-        print("pressed", flush=True)
+        print("pressed at", time.monotonic(), flush=True)
         os.kill(os.getpid(), signal.SIGINT)
 
     threading.Thread(target=press, daemon=True).start()
@@ -290,13 +290,15 @@ def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when
     program = subprocess.Popen([sys.executable, "-c", _PRESSED, str(EXAMPLES / "fleet_on_serve.py"), when],
                                cwd=EXAMPLES.parent, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
-        assert program.stdout.readline().strip() == "pressed"
-        pressed = time.monotonic()
-        out, err = program.communicate(timeout=60)
-        took = time.monotonic() - pressed
+        # read once, at its end: a readline() before it takes both lines where both have come, and it gives neither
+        out, err = program.communicate(timeout=120)
+        ended = time.monotonic()
     finally:
         program.kill()
         program.wait()
+    pressed, _, out = out.partition("\n")
+    assert pressed.startswith("pressed at "), (pressed, err[-3000:])
+    took = ended - float(pressed.removeprefix("pressed at "))
     # but for the line a robot that waited for the server's warm-up says of it
     lines = [line for line in err.splitlines() if line.strip() and "is warming up" not in line]
     assert program.returncode == 130 and "Traceback" not in err, err[-3000:]

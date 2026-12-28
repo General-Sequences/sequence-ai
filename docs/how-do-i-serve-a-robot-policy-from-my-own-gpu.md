@@ -41,11 +41,12 @@ actions_user = policy_user.act()
 ```
 
 Both sides' defaults are on: the robot sends each picture as it is, every pixel, and compresses it and other large
-arrays losslessly where that saves time, and keeps its one connection warm with pings; the server runs the policy on a
-thread of its own, answers pings at once, warms the policy up on its sample, and sends torch and JAX outputs back as
-numpy arrays.
+arrays losslessly where that saves time, and keeps its one connection warm with pings; the server runs the policy on the
+thread that built it, answers pings at once on another, warms the policy up on its sample, and sends torch and JAX
+outputs back as numpy arrays.
 [What is on by default, and how do I turn each part off?](what-is-on-by-default.md) lists every part with its switch,
-and `python -m sequence_ai.check http://YOUR_GPU:8000` says which are on between your robot and your server.
+and `python -m sequence_ai.check http://YOUR_GPU:8000 --token "..."` says which are on between your robot and your
+server.
 
 The [Quickstart](quickstart.md) runs both sides on one machine first, with the robot's own loop and the output of each
 step. Run between two addresses of one machine, its robot - a pretend arm, which prints its joints at each step -
@@ -68,7 +69,7 @@ warms the model up on it before it says it is ready, so the first robot does not
 inference.
 
 Return an action chunk, its first dimension time: the steps the robot plays while it asks for the next one. A policy
-that returns one step at a time, a network round trip away, leaves a 30 Hz arm waiting for each step: OpenVLA, which
+that returns one step at a time over the network leaves a 30 Hz arm waiting for each step: OpenVLA, which
 returns one step, held a simulated arm still for all 1,200 steps of a 40 s run. `@sequence_ai.policy` says how the chunk
 plays: `hz` steps a second, the first `action_chunk_valid_len` steps of each, the next asked for at
 `action_chunk_replan_at`.
@@ -170,9 +171,9 @@ A component saves time only on a link that has the cost it removes. Measure befo
 
 | On your link | Add | Measured |
 |---|---|---|
-| A short round-trip time (RTT, about 21 ms) and pauses between requests | `connect()`, or `window` on your own client | 40 of 40 requests took one extra round trip without BBR, none with it |
-| A long RTT, no loss | nothing for the pauses | 0 or 1 of 40 requests took an extra round trip with the default settings |
-| A tunnel or proxy in front of the server | `one_write` | a GET in about two round trips at the median with headers and body written apart, about one in one write |
+| A low network latency (RTT, about 21 ms) and pauses between requests | `connect()`, or `window` on your own client | 40 of 40 requests waited it out once more without BBR, none with it |
+| A long RTT, no loss | nothing for the pauses | 0 or 1 of 40 requests waited it out once more with the default settings |
+| A tunnel or proxy in front of the server | `one_write` | a GET in about twice the network latency at the median with headers and body written apart, about once in one write |
 | Large raw arrays on a slow uplink | compression, on by default in `connect()` | 172,800-byte DROID camera frames came out about 1.9 times smaller by zstd-1, in 0.37 ms |
 | A new connection for each call | keep one open, as `connect()` does | about two and a half times as long per call with a new connection as reusing one |
 

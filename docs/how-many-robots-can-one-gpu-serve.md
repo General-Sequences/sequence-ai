@@ -1,7 +1,7 @@
 # How many robots can one GPU serve?
 
 As many as it can answer in time. A policy that responds with a chunk of actions leaves its robot some steps still to
-execute when it requests the next chunk: that buffer, less the robot's round-trip time (RTT) and a margin, is how long a
+execute when it requests the next chunk: that buffer, less the robot's network latency (RTT) and a margin, is how long a
 batch may take. `slack` computes, on a clock, how many robots a replica of the model answers in time from each robot's
 buffer and the model's batch times, and names the robots it cannot serve; `batcher` then sends their requests as
 batches.
@@ -35,6 +35,11 @@ shows the same rules on a case of its own, with no model and no GPU.
   counting the same.
 - **Load.** In each of those starts the robots' batches may fill at most 0.9 of a cycle, the time between one robot's
   requests. Past that, responses queue behind each other however the requests are batched.
+- **Frames.** A policy with `@sequence_ai.observe` reads every frame each robot sends, on the GPU that answers their
+  acts. `sequence serve` times one as it starts, counts how many a second each robot sends, and seats no more robots
+  than keep their frames and their batches together within 0.95 of the GPU's time, on average. Four robots at 30 frames
+  a second, 8 ms each, would take 0.96 of it before any act, so it seats three, and its log says why. Smaller frames,
+  or fewer a second, leave time for more robots.
 
 The first number of robots that fails ends the count: robots are admitted one at a time, so a replica reaches a
 number of robots through every smaller one. In the example above a batch of four fits the buffer of a robot 30 ms

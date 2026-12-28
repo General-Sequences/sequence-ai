@@ -15,6 +15,10 @@ its own sake, and one alone would take that for the post's.
 WHY two halves: what is ahead of the line - the machine's buffers, a proxy's - takes what it has room for at once: on a
 line of 20 KB/s through a forwarder a robot's socket took 430 KB in its first moment, then 240 KB every few seconds,
 which over any one stretch comes to anything from a third of the line's rate to 60 times it.
+
+As a robot's worker comes up neither says anything of the line: what is asked is answered as the worker comes to it. Its
+kernel does, Linux's and macOS's: how many of the bytes written the other end has, and for how long that had no room for
+more (Start).
 """
 from __future__ import annotations
 
@@ -24,6 +28,11 @@ LEAST_S, IN_TIME_S = 0.05, 0.15
 
 
 SECONDS, SPAN_S, FRESH_S = 3, 0.5, 5.0
+
+
+
+
+START_S, TRIPS, SHUT, FEW_BYTES = 1.0, 4, 0.1, 4 * 1024
 
 STEADY = 1.5
 
@@ -93,6 +102,52 @@ class Flow:
         """What the robot's socket took a second with no room for all of it: it takes a piece once the line has all but
         a little of those before. 0: it has room, or not measured."""
         return _halves(self._took, now)[1]
+
+
+class Start:
+    """As a robot's worker comes up: how many observations its camera makes a second, and what its line brings, by the
+    robot's kernel (WorkerStream.line_has) - points, (for how long there were bytes to bring, how many the other end
+    has), since something else than the line last held them up: since the other end had no room for more, none was on
+    the line with some waiting here, or the last that came in time was made. What waits then waits for its worker, and
+    measures no line.
+    What is known of the line stands meanwhile: all that waits has to go up on it once its worker reads again.
+    WHY in time, not none on the line: where a round trip takes longer than the next picture does to be made, some
+    always is, and what comes a second is what the camera made of late, on any line. A camera whose pictures got a tenth
+    larger then made more than its line was seen to bring, and each was refused till its worker answered."""
+
+    def __init__(self) -> None:
+        self.brings = 0.0
+        self._points: list = []
+        self._all: list = []
+        self._handed: list = []
+        self._busy_s, self._shut_s, self._trip_s = 0.0, 0.0, float("inf")
+        self._first, self._many = 0.0, 0
+
+    def made(self, now: float) -> None:
+        """An observation was."""
+        self._first, self._many = self._first or now, self._many + 1
+
+    def hz(self, now: float) -> float:
+        """How many are made a second: 0 before the second."""
+        return (self._many - 1) / max(now - self._first, LEAST_S) if self._many > 1 else 0.0
+
+    def told(self, waits: int, on_line: int, passed: int, busy_s: float, shut_s: float, trip_s: float) -> None:
+        """Of the bytes made, `waits` are not on the robot's stream yet, `on_line` are the line's to bring yet, and the
+        other end has `passed`. There were some to bring for `busy_s`, and for `shut_s` of that it had no room; a round
+        trip takes `trip_s` now, 0 where none was timed yet."""
+        self._trip_s = min(self._trip_s, trip_s or float("inf"))
+        due = [p for p in self._handed if busy_s - p[0] >= self._trip_s + IN_TIME_S][-1:]
+        if shut_s - self._shut_s > SHUT * (busy_s - self._busy_s) or on_line < min(waits, FEW_BYTES):
+            self._points = []
+        elif due and due[0][1] <= passed:
+            self._points = [p for p in self._points if p[0] >= due[0][0]]
+        self._busy_s, self._shut_s = busy_s, shut_s
+        self._handed = _with(self._handed, busy_s, passed + on_line + waits)
+        self._points, self._all = _with(self._points, busy_s, passed), _with(self._all, busy_s, passed)
+        if busy_s - self._points[0][0] >= max(START_S, min(TRIPS * trip_s, 0.9 * SECONDS)):
+            self.brings = max(_halves(self._points, busy_s)) or self.brings
+        if self.brings:
+            self.brings = max(self.brings, *((passed - had) / max(START_S, busy_s - at) for at, had in self._all))
 
 
 def _with(points: list, at: float, size: int) -> list:

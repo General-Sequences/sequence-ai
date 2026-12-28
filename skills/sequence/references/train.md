@@ -18,7 +18,7 @@ and its config, and show the user each with file and line:
 | the weights it trains | frozen parts; a LoRA's rank and target modules |
 | the optimizer | its kind, `lr`, `weight_decay`, the warmup or schedule, `max_grad_norm` |
 | the size of a run | the steps and the batch size |
-| what it normalizes by | a statistics file made of the dataset: `@sequence_ai.stats` below |
+| what it normalizes by | a statistics file made of the dataset: `@sequence_ai.stats` below; where it learns relative actions, or deltas, `stats["relative_actions"]["observation.state"]`, or `relative_actions_by_step` where each step has its own |
 
 ```python
     @sequence_ai.lora(rank=16, whole="action_head")  # leave the line out to train every weight
@@ -42,10 +42,10 @@ and its config, and show the user each with file and line:
   `observation.images.top`, `task`: `infer` reads the same, and the robot sends the same.
 - **`actions`** is a tensor too, `[batch, action_chunk_valid_len, numbers]`, and `mask` is False past an episode's end.
   A model that answers more rows than are played: `action_chunk_len=` in `@sequence_ai.loss`.
-- **A column of the dataset**, one the user added such as an advantage or a reward, is one more argument of the loss, by
-  its name and with no default: `def loss_user(self, obs, actions, mask, advantage)`, `[batch, steps]`; `reward` is also
-  `next.reward`.
+- **A column of the dataset**, such as a reward the user added, is one more argument of the loss, by its name and with
+  no default: `def loss_user(self, obs, actions, mask, advantage)`, `[batch, steps]`; `reward` is also `next.reward`.
 - **The dataset's `fps` is a whole multiple of `hz`**, and its version v3.0 or v2.1. `--dataset` repeats.
+- **Where the dataset's `task` is not what the robot will send**, `--task "fold the towel"` is learned in its place.
 - **A dataset in the robot's own units**, a teleoperated recording or a public one, needs `--arm ./arm`: the arm's
   `recorded(self, row)` returns `(raw, native)`, the frame as `observation` takes it and its action as the policy
   answers it, `[[...]]`. A dataset exported from the robot's own runs is in the policy's units already.
@@ -112,9 +112,9 @@ had now, the fastest of those that cost at most a fifth more than the cheapest. 
 card, and about how many hours and dollars the whole training takes: tell the user. Of any policy,
 `--method lora|full|auto` and `--steps <n>|auto`, with `--gpu` alone, train it another way than its code says: `full` is
 all of its weights, and `auto` the platform's choice, more steps for a dataset an official template's do not see once.
+`--budget 20`, in place of `--steps`, trains for as many as $20 pays for. `--online` deploys what it learned.
 
 Run the training in the background: it is followed for hours, and one whose command is ended goes on, and is billed.
-`sequence training status <name>-v1` says its step and its cost, and `sequence training stop <name>-v1` stops it and
-keeps what it has learned.
+`sequence training status <name>-v1` says its step and cost; `stop <name>-v1` stops it and keeps what it learned.
 
 Every option is at https://generalsequences.com/docs/open-source/how-do-i-train-a-policy-on-my-own-data/.

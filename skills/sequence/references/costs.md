@@ -5,7 +5,7 @@
 | | Billed |
 |---|---|
 | `sequence deploy` | the machine that builds and checks it, by the second, whether it ends ready or failed |
-| a robot connected, your own test among them | one worker, from its machine's start until 5 minutes after the last robot leaves, and a GPU for 60 seconds at least |
+| a robot connected, your own test among them | one worker, from its machine's start until 5 minutes after the last robot leaves, and a GPU for 60 seconds at least (5 minutes on some H100 machines) |
 | nobody connected | nothing |
 | a training with `--gpu` | its machine, from when it is on until the training ends; nothing while it waits for a card |
 | kept, while the deployment exists | its copy of the weights and its image: $0.12 per GB a month, past the account's first 100 GB |

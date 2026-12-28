@@ -40,8 +40,8 @@ import numpy as np
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
-__all__ = ["Found", "action_of", "check", "columns_named", "data_files", "listed", "no_action", "observed",
-           "one_number", "passed_by", "read_info"]
+__all__ = ["Found", "action_of", "check", "columns_named", "data_files", "listed", "names_of", "no_action", "observed",
+           "one_number", "passed_by", "read_info", "says_nothing", "unasked_said"]
 
 _VISUAL = ("video", "image")
 _ACTION = ("action", "actions")                     # the column of what a robot was sent: LeRobot's, openpi's scripts'
@@ -64,6 +64,9 @@ _SHORT_S = 1.0                  # an episode shorter than this holds hardly one 
 _STILL = 0.01                   # of the dataset's range: an episode in which every number moves by less is still
 _MOVES = 0.03                   # of how far a number goes in its episode: as far from where it began, it has moved
 _STANDS_S = 0.5                 # a robot that stands as long before it moves is worth a word
+_TOLD = 0.1                     # of how far a number of the action goes in the dataset: as far, it is told to move
+_HELD = 0.005                   # of how far most of the action's go: one that goes no farther is held, and shakes
+UNASKED = "unspecified"         # the task that is recorded of a robot that sent none (engine/lerobot_writer)
 _THREADS = 8
 
 
@@ -101,6 +104,16 @@ class Found:
         if len(why) == len(self.frames):
             raise InvalidRequest(f"{self.folder}: {_none_of(why)}")
         return why
+
+    def tasks_of(self, episode: int) -> list:
+        """The task_index of each task of an episode: of one whose robot was asked after it began, what it was asked."""
+        own = self.episode_tasks.get(episode, [])
+        return [t for t in own if t not in self.tasks or not says_nothing(self.tasks[t])] or own
+
+    def unasked(self) -> list:
+        """The episodes that say nothing of what their robot was asked to do."""
+        said = {t for t, words in self.tasks.items() if not says_nothing(words)}
+        return [n for n, own in self.episode_tasks.items() if own and not said.intersection(own)]
 
     def idle_start(self) -> dict:
         """How many of its episodes begin with the robot standing still, and for how long (idle_start)."""
@@ -176,10 +189,13 @@ def with_numpy(needs: str = "a LeRobot dataset is parquet files, and") -> None:
                              hint=f"pip install {fits}") from None
 
 
-def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = True) -> Found:
+def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = True,
+          action_column: str | None = None, state_column: str | None = None,
+          camera_columns: set[str] | None = None) -> Found:
     """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
     is no such dataset. `videos=False`: of one whose videos are not here, everything but them. `pictures=False`: of one
-    whose data files hold none of their pictures' bytes here, everything but which episodes are one again."""
+    whose data files hold none of their pictures' bytes here, everything but which episodes are one again.
+    `camera_columns` limits camera validation to the views the policy reads."""
     with_numpy()
     try:
         import pyarrow  # noqa: F401
@@ -187,7 +203,7 @@ def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = Tr
         raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                              hint="pip install 'sequence-ai[data]'") from None
     with _reading(Path(folder)):
-        return _Check(Path(folder), videos, pictures).run()
+        return _Check(Path(folder), videos, pictures, action_column, state_column, camera_columns).run()
 
 
 @dataclass
@@ -217,16 +233,25 @@ class _Rows:
 class _Check:
     """One look through a dataset."""
 
-    def __init__(self, folder: Path, opened: bool, pictures: bool) -> None:
+    def __init__(self, folder: Path, opened: bool, pictures: bool,
+                 action_column: str | None, state_column: str | None, camera_columns: set[str] | None) -> None:
         self.folder, self.opened, self.pictures, info = folder, opened, pictures, read_info(folder)
         self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
-        self.action = action_of(info["features"])
+        self.action = action_column or action_of(info["features"])
+        self.state = state_column or "observation.state"
         own = observed(info["features"])
+        if state_column is not None:
+            own[state_column] = info["features"][state_column]
         # what says the robot moves: its action, which may be one velocity all along, and where it is
-        self.moves = [self.action, *(k for k in own if k == "observation.state" or not k.startswith("observation."))]
+        self.moves = [self.action, *(k for k in own if k in (state_column, "observation.state")
+                                   or not k.startswith("observation."))]
         seen = {k: f for k, f in info["features"].items() if k in own or k == self.action}
-        self.found = Found(folder, info, unread={**passed_by(info["features"]),
-                                                 **{k: _unread(f) for k, f in seen.items() if _unread(f)}})
+        unread = passed_by(info["features"])
+        unread.pop(state_column, None)
+        if camera_columns is not None:
+            unread.update({k: "the policy does not read this camera" for k, f in seen.items()
+                           if f["dtype"] in _VISUAL and k not in camera_columns})
+        self.found = Found(folder, info, unread={**unread, **{k: _unread(f) for k, f in seen.items() if _unread(f)}})
         seen = {k: f for k, f in seen.items() if k not in self.found.unread}
         self.videos = [k for k, f in seen.items() if f["dtype"] == "video"]
         self.images = [k for k, f in seen.items() if f["dtype"] == "image"]
@@ -361,7 +386,7 @@ class _Check:
         digest, wrong, blank = hashlib.blake2b(digest_size=16), [], {}
         for c, width in self.numbers.items():
             why = _unfit(c, *held[c], width)
-            if why and c not in (self.action, "observation.state") and np.isnan(held[c][0]).all() and held[c][1].all():
+            if why and c not in (self.action, self.state) and np.isnan(held[c][0]).all() and held[c][1].all():
                 blank[c] = why
             elif why:
                 wrong.append(why)
@@ -513,7 +538,7 @@ class _Check:
     def _held(self, rows: _Rows, begin: float, end: Optional[float], times: np.ndarray, sizes: np.ndarray) -> str:
         """Why an episode's frames are not in its video from `begin` on; empty where each is."""
         half, at = 0.5 / self.fps, begin + np.arange(rows.n) / self.fps
-        k = np.searchsorted(times, at - half, side="right")         # the frame a reader takes: the first after that
+        k = np.searchsorted(times, at - half, side="right")         # the first of the frames shown in each one's time
         there = np.append(times, np.inf)[k] < at + half
         if not there.all():
             return f"the video has {int(there.sum()) or 'none'} of its {rows.n} frames"
@@ -543,11 +568,63 @@ class _Check:
             if alike and self._compared() and self._stills(alike[0]) == self._stills(n):
                 self._odd(n, f"it is episode {alike[0]} again, byte for byte")
             alike.append(n)
+        self._read_still(rows, low, high)
+        unasked = [n for n in self.found.unasked() if n in rows]
+        if len(unasked) < len(rows) and unasked:        # where none is asked anything, no policy need read it
+            self._odd(None, unasked_said(unasked, len(rows)))
         paces = [r.pace for r in rows.values() if r.pace]
         if paces and not self.videos and not 0.9 < np.median(paces) / self.fps < 1.1:
             self._odd(None, f"its timestamps are {np.median(paces):.3g} frames a second, and meta/info.json says "
                             f"{self.fps:g}")
         self.found.suspicious.sort(key=lambda each: -1 if each["episode"] is None else each["episode"])
+
+    def _read_still(self, rows: Mapping, low: np.ndarray, high: np.ndarray) -> None:
+        """The numbers of the robot's state that stay the very same through an episode while its action moves them: of a
+        joint that is not read any more, a policy learns that what it is told does nothing. `low`, `high`: the least and
+        the most of every number in each of `rows`."""
+        # where the numbers of each column begin among all of them
+        begins = dict(zip(self.numbers, np.cumsum([0, *self.numbers.values()]).tolist()))
+        if not {self.state, self.action} <= begins.keys():
+            return
+        with np.errstate(invalid="ignore"):                         # of a column nobody filled in
+            goes = high.max(axis=0) - low.min(axis=0)
+            most = np.quantile(goes[begins[self.action]:][:self.numbers[self.action]], 0.75)
+            still, told = low == high, high - low > np.maximum(_TOLD * goes, _HELD * most)
+        long = np.array([r.n / self.fps >= _SHORT_S for r in rows.values()])
+        numbers = np.array(list(rows))
+        for state, action, here, by in self._joints(begins[self.state], begins[self.action]):
+            found = np.flatnonzero(still[:, state] & told[:, action] & long)
+            if len(found) == len(rows) > 1:
+                stays = ("does not move in any episode" if np.ptp(low[:, state]) else
+                         f"stays at {low[0, state]:.4g} in every episode")
+                self._odd(None, f"{here} {stays}, while {by} goes from {low[:, action].min():.4g} to "
+                                f"{high[:, action].max():.4g}")
+                continue
+            for k in found:
+                self._odd(int(numbers[k]), f"{here} stays at {low[k, state]:.4g} all along, while {by} goes from "
+                                           f"{low[k, action]:.4g} to {high[k, action]:.4g}")
+
+    def _joints(self, state: int, action: int) -> Iterator[tuple]:
+        """(where a number of the robot's state is among all of them, where the one of its action is that moves the same
+        joint, how each is said): those of one name. `state`, `action`: where the numbers of the two begin.
+        WHY never by their place: a state of poses and an action of steps are as many numbers, and connect(record=)
+        writes a state in the order of its names and an action in that of the robot's own."""
+        read, sent = self._called(self.state), self._called(self.action)
+        for i, name in enumerate(read):
+            if read.count(name) == sent.count(name) == 1:
+                j = sent.index(name)
+                yield state + i, action + j, f"{self.state}[{i}] ({name})", f"{self.action}[{j}]"
+
+    def _called(self, column: str) -> tuple:
+        """What the dataset calls each number of a column, in order; none where it says no more than their places."""
+        names = names_of(self.found.info["features"][column])
+        if not names and column == self.action:
+            # where connect(record=) keeps an action's: a file that is not here, or not whole, is no error of the data
+            with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+                sent = json.loads((self.folder / "meta" / "capture.json").read_text()).get("action")
+                names = tuple(".".join(map(str, keys)) for keys in sent)
+        numbered = tuple(f"motor_{i}" for i in range(len(names)))           # as LeRobot's port of Open X-Embodiment has
+        return names if len(names) == self.numbers[column] and names != numbered else ()
 
     def _compared(self) -> bool:
         """Whether all that tells two episodes apart is here to be read."""
@@ -588,6 +665,20 @@ def _idle(parts: Sequence[np.ndarray]) -> int:
 
 # what follows idle_said where a training is near
 IDLE_HOW = "from those steps a policy can learn to stand still. @loss(skip_idle_start=True) leaves them out"
+
+
+def says_nothing(task: Any) -> bool:
+    """Whether a dataset's task is no words of what its robot was asked to do: a v2.1 may write a null."""
+    return not isinstance(task, str) or task.strip() in ("", UNASKED)
+
+
+def unasked_said(unasked: Sequence[int], episodes: int) -> str:
+    """Which of so many `episodes` do not say what their robot was asked to do, in a sentence; "" where none is."""
+    if len(unasked) == episodes:
+        return "no episode says what the robot was asked to do" * bool(unasked)
+    named, others = _named(unasked)
+    return (f"{len(unasked):,} of {episodes:,} episodes do not say what the robot was asked to do: "
+            f"{', '.join(named)}{f' and {others:,} more' if others else ''}") * bool(unasked)
 
 
 def idle_start(waits_s: np.ndarray) -> dict:
@@ -664,6 +755,16 @@ def action_of(features: Iterable[str]) -> Optional[str]:
     """The column of a dataset's actions: `action`, as LeRobot names it, else `actions`, as openpi's scripts that write
     a dataset do. None where it has neither."""
     return next((name for name in _ACTION if name in features), None)
+
+
+def names_of(feature: Mapping) -> tuple:
+    """The names a dataset gives the numbers of one of its columns, in order: a list of them, or lists of them under
+    what they are of ({"motors": [...]}); none where it names no number, or not each."""
+    names = feature.get("names") or []
+    if isinstance(names, Mapping):
+        names = [name for held in names.values() if isinstance(held, list) for name in held]
+    shape = feature.get("shape") or [1]
+    return tuple(map(str, names)) if len(shape) == 1 and len(names) == shape[0] else ()
 
 
 def columns_named(features: Iterable[str], name: str) -> list:

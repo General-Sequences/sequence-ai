@@ -273,6 +273,12 @@ class ImageSpec(BaseModel):
 
     clear_entrypoint: bool | None = None
 
+
+
+
+    clones: dict[Annotated[str, Field(min_length=3, max_length=512)],
+                 Annotated[str, Field(pattern=r"^([0-9a-f]{40}|[0-9a-f]{64})?$")]] | None = Field(None, max_length=16)
+
     @model_validator(mode="after")
     def _base_xor_dockerfile(self) -> "ImageSpec":
 

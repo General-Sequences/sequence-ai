@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,7 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     held = {k: f for k, f in features.items() if k == action or k in seen and k not in found.unread and
             not any(f"{name}.".startswith(k.removeprefix("observation.") + ".") for name in parts)}
     pictures = [k for k, f in held.items() if f["dtype"] in ("video", "image")]
-    of_task = [found.tasks.get(t, f"task {t}") for own in found.episode_tasks.values() for t in own]
+    of_task = [found.tasks.get(t, f"task {t}") for n in found.episode_tasks for t in found.tasks_of(n)]
     return {"folder": os.fspath(folder), "version": found.info["codebase_version"], "episodes": len(found.frames),
             "frames": frames, "seconds": round(frames / found.info["fps"], 3), "fps": found.info["fps"],
             "cameras": {k: list(_size(held[k])) for k in pictures},
@@ -106,12 +107,15 @@ def episodes_named(words: Sequence[str]) -> Iterable[int]:
 def shown_lines(shown: Mapping) -> list:
     """What data_show returns, in the lines `sequence data show` prints."""
     from sequence_ai.act.waits import _span
-    from sequence_ai.engine.lerobot_check import idle_said
+    from sequence_ai.engine.lerobot_check import idle_said, says_nothing
 
     start = idle_said(shown["idle_start"], shown["episodes"])
     numbers = {k: "x".join(map(str, shape)) for k, shape in shown["numbers"].items()}
     counts = (("succeeded", "succeeded"), ("failed", "failed"), ("unlabelled", "not labelled"))
-    tasks = [f"{task} ({n:,})" for task, n in sorted(shown["tasks"].items(), key=lambda t: -t[1])]
+    of_task: Counter = Counter()
+    for task, n in shown["tasks"].items():
+        of_task["none said" if says_nothing(task) else task] += n
+    tasks = [f"{task} ({n:,})" for task, n in of_task.most_common()]
     lines = [f"{shown['folder']}: LeRobot {shown['version']}, {shown['episodes']:,} episodes, {shown['frames']:,} "
              f"frames, {_span(shown['seconds'])} at {shown['fps']:g} frames a second",
              "  cameras: " + (", ".join(f"{k} {h}x{w}" for k, (h, w) in shown["cameras"].items()) or "none"),

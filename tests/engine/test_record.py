@@ -10,7 +10,10 @@ of an episode a server saves, what else its state holds, none of it cut, made st
 """
 from __future__ import annotations
 
+import enum
+import json
 import types
+from collections import Counter, OrderedDict, defaultdict, deque, namedtuple
 
 import numpy as np
 import pytest
@@ -120,3 +123,84 @@ def test_an_episodes_state_at_its_end_is_all_its_code_kept_and_its_plans_not_the
     big = got["state"].pop("big")
     assert got["state"] == {"task": "pick up the cup", "seq.plans": [{"step": 0, "value": {"instruction": "reach"}}]}
     assert big.nbytes == 2**20 and got["skipped"] == ["model"]   # none of it cut: only what is no data is left out
+
+
+def _carried(value):
+    """`value`, kept in an episode's state, as a server of another machine has it - what is said of its types JSON
+    between the two - and all that was said of it."""
+    ep = Episode("e1")
+    ep.state["it"] = value
+    got = record.state_of(ep)
+    assert got["state"]["it"] == record.storable(value)[0] if isinstance(value, (dict, tuple)) else True
+    return record.as_it_was(got["state"], json.loads(json.dumps(got.get("types"))))["it"], got
+
+
+def _same(one, other) -> bool:
+    """Equal, and each part of the same type."""
+    if type(one) is not type(other):
+        return False
+    if isinstance(one, dict):
+        return [*one] == [*other] and all(type(a) is type(b) for a, b in zip(one, other)) and \
+            all(_same(one[k], other[k]) for k in one) and \
+            getattr(one, "default_factory", None) is getattr(other, "default_factory", None)
+    if isinstance(one, (list, tuple)):
+        return len(one) == len(other) and all(map(_same, one, other))
+    if hasattr(one, "dtype"):
+        return one.dtype == other.dtype and one.shape == other.shape and bool((one == other).all())
+    return one == other
+
+
+@pytest.mark.parametrize("value", [
+    (1, 2.5), {"pair": (1, [2, (3,)]), "list": [1, 2]}, [(k, k + 0.5) for k in range(4)], [(1, 2), 3, "x"],
+    {3: "cup", 7: "plate"}, {(0, 1): "free", (2, 3): None}, {1.5: True, True: 0, None: "none"}, {"a": {2: {4: (5,)}}},
+    OrderedDict([("b", 1), ("a", (2,))]), Counter({"cup": 2}), defaultdict(int, {"cup": 2}),
+    defaultdict(list, {3: [(1,)]}),
+    np.float32(0.5), np.int64(3), np.bool_(True), np.array(1.5, np.float32), {"n": [np.float64(2.0), 2.0]},
+    np.arange(6, dtype=np.int16).reshape(2, 3), bytearray(b"ab"), b"ab", [], {}, (), None, "x"], ids=str)
+def test_what_an_episodes_state_holds_is_what_it_was_where_it_goes_on(value):
+    back, got = _carried(value)
+    assert _same(back, value), (back, got)
+    assert got["skipped"] == [] and "changed" not in got
+
+
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16", "float16", "int64", "bool"])
+def test_a_torch_tensor_is_one_of_its_dtype_again_and_its_policys_to_write_into(dtype):
+    torch = pytest.importorskip("torch")
+    for value in (torch.ones(2, 3, dtype=getattr(torch, dtype)), torch.tensor(1, dtype=getattr(torch, dtype))):
+        back, got = _carried(value)
+        assert isinstance(back, torch.Tensor)
+        assert (back.dtype, back.device, back.shape) == (value.dtype, value.device, value.shape)
+        assert torch.equal(back, value) and back.fill_(0).sum() == 0
+        assert isinstance(got["state"]["it"], np.ndarray)       # as a server from before the types were said reads it
+
+
+Pose = namedtuple("Pose", "x y")
+
+
+class Color(str, enum.Enum):
+    RED = "red"
+
+
+@pytest.mark.parametrize("value, reads", [
+    ({"p": Pose(1, 2)}, {"p": [1, 2]}), ({"c": Color.RED}, {"c": "red"}),
+    ({"m": {Color.RED: 1}}, {"m": {str(Color.RED): 1}}),
+    ({"m": {1: "one", "1": "text"}}, {"m": {"1": "text"}}), ({"d": defaultdict(lambda: 7, {"a": 1})}, {"d": {"a": 1}})],
+    ids=["a class of its own", "an enum", "a key of a class of its own", "two keys of one name", "its own default"])
+def test_what_comes_back_as_another_type_is_named(value, reads):
+    back, got = _carried(value)
+    assert back == reads and got["skipped"] == []
+    assert len(got["changed"]) == 1 and got["changed"][0].startswith(f"it.{next(iter(value))}")
+
+
+def test_what_is_left_out_is_named_and_what_is_beside_it_is_kept():
+    torch = pytest.importorskip("torch")
+    back, got = _carried({"ids": {1, 2}, "last": deque([1], maxlen=2), "s": torch.eye(2).to_sparse(), "ok": (1,),
+                          5: [object(), (2,)]})
+    assert back == {"ok": (1,), 5: [None, (2,)]}
+    assert got["skipped"] == ["it.ids", "it.last", "it.s", "it.5[0]"] and "changed" not in got
+
+
+def test_a_list_of_things_alike_says_their_type_once():
+    ep = Episode("e1")
+    ep.state["path"] = [(k, k) for k in range(5000)]
+    assert len(json.dumps(record.state_of(ep)["types"])) < 100

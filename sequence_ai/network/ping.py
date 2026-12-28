@@ -24,10 +24,10 @@ WebSocket server sends its next ping one interval after the last one (after its 
 implementation), so the robot is silent for the interval plus one RTT at most: an interval under 200 ms is sufficient
 on a link of any length, and at 100 ms a ping that is lost
 still leaves the next one inside the limit. Measured on a link of 11.7 ms: pings
-190 ms apart still kept the window (an upload after a pause took 1.18 round trips) and pings 250 ms apart did not
+190 ms apart still kept the window (an upload after a pause took 1.18 times the RTT) and pings 250 ms apart did not
 (2.04); 25 to 190 ms apart measured the same.
 
-When it helps: uploads after a pause went from 3.0 round trips to 1.1 (100 KB and 500 KB) and 1.25 (1 MB), on a
+When it helps: uploads after a pause went from 3.0 times the RTT to 1.1 (100 KB and 500 KB) and 1.25 (1 MB), on a
 link of 11.7 ms and on a longer one.
 
 What it cannot do: a server that answers one HTTP/1.1 request with one response cannot send anything unsolicited. There

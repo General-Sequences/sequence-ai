@@ -113,7 +113,7 @@ def test_a_size_served_too_few_times_is_its_forward_and_the_servers_own_handling
     assert slack.Served().post_ms(2, slack.Table()) is None                   # nothing timed at all
 
 
-def test_a_batchs_typical_time_is_its_median_as_served_and_before_that_its_forwards_and_the_handlings():
+def test_a_batchs_typical_time_is_its_mean_as_served_and_before_that_its_forwards_and_the_handlings_medians():
     table, served = _timed(FORWARD), slack.Served()
     assert served.typical_ms(2, table) == pytest.approx(FORWARD[2])
     for took in (150.0, 160.0, 190.0):
@@ -123,7 +123,61 @@ def test_a_batchs_typical_time_is_its_median_as_served_and_before_that_its_forwa
     for _ in range(slack.SERVED_MIN):
         served.add(2, 140.0, FORWARD[2])
     assert served.typical_ms(2, table) == pytest.approx(140.0)
+    for _ in range(slack.SERVED_MIN):
+        served.add(2, 180.0, FORWARD[2])
+    assert served.typical_ms(2, table) == pytest.approx(160.0) and served.post_ms(2, table) == pytest.approx(180.0)
     assert slack.Served().typical_ms(2, slack.Table()) is None
+    uneven = _timed({1: 93.0})
+    for took in [140.0] * 8 + [190.0] * 2:
+        uneven.add(2, took)
+    assert slack.Served().typical_ms(2, uneven) == 140.0 and slack.Served().post_ms(2, uneven) == 190.0
+
+
+# 40 valid steps a response at 15 Hz, the next requested at the 15th: a request a second, 1667 ms left as it is sent
+ONCE_A_SECOND = slack.playback(hz=15.0, valid_len=40, replan_at=15)
+
+
+def _batches(size: int, took: list, served: "slack.Served | None" = None) -> slack.Served:
+    """A server's answers to the batches of `size` it ran one after another, each of them `took` ms after its batch was
+    dispatched."""
+    served = served or slack.Served()
+    for ms in took:
+        for _ in range(size):
+            served.add(size, ms, ms)
+    return served
+
+
+def _serves(robots: int, served: slack.Served, forward: dict) -> bool:
+    """Whether a replica serves that many robots, 100 ms away, in batches of 1 and 2."""
+    return slack.in_time(_timed(forward), ONCE_A_SECOND, [100.0] * robots, sizes=[1, 2], served=served)
+
+
+def test_a_replica_whose_batches_take_one_of_two_times_is_loaded_by_both():
+    """A policy whose batches of 2 take 144 or 186 ms, by which of its robots share one: three of each a second, as one
+    GPU ran them for twelve robots. They fill 990 ms of each second, where six at their median were 864 to 1116 by which
+    of the two came last, and the requests of twelve robots seated by the shorter one queued up for good."""
+    for took in ([144.0, 144.0, 144.0, 186.0, 186.0, 186.0] * 6, [186.0, 144.0] * 16, [144.0, 186.0] * 16):
+        served = _batches(2, took)
+        assert served.typical_ms(2, _timed(FORWARD)) == pytest.approx(165.0, abs=2.0)
+        assert _serves(10, served, {1: 93.0, 2: 140.0}) and not _serves(12, served, {1: 93.0, 2: 140.0})
+
+
+@pytest.mark.parametrize("size, batches", [(1, 8), (2, 4), (2, 9), (4, 2), (4, 5), (8, 8), (16, 4)])
+def test_one_slow_batch_among_the_few_a_size_was_served_in_is_no_load(size, batches):
+    """Its requests are more than a tenth of them: the slowest batch alone is left out, however few they are."""
+    for slow in range(batches):
+        took = [150.0] * batches
+        took[slow] = 2000.0
+        assert _batches(size, took).typical_ms(size, _timed(FORWARD)) == 150.0
+
+
+def test_a_batch_or_two_of_two_seconds_among_the_latest_cost_no_robot_its_seat():
+    """Each request counts for no more than the p90 of them, which one or two slow batches of 32 do not move."""
+    even = _batches(2, [150.0] * 32)
+    for slow in (1, 2):
+        served = _batches(2, [150.0] * (32 - slow) + [2000.0] * slow)
+        assert served.typical_ms(2, _timed(FORWARD)) == even.typical_ms(2, _timed(FORWARD)) == 150.0
+        assert _serves(10, served, {1: 93.0, 2: 140.0}) and _serves(10, even, {1: 93.0, 2: 140.0})
 
 
 # ── what a robot reports about itself ────────────────────────────────────────────────────────────────────────────────

@@ -277,8 +277,6 @@ def concurrent(fn: Any = None, *, sizes: Any = None, collate: Any = True) -> Cal
                                     f"stacking it - or False, the acts as a list for its own code to batch; got "
                                     f"{collate!r}")
 
-
-
     declared = {"sizes": list(sizes), "collate": collate}
 
     def decorator(target: Any) -> Any:
@@ -299,9 +297,7 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
     """`@sequence_ai.policy(hz=..., action_chunk_valid_len=..., ...)` — capture the policy's declaration and register
     the class.
 
-    WHY it must be called with parens (never bare `@sequence_ai.policy`): a policy has no valid zero-arg form — at
-    minimum `hz` is required — so a bare application is always a mistake. Where it runs is none of it: `sequence serve`
-    serves it on the machine it is typed on, `sequence deploy <folder> --gpu L4` on the platform's card.
+    Call it with parentheses. Policies need `hz` unless they opt into the dataset's cadence with `use_robot_io`.
     """
     from seq._partial import keeping, refused
 
@@ -320,8 +316,6 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
         kwargs = _deploy_kwargs_dropped(kwargs)
 
         _reject_bad_kwarg_names(kwargs, made_in=sys._getframe(1).f_globals.get("__file__"))
-        if "hz" not in kwargs:
-            raise PolicyDefinitionError(HZ_NEEDED)
         bad = None
     except PolicyDefinitionError as exc:
         if not keeping():
@@ -335,6 +329,11 @@ def policy(*args: Any, **kwargs: Any) -> Callable[[_T], _T]:
 
         if bad is not None:
             return refused(cls, _REG_ATTR, bad)
+        if "hz" not in kwargs and not callable(getattr(cls, "use_robot_io", None)):
+            error = PolicyDefinitionError(HZ_NEEDED)
+            if keeping():
+                return refused(cls, _REG_ATTR, error)
+            raise error
         handle = _handle_as_base(cls)
         if handle is not None:
 

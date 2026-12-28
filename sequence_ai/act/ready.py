@@ -103,9 +103,10 @@ class _Ready:
         While a worker's start is getting its GPU it is (False, None), and the returned Ready's eta_unknown is
         "waiting_for_card", since how long that takes is not known in advance. Once it has its GPU, eta counts down to
         when the start should serve, and only ever down. A deployment on CPU does the same, with a machine in place of
-        the GPU. Past what its start should take it is None and `eta_unknown` is "past_expected"; where the platform has
-        no estimate it is a typical cold start, 120 s. The `stage` of GET /v1/act/ready's answer says where the start
-        is: "card", "boot", "files" or "loading".
+        the GPU. Past what its start should take it is None and `eta_unknown` is "past_expected", or "no_history" for a
+        deployment that has started fewer than three times; where the platform has no estimate it is a typical cold
+        start, 120 s. The `stage` of GET /v1/act/ready's answer says where the start is: "card", "boot", "files" or
+        "loading".
 
         The answer is for this robot: while it waits in line - put there by its connect, its deployment holding its
         `max_gpus` with every slot taken, or its `max_robots` connected - `ready` is False though a worker is up. The returned `Ready` then says where

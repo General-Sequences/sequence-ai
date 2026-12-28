@@ -363,8 +363,8 @@ def test_a_robot_is_seated_at_its_first_act_and_one_that_would_be_late_beside_it
     assert _refusal(again) == words
     assert words.startswith("this server cannot answer this robot within the 350 ms left of each answer as a robot "
                             "asks for the next (7 of 15 steps at 20 Hz) beside the 1 robot it serves, however their "
-                            "requests fall, with this robot at the round trip it reports (a batch takes 1: ")
-    assert " ms away" not in words                                    # no robot's round trip as a number
+                            "requests fall, with this robot at the network latency it reports (a batch takes 1: ")
+    assert " ms away" not in words                                    # no robot's network latency as a number
     assert words.endswith("Serve it from a GPU nearer it, or from this one once the others have stopped: a robot gives "
                           "its place up as its connection closes, or 3 s after its last act")
     assert said["robots"] == 1
@@ -381,8 +381,8 @@ def test_no_robot_is_seated_by_putting_a_seated_one_out():
 
     far, near = _run(go())
     assert far[0] == 200                                              # an empty server seats a robot, however far
-    assert ("seated beside the 1 robot it serves, this robot, at the round trip it reports, would leave one of them "
-            "without its answers within the 350 ms left") in _refusal(near)
+    assert ("seated beside the 1 robot it serves, this robot, at the network latency it reports, would leave one of "
+            "them without its answers within the 350 ms left") in _refusal(near)
     assert " ms away" not in _refusal(near)
 
 
@@ -427,14 +427,14 @@ def test_the_seats_and_a_robot_that_reports_no_round_trip_are_said_at_a_default_
     # the seats said as it starts are an estimate, which changes as robots connect and report their round trips: said
     # so, in the quickstart's sample output too
     seats = [line for line in said if line.startswith("seats ")]
-    assert seats == ["seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes "
-                     "as robots connect, each seated by the round trip it reports"]
+    assert seats == ["seats about 1 robot (an estimate: a default network latency, the warm-up's batch times); it "
+                     "changes as robots connect, each seated by the network latency it reports"]
     quickstart = pathlib.Path(__file__).resolve().parents[2] / "docs" / "quickstart.md"
     assert f"INFO:     {seats[0]}\n" in quickstart.read_text()
     assert a[0] == 200
     words = _refusal(b)
-    assert ("however their requests fall, with this robot at a default round trip, having reported none (a batch "
-            "takes 1: ") in words
+    assert ("however their requests fall, with this robot at a default network latency, having reported none (a "
+            "batch takes 1: ") in words
     assert " ms away" not in words and f"{slack.ROUND_TRIP_MS:.0f} ms" not in words
 
 
@@ -678,8 +678,8 @@ def test_a_ping_looks_for_a_seat_by_the_round_trip_it_says_and_by_the_default_wh
 
     first, (near, none, far), said = _run(go())
     assert first[0] == 200 and near[0] == 200
-    assert "with this robot at a default round trip, having reported none (" in _refusal(none)
-    assert "with this robot at the round trip it reports (" in _refusal(far)
+    assert "with this robot at a default network latency, having reported none (" in _refusal(none)
+    assert "with this robot at the network latency it reports (" in _refusal(far)
     assert said["robots"] == 1                                        # the ping that found a seat took none
 
 

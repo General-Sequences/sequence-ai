@@ -1,0 +1,167 @@
+"""
+What `sequence run` asks the platform: what the policy reads and answers, the pictures its cameras took as it was
+recorded, what its GPU costs. All of it is read with no GPU started; connect() alone starts one.
+"""
+from __future__ import annotations
+
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from seq.run.needs import Needs
+from sequence_ai._core.money import price as amount
+from sequence_ai._core.names import segment
+from sequence_ai._core.transport import Transport
+from sequence_ai.base.constants.serving import IDLE_S
+from sequence_ai.errors import PermissionDenied, SequencesError, Unavailable
+
+
+@dataclass(frozen=True)
+class Price:
+    """What the policy's GPU costs while it is on."""
+
+    card: Optional[float]
+    hour: Optional[float]
+    idle_s: float
+
+    def said(self) -> str:
+        if self.card:
+            return f"{amount(self.card)} an hour + CPU and memory"
+        if self.hour:
+            return f"{amount(self.hour)} an hour" + ("" if self.idle_s else ", only while your arm is connected")
+        return "billed by the second"
+
+    def of(self, seconds: float) -> Optional[str]:
+        """What `seconds` of it come to, to the cent: "about $0.08". None where the platform gave no price."""
+        if not self.hour:
+            return None
+        cents = round(self.hour * max(0.0, seconds) / 36)
+        return f"about ${cents / 100:.2f}" if cents else "less than $0.01"
+
+
+class Bill:
+    """The seconds of a GPU this run is billed for: from when one is on for it until it is given back, and then for as
+    long as that one stays on with no robot - in which a connection made again finds the same one."""
+
+    def __init__(self, price: Price) -> None:
+        self.price = price
+        self._before, self._since, self._off = 0.0, None, None
+
+    def on(self, at: float) -> None:
+        if self._off is None or at >= self._off:
+            self._before = self.seconds(at)
+            self._since = at
+        self._off = None
+
+    def given_back(self, at: float) -> None:
+        self._off = at + self.price.idle_s
+
+    def seconds(self, now: float) -> float:
+        return self._before + (max(0.0, min(now, self._off or now) - self._since) if self._since is not None else 0.0)
+
+    def so_far(self) -> Optional[str]:
+        return self.price.of(self.seconds(time.time()))
+
+    def is_on(self) -> bool:
+        """Whether a GPU is on for it now, or for a while yet."""
+        return self.billed and (self._off is None or time.time() < self._off)
+
+    @property
+    def billed(self) -> bool:
+        return self._since is not None
+
+
+class Platform:
+    """The platform as a key that runs policies alone may ask it - the one kind to leave on a robot's computer: besides
+    connecting, one route and the pictures it names."""
+
+    def __init__(self, key: str, base_url: Optional[str] = None) -> None:
+        self._key, self._base_url = key, base_url
+        self._t = Transport(key, base_url)
+
+    def close(self) -> None:
+        self._t.close()
+
+    def of(self, name: str) -> Tuple[Optional[Needs], Price]:
+        """What `name` reads and answers - None for a policy that was not trained from recordings, which says neither -
+        and what its GPU costs."""
+        said = self._robot_io(name)
+        price, robot_io, idle = said.get("price") or {}, said.get("robot_io"), said.get("idle_timeout")
+        return Needs.of(name, robot_io) if robot_io else None, Price(
+            card=_number(price.get("gpu_usd_per_hour")), hour=_number(price.get("usd_per_hour")),
+            idle_s=0.0 if idle == 0 else _number(idle) or IDLE_S)
+
+    def on_since(self, name: str, asked: float) -> Optional[float]:
+        """Since when this run is billed for a GPU of `name`: `asked`, when it asked for one, or later, when one started
+        for it; None while none is on. Both time.time()."""
+        on = _when(self._robot_io(name).get("on_since"))
+        return None if on is None else max(asked, on)
+
+    def _robot_io(self, name: str) -> Dict[str, Any]:
+        return self._t.get(f"/v1/deployments/{segment(name)}/robot-io")
+
+    def names(self) -> Optional[List[str]]:
+        """The account's own policies, by name; None with a key that runs policies alone, which is not told."""
+        try:
+            rows = self._t.get("/v1/deployments").get("data") or []
+        except PermissionDenied:
+            return None
+        return sorted(str(row["name"]) for row in rows if isinstance(row, dict) and row.get("name"))
+
+    def answers(self) -> bool:
+        """Whether the platform is reached from this computer now."""
+        try:
+            self.names()
+        except Unavailable:
+            return False
+        except SequencesError:
+            pass
+        return True
+
+    def samples(self, needs: Needs) -> Dict[str, List[np.ndarray]]:
+        """What each camera saw as a few of the recordings began, by the key the policy reads it by; a camera with none
+        is not there, and none is where they cannot be had: a person then says which camera is which. Read at the
+        platform's own address alone: the account's key goes with it."""
+        import base64
+        import io
+
+        from PIL import Image
+
+        out: Dict[str, List[np.ndarray]] = {}
+        if not needs.samples or not needs.samples.startswith("/v1/"):
+            return out
+        try:
+            for key, pictures in (self._t.get(needs.samples).get("cameras") or {}).items():
+                for jpeg in pictures:
+                    with Image.open(io.BytesIO(base64.b64decode(jpeg))) as image:
+                        out.setdefault(key, []).append(np.asarray(image.convert("RGB")))
+        except (SequencesError, OSError, ValueError, TypeError, AttributeError) as exc:
+            print(f"no pictures of the recordings: {exc!r}", file=sys.stderr)
+            return {}
+        return out
+
+    def connect(self, name: str, waiting: Callable[[Optional[int]], None]) -> Any:
+        """A connection to `name`, not waited for: `waiting` is told, every few seconds of its wait, how many robots are
+        ahead of this one in line, or None while its GPU starts. Its pictures go as they are where the line carries
+        that, else as video: two cameras are 40 Mbit/s, and a shop's line has a tenth of it up."""
+        import sequence_ai
+
+        return sequence_ai.connect(name, api_key=self._key, base_url=self._base_url, wait=False, pictures="auto",
+                                   on_warming=lambda waited_s, retry_s: waiting(None),
+                                   on_queue=lambda position, eta_s, waited_s, reason: waiting(position))
+
+
+def _number(said: Any) -> Optional[float]:
+    return float(said) if isinstance(said, (int, float)) and not isinstance(said, bool) and said > 0 else None
+
+
+def _when(said: Any) -> Optional[float]:
+    try:
+        at = datetime.fromisoformat(str(said).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return min(time.time(), (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp())

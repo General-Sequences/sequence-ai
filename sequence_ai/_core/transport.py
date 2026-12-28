@@ -247,8 +247,8 @@ def _no_key(robot_of: Optional[str]) -> str:
     if robot_of:
         return ("no API key. A robot connects with your account's API key: set SEQUENCES_API_KEY to it or pass "
                 "api_key=.... Create a key at "
-                "https://app.generalsequences.com/")
-    return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/"
+                "https://app.generalsequences.com/keys/")
+    return "no API key. Set SEQUENCES_API_KEY or pass api_key=.... Create a key at https://app.generalsequences.com/keys/"
 
 
 

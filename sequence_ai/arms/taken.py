@@ -79,11 +79,12 @@ def frame_said(data: Episodes, i: int) -> str:
 class Taken:
     """The frames of a dataset recorded with an arm, and the answers behind the steps in them."""
 
-    def __init__(self, data: Episodes, arm: RobotArm, keys: Sequence[Sequence]) -> None:
+    def __init__(self, data: Episodes, arm: RobotArm, keys: Sequence[Sequence], empty: Sequence = ()) -> None:
         """`data`, recorded with `arm`. `keys`: where each number of a step was in it, in the dataset's order; none for
-        a step that is a list or an array. InvalidRequest, saying what to write, where the arm has no
-        answered(command, state) and a step's answer is not to be found without."""
-        self.data, self.name, self.keys = data, arm.name, [tuple(at) for at in keys]
+        a step that is a list or an array. `empty`: where its robot, which was asked nothing in any episode, sent a task
+        with no word in it. InvalidRequest, saying what to write, where the arm has no answered(command, state) and a
+        step's answer is not to be found without."""
+        self.data, self.name, self.keys, self._empty = data, arm.name, [tuple(at) for at in keys], tuple(empty)
         self.took = data.action.astype(float)               # a frame a row, as the motors took them
         self._arm, self._folder = type(arm.instance)(), Path(arm.module.__file__).parent
         # how action() takes an answer: an array, and no dict that holds one; and all its steps, and no fewer
@@ -106,8 +107,11 @@ class Taken:
             columns[c] = data._map(c, i) if blank is None else np.zeros(data.info["features"][c]["shape"], np.float32)
         for c in data.cameras:
             columns[c] = data._picture(c, int(data.episode[i]), i) if blank is None else blank[c]
-        columns["task"] = data.tasks.get(int(data._task_index[i]), "")
-        return data._as_sent(columns)
+        columns["task"] = data.asked(i)
+        sent = data._as_sent(columns)
+        if self._empty:                             # its robot sent a task with no word in it, and so none is kept
+            _nest(sent, self._empty, "")
+        return sent
 
     def answer(self, arm: Any, i: int, raw: Any) -> np.ndarray:
         """The policy's answer that the step of frame i was made of, `raw` what the robot sent then."""

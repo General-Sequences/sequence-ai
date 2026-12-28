@@ -55,7 +55,7 @@ def _same(value: str, choices: Any) -> str | None:
 
 _CLOUD_COMMANDS = frozenset("deploy policy volume secret audit models gpus gpu account storage usage training".split())
 
-_CLOUD_TRAIN = ("--gpu", "--max-usd", "--method", "--steps")
+_CLOUD_TRAIN = ("--gpu", "--max-usd", "--method", "--steps", "--budget", "--online")
 
 
 
@@ -63,8 +63,8 @@ _CLOUD_TRAIN = ("--gpu", "--max-usd", "--method", "--steps")
 
 
 
-_KEY_NOW = ("set SEQUENCES_API_KEY to a key made in the console (https://app.generalsequences.com/): every call is sent "
-            "with it")
+_KEY_NOW = ("set SEQUENCES_API_KEY to a key made in the console (https://app.generalsequences.com/keys/): every call is "
+            "sent with it")
 _REPLACED = {
     **dict.fromkeys(("login", "logout", "profile", "key", "account set", "account delete"), _KEY_NOW),
 
@@ -237,6 +237,8 @@ waits until it can answer, observe() and act().
                             robot connects with connect("http://127.0.0.1:8000", token="...") and the token it
                             prints - from another machine, with this machine's address on your network in place
                             of 127.0.0.1
+  run <policy>              on the computer your arm is plugged into: a policy trained from your LeRobot recordings
+                            drives the arm they were made with. Nothing moves until you press Enter
   check <url|name>          what is on, and what is not, between this machine and a policy server, or a deployment
                             on GS's platform by its name
   init <template> [dir]     start from a policy template (sequence init --list)
@@ -366,6 +368,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the difference from eager mode's answers you accept for the switches above: a number (the "
                         "largest absolute difference), or max_abs=...,mean_abs=...,cosine=...")
 
+    p = sub.add_parser("run", description="Drive an arm with a policy trained from its LeRobot recordings: run it on "
+                                          "the computer the arm and its cameras are plugged into, in the terminal you "
+                                          "recorded in. It finds the arm and the cameras by themselves, and asks where "
+                                          "it is not sure. Nothing moves until you press Enter, and any key stops the "
+                                          "arm where it is.")
+    p.add_argument("name", metavar="policy", help="the policy, by its name on your Inference page")
+    p.add_argument("--task", metavar='"..."', help="what the arm should do, in words like the ones you recorded with "
+                                                   "(default: the recordings' own)")
+
     p = sub.add_parser("train", description="Train a folder's @sequence_ai.policy on this machine, by the loss and the "
                                             "optimizer its class has: @sequence_ai.loss(steps=, batch_size=) on the "
                                             "method that returns a batch's loss, @sequence_ai.optimizer on the one "
@@ -389,6 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--camera", action=_Cameras, type=_camera, default=None, metavar="NAME=ITS",
                    help="read a camera the dataset has under another name: the name the arm or the policy reads, and "
                         "the dataset's own, both without observation.images. (--camera top=up; repeat it for each)")
+    p.add_argument("--task", default=None, metavar="WORDS",
+                   help="what the robot is asked to do in every episode, in place of what the dataset says: --task "
+                        "\"fold the towel\", the words you will send it as it runs (default: the dataset's own)")
     p.add_argument("--name", default=None, help="the policy to train, when the folder holds several")
     p.add_argument("--weights", action="append", default=None, metavar="[PART=]DIR",
                    help="a folder holding the weights to start from, read instead of downloading them; PART=DIR for a "

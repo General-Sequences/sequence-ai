@@ -5,6 +5,7 @@ built as a deployment builds it, with the template's own weights, and a robot co
 the deployment's name.
 
 ```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 # your key: it downloads the weights of the template
 export SEQUENCES_API_KEY=...
@@ -33,7 +34,9 @@ answer_user = policy_user.act()
   `sequence weights get <template>` downloads them alone.
 - It serves the class's `@sequence_ai.infer`: a `@sequence_ai.concurrent` policy's acts in its listed batch
   sizes, stacked into one batch as on the platform.
-- It runs the class's `@sequence_ai.shutdown` when you stop it.
+- It runs the class's `@sequence_ai.shutdown` when you stop it, with Ctrl-C or, as `docker stop` and systemd do, with a
+  `SIGTERM`. It ends within 9 s of that `SIGTERM`, the act it is in and `@sequence_ai.shutdown` done or not, and says
+  which was not; a second signal ends it at once.
 
 ## What it keeps for the next start
 

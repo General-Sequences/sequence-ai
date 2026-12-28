@@ -115,9 +115,11 @@ import warnings
 import weakref
 from collections import defaultdict
 from collections.abc import Mapping, MutableMapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from itertools import zip_longest
 from typing import Any, Callable, Iterator, NamedTuple, Optional
+
+from . import in_front
 
 NOT_A_TENSOR = (bool, int, float, str, type(None))
 # Whether wrapped modules replay their graphs: set it False to time the same model in eager mode, True otherwise.
@@ -848,21 +850,63 @@ class Graphed:
         import torch
 
         self.inner, self.path, self.say, self.bound = inner, path, say, bound
+        self.at: Optional[tuple] = None            # its module and the name of the method it is in front of (install)
+        self.before: Any = _NONE                   # what was there before it
         self.on = True                             # False: every call runs in eager mode, as with ACTIVE False
+        self._anew()
+        self._capture = capture or _Graph
+        self._refuses = getattr(self._capture, "refuses", lambda args, kwargs: None)
+        self._lock = threading.Lock()
+        self._running = threading.local()          # .on while this thread runs its inner, eagerly or under capture
+        self._cuda = torch.cuda.is_available()     # asked once: whether a capture of the policy's own can be under way
+        if bound:
+            _BOUND.add(self)
+        in_front.add(self)
+
+    def _anew(self) -> None:
+        """All that its calls change, as before the first of them: each such attribute is set here, and nowhere else, so
+        that forget() leaves none out."""
         self.graphs: dict = {}
         self.eager: dict = {}                      # a shape's key -> why it runs in eager mode
         self.tried = 0                             # the new shapes it judged: refused or captured, kept or not
         self.full: Optional[str] = None            # once a new shape found MOST_GRAPHS judged: the kind said, once
         self.captures_s: list[float] = []
         self.unkeyed = 0                           # calls with an argument no graph is keyed on, run in eager mode
-        self._capture = capture or _Graph
-        self._refuses = getattr(self._capture, "refuses", lambda args, kwargs: None)
         self._spoiled: set = set()                 # the pools a capture failed in, which none is captured into again
-        self._lock = threading.Lock()
-        self._running = threading.local()          # .on while this thread runs its inner, eagerly or under capture
-        self._cuda = torch.cuda.is_available()     # asked once: whether a capture of the policy's own can be under way
-        if bound:
-            _BOUND.add(self)
+
+    def forget(self, wait_s: float) -> bool:
+        """As before any call (in_front.forget): its graphs are let go of, and what it noted of each shape with them, so
+        that each is captured again as it is asked for. A call of another thread ends first, `wait_s` at the most."""
+        if not self._lock.acquire(timeout=wait_s):
+            raise RuntimeError(f"a call of {self.path or 'its model'} did not end within {wait_s:g} s")
+        try:
+            held = bool(self.graphs)
+            self._anew()
+            return held
+        finally:
+            self._lock.release()
+
+    @property
+    def stands(self) -> bool:
+        """Whether its call runs through it now: in front of its module's method, and on."""
+        return self.on and self.at is not None and vars(self.at[0]).get(self.at[1]) is self
+
+    def take_out(self, wait_s: float = 5.0) -> bool:
+        """Its call runs as it did before install(): what was in front of it then is there again - its class's own where
+        nothing was - and its graphs are gone. One that the policy reaches by a reference of its own (`self.step =
+        self.dit.forward`) runs its inner from now on. A call that another thread is still in after `wait_s` seconds
+        ends with its graphs, which go with it."""
+        module, method = self.at
+        self.on = False
+        if vars(module).get(method) is self:
+            if self.before is _NONE:
+                delattr(module, method)
+            else:
+                setattr(module, method, self.before)
+        _BOUND.discard(self)
+        with suppress(RuntimeError):
+            self.forget(wait_s)
+        return True
 
     def __call__(self, *args, **kwargs):
         if getattr(self._running, "on", False) or _capturing():
@@ -1307,9 +1351,9 @@ def install(inst: Any, paths: list[str], *, say: Callable[[str], Any] = print,
             continue
         graphed = vars(module).get(method)
         if not isinstance(graphed, Graphed):
-            before = vars(module).get(method, _NONE)          # another forward put there before: uninstall's again
+            before = vars(module).get(method, _NONE)          # another forward put there before: take_out's again
             graphed = Graphed(getattr(module, method), path, say=say, capture=capture, bound=whole)
-            graphed.before = before
+            graphed.at, graphed.before = (module, method), before
             setattr(module, method, graphed)   # torch runs the hooks, then this instance attribute, not the class's
         out[path] = graphed
     if not has_gpu:
@@ -1328,13 +1372,7 @@ def uninstall(inst: Any, paths: list[str]) -> list[str]:
             continue
         graphed = vars(module).get(method)
         if isinstance(graphed, Graphed):
-            before = getattr(graphed, "before", _NONE)
-            if before is _NONE:
-                delattr(module, method)
-            else:
-                setattr(module, method, before)
-            _BOUND.discard(graphed)
-            graphed.graphs.clear()
+            graphed.take_out()
             out.append(path)
     return out
 

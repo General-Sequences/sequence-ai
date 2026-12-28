@@ -18,7 +18,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 
 | Part | What it does by default | To change it |
 |---|---|---|
-| The policy's thread | The policy runs on one thread of its own, one call at a time. Acts that arrive meanwhile wait their turn, in order; pings and uploads are not held behind it | always on |
+| The policy's thread | The policy runs on the thread that built it, one call at a time. Acts that arrive meanwhile wait their turn, in order; pings and uploads, on another thread, are not held behind it | always on |
 | Batching | Off: one observation per call | `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])` on `@sequence_ai.infer`: it takes the observations waiting, stacked, and returns a row for each |
 | Seats | With `action_chunk_valid_len` or `action_chunk_replan_at` on `@sequence_ai.policy`, and a `@sequence_ai.sample` to time it on: a robot is let in at its first act only where every robot let in is still answered in time; another robot's act is refused `503`, saying why | leave both out: off |
 | Addresses | Every address of the machine: `0.0.0.0`, and `::` where it has IPv6 | `sequence serve --host 127.0.0.1`: this machine only |
@@ -46,6 +46,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Video | A `sequence_ai.Video` item goes as low-latency video (H.264), a keyframe every second and after anything lost, at crf 23 for every size ([how](#why-each-part-is-on)) | `pictures="auto"` uses the same crf 23 for a marked Video |
 | Pictures | A picture you did not mark (a numpy array H×W×3 of uint8, each side 32 pixels or more, under any key) goes as it is: the policy is handed the very bytes `observe()` was, compressed losslessly on the way (zstd level 1), as the differences between its pixels where the server reads those and that saves time. Nothing compresses it harder: where the connection cannot carry it, you are told once ([how](#why-each-part-is-on)) | `pictures="auto"`: as they are where the connection carries them, else a video keyframe of its own at QP 17, 23 or 28, never coarser. `pictures="keyframes"`: a video keyframe of its own, lossy, at the QP its size sets, whatever the connection |
 | A slow connection | A policy that reads each act's newest observation is sent the newest: one observation on its way at a time and the newest waiting, those between left out. A policy with `@sequence_ai.observe` is sent every one, none left out: where what waits would take over 5 s to go up, or less where you wrote `max_observation_age_s` and your camera goes on after a first refusal, `observe()` raises `Unavailable` saying so. Either way you are told once what your cameras need, what the connection carried and what would keep up | always on |
+| Once your network is back | A policy that reads each act's newest observation is sent the newest, and your robot acts at once. One with `@sequence_ai.observe` goes on in the same episode and is sent each observation your robot made meanwhile, in order. Your robot stands still until they are up: 10 to 15 s after a network that was out for 15 s where your pictures fill half of the connection, half as long where they fill a quarter | `catch_up=False`: your robot acts at once there too. Where the network was out for more than 5 s, what your robot made meanwhile is left out, which a warning says, and its policy begins a new episode from the newest observation: what it remembered is gone |
 | How old the picture an act goes on may be | With `observe=`, 5 s, the policy's own time counted in. Without it only the waits for your policy are bounded, at 5 s: an act may be answered from an older picture where the policy or the connection takes longer | `max_observation_age_s=2.0`: no act is answered from an observation older than that, whatever took the time. Write it for a robot that can hurt someone or break something by moving on an old picture ([what it does](what-does-sequence-ai-do-on-its-own.md)) |
 | Depth and touch | A `sequence_ai.Depth` item goes losslessly; a `sequence_ai.Tactile` image as high-quality video | always on |
 | Compression | Large arrays are compressed where that saves upload time | always on |
@@ -60,14 +61,14 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Two uplinks | Off: one stream, by the default route | `lines=["eth0", "wwan0"]`: a stream by each interface, every observation and act on every line, the first answer used ([how](how-do-i-send-each-act-over-two-uplinks.md)) |
 
 `sequence_ai.connect(url, ...)` opens the stream with every default, and takes `token=`, `fingerprint=`, `lines=`,
-`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `move=`, `limits=`, `record=` and `arm=`, your robot's
-arm by its name on General Sequences, which is read with your key. It returns once the policy can answer, 10 minutes at
-most: `startup_timeout_s=` waits longer, and `wait=False` not at all.
+`pictures=`, `timeout_s=`, `observe=`, `max_observation_age_s=`, `catch_up=`, `move=`, `limits=`, `record=` and `arm=`,
+your robot's arm by its name on General Sequences, which is read with your key. It returns once the policy can answer,
+10 minutes at most: `startup_timeout_s=` waits longer, and `wait=False` not at all.
 
 ## Check what is on
 
 ```bash
-python -m sequence_ai.check http://YOUR_GPU:8000
+python -m sequence_ai.check http://YOUR_GPU:8000 --token "..."
 ```
 
 Against the [Quickstart](quickstart.md)'s server on a Mac, it printed:
@@ -122,23 +123,23 @@ that hands out no example. It exits 0 when no line says `no`.
   is sent every observation, none left out behind its back: where what waits to go would take over 5 s at what the
   connection carried, or nothing on its way was answered for 5 s, `observe()` raises `Unavailable`, saying so, rather
   than queue what no act could be answered from.
-- **Pings.** Linux restarts an idle connection's window, and the next upload then takes extra round trips:
+- **Pings.** Linux restarts an idle connection's window, and the next upload then waits out the network latency more than once:
   [Why does my robot's upload get slow after a pause?](why-does-my-robots-upload-get-slow-after-a-pause.md)
   A ping on the stream is a WebSocket control frame: the server's WebSocket answers it on its own, and an act never
   waits for its answer.
-- **The policy's own thread.** A forward pass takes tens of milliseconds, and on the server's event loop it would hold
-  every ping and every upload for as long. With a 200 ms stand-in model and two robots, a ping waited for the forward
-  pass under way with the model on the event loop, and its p50 was 1.0 ms with the model on its own thread. It does not
-  make a robot's act faster: with one policy, acts wait their turn either way (p50 316 ms against 320 ms in the same
-  test). What serves several robots sooner is batching. CUDA and JAX keep state per thread, so the policy always runs on
-  the same one.
+- **The policy's thread.** A forward pass takes tens of milliseconds, and on the server's event loop it would hold every
+  ping and every upload for as long. With a 200 ms stand-in model and two robots, a ping waited for the forward pass
+  under way with the model on the event loop, and its p50 was 1.0 ms with the model on another thread. It does not make a
+  robot's act faster: with one policy, acts wait their turn either way (p50s 1.3% apart in the same test). What serves
+  several robots sooner is batching. CUDA, JAX and PyTorch keep state per thread, so the policy always runs on the same
+  one: what its constructor sets there, such as `torch.set_default_device()`, holds as it answers.
 - **Server time.** Without it, a slow model looks like a slow link to the robot.
-- **One write.** Behind a tunnel, a response written in two pieces took a round trip more:
+- **One write.** Behind a tunnel, a response written in two pieces waited out the network latency once more:
   [`one_write.py`](../sequence_ai/network/one_write.py).
 - **Batching is off** because it changes what the policy is called with: a list instead of one observation. Turned on,
-  it lets one forward pass serve several robots: one policy took 68.1 ms at batch 1 and 39.6 ms per sample at batch 16
-  on one GPU ([`batcher.py`](../sequence_ai/engine/batcher.py)), and
-  [How many robots can one GPU serve?](how-many-robots-can-one-gpu-serve.md) has what that gains in robots.
+  it lets one forward pass serve several robots: one policy answered 1.71 times as many samples a second at batch 16 as
+  at batch 1 on one GPU ([`batcher.py`](../sequence_ai/engine/batcher.py)), and [How many robots can one GPU
+  serve?](how-many-robots-can-one-gpu-serve.md) has what that gains in robots.
 
 ## See also
 

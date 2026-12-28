@@ -100,6 +100,8 @@ class Recipe:
     lora: Lora | None
     skip_idle_start: bool = False
     step: str | None = None
+    observation_chunk_len: int | None = None
+    action_column: str | None = None
 
 
 def _written_as(attr: str) -> Callable[[Any], Any]:
@@ -122,7 +124,8 @@ def _written_as(attr: str) -> Callable[[Any], Any]:
 
 @_written_as(_LOSS)
 def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
-         action_chunk_len: Any = None, skip_idle_start: Any = False) -> Callable[[Any], Any]:
+         action_chunk_len: Any = None, skip_idle_start: Any = False,
+         observation_chunk_len: Any = None, action_column: str | None = None) -> Callable[[Any], Any]:
     """`@sequence_ai.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs,
     actions).
 
@@ -136,14 +139,23 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
     there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole. Any other
     argument is a column of the dataset, by its name - `advantage`, or `reward` for next.reward -, at each of those
     steps: (batch_size, steps), and one more axis for a column of several numbers. One with a default keeps it.
+    `observation_chunk_len` gives `obs` a time axis after the batch axis, starting at the first step of `actions` and
+    sampled at the policy's rate. Text is one list of strings per example, in frame order. The loss is given
+    only complete observation windows within one episode. Without it, the loss sees one observation per example.
+    `action_column` gives the exact field containing the demonstrated actions where the dataset uses its own name.
     `skip_idle_start=True`: no step of an episode before its robot moves, for a policy that learned to stand still from
     the seconds a person took to begin."""
     if fn is not None or steps is None or batch_size is None:
         raise PolicyDefinitionError(f"@loss needs its steps and batch size: write {HOW_LOSS}")
+    if action_column is not None and (not isinstance(action_column, str) or not action_column.strip()):
+        raise PolicyDefinitionError("@loss(action_column=...) needs the name of a column of demonstrated actions")
     said = {"steps": _whole("@loss(steps=...)", steps),
             "batch_size": _whole("@loss(batch_size=...)", batch_size),
             "action_chunk_len": None if action_chunk_len is None else
-            _whole("@loss(action_chunk_len=...)", action_chunk_len), "skip_idle_start": skip_idle_start}
+            _whole("@loss(action_chunk_len=...)", action_chunk_len),
+            "observation_chunk_len": None if observation_chunk_len is None else
+            _whole("@loss(observation_chunk_len=...)", observation_chunk_len), "skip_idle_start": skip_idle_start,
+            "action_column": action_column}
     if not isinstance(skip_idle_start, bool):
         raise PolicyDefinitionError(f"@loss(skip_idle_start=...) is True or False, got {skip_idle_start!r}")
     return _mark(_LOSS, said)
@@ -209,7 +221,9 @@ def lora(fn: Any = None, *, rank: Any = None, alpha: Any = None, on: Any = None,
 def stats(fn: Any) -> Any:
     """`@sequence_ai.stats` on the method that keeps what the policy normalizes by: `def stats(self, stats)`, called
     before training with the statistics of the data - {"observation.state": {"mean", "std", "min", "max", "q01", "q99"},
-    ..., "actions": {...}}, numpy arrays named as the observations are - and again, with the same, wherever the trained
+    ..., "actions": {...}, "relative_actions": {"observation.state": {...}}, "relative_actions_by_step": {...}}, numpy
+    arrays named as the observations are, the last two of the actions less the observation they were answered from: of
+    all their steps together, and of each step apart, a row a step - and again, with the same, wherever the trained
     policy is built to serve. Without it a policy normalizes as its own code does, trained or not."""
     return _mark(_STATS, {})(fn)
 

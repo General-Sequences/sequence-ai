@@ -11,6 +11,7 @@ Only openings are here: no act is sent, or sent again, because of a dial.
 """
 from __future__ import annotations
 
+import math
 import queue
 import ssl
 import threading
@@ -60,11 +61,11 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
     in all; one that opens after it goes to `close`. `over` is set once it ended: a dial past its TCP connect then goes
     no further. What stopped the last of them when none opened, at once where it `stops` the others too: it says that
     the worker is not there (turned_away). `ended()`: nobody waits for them any more. `every(s)`: how long after a dial
-    made `s` seconds in the next one goes, once `hold()` is over."""
+    made `s` seconds in the next one goes, as it says till then, once `hold()` is over."""
     over, deciding, came = threading.Event(), threading.Lock(), queue.SimpleQueue()
     won: list = []
     last: list = []
-    began, due = time.monotonic(), 0.0
+    began, went = time.monotonic(), -math.inf
 
     def run(bound: float) -> None:
         made = met = None
@@ -91,8 +92,9 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
             if won:
                 return won[0]
             raise last.pop() if last else TimeoutError("not opened in time")
+        due = went + every(max(0.0, went))
         if now >= due and not hold():
-            due = now + every(now)
+            went = now
             threading.Thread(target=run, args=(max(0.001, min(DIAL_S, timeout_s - now)),), daemon=True,
                              name="seq-stream-dial").start()
             continue

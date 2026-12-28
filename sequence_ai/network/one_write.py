@@ -10,8 +10,8 @@ Each HTTP response leaves a uvicorn server in one write.
 
 uvicorn writes a response in pieces: the status line and headers when the app sends `http.response.start`, then the
 body, then the end of the message. A tunnel or proxy in front of the server can hold back every piece after the first
-until the client has acknowledged the first, so each request takes one round trip more than it needs: a 2-byte GET took
-twice the TCP round-trip time (RTT), and a response written whole took one. Measured behind such a tunnel, at the
+until the client has acknowledged the first, so each request waits out the network latency (RTT) once more than it has
+to: a 2-byte GET took twice the RTT, and a response written whole took it once. Measured behind such a tunnel, at the
 median, in TCP connects through it: headers then body, with TCP_NODELAY set, a GET took about two; the same response in
 one write, about one. The probes put the same server behind the same tunnel, one write against two, and only the number
 of writes changed the time; why the tunnel holds the second piece is inferred from these measurements, not read from
@@ -25,7 +25,7 @@ BaseHTTPMiddleware) separates its start from its body again: WholeResponse, the 
 until the first body message.
 
 Each connection also has Nagle's algorithm off (TCP_NODELAY), which asyncio leaves on where the listening socket did not
-name TCP, and on macOS: with it on, an answer written just after a pong waited a round trip for the pong's ACK.
+name TCP, and on macOS: with it on, an answer written just after a pong waited a network latency for the pong's ACK.
 """
 from __future__ import annotations
 
@@ -110,10 +110,10 @@ class WholeResponse:
     write.
     WHY: an app's BaseHTTPMiddleware layers pass a response on through a stream between tasks, so its start and its body
     reach uvicorn in two iterations and are sent in two writes; a tunnel then holds the second until the first is
-    acknowledged, which costs the round trip the transport above was written to save. Measured through a tunnel: an
-    8-byte echo and a bare uvicorn app's GET took one round trip each, and the same GET through such layers two; on
-    localhost that GET was sent in 2 writes (182 + 79 bytes). The writes were counted, and the round trips were measured
-    with one server against the other on the same tunnel."""
+    acknowledged, which costs the wait the transport above was written to save. Measured through a tunnel: an 8-byte
+    echo and a bare uvicorn app's GET took the network latency once each, and the same GET through such layers twice; on
+    localhost that GET was sent in 2 writes (182 + 79 bytes). The writes were counted, and the times were measured with
+    one server against the other on the same tunnel."""
 
     def __init__(self, app) -> None:
         self.app = app

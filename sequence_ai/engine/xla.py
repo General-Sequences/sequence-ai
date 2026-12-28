@@ -39,6 +39,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, NamedTuple
 
+from . import in_front
+
 __all__ = ["find", "Found", "Place", "Buffered", "GRAPHS", "whole", "gpu", "cast"]
 
 # cuda_graphs' options, added to XLA's defaults: straight-line work in command buffers down to one operation
@@ -243,6 +245,7 @@ class Buffered:
     lowered and compiled for each signature, with jaxtyping's checks off while it is."""
 
     def __init__(self, fn: Callable, options: dict) -> None:
+        in_front.add(self)
         self.fn, self.options = fn, dict(options)
         self.compiled: dict = {}
         original = getattr(fn, "__wrapped__", None)
@@ -266,6 +269,17 @@ class Buffered:
                 executable = self.fn.lower(*args, **kwargs).compile(compiler_options=self.options)
             self.compiled[signature] = executable
         return executable(*args, **kwargs)
+
+    def forget(self, wait_s: float) -> bool:
+        """What it compiled itself let go of (in_front.forget): jax.clear_caches() clears jax.jit's alone."""
+        held = bool(self.compiled)
+        self.compiled.clear()
+        return held
+
+    def take_out(self) -> bool:
+        """Never, while its policy serves: the function itself was not called since, and would compile at its next
+        call, which holds a robot for as long as the policy's first act took."""
+        return False
 
     def lower(self, *args, **kwargs) -> Any:
         """The function's own lowering, so a Buffered is found as a jitted function too."""

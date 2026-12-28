@@ -1,6 +1,6 @@
 {
   "additionalProperties": false,
-  "description": "`POST /speedups` on an up worker no robot is on, behind its version's own secret as /change is: `try` the\nspeed-ups that keep its answers bit for bit, in a process of its own beside its copies, or `put` `switches` in\nplace. A try puts nothing in place: what it finds is compared with what runs before a put is sent.",
+  "description": "`POST /speedups` on an up worker, behind its version's own secret as /change is: while no robot is on it, `try`\nthe speed-ups that keep its answers bit for bit, in a process of its own beside its copies, or `put` `switches` in\nplace; or turn them `off`, as its owner asked (the setting `speedups`), whether or not a robot is on it. A try puts\nnothing in place: what it finds is compared with what runs before a put is sent. An off is answered once every copy\nruns with none, each from its next act on; one sent again is answered the same.",
   "properties": {
     "episode": {
       "default": false,
@@ -10,7 +10,8 @@
     "kind": {
       "enum": [
         "try",
-        "put"
+        "put",
+        "off"
       ],
       "title": "Kind",
       "type": "string"
@@ -46,5 +47,5 @@
   ],
   "title": "SpeedupsOrder",
   "type": "object",
-  "x-contract-version": "0.5.79"
+  "x-contract-version": "0.5.81"
 }

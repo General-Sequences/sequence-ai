@@ -67,6 +67,7 @@ class Geom:
     filename: Optional[str] = None             # a mesh's file, absolute once read
     scale: Optional[tuple] = None
     rgba: Optional[tuple] = None               # a visual's one colour, as its <material> says it
+    named: Optional[str] = None                # a mesh's file as the URDF names it
 
 
 @dataclass
@@ -221,7 +222,8 @@ def read_urdf(path: str) -> Robot:
                 origin = _read_origin(g)
                 if shape.tag == "mesh":
                     scale = tuple(_floats(shape.get("scale"), 3, 1.0)) if shape.get("scale") else None
-                    made = Geom("mesh", origin, filename=_mesh_path(shape.get("filename"), base_dir), scale=scale)
+                    file = shape.get("filename")
+                    made = Geom("mesh", origin, filename=_mesh_path(file, base_dir), scale=scale, named=file)
                 elif shape.tag == "box":
                     made = Geom("box", origin, tuple(_floats(shape.get("size"), 3)))
                 elif shape.tag == "cylinder":

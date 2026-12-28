@@ -14,8 +14,8 @@ policy_user = sequence_ai.connect("http://ADDRESS:8000", token="...")     # the 
 
 A robot that requests its next actions from a remote GPU waits for the model and for the network, and the network's
 share grows with distance. The inference layer (`sequence_ai.engine`) reduces the model's time, the network layer
-(`sequence_ai.network`) removes round trips the connection does not need, and the distance itself depends on where the
-GPU is.
+(`sequence_ai.network`) keeps an upload from waiting out the network latency more often than it has to, and the distance
+itself depends on where the GPU is.
 
 ## The same line, for each client
 
@@ -29,6 +29,7 @@ GPU is.
 The inference components need no change on a new GPU:
 
 ```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install sequence-ai
 # the capture, checked against eager mode on that GPU
 python examples/check_on_a_gpu.py
@@ -44,8 +45,8 @@ python examples/check_on_a_gpu.py
 
 ## Then measure
 
-A GPU nearer the robot shortens the RTT, and the network components remove round trips that are not needed at all.
-Which of them help on the new link is something to measure:
+A GPU nearer the robot lowers the network latency, and the network components keep an upload from waiting it out more
+often than it has to. Which of them help on the new link is something to measure:
 [How do I measure the link between my robot and my GPU?](how-do-i-measure-the-link-between-my-robot-and-my-gpu.md)
 The measuring tool's server listens on port 9000 by default, so open that port too.
 

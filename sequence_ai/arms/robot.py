@@ -850,6 +850,7 @@ def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None, offi
     from seq.arm import ARM_ATTR
 
     from .check import _imported
+    from .description import shapes_known
     from .shared import adopted, share
 
     # the robot's own copy of this arm, imported before its connect, byte for byte: the arm, never imported again,
@@ -867,4 +868,6 @@ def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None, offi
                              "class says")
     # from now on the robot's import of this arm's files, or of a copy of them, is handed these modules
     share(name, sha, folder, module, home, own)
-    return RobotArm(name, sha, folder, cls(), module=module, local=source, official=official)
+    with shapes_known(official):
+        made = cls()
+    return RobotArm(name, sha, folder, made, module=module, local=source, official=official)

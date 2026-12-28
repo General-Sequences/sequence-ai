@@ -66,7 +66,7 @@ jobs:
 
   numpy-floor:
     # the oldest numpy, PyAV and uvicorn the package takes, pyproject.toml's floors: the numpy ROS 2 Humble's Ubuntu
-    # 22.04 has, which its rclpy, cv_bridge and cv2 are built for, the PyAV LeRobot's datasets take and the uvicorn
+    # 22.04 has, which its rclpy, cv_bridge and cv2 are built for, the PyAV Roboflow's inference pins and the uvicorn
     # Isaac Sim pins. The wheel is installed as a user installs it, with each held there by a constraint, so a release
     # whose own metadata or a dependency leaves one of them out fails here; the dev extra comes with it but jax, which
     # needs numpy 1.22 or later (an override whose marker is never true).
@@ -81,7 +81,7 @@ jobs:
           python -m pip install --upgrade pip uv
           uv build --wheel --out-dir dist .
           echo "numpy==1.21.5" > numpy-floor.txt
-          echo "av==15.0.0" >> numpy-floor.txt
+          echo "av==14.2.0" >> numpy-floor.txt
           echo "uvicorn==0.29.0" >> numpy-floor.txt
           echo "jax; sys_platform == 'never'" > no-jax.txt
           uv pip install --system torch --index-url https://download.pytorch.org/whl/cpu

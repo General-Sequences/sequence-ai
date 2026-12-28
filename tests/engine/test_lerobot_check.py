@@ -459,6 +459,114 @@ def test_what_is_worth_a_look_is_listed_and_trained_on(tmp_path):
     assert data.episodes == 7 and data.left_out == {}
 
 
+def asking(folder, version, *words):
+    """The dataset's tasks, `words` of each in turn: episodes 0 and 2 are of the first, episode 1 of the other."""
+    if version == "v3.0":
+        write(folder / "meta/tasks.parquet", pa.table({"task_index": [0, 1], "task": list(words)}))
+    else:
+        (folder / "meta/tasks.jsonl").write_text("".join(json.dumps({"task_index": i, "task": each}) + "\n"
+                                                         for i, each in enumerate(words)))
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+@pytest.mark.parametrize("words", ["", "  ", "unspecified"])
+def test_an_episode_that_does_not_say_what_its_robot_was_asked_to_do_is_worth_a_look(tmp_path, version, words):
+    """Many public ones hold such; "unspecified" is what our own recorder writes of a robot that sent nothing."""
+    folder = dataset(tmp_path / "d", version)
+    asking(folder, version, "fold", words)
+    found = check(folder)
+    assert found.wrong == [] and [(each["episode"], each["why"]) for each in found.suspicious] == [
+        (None, "1 of 3 episodes do not say what the robot was asked to do: 1")]
+    data = Episodes(folder, hz=FPS, horizon=5)
+    assert data.episodes == 3 and [data[i]["observation"]["task"] for i in (0, STARTS[1])] == ["fold", ""]
+    # where none says it, no policy that is asked something learns from it: nothing to look into one episode for
+    asking(folder, version, words, words)
+    assert check(folder).suspicious == []
+
+
+def test_a_task_that_is_null_says_nothing_and_holds_no_episode_back(tmp_path):
+    folder = dataset(tmp_path / "d", "v2.1")
+    asking(folder, "v2.1", "fold", None)
+    assert check(folder).unasked() == [1]
+    assert Episodes(folder, hz=FPS, horizon=5)[STARTS[1]]["observation"]["task"] == ""
+
+
+def held(folder, column, at, value, episodes, names=None):
+    """`value` in the place `at` of a column, at every frame of `episodes`; what the column's numbers are called."""
+    path = folder / V3["data"]
+    table = pq.read_table(path)
+    rows, of = table[column].to_pylist(), table["episode_index"].to_pylist()
+    rows = [[value if i == at and e in episodes else n for i, n in enumerate(row)] for row, e in zip(rows, of)]
+    pq.write_table(table.set_column(table.column_names.index(column), column,
+                                    pa.array(rows, pa.list_(pa.float32(), 2))), path)
+    if names:
+        info = json.loads((folder / "meta/info.json").read_text())
+        info["features"][column]["names"] = names
+        (folder / "meta/info.json").write_text(json.dumps(info))
+
+
+@pytest.mark.parametrize("state, action, still, says", [
+    ({"motors": ["pan.pos", "lift.pos"]}, ["lift.pos", "pan.pos"], [1], [
+        (1, "observation.state[1] (lift.pos) stays at 0 all along, while action[0] goes from 40 to 69")]),
+    (["pan.pos", "lift.pos"], ["lift.pos", "pan.pos"], [0, 1, 2], [
+        (None, "observation.state[1] (lift.pos) stays at 0 in every episode, while action[0] goes from 0 to 119")]),
+    (["pan.pos", "lift.pos"], ["x", "y"], [1], []),
+    (["pos", "pos"], ["pos", "pos"], [1], []),
+    (None, None, [1], []),                                       # which number moves which joint is not known then
+    (["motor_0", "motor_1"], ["motor_0", "motor_1"], [1], []),   # what LeRobot calls numbers it knows no names of
+], ids=["one episode", "every episode", "of another name", "one name twice", "of no name", "of their places' names"])
+def test_a_joint_that_is_read_as_still_while_it_is_told_to_move_is_worth_a_look(tmp_path, state, action, still, says):
+    """An encoder that stopped, or a cable that came off: its robot moves, and the policy learns that it does not."""
+    folder = dataset(tmp_path / "d")
+    held(folder, "observation.state", 1, 0.0, still, state)
+    held(folder, "action", 0, 0.0, [], action)
+    found = check(folder)
+    assert found.wrong == [] and [(each["episode"], each["why"]) for each in found.suspicious] == says
+    assert Episodes(folder, hz=FPS, horizon=5).episodes == 3
+
+
+def test_a_joint_that_is_told_to_stay_where_it_is_read_is_no_worth_a_look(tmp_path):
+    folder = dataset(tmp_path / "d")
+    held(folder, "observation.state", 1, 0.0, [1], ["pan.pos", "lift.pos"])
+    held(folder, "action", 1, -3.0, [1], ["pan.pos", "lift.pos"])
+    assert check(folder).suspicious == []
+
+
+@pytest.mark.parametrize("grip, says", [(0.0879, []), (1.0, [
+    (None, "observation.state[2] (arm.right_grip) stays at 0 in every episode, while action[3] goes from 0 to 1")])],
+                         ids=["lies there", "is told to grip"])
+def test_a_joint_nobody_moves_is_no_worth_a_look_where_what_it_is_told_shakes(tmp_path, grip, says):
+    """The other arm of a robot that uses one: its leader lies on the table, a tick up and down. A grip from 0 to 1 is
+    told to move, however little that is beside joints in degrees."""
+    names, folder = ["left_lift", "left_bend", "right_lift", "right_grip"], tmp_path / "d"
+    with Writer(folder, fps=FPS, about={"action": [["arm", name] for name in names]}) as out:
+        for episode in range(3):
+            for i in range(FPS + 1):
+                sent = [6.0 * (episode + i), 90 - 6.0 * i, 30 + 0.0879 * (i % 7 == 0), grip * (i % 5 == 0)]
+                out.add({"arm": dict(zip(names, [*sent[:2], 30.0, 0.0]))}, sent)
+            out.end_episode()
+    assert [(each["episode"], each["why"]) for each in check(folder).suspicious] == says
+
+
+def test_a_joint_is_told_by_its_name_in_what_a_robot_recorded(tmp_path):
+    """connect(record=) writes a state in the order of its names, and an action in the robot's own, which
+    meta/capture.json alone says: by their places, a hand at rest would be a wrist that is not read."""
+    folder = tmp_path / "d"
+    with Writer(folder, fps=FPS, about={"action": [["arm", "wrist"], ["arm", "hand"]]}) as out:
+        for episode in range(3):                    # its hand is at rest in the second, its wrist not read in the third
+            for i in range(FPS + 1):
+                wrist, hand = float(i), 100.0 if episode == 1 else 100.0 - i
+                out.add({"arm": {"wrist": 0.0 if episode == 2 else wrist, "hand": hand}}, [wrist, hand])
+            out.end_episode()
+    assert json.loads((folder / "meta/info.json").read_text())["features"]["observation.state"]["names"] == [
+        "arm.hand", "arm.wrist"]
+    assert [(each["episode"], each["why"]) for each in check(folder).suspicious] == [
+        (2, "observation.state[1] (arm.wrist) stays at 0 all along, while action[0] goes from 0 to 20")]
+    (folder / "meta/capture.json").write_bytes(bytes(99))                   # laid out, and not read yet
+    found = check(folder)
+    assert found.wrong == [] and found.suspicious == []
+
+
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])
 def test_where_the_video_of_each_episode_is(tmp_path, version):
     """The file, from which second of it, and to which where that is said: of an episode that is broken too, which is

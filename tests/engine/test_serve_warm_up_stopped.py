@@ -218,19 +218,26 @@ def test_rank_0_whose_wait_for_its_ranks_gets_no_thread_stops_as_a_server_alone_
                                 "futures after ") and s.endswith("as a Ctrl+C makes it") for s in said), said
 
 
-def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start():
+@pytest.mark.parametrize("started", ["its server's alone", "none"])
+def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start(started):
     """A server whose process the system starts no thread for once it serves - every Thread.start refused, as in a
-    container whose pids limit it reached - stops FAILED_SAID_S after its warm-up failed, and serve() raises why: its
-    stop needs no thread of its own (a threading.Timer would be refused in turn)."""
-    script = textwrap.dedent("""
+    container whose pids limit it reached - stops FAILED_SAID_S after its warm-up failed on the one that counts its
+    seats, and serve() raises why: its stop needs no thread of its own (a threading.Timer would be refused in turn).
+    Where its server's own thread is refused, serve() raises that at once."""
+    script = textwrap.dedent(f"""
         import threading
         from sequence_ai.engine.serve import serve
 
+        start = threading.Thread.start
+
         def refused(self):
+            if {started != "none"} and self.name.startswith("sequence_ai-serve"):
+                return start(self)
             raise RuntimeError("can't start new thread")
 
         threading.Thread.start = refused     # every thread from here on, as a container's pids limit refuses one
-        serve(lambda observation: 0, host="127.0.0.1", port=0, example={"x": 1})
+        serve(lambda observation: [[0.0]] * 10, host="127.0.0.1", port=0, example={{"x": 1}}, hz=20,
+              action_chunk_valid_len=10)
     """)
     began = time.monotonic()
     try:
@@ -240,8 +247,31 @@ def test_a_server_whose_warm_up_failed_stops_with_no_thread_to_start():
         pytest.fail(f"serve() still served 30 s after its warm-up failed: {(e.stderr or b'')[-2000:]!r}")
     took = time.monotonic() - began
     assert done.returncode == 1, done.stderr[-3000:]
-    assert FAILED_SAID_S <= took < FAILED_SAID_S + 15, (took, done.stderr[-3000:])
+    assert (0 if started == "none" else FAILED_SAID_S) <= took < FAILED_SAID_S + 15, (took, done.stderr[-3000:])
     last = done.stderr.strip().splitlines()[-1]
     assert "this server could not start a thread of its own (can't start new thread)" in last, last
     assert "Task exception was never retrieved" not in done.stderr, done.stderr[-3000:]
     assert "failed on the example" not in done.stderr, done.stderr[-3000:]
+
+
+def test_a_program_that_is_over_while_its_server_on_a_thread_warms_up_ends():
+    """serve() on a thread of a program whose main thread ends meanwhile - a Ctrl+C, or its last line: the warm-up's
+    next call is taken no more, the server stops and the process ends."""
+    script = textwrap.dedent("""
+        import threading, time
+        from sequence_ai.engine.serve import serve
+
+        called = threading.Event()
+
+        def policy(observation):
+            called.set()
+            time.sleep(1.0)
+            return 0
+
+        threading.Thread(target=serve, args=(policy,), kwargs=dict(host="127.0.0.1", port=0, example={"x": 1})).start()
+        called.wait(60)
+    """)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert "warm-up stopped: this server's threads take no more calls (cannot schedule new futures after interpreter " \
+        "shutdown): it is closing" in done.stderr, done.stderr[-3000:]

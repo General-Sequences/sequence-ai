@@ -32,7 +32,7 @@ from sequence_ai._core.printable import printable as _printable
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "train", "weights", "data", "check", "doctor", "skill")
+_OWN = ("init", "serve", "run", "train", "weights", "data", "check", "doctor", "skill")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,13 +189,15 @@ def _main(argv: list[str] | None = None) -> int:
         sys.stdout = said
     try:
         own = args.cmd in _OWN or getattr(args, "open_arm", False)
-        if args.cmd == "train" and any(getattr(args, flag, None) is not None
-                                       for flag in ("gpu", "max_usd", "method", "steps")):
+
+        beside = [getattr(args, flag, None) for flag in ("gpu", "max_usd", "method", "steps", "budget", "online")]
+        if args.cmd == "train" and any(said is not None and said is not False for said in beside):
             own = False
-            if args.hold_out is not None or args.camera:
+            if args.hold_out is not None or args.camera or args.task is not None:
                 from seq.train_local import on_the_platform
 
-                on_the_platform(args.hold_out, dict(args.camera or ()))
+
+                on_the_platform(args.hold_out, dict(args.camera or ()), task=args.task)
         return _dispatch(args) if own else plugin.dispatch(args)
     except KeyboardInterrupt as exc:
 
@@ -343,6 +345,10 @@ def _dispatch(args: argparse.Namespace) -> int:
                                  fused_kernels=args.fused_kernels, tensorrt=args.tensorrt, precision=args.precision,
                                  tolerance=args.tolerance, cfg_parallel=args.cfg_parallel,
                                  pipeline_parallel=args.pipeline_parallel)
+    if args.cmd == "run":
+        from seq.run.command import run
+
+        return run(args.name, args.task, args.base_url)
     if args.cmd == "train":
         from seq import train_local
         from sequence_ai.engine.train import Stopped
@@ -350,7 +356,7 @@ def _dispatch(args: argparse.Namespace) -> int:
         folder = _served(args.folder, args.base_url, "sequence train")
         try:
             out = train_local.train_folder(folder, args.name, dataset=args.dataset, arm=args.arm,
-                                           cameras=dict(args.camera or ()), weights=args.weights,
+                                           cameras=dict(args.camera or ()), task=args.task, weights=args.weights,
                                            hold_out=args.hold_out, out=args.out, base_url=args.base_url, prints=True)
         except Stopped as stopped:
             raise Stopped(f"{stopped}\n`{shlex.join(['sequence', *args.typed])}` goes on from there\n"
@@ -570,7 +576,12 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     if entry == "policy.py":
         _init_arm(name, dest, base_url)
     readme = f"{dest}/README.md" if (dest / "README.md").exists() else None
-    if entry == "policy.py":
+    waits = template_fetch.train_first(name, base_url) if entry == "policy.py" else None
+    if waits:
+
+        waits = waits.replace(f"{name} ", f"{dest} ")
+        print(f"next: {waits if cloud else waits.removesuffix(' --gpu auto')}")
+    elif entry == "policy.py":
 
 
 
@@ -591,6 +602,7 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
             flags = template_fetch.deploy_flags(template_fetch.deploy_items(dest)) or ["--gpu", "CARD"]
             print(f"on the General Sequences platform: `sequence deploy {dest}{f' --name {pick}' if pick else ''} "
                   f"{' '.join(flags)}`")
+    if entry == "policy.py":
         print("with a coding assistant: `sequence skill` teaches Claude Code, Codex or Cursor to deploy a policy")
     return 0
 

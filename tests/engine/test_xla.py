@@ -230,6 +230,16 @@ def test_apply_compiles_a_jax_policys_functions_with_the_options_a_check_kept():
     assert np.array_equal(policy.infer(_examples()[1])["actions"], other.infer(_examples()[1])["actions"])
 
 
+def test_a_jax_policys_functions_stay_where_taking_them_out_would_compile_each_again_at_its_next_act():
+    report = {"switches": {"cuda_graphs": {"on": True, "xla_options": dict(xla.GRAPHS)}}}
+    policy, other = Policy(), Policy()
+    applied = apply(policy.infer, report, say=lambda line: None)
+    there = xla.find({"self": policy}).jitted[0].value
+    assert applied.take_out() is False
+    assert xla.find({"self": policy}).jitted[0].value is there and applied.on == ["cuda_graphs"]
+    assert np.array_equal(policy.infer(_examples()[1])["actions"], other.infer(_examples()[1])["actions"])
+
+
 def test_a_jax_policys_command_buffers_are_tried_only_when_asked_and_nothing_is_run_or_compiled_for_them(monkeypatch):
     from sequence_ai.engine.optimize import JAX_GRAPHS
 

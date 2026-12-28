@@ -15,6 +15,7 @@ policy runs once.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import io
@@ -36,6 +37,7 @@ from sequence_ai.engine.convert import ConversionError  # noqa: E402
 from sequence_ai.engine.episodes import PolicyCopy, _Act  # noqa: E402
 from sequence_ai.engine.serve import App  # noqa: E402
 from sequence_ai.engine.stack import Unstackable, shape  # noqa: E402
+from sequence_ai.engine.stream import EpisodeFailed  # noqa: E402
 from sequence_ai.network.frames import PictureRefused, screen  # noqa: E402
 
 RESERVED = {"seq.observations": 1}                      # a key of the platform's: a frame holding one is refused
@@ -538,6 +540,9 @@ async def _answers(copy: PolicyCopy, robots: dict, entered: threading.Event, gat
             body = {"episode_id": episode, "frames": [{"seq": i, "inputs": f} for i, f in enumerate(frames)],
                     "skipped": []}
             assert (await _post(app, "/observe", msgpack_io.pack(body), msgpack_io.MEDIA_TYPE))[0] == 200
+        for episode, frames in robots.items():          # read, before the act that holds up those not yet read
+            with contextlib.suppress(EpisodeFailed):
+                await app._plane.store.before(episode, len(frames))
         held, *rest = robots
         acts = [asyncio.ensure_future(act(held))]
         while not entered.is_set():

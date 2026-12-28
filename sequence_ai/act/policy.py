@@ -51,6 +51,7 @@ import httpx
 
 from .._core.capacity import card_out_said as _card_out_said
 from .._core.capacity import default_queue_notice as _default_queue_notice
+from .._core.capacity import frames_said as _frames_said
 from .._core.capacity import runs_too as _runs_too
 from .._core.capacity import queue_wait as _queue_wait
 from .._core import direct as _direct
@@ -85,6 +86,7 @@ from .episodes import _NAMES_KEPT, _Episodes
 from .gate import _Moving
 from .oldest import _Oldest
 from .ready import _Ready, _default_warming_notice, _stage_words
+from .stuck_camera import Cameras
 from .._core.latency_stats import LatencyStats, now_us
 from ..errors import NOT_THE_PLATFORM, InvalidRequest, SequencesError, Unavailable
 
@@ -322,10 +324,13 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
         self._card_out_cards: tuple | None = None
 
+        self._frames_told: str | None = None
+
 
         self._served_once = False
 
         self._chain_init()
+        self._cameras = Cameras()
         self._closed = False
 
 
@@ -450,11 +455,13 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         raises Unavailable (details.reason "backlog") and the observation takes no number. On a connection that carries
         fewer than the robot makes it raises so past 5 s of them; with connect(max_observation_age_s=), a robot that
         goes on observing after that, as its acts wait, is held to fewer from then on, so that its acts are answered
-        within that number. Another worker in place of its own is handed those of the last half a second, or of the
-        last 5 s where they come to 64 KB or less - and each one of an episode no act of which was answered yet, up to
-        as many as its server keeps. An act is never answered from an
-        observation that such a wait, or its first connect's, left more than 5 s old: it raises Unavailable
-        (details.reason "waited") until the episode's next observation is sent. With connect(arm=), what the arm's
+        within that number. With connect(catch_up=False) none of them goes up nor is refused once its network was out:
+        its policy begins a new episode from the newest. Another worker in place of its own is handed those of the last
+        half a second, or of the last 5 s where they come to 64 KB or less - and each one of an episode no act of which
+        was answered yet, up to as many as its server keeps. An act is never answered from an observation that such a
+        wait, or its first connect's, left more than 5 s old: it raises Unavailable (details.reason "waited") until the
+        episode's next observation is sent. The one that waited for its first connect still goes to the observe
+        function, ahead of that next one. With connect(arm=), what the arm's
         observation() raises is raised here as it raised it, and the episode's acts raise until its next observation is
         sent.
 
@@ -477,7 +484,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         observe = getattr(self._t, "observe", None)
         if observe is None:
             raise InvalidRequest("this connection takes no observations one by one: send them with the act")
-        arm = getattr(self, "_arm", None)
+        arm, raw = getattr(self, "_arm", None), inputs
         if arm is not None:
 
 
@@ -489,7 +496,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                 if raised is not None:
                     raised(episode, exc)
                 raise
-            raw, inputs = inputs, converted
+            inputs = converted
             with self._episode_lock:
                 if self._open_as(episode) is not None:
                     self._raw[episode] = raw
@@ -510,7 +517,9 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
             left = getattr(self._t, "left_after_wait", None)
             if time.monotonic() - handed > FRESH_S and left is not None:
 
-                return left(episode, time.monotonic() - began, time.monotonic() - handed)
+                number = left(inputs, episode, handed, waited_s)
+                self._latency.count("observations")
+                return number
         self._beat_start()
         self._observed_beside = True
         if self._act_waits:
@@ -530,6 +539,8 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         self._robots_waits.fresh(episode, handed, waited_s)
         self._observed_on = threading.current_thread()
         self._latency.count("observations")
+        for said in self._cameras.seen(raw, handed):
+            warn(said)
         self._handed_over(episode, inputs)
         return number
 
@@ -545,10 +556,16 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         Where its answer (`details`) says the platform has none of its card anywhere and names the cards this policy
         runs on too, the default notice says what to do about it in its own words (capacity.card_out_said) - in the
         note's place, and again whenever those cards change.
-        
-"""
+
+
+        Where its deployment is at its max_gpus and its robots' frames are what keeps one GPU to so few of them, that
+        and what its owner may do (capacity.frames_said), beside the note: once, and again when it changes."""
         now = time.monotonic()
         if self._on_queue is _default_queue_notice:
+            frames = _frames_said((details or {}).get("frames")) if reason == "deployment_full" else None
+            if frames is not None and frames != self._frames_told:
+                self._frames_told = frames
+                print(f"[sequences] while in line: {frames[0].lower()}{frames[1:]}", file=sys.stderr, flush=True)
 
 
             cards = (str((details or {}).get("gpu")), tuple(_runs_too(details)))
@@ -996,7 +1013,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
     def stats(self) -> dict:
         """The acts and observations so far, and each act's time from its call to its answer (latency_us.act_us) - and,
         where its worker says its own time, that time (latency_us.worker_us, its answer's handler_ms) and the rest of
-        the round trip (latency_us.network_us: the network both ways, and this machine) - each with its p50, p95 and p99
+        the act's latency (latency_us.network_us: the network both ways, and this machine) - each with its p50, p95 and p99
         once there are enough. A wait before an act's answered try - a worker starting, a line - is in act_us alone.
         Connected by lines (connect(lines=)), "lines" too: each line's interface,
         whether it is open, the acts sent on it, how many it answered first, its failed requests, and how much later
@@ -1245,7 +1262,12 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         waits_until = wait_for.deadline if getattr(self, "_served_once", False) else None
 
         age = self._age_of_act(payload.get("episode_id"))
+
+
+        raised = getattr(self._t, "_unanswered", None)
         while True:
+            if raised is not None:
+                self._t._unanswered = raised
 
 
             rid = new_rid()
@@ -1332,11 +1354,13 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
                 within = wait_for if age is None or waits_until is None else age.bounds(wait_for)
                 wait = _as_it_is if within is wait_for else age.waits
+                up_since = getattr(self._t, "up_since", None)
+                up = None if up_since is None else lambda since=t0: up_since(since)
                 if capture is not None and not recaptured:
 
 
                     if not held:
-                        wait(self._wait_out, exc, within, wait_for.began)
+                        wait(self._wait_out, exc, within, wait_for.began, up)
 
 
 
@@ -1348,7 +1372,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                 if capture is not None and held:
                     raise self._read_once(exc)
                 try:
-                    wait(self._wait_out, exc, within, wait_for.began)
+                    wait(self._wait_out, exc, within, wait_for.began, up)
 
 
                     wait(self._fresh_after_wait, payload.get("episode_id"), within)

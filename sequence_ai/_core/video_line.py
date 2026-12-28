@@ -43,7 +43,9 @@ WHY nothing is judged while its worker comes up - from a connect that waited out
 the worker answered its first act, and what was asked of it meanwhile is answered: a worker that has just started takes
 what it is sent as it comes up, not as the line brings it - no post measured, no second judged (its first act, the one
 after a connect, is never counted: Policy._note_outside). Judged then, a robot whose camera goes on meanwhile would have
-its observations kept back and left out, and its video compressed harder from its first episode on.
+its observations kept back and left out, and its video compressed harder from its first episode on. But for what waits
+for a policy sent every observation, refused by what the robot's kernel says that the line brings (line_measure.Start):
+its first act would wait for all that was made till then, a minute of it on a line that brings half of what is made.
 """
 from __future__ import annotations
 
@@ -54,7 +56,7 @@ import time
 from collections import OrderedDict, deque
 from typing import Any, Callable, Optional, Sequence
 
-from sequence_ai._core.line_measure import Ahead, Flow
+from sequence_ai._core.line_measure import Ahead, Flow, Start
 from sequence_ai._core.worker_stream import MEASURED_BYTES, MEASURED_MOST, PIECE_BYTES
 
 
@@ -232,6 +234,7 @@ class VideoLine:
 
 
         self._starting, self._came_up = False, 0
+        self._start: Optional[Start] = Start()
 
 
     def opened(self, stream: Any, trip_ms: Optional[float], starting: bool = False) -> None:
@@ -257,6 +260,7 @@ class VideoLine:
                 self._was = (0, self._at)
                 self._ahead, self._flow, self._flowed, self._late_s, self._full = None, Flow(), 0.0, 0.0, 0
                 self._going = self._up = self._how = None
+                self._start = Start()
                 self._cv.notify_all()
             if trip_ms is not None and not self._trips:
                 self._trip = trip_ms / 1000.0
@@ -477,6 +481,10 @@ class VideoLine:
         now = self._clock()
         with self._cv:
             waits += self._went - self._came
+            if not self._coming_up():
+                self._start = None
+            elif self._start is not None:
+                self._start.made(now)
             self._flow.took_by(sent_at, sent, unwritten > 0)
             took = now - self._began if self._began is not None else 2 * PERIOD_S + 1.0
 
@@ -648,15 +656,15 @@ class VideoLine:
         """How hard the connection's video is compressed now (codec.marked.Encoder.level)."""
         return self._levels[self._at][0]
 
-    def _makes(self, at: int) -> float:
+    def _makes(self, at: int, hz: Optional[float] = None) -> float:
         """What the observations come to at the level `at`, in bytes a second, were each of them sent: those of keyframes,
-        as often as they come there, the others, and what goes beside the video (under self._cv)."""
-        size, every_s = self._size(at), self._levels[at][2]
-        keys = min(self._hz, 1.0 / every_s)
+        as often as they come there, the others, and what goes beside the video (under self._cv). `hz`: how many there
+        are a second, as it was last judged else."""
+        size, every_s, hz = self._size(at), self._levels[at][2], self._hz if hz is None else hz
+        keys = min(hz, 1.0 / every_s)
 
-        video = (self._key * keys + self._other * (self._hz - keys) + self._still * self._hz) * size \
-            / self._size(self._at)
-        return video + self._rest * self._hz
+        video = (self._key * keys + self._other * (hz - keys) + self._still * hz) * size / self._size(self._at)
+        return video + self._rest * hz
 
     def _fits(self, at: int, rate: float, share: float = SHARE) -> bool:
         """Whether a line of `rate` bytes a second carries the observations at the level `at`, in `share` of it (under
@@ -747,7 +755,12 @@ class VideoLine:
         own stalls leaves what came before it and after not alike, and nothing measured (Flow): such a line goes by what
         it was last measured to carry, while its answers come late.
         WHY: unmeasured for a second or two, it took seconds of them at once, and no act was answered till they were
-        up."""
+        up.
+        While its worker comes up: by what the line brings, as the robot's kernel has it, and only where that is less
+        than is made (Start) - else what waits does so for its worker, which reads as it comes up -, and while the line
+        has HELD_SHARE of `most_s` to bring yet: the rest of what that worker has not answered for is there."""
+        start, stream = self._start, self._stream
+        told = stream.line_has() if start is not None and hasattr(stream, "line_has") else None
         with self._cv:
             now, oldest = self._clock(), next(iter(self._questions.values()), None)
             rate, backlog = self._flows(now), waits + max(0, self._went - self._came)
@@ -755,12 +768,18 @@ class VideoLine:
                 self._held = 0.0
             else:
                 self._held = rate = rate or self._held
-            hz, at, last = self._hz, self._at, len(self._levels) - 1
-            makes = self._makes(at) if hz else 0.0
+            hz, at, last = self._hz if start is None else start.hz(now), self._at, len(self._levels) - 1
+            makes = self._makes(at, hz) if hz else 0.0
+            if start is not None:
+                if told:
+                    start.told(waits, *told)
+
+                rate = start.brings if told and start.brings < (1 - DRAINS) * makes else 0.0
             if not backlog or not rate and (oldest is None or self._coming_up()):
                 return None
+            one = makes / hz if hz else 0.0
             if rate:
-                took = (backlog + (makes / hz if hz else 0.0)) / rate
+                took = (backlog + one) / rate
             else:
                 if now - max(oldest[0], self._came_at) - self._trip > most_s:
                     self._full = min(self._full or backlog, backlog)
@@ -768,9 +787,11 @@ class VideoLine:
             held_s = None
             if held_to is not None and 0 < rate < (1 - DRAINS) * makes and not (self._adapts and at < last):
                 held_s = HELD_SHARE * max(0.0, held_to[0] - held_to[1])
-            if took <= (most_s if held_s is None else min(most_s, held_s)):
+            most = most_s if held_s is None else min(most_s, held_s)
+            if took <= most or rate and told and (waits + told[0] + one) / rate <= HELD_SHARE * most:
                 return None
-            camera, sure = (makes - self._rest * hz) / hz / max(cameras, 1) if hz else 0.0, self._sure(rate)
+            camera = (makes - self._rest * hz) / hz / max(cameras, 1) if hz else 0.0
+            sure = start is not None or self._sure(rate)
         past = f"past {most_s:.0f} s none of its acts would be answered" if held_s is None or most_s <= held_s else (
             f"each act waits for all of them, and max_observation_age_s lets none be answered from an observation over "
             f"{held_to[0]:g} s old, so no more than {held_s:.1f} s of them wait")

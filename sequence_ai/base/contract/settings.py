@@ -26,6 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from sequence_ai.base.constants.serving import IDLE_S, MAX_ROBOTS, MAX_WARM_WORKERS
+from sequence_ai.base.contract.changes import SPEEDUPS_OFF
 
 __all__ = [
     "Reads",
@@ -167,6 +168,9 @@ SETTINGS: tuple[Setting, ...] = (
     _s("speedups.idle", "bool", "workers", "about", "While no robot is connected, try the speed-ups that keep its "
        "answers bit for bit and run them where faster - set true, on its robots' latest episode too, kept in that "
        "worker's memory alone; false puts back what its deploy's check found."),
+    _s("speedups", "str", "workers", "about", "off: it runs with none of the speed-ups its deploy's check found, from "
+       "its robots' next acts and in every later version; empty puts them back once no robot is connected.",
+       choices=(SPEEDUPS_OFF,)),
     _s("updates", "bool", "gateway", "about", "Whether the platform's own updates reach it without a redeploy; false "
        "keeps what runs now until its next deploy, a security fix aside.", default=True),
 )

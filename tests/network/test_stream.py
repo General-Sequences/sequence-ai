@@ -312,7 +312,11 @@ def test_the_robots_steps_are_read_from_the_record_port_and_the_video_plays_fram
     assert kinds.count("observe") == 12 and kinds.count("act") == 12
     mp4 = str(tmp_path / "cam.mp4")
     assert record.video(path, "cam", mp4) == 12
+    first = next(item["observation"]["cam"]["data"] for item in record.items(path) if item["t"] == "observe")
+    own = [part.rstrip(b"\0") for part in first.split(b"\0\0\1") if part and part[0] & 31 in (7, 8)]
     with av.open(mp4) as played:
+        header = played.streams.video[0].codec_context.extradata
+        assert len(own) == 2 and all(one in header for one in own)      # all a player has that reads them once
         assert sum(1 for _ in played.decode(video=0)) == 12
 
 

@@ -27,7 +27,12 @@ does not have is refused with the names it has, before anything is opened.
 - **The policy runs once.** The copies of an act carry one request id, `X-Seq-Request-Id`, and the server, `sequence
   serve` or a hosted worker, runs the act once and gives each of them that answer. An observation that comes by both
   lines is kept once.
-- **A line that stops answering collects no queue.** A line still carrying the act before is not given the next one.
+- **A line that stops answering collects no queue.** A line still carrying the act before is given the next one only
+  once it has answered that, where no other line has answered the next by then.
+- **What one line has no room for goes on it as soon as it has.** Two lines as slow as each other bring different
+  observations meanwhile, twice as many as one does.
+- **A line that stands still is given nothing new.** Where one has brought nothing of what it has for 0.3 s and another
+  does bring some, new observations go on the other alone, after those that only the still one had.
 - **A line that drops opens again by itself.** The other lines carry everything meanwhile; the robot's stream ends only
   when every line has.
 
@@ -49,7 +54,8 @@ keep the token `sequence serve` asks for either way.
 
 ## What it costs
 
-Everything the robot sends goes on each line: two lines, twice the upload. Two 640 x 480 cameras sent as
+Each act goes on every line, and so does each observation, but one that another line brought before this one began it:
+two lines, up to twice the upload. Two 640 x 480 cameras sent as
 `sequence_ai.Video` at 15 frames a second came to about 240 KB/s in our measurement, about 860 MB an hour on each line;
 your cameras' scenes will give other numbers. On a line billed by the gigabyte, count it. The answers come back on each
 line too, but an answer is a chunk of actions, small beside the pictures.

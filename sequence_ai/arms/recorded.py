@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..engine.lerobot import _CAMERA, _VISUAL, _WIDE, Episodes, _wide
-from ..engine.lerobot_check import _and
+from ..engine.lerobot_check import _and, names_of, unasked_said
 from ..engine.stack import _pictures
 from ..errors import InvalidRequest
 from ..markers import _Marked
@@ -50,7 +50,7 @@ from .robot import RobotArm
 from .robot import load as load_arm
 from .taken import Taken, Unfit, frame_said, one_answer, steps_of
 
-__all__ = ["Numbers", "Recorded", "Row", "Unfit", "apart", "load", "needs_recorded", "one_step"]
+__all__ = ["Numbers", "Recorded", "Row", "Unfit", "apart", "load", "needs_recorded", "one_step", "words"]
 
 _ACTIONS = ("actions",)
 
@@ -185,13 +185,14 @@ class Recorded(Episodes):
         self.__dict__.update(data.__dict__)
         self.arm, self._each = arm, threading.local()
         features = self.info["features"]
-        self._names = {c: _names(f) for c, f in features.items() if f["dtype"] not in _VISUAL or c in self.cameras}
+        self._names = {c: names_of(f) for c, f in features.items() if f["dtype"] not in _VISUAL or c in self.cameras}
         self._wide = {c for c in self._names if c not in self.cameras and _wide(features[c])}
         self._its = {name: column for column, name in self.called.items()}
         self._read_so_far = {data.action_column: data.action, **data.numbers}      # {column: a frame a row}
         capture = self.folder / "meta" / "capture.json"
         capture = json.loads(capture.read_text()) if capture.is_file() else {}
-        self._taken = Taken(data, arm, capture.get("action", ())) if capture.get("arm") else None
+        self._taken = Taken(data, arm, capture.get("action", ()), capture.get("empty_task", ())) if capture.get("arm") \
+            else None
         first = self._numbers(0)
         blank = self._blank(first)
         held = {at: np.empty((len(data), *v.shape), np.float32) for at, v in first.items()}
@@ -208,6 +209,15 @@ class Recorded(Episodes):
                                      "dataset")
         self.action, self._seen = held.pop(_ACTIONS), held
         self.notes: List[str] = [] if self._taken is None else self._taken.play(self.action)
+        # of a failure a policy learns nothing, so nothing is said of one
+        learned, unasked = self._own_index[self.success].tolist(), set(self.unasked)
+        unasked = [n for n in learned if n in unasked]
+        if unasked:
+            i = int(self.start[self._own_index.tolist().index(unasked[0])])
+            # an arm may say something of its own for those, or hand its policy no words at all
+            if not all(text.strip() for text in _texts(self._turned(i, blank)[0])):
+                self.notes.append(f"{unasked_said(unasked, len(learned))}. The policy learns from them with no "
+                                  "instruction")
 
     def columns(self) -> dict:
         """The numbers of every frame as the policy reads them (Episodes.columns), those in no picture or map."""
@@ -265,7 +275,7 @@ class Recorded(Episodes):
     def _row(self, i: int, blank: Optional[Mapping]) -> Row:
         def read(column: str) -> Any:
             if column == "task":
-                return self.tasks.get(int(self._task_index[i]), "")
+                return self.asked(i)
             column = self._its.get(column, column)
             if column in self.cameras:
                 return self._picture(column, int(self.episode[i]), i) if blank is None else blank[column]
@@ -320,16 +330,6 @@ class Recorded(Episodes):
                               "frame's are alike")
 
 
-def _names(feature: Mapping) -> Tuple[str, ...]:
-    """The names a dataset gives the numbers of one of its columns, in order: a list of them, or lists of them under
-    what they are of ({"motors": [...]}); none where it names no number, or not each."""
-    names = feature.get("names") or []
-    if isinstance(names, Mapping):
-        names = [name for held in names.values() if isinstance(held, list) for name in held]
-    shape = feature.get("shape") or [1]
-    return tuple(map(str, names)) if len(shape) == 1 and len(names) == shape[0] else ()
-
-
 def _handed(value: Any) -> Any:
     """`value`, an arm's, as a policy is handed it: what a marker marks (Video, Depth, Tactile) alone, and each number
     and list of numbers an array."""
@@ -349,6 +349,20 @@ def _leaves(value: Any, at: tuple = ()) -> Iterator[Tuple[tuple, np.ndarray]]:
             yield from _leaves(v, (*at, k))
     elif isinstance(value, np.ndarray) and value.dtype.kind in "biuf":
         yield at, value
+
+
+def words(observation: Any) -> List[str]:
+    """What an observation says in words, each once."""
+    return list(dict.fromkeys(filter(str.strip, _texts(observation))))
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """Each text in a _handed value."""
+    if isinstance(value, (dict, list)):
+        for v in value.values() if isinstance(value, dict) else value:
+            yield from _texts(v)
+    elif isinstance(value, str):
+        yield value
 
 
 def _shapes(numbers: Dict[tuple, np.ndarray]) -> Dict[tuple, tuple]:

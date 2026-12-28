@@ -146,6 +146,30 @@ def test_a_capture_that_fails_is_said_in_the_report(monkeypatch):
                                              "permitted when stream is capturing)")
 
 
+def test_a_whole_call_s_capture_that_fails_and_takes_its_act_with_it_is_said_too():
+    """Its graph is taken out as the policy raises, and what failed is on the report all the same."""
+    from tests.engine.test_optimize import _Denoiser
+
+    broke: list = []
+
+    class Breaks(_Broken):
+        def __init__(self, *args) -> None:
+            broke.append(True)
+            super().__init__(*args)
+
+    class Raises(_Policy):
+        def __call__(self, obs: dict) -> dict:
+            out = super().__call__(obs)
+            if broke and broke.pop():
+                broke.clear()
+                raise RuntimeError("CUDA error: an illegal memory access was encountered")
+            return out
+
+    fast = optimize(Raises(_Denoiser()), _examples(), capture=Breaks, cuda_graphs=False, say=lambda line: None)
+    assert fast.on == [] and "the policy raised with it on" in str(fast.report)
+    assert fast.report["capture_failed"].startswith("self.dit: its capture failed (RuntimeError: CUDA error")
+
+
 def test_the_sync_check_says_no_warning_of_its_own_on_the_policy_s_log(monkeypatch):
     """torch 2.15 warns, each time its sync check is turned on, "Synchronization debug mode is a prototype feature and
     does not detect all synchronizing operations" - a line in the policy's log for every shape checked; the check keeps

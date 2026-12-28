@@ -81,6 +81,7 @@ class _SameWorker:
         self._dialable: Optional[_WorkerTransport] = None
         self._dialed_back = 0
         self._renew_first = False
+        self._stays: Optional[tuple[_WorkerTransport, float]] = None
         self._answered_at: Optional[float] = None
 
 
@@ -278,7 +279,8 @@ class _SameWorker:
         fresh.prewarm()
         began = ask_at = time.monotonic()
         until = began + RUN_WAIT_S if self._waits_until is None else self._waits_until
-        dial_until = min(began + DIAL_FOR_S, until)
+        stayed_s, stale.stayed_s = stale.stayed_s, 0.0
+        dial_until = min(began + max(ASK_AGAIN_S, DIAL_FOR_S - stayed_s), until)
         ask = same = unsaid = None
         waited = False
         self._connecting = True
@@ -368,6 +370,8 @@ class _SameWorker:
         self._trace = None
         fresh.on_open, fresh.ask = self._port_reached(), self._asker(fresh)
         self._worker, self._dialable, self._lost_why = fresh, None, None
+        if fresh._resumes is None:
+            fresh._resumes = stale._resumes
         for episode, (first, _, last) in self._away_from.items():
 
 

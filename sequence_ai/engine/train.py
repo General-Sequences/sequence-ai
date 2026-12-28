@@ -18,7 +18,7 @@ policy where it serves.
 
 WHY how often a checkpoint is written is worked out, not asked: too often spends the machine on writing, too seldom
 loses what a taken machine had done. sqrt(2 x the time one takes x the time a machine lasts) loses least (Young, 1974),
-and only the run knows how long its own takes.
+and only the run knows how long its own takes: how long it stands still for one, as its disk goes on beside its steps.
 
 Needs Python 3.10 or later, where the contract sequence_ai.base comes with sequence-ai, as engine.adapter does.
 """
@@ -39,9 +39,11 @@ import re
 import signal
 import threading
 import time
+import uuid
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
@@ -57,9 +59,16 @@ __all__ = ["Batches", "Stopped", "interval", "needs", "not_finished", "run"]
 
 CHECKPOINT = "checkpoint.pt"
 STEP = "checkpoint.step"                # the step it was written after, for whoever keeps a copy of it to read
+PART = "checkpoint-{}.pt"               # those of one that was handed on in parts, from 1 (_Checkpoint.hand_on)
+HANDED = "checkpoint.handed"            # the step one was handed on after, once all of it was
+PIPES = "SEQ_CHECKPOINT_PIPES"          # names the folder of the pipes that a machine which is to go takes it from
+KEEPS_BROKEN = "SEQ_KEEPS_BROKEN"       # set where the machine keeps what a run had learned that its own code ended
 LOG = "log.jsonl"
 MACHINE_LASTS_S = 10 * 3600.0           # how long a machine that may be taken away lasts, about
 SOONEST_S = 60.0                        # the least between two checkpoints
+# the bytes of what a run had learned that are taken off its card, written and sent in a second, as measured of 39 GB:
+# one that its own code ends leaves none that it is trained again to sooner
+KEPT_A_SECOND = 140_000_000
 _AHEAD = 3                              # how many batches are read before they are asked for
 _LOG_POINTS = 1000                      # about how many lines of the log a run writes
 _WARM = 5                               # the steps that make ready what the others go by, their batches read ahead
@@ -78,14 +87,17 @@ class Batches:
 
     def __init__(self, data: Any, batch_size: int, *, steps: Optional[int], seed: int = 0, start: int = 0,
                  threads: int = 0, listed: bool = False, among: Any = None, driven: bool = False,
-                 columns: Iterable[str] = ()) -> None:
+                 columns: Iterable[str] = (), observation_chunk_len: Optional[int] = None) -> None:
         """`data`: what gives an example by its number (engine.lerobot's Episodes). `steps`: how many batches there are
         (None: no end of them). `threads`: how many read it ahead (0: each batch as it is asked for). `listed`: the
         observations as a list and not stacked. `among`: the numbers of the examples to draw from (None: all). `driven`:
-        a batch holds its examples' intervention too, as a fifth, and after that each of the `columns` they hold."""
+        a batch holds its examples' intervention too, as a fifth, and after that each of the `columns` they hold.
+        `observation_chunk_len`: a complete observation window per example, where the loss asked for one."""
         self.data, self.batch_size, self.steps, self.seed = data, batch_size, steps, seed
         self.start, self.threads, self.listed, self.among, self.driven = start, threads, listed, among, driven
         self.columns = tuple(columns)
+        self.example = data.__getitem__ if observation_chunk_len is None else \
+            partial(data.example, observation_chunk_len=observation_chunk_len)
 
     def frames(self, step: int) -> list:
         """The examples of step `step`'s batch, by their numbers."""
@@ -107,14 +119,14 @@ class Batches:
         numbers = itertools.count(self.start) if self.steps is None else range(self.start, self.steps)
         if not self.threads:
             for step in numbers:
-                yield self._together([self.data[i] for i in self.frames(step)])
+                yield self._together([self.example(i) for i in self.frames(step)])
             return
         # threads and not processes: nearly all of an example is a picture decoded, which holds no lock of Python's
         reads, puts = ThreadPoolExecutor(self.threads, "read"), ThreadPoolExecutor(_AHEAD, "batch")
         ahead: deque = deque()
         try:
             for step in numbers:
-                examples = [reads.submit(self.data.__getitem__, i) for i in self.frames(step)]
+                examples = [reads.submit(self.example, i) for i in self.frames(step)]
                 ahead.append(puts.submit(lambda read: self._together([e.result() for e in read]), examples))
                 if len(ahead) > _AHEAD:
                     yield ahead.popleft().result()
@@ -324,13 +336,13 @@ def not_finished(out: str | os.PathLike) -> None:
         raise InvalidRequest(f"{there} is a file: name a folder with --out")
     if not os.access(there, os.W_OK):
         raise InvalidRequest(f"{there} cannot be written in: {_ANOTHER}")
-    left, log, wrote = out / CHECKPOINT, out / LOG, trained.holds(out)
-    if wrote and not left.is_file():
+    left, log, wrote = _begins(out), out / LOG, trained.holds(out)
+    if wrote and not left:
         raise InvalidRequest(f"{out} holds a finished run: {_ANOTHER}, or remove that one")
     if (out / trained.FILE).is_file() and not wrote:
         raise _not_ours(out / trained.FILE)
-    if left.is_file():
-        _checkpoint(left)
+    if left:
+        _checkpoint(out)
     if log.is_file():
         with open(log, "rb") as f:
             first = f.readline()
@@ -344,6 +356,7 @@ def _not_ours(path: Path) -> InvalidRequest:
 
 def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str] = None, steps: int, batch_size: int,
         lora: Optional[Mapping] = None, clip_norm: Optional[float] = None, skip_idle: bool = False,
+        observation_chunk_len: Optional[int] = None,
         hold_out: Sequence[int] = (), out: str | os.PathLike, begin: Optional[str | os.PathLike] = None, seed: int = 0,
         threads: Optional[int] = None, about: Optional[Mapping] = None, say: Callable[[str], Any] = print) -> Path:
     """
@@ -365,7 +378,11 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     A run that was stopped goes on where its last checkpoint in `out` was written. InvalidRequest for one of another
     recipe or dataset; Stopped as the machine is told to stop (SIGTERM, Ctrl-C), once a checkpoint is written and then
     the file of what changed, whose `step` says how far it is. SIGUSR1 has a checkpoint written too, after the step it
-    comes in, and the run goes on.
+    comes in, and the run goes on. SIGUSR2, where the machine names pipes for it (PIPES), has one handed on down those,
+    after the step it comes in, and the run stop there: Stopped, and nothing else written. A run that its own code
+    ends leaves the file of what changed too, by the last step it took, where the machine keeps that (KEEPS_BROKEN): its
+    owner trains on from it once the code is another, as from no checkpoint. None where that is trained again sooner
+    than it is kept (KEPT_A_SECOND).
     """
     needs("torch", "safetensors")
     import numpy as np
@@ -389,10 +406,26 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
         raise InvalidRequest("the robot moves in no episode that is learned: there is nothing to learn from with "
                              "@loss(skip_idle_start=True)" if skip_idle and (asks or len(data.learned().frames)) else
                              _nothing(learned, data.horizon))
+    if observation_chunk_len is not None:
+        candidates = np.arange(len(data)) if among is None else among
+        among = candidates[data.observations_fit(candidates, observation_chunk_len)]
+        if not len(among):
+            raise InvalidRequest(f"no training example has {observation_chunk_len:,} observations within its episode "
+                                 "at the policy's rate")
     every = learned is None or not (learned.failures or learned.taken)      # none left out by what its labels say
     _seed(seed)
-    stats = (trained.stats_of(begin) if begin is not None else None) or lerobot.stats(data, among)
-    handed = trained.hand_stats(policy, stats)
+    profile = (about or {}).get("robot_io")
+    new_contract = profile is not None and callable(getattr(policy, "use_robot_io", None))
+    if new_contract:
+        from . import robot_io
+
+        profile = robot_io.statistics(data, profile, among)
+        trained.hand_robot_io(policy, profile)
+    stats = None
+    if trained.takes_stats(policy):
+        stats = (trained.stats_of(begin) if begin is not None and profile is None else None) or \
+            lerobot.stats(data, among)
+        trained.hand_stats(policy, stats)
     weights = trained.trainable(policy, lora)
     if begin is not None:
         trained.begin(begin, policy, weights)
@@ -403,6 +436,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
               "episodes": "all" if every else "successes" if not learned.taken else
               "successes, and where a person took over what they drove",
               **({"skip_idle_start": True} if skip_idle else {}), **kept,
+              **({"observation_chunk_len": observation_chunk_len} if observation_chunk_len is not None else {}),
               "model": {n: list(t.shape) for n, t in weights.items()},
               "begin": None if begin is None else trained.prints(weights),
               "loss": _source(policy, loss),
@@ -445,8 +479,10 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
         say(_held_out(kept["held_out"], named, data.episodes))
 
     def leave(**more: Any) -> Path:
+        saved.written()                                     # first: until then it holds three times as much in memory
         return trained.save(policy, weights, out, {**(about or {}), **kept, "steps": steps, "batch_size": batch_size,
-                                                   **more}, stats if handed else None)
+                                                   **({"robot_io": profile} if profile is not None else {}),
+                                                   **more}, stats)
 
     roots = list(modules_of(policy).values())
     was = [(m, m.training) for root in roots for m in root.modules()]
@@ -457,7 +493,8 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     computing = _computing(policy, weights)
     # how many batches a step of the policy's own takes nobody knows before it has
     again = step is not None or (steps - start) * batch_size > (len(data) if among is None else len(among))
-    checkpoint = 3 * sum(t.numel() * t.element_size() for t in weights.values())       # Adam's holds two more of each
+    size = sum(t.numel() * t.element_size() for t in weights.values())
+    checkpoint = 3 * size                                   # Adam's holds two more of each
     if step:                                                # and those its steps may move, a target network
         rest = (t for n, t in trained.tensors_of(policy).items() if n not in weights)
         checkpoint += sum(t.numel() * t.element_size() for t in rest)
@@ -478,21 +515,38 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
             look(value)
         value.backward()
         if n == start + 1:
-            _say_idle(weights, optimizers, say)
+            _say_idle(policy, weights, optimizers, say)
         if clip_norm is not None:
             torch.nn.utils.clip_grad_norm_(trains, clip_norm)
         for one in optimizers:
             one.step()
         return value, more
 
-    with _told() as (told, asked), open(out / LOG, "a") as log, \
+    pipes, whole = os.environ.get(PIPES), [start]           # the last step it took all of
+    began: list = []                                        # when it had taken its first
+
+    @contextlib.contextmanager
+    def left_where_it_breaks() -> Iterator[None]:
+        try:
+            yield
+        except Exception:
+            if os.environ.get(KEEPS_BROKEN) and whole[-1] and (
+                    start or (time.monotonic() - began[0]) * KEPT_A_SECOND >= size):
+                with contextlib.suppress(Exception):        # what broke it is what is said
+                    _all_numbers(whole[-1], weights)
+                    leave(step=whole[-1])
+                    lines.last(whole[-1], optimizers[0])
+            raise
+
+    with _told(bool(pipes)) as (told, asked, goes), open(out / LOG, "a") as log, \
             lerobot._keeping(lerobot._room(checkpoint) if again else 0), \
             _own_step(policy, step, loss, optimizers, weights, computing, look, start + 1, say) if step else \
-            contextlib.nullcontext(one_batch) as take:
+            contextlib.nullcontext(one_batch) as take, left_where_it_breaks():
         lines = _Lines(log, steps, start, say)
         taken = own.get("batches", start)
         how = {"steps": None if step else steps, "seed": seed, "start": taken, "listed": listed, "among": among,
                "driven": "intervention" in asks, "columns": takes.columns,
+               "observation_chunk_len": observation_chunk_len,
                "threads": _processors() if threads is None else threads}
         batches = _waited(Batches(data, batch_size, **how), lines) if card is None else \
             _ahead(_Near(near, data, batch_size, **how), _Card(card), lines)
@@ -503,6 +557,9 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
             except torch.cuda.OutOfMemoryError:
                 raise InvalidRequest(f"a batch of {batch_size} does not fit the GPU's {_memory(trains[0])}: lower "
                                      "batch_size in @loss, or train on a GPU with more memory") from None
+            whole[-1] = n
+            if n == start + 1:
+                began.append(time.monotonic())
             lines.add(n, value, more, optimizers[0])        # before the next step's learning rate is set
             value = more = None                             # and what they were computed from, before the next step's
             for one in schedules:
@@ -512,12 +569,16 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
             if step:
                 beside.glance()
             stop = told.is_set() and n < steps
+            of_step = step and (lambda: {"batches": taking.count, "beside": beside.changed()})
+            if goes.is_set() and n < steps:
+                lines.finite(n, weights)
+                saved.hand_on(n, sorted(Path(pipes).iterdir()), of_step)
+                raise Stopped(f"stopped at step {n:,} of {steps:,}, its checkpoint handed on and not written in {out}")
             if stop or asked.is_set() or saved.due():
                 asked.clear()
                 with lines.between_steps():
                     lines.finite(n, weights)                # a checkpoint a run cannot go on from is never written
-                    saved.write(n, wait=stop, of_step=step and (
-                        lambda: {"batches": taking.count, "beside": beside.changed()}))
+                    saved.write(n, wait=stop, of_step=of_step)
             if stop:
                 leave(step=n)                               # after it: the checkpoint is what cannot be made again
                 raise Stopped(f"stopped at step {n:,} of {steps:,}, written in {out}")
@@ -526,6 +587,11 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     for module, training in was:
         module.training = training
     path = leave()
+    if new_contract and profile.get("cameras"):
+        try:
+            robot_io.save_samples(data, among, out)
+        except (InvalidRequest, ImportError, OSError, ValueError) as exc:
+            say(f"its trained weights were saved, but its camera examples could not be made ({type(exc).__name__})")
     saved.remove()
     return path
 
@@ -613,11 +679,14 @@ def _made_with(optimizer: Any) -> str:
                                              for group in optimizer.param_groups)])
 
 
-def _say_idle(weights: Mapping, optimizers: list, say: Callable[[str], Any], own: bool = False) -> None:
-    """Which weights no step changes, said once: named to be trained and not, they would be found out on the robot.
+def _say_idle(policy: Any, weights: Mapping, optimizers: list, say: Callable[[str], Any], own: bool = False) -> None:
+    """Which weights no step changes, said once: named to be trained and not, they would be found out on the robot. Not
+    those `policy.loss_never_reaches` names, a regular expression: its author's own training leaves them as they are.
     `own`: a step of the policy's own was taken, which may have let go of its gradients, or train the others next."""
     held = {id(p) for o in optimizers for group in o.param_groups for p in group["params"]}
-    for idle, why in (([n for n, t in weights.items() if t.grad is None and not own], "the loss does not reach"),
+    known = getattr(policy, "loss_never_reaches", None)
+    left = [n for n, t in weights.items() if t.grad is None and not own and not (known and re.search(known, n))]
+    for idle, why in ((left, "the loss does not reach"),
                       ([n for n, t in weights.items() if id(t) not in held], "the optimizer was not given")):
         if idle:
             say(f"{why} {len(idle)} of the {len(weights)} weights, which stay as they are: {idle[0]}"
@@ -791,7 +860,7 @@ def _own_step(policy: Any, name: str, loss: str, optimizers: list, weights: Mapp
             raise InvalidRequest(f"{what} returned {_said(value)}: a step returns its loss, one number, or a tuple of "
                                  "it and more to log, (it, {name: number})")
         if n == first:
-            _say_idle(weights, optimizers, say, own=True)
+            _say_idle(policy, weights, optimizers, say, own=True)
         if not stepped and not warned and any(weight.grad is not None for weight in weights.values()):
             warned.append(n)
             say(f"step {n:,} took no step of an optimizer, and its gradients are let go of, as each step's are: to add "
@@ -874,6 +943,8 @@ class _Checkpoint:
         self.optimizers, self.schedules = optimizers, schedules
         self.next, self.thread, self.failed = time.monotonic() + SOONEST_S, None, None
         self.reads = False                                  # whether what this run writes has been read back
+        # a machine that names pipes asks for each one that it keeps elsewhere, and what is on its disk goes with it
+        self.asked_for = bool(os.environ.get(PIPES))
 
     def read(self, changed: Callable[[Mapping], str]) -> tuple[int, dict]:
         """Everything as the last checkpoint has it: (the step it was written after, 0 where there is none; what write()
@@ -882,9 +953,9 @@ class _Checkpoint:
         import numpy as np
         import torch
 
-        if not self.path.is_file():
+        if not _begins(self.path.parent):
             return 0, {}
-        held = _checkpoint(self.path)
+        held = _checkpoint(self.path.parent)
         if _unlike(held["recipe"], self.recipe):
             raise InvalidRequest(f"{self.path.parent} holds a run that differs in {changed(held)}: {_ANOTHER}, or "
                                  "remove that one")
@@ -919,22 +990,12 @@ class _Checkpoint:
     def write(self, step: int, *, wait: bool, of_step: Optional[Callable[[], dict]] = None) -> None:
         """The run as it is after `step`: taken now, and written now (`wait`) or while the run goes on. `of_step`: what
         gives, of a policy that takes its own, how many `batches` they took and what they keep `beside` its modules."""
-        import numpy as np
         import torch
 
-        if self.thread is not None:
-            self.thread.join()
+        self.written()
         began, self.failed = time.monotonic(), None
-        name, keys, *rest = np.random.get_state()
-        python = random.getstate()
-        held = {"step": step, **(of_step() if of_step else {}), "recipe": _on_cpu(self.recipe), "of": self.of,
-                "over": self.weights.over, "tensors": _on_cpu(trained.changed(self.policy, self.weights)),
-                "optimizers": [_on_cpu(one.state_dict()) for one in self.optimizers],
-                "schedulers": [_on_cpu(one.state_dict()) for one in self.schedules],
-                "random": {"python": [python[0], list(python[1]), python[2]], "numpy": [keys.tolist(), *rest],
-                           "torch": torch.get_rng_state(),
-                           "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
-                           "mps": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None}}
+        held = self._held(step, of_step, _on_cpu)
+        stood = time.monotonic() - began                    # the run's own time over it: the disk's goes by beside that
 
         def put() -> None:
             try:
@@ -942,13 +1003,14 @@ class _Checkpoint:
                     torch.save(held, f)
                     f.flush()
                     os.fsync(f.fileno())
-                took = time.monotonic() - began
                 if not self.reads:                          # what it could not go on with is said while it still runs
                     _load(self.part)
                     self.reads = True
                 os.replace(self.part, self.path)
                 self.path.with_name(STEP).write_text(str(step))     # after it: never a step it has not got to
-                self.next = time.monotonic() + interval(took)
+                self._let_go_of_parts()
+                now = time.monotonic()
+                self.next = now + interval(now - began if self.asked_for else stood)
             except Exception as exc:                        # raised where the run is: this may be a thread of its own
                 with contextlib.suppress(OSError):
                     self.part.unlink()                      # first: once it is raised, the run has left its folder
@@ -963,12 +1025,68 @@ class _Checkpoint:
         self.thread = threading.Thread(target=put, name="checkpoint")
         self.thread.start()
 
-    def remove(self) -> None:
-        """None kept: the run is over."""
+    def _held(self, step: int, of_step: Optional[Callable[[], dict]], taken: Callable[[Any], Any]) -> dict:
+        """All that a run goes on with after `step`, its tensors as `taken` gives each."""
+        import numpy as np
+        import torch
+
+        name, keys, *rest = np.random.get_state()
+        python = random.getstate()
+        return {"step": step, **(of_step() if of_step else {}), "recipe": taken(self.recipe), "of": self.of,
+                "over": self.weights.over, "tensors": taken(trained.changed(self.policy, self.weights)),
+                "optimizers": [taken(one.state_dict()) for one in self.optimizers],
+                "schedulers": [taken(one.state_dict()) for one in self.schedules],
+                "random": {"python": [python[0], list(python[1]), python[2]], "numpy": [keys.tolist(), *rest],
+                           "torch": torch.get_rng_state(),
+                           "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+                           "mps": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None}}
+
+    def hand_on(self, step: int, to: Sequence[Path], of_step: Optional[Callable[[], dict]] = None) -> None:
+        """The run as it is after `step`, down `to`, a part each and all at once, for a machine that has no time to put
+        it on a disk first: straight from where its weights are, which nothing may move meanwhile, and with no copy made
+        of them. What write() began before goes on beside it, not waited for. Stopped where not all of it was taken: the
+        run goes on elsewhere, from one before."""
+        import torch
+
+        parts = _in_parts(self._held(step, of_step, functools.partial(_on_cpu, copy=False)), len(to))
+        failed: list = []
+
+        def put(part: dict, path: Path) -> None:
+            try:
+                with open(path, "wb") as f:
+                    torch.save(part, f)
+            except BaseException as exc:                    # whoever takes it left, or it cannot be written: said below
+                failed.append(exc)
+
+        # a sum of every byte, which takes longer than sending them; who takes them sums them too
+        sums = getattr(torch.serialization, "set_crc32_options", None)
+        if sums:
+            sums(False)
+        threads = [threading.Thread(target=put, args=each, name="hand on") for each in zip(parts, to)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if failed:
+            raise Stopped(f"stopped at step {step:,}, its checkpoint in {self.path.parent} not taken whole: "
+                          f"{type(failed[0]).__name__}")
+        self.path.with_name(HANDED).write_text(str(step))   # after them: who took them had them all
+
+    def _let_go_of_parts(self) -> None:
+        for path in self.path.parent.glob(PART.format("*")):
+            path.unlink(missing_ok=True)
+
+    def written(self) -> None:
+        """Once what write() began while the run went on is written, or could not be."""
         if self.thread is not None:
             self.thread.join()
+
+    def remove(self) -> None:
+        """None kept: the run is over."""
+        self.written()
         for path in (self.path, self.part, self.path.with_name(STEP)):
             path.unlink(missing_ok=True)
+        self._let_go_of_parts()
 
     def _refused(self, held: Mapping) -> Optional[InvalidRequest]:
         """InvalidRequest, naming it, for what an optimizer or a scheduler has in its state and no file gives back."""
@@ -1026,7 +1144,7 @@ def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping
             {"columns": took} if took != takes else {})) != there["dataset"]:
         if was["datasets"] != now["datasets"]:
             both("--dataset", was["datasets"], now["datasets"])
-        elif not {"arm", "cameras"} & other:                # it is read as another through another of either
+        elif not {"arm", "cameras", "task"} & other:        # it is read as another through another of any
             holds("--dataset", now["datasets"])
     if "weights" in other:
         a, b = there.get("weights") or [], here.get("weights") or []
@@ -1039,6 +1157,8 @@ def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping
         both("--arm", a, b) if a != b else holds("--arm", [a])
     if "cameras" in other:
         both("--camera", there.get("cameras"), here.get("cameras"))
+    if "task" in other:
+        both("--task", there.get("task"), here.get("task"))
     if was["hz"] != now["hz"]:
         both("hz=", was["hz"], now["hz"])
     if was["action_chunk_len"] != now["action_chunk_len"]:
@@ -1083,17 +1203,77 @@ def _short(value: Any) -> str:
     return "none" if value is None else f"{value:g}" if isinstance(value, float) else str(value)
 
 
-def _checkpoint(path: Path) -> dict:
-    """The checkpoint at `path`. InvalidRequest for a file that is broken, or of another program's."""
-    try:
-        held = _load(path)
-    except Exception as exc:
-        why = f"{type(exc).__name__}: {exc}".splitlines()[0]
-        raise InvalidRequest(f"{path} cannot be read ({why}): {_ANOTHER}, or remove it, and the run begins again"
-                             ) from exc
+def _begins(out: Path) -> Optional[Path]:
+    """The file that the checkpoint in `out` begins with, all of it or the first of its parts; None for none."""
+    return next((path for path in (out / CHECKPOINT, out / PART.format(1)) if path.is_file()), None)
+
+
+def _checkpoint(out: Path) -> dict:
+    """The checkpoint in `out`. InvalidRequest for a file that is broken, or of another program's."""
+    def broken(path: Path, why: str) -> InvalidRequest:
+        return InvalidRequest(f"{path} cannot be read ({why}): {_ANOTHER}, or remove it, and the run begins again")
+
+    def read(path: Path) -> Any:
+        try:
+            return _load(path)
+        except Exception as exc:
+            raise broken(path, f"{type(exc).__name__}: {exc}".splitlines()[0]) from exc
+
+    path = _begins(out) or out / CHECKPOINT
+    held = read(path)
     if not isinstance(held, dict) or "recipe" not in held:
         raise _not_ours(path)
+    if "elsewhere" in held:
+        here = [held["here"]]
+        for path in (out / PART.format(n) for n in range(2, held["parts"] + 1)):
+            other = read(path)
+            if not isinstance(other, dict) or other.get("one_of") != held["one_of"]:
+                raise broken(path, "it is a part of another checkpoint")
+            here.append(other["here"])
+        _together(held, here)
     return held
+
+
+_LARGE = 1 << 16                        # the bytes from which on a tensor goes to whichever part has the fewest
+
+
+def _in_parts(held: dict, count: int) -> list[dict]:
+    """`held` as `count` files hold it between them, about as many bytes in each: its tensors shared out (`here`), and
+    in the first the rest of it too, with where each of them was (`elsewhere`: the keys that lead to it, and whose
+    `here` it is the next of)."""
+    import torch
+
+    found: list = []
+
+    def without(value: Any, at: tuple) -> Any:
+        if isinstance(value, torch.Tensor) and value.numel() * value.element_size() >= _LARGE:
+            found.append((at, value))
+            return None
+        if isinstance(value, dict):
+            return type(value)({k: without(v, (*at, k)) for k, v in value.items()})
+        return [without(v, (*at, i)) for i, v in enumerate(value)] if type(value) is list else value
+
+    mark, first = {"one_of": uuid.uuid4().hex, "parts": count}, without(held, ())
+    parts: list = [{**mark, "here": []} for _ in range(count)]
+    holds, elsewhere = [0] * count, []
+    for at, tensor in sorted(found, key=lambda one: -one[1].numel() * one[1].element_size()):
+        n = holds.index(min(holds))
+        parts[n]["here"].append(tensor)
+        holds[n] += tensor.numel() * tensor.element_size()
+        elsewhere.append([list(at), n])
+    return [{**first, **parts[0], "elsewhere": elsewhere}, *parts[1:]]
+
+
+def _together(held: dict, here: list[list]) -> None:
+    """What _in_parts shared out, back in `held`."""
+    shares = [iter(share) for share in here]
+    for (*above, last), n in held["elsewhere"]:
+        holder: Any = held
+        for key in above:
+            holder = holder[key]
+        holder[last] = next(shares[n])
+    for name in ("one_of", "parts", "here", "elsewhere"):
+        del held[name]
 
 
 def _load(path: Path) -> dict:
@@ -1142,28 +1322,33 @@ def _cut(log: Path, step: int) -> None:
 _HOLD = (dict, OrderedDict, Counter, list, tuple, set)        # what a checkpoint gives back as what it was
 
 
-def _on_cpu(value: Any) -> Any:
-    """`value` with a copy of its own of each tensor in it, in memory: training goes on changing the policy's."""
+def _on_cpu(value: Any, copy: bool = True) -> Any:
+    """`value` with a copy of its own of each tensor in it, in memory: training goes on changing the policy's. Not
+    `copy`: with each as it is, where it is, but for a slice of something larger, all of which would be saved with
+    it."""
     import numpy as np
     import torch
 
     if isinstance(value, torch.Tensor):
-        return value.detach().to("cpu", copy=True)
+        bytes_of = value.numel() * value.element_size()
+        alone = value.layout == torch.strided and value.untyped_storage().nbytes() == bytes_of
+        return value.detach() if alone and not copy else value.detach().to("cpu", copy=True)
     if isinstance(value, np.generic):                       # a rate numpy worked out: _load reads none of its types
         return value.item()
     if type(value) in _HOLD:
-        return type(value)({k: _on_cpu(v) for k, v in value.items()} if isinstance(value, dict) else
-                           [_on_cpu(v) for v in value])
+        return type(value)({k: _on_cpu(v, copy) for k, v in value.items()} if isinstance(value, dict) else
+                           [_on_cpu(v, copy) for v in value])
     return value
 
 
 @contextlib.contextmanager
-def _told() -> Iterator[tuple[threading.Event, threading.Event]]:
-    """Two events: one set as this machine is told to stop - SIGTERM, as a cloud taking it back sends, or Ctrl-C, a
-    second of which stops at once - and one as it is asked for a checkpoint and to go on, SIGUSR1."""
-    told, asked = threading.Event(), threading.Event()
+def _told(hands_on: bool) -> Iterator[tuple[threading.Event, threading.Event, threading.Event]]:
+    """Three events: one set as this machine is told to stop - SIGTERM, as a cloud taking it back sends, or Ctrl-C, a
+    second of which stops at once -, one as it is asked for a checkpoint and to go on, SIGUSR1, and one, of a run that
+    `hands_on`, as it is to hand its checkpoint on and stop, SIGUSR2."""
+    told, asked, goes = threading.Event(), threading.Event(), threading.Event()
     if threading.current_thread() is not threading.main_thread():
-        yield told, asked
+        yield told, asked, goes
         return
 
     def tell(number: int, frame: Any) -> None:
@@ -1174,9 +1359,11 @@ def _told() -> Iterator[tuple[threading.Event, threading.Event]]:
     handlers = {signal.SIGTERM: tell, signal.SIGINT: tell}
     if hasattr(signal, "SIGUSR1"):                          # Windows has none
         handlers[signal.SIGUSR1] = lambda *_: asked.set()
+    if hands_on:
+        handlers[signal.SIGUSR2] = lambda *_: goes.set()
     before = {s: signal.signal(s, handler) for s, handler in handlers.items()}
     try:
-        yield told, asked
+        yield told, asked, goes
     finally:
         for s, handler in before.items():
             signal.signal(s, handler)
@@ -1189,6 +1376,7 @@ class _Lines:
 
     def __init__(self, log: Any, steps: int, start: int, say: Callable[[str], Any]) -> None:
         self.log, self.steps, self.start, self.say = log, steps, start, say
+        self.lined = start                                   # the step of its last line
         self.every = max(1, steps // _LOG_POINTS)
         self.said = time.monotonic()
         self.sums: dict = {}                                 # {name: (its sum since the last line, how many it is of)}
@@ -1212,6 +1400,15 @@ class _Lines:
         if not (first or due):
             return
         self.finite(step)
+        self._line(step, optimizer, due, now, waits)
+
+    def last(self, step: int, optimizer: Any) -> None:
+        """The line of the last step it took, where none was due of it: its code ended it there."""
+        if step > self.lined:
+            self._line(step, optimizer, True, time.monotonic() - self.between, self.waits + self.waited)
+
+    def _line(self, step: int, optimizer: Any, due: bool, now: float, waits: float) -> None:
+        self.lined, first = step, step == self.start + 1
         means = {name: float(total) / count for name, (total, count) in self.sums.items()}
         waited = self.waited / self.sums["loss"][1]
         if due:                                             # else it is in the next line's too, as with none before it
@@ -1248,17 +1445,25 @@ class _Lines:
     def finite(self, step: int, weights: Optional[Mapping] = None) -> None:
         """InvalidRequest where a loss since the last line, or one of `weights`, is no number: asked now and then and
         not at each step, which would have the GPU wait for the answer."""
-        import torch
-
         total = float(self.sums.get("loss", (0.0, 0))[0])
-        what = f"the loss is {total}"
-        if math.isfinite(total):
-            # a sum is a number where all it adds are, and takes no memory
-            sums = [weight.detach().sum() for weight in (weights or {}).values()]
-            if not sums or math.isfinite(float(torch.stack([one.to(sums[0]) for one in sums]).sum())):
-                return
-            what = next(f"{name} holds {float(one)}" for name, one in zip(weights, sums) if not math.isfinite(one))
-        raise InvalidRequest(f"{what} by step {step:,}: lower the learning rate, or look at what the loss divides by")
+        if not math.isfinite(total):
+            raise _no_number(f"the loss is {total}", step)
+        _all_numbers(step, weights or {})
+
+
+def _all_numbers(step: int, weights: Mapping) -> None:
+    """InvalidRequest where one of `weights` is no number."""
+    import torch
+
+    # a sum is a number where all it adds are, and takes no memory
+    sums = [weight.detach().sum() for weight in weights.values()]
+    if sums and not math.isfinite(float(torch.stack([one.to(sums[0]) for one in sums]).sum())):
+        raise _no_number(next(f"{name} holds {float(one)}" for name, one in zip(weights, sums)
+                              if not math.isfinite(one)), step)
+
+
+def _no_number(what: str, step: int) -> InvalidRequest:
+    return InvalidRequest(f"{what} by step {step:,}: lower the learning rate, or look at what the loss divides by")
 
 
 def _gpu_held() -> dict:

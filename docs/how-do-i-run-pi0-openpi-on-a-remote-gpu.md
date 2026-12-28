@@ -96,8 +96,8 @@ It runs the model openpi loads, with the same operations, and answers sooner:
   does each observation of a batch where one prompt is longer, run alone.
 - **The weights are read faster** where a contiguous `params.load` is beside the checkpoint (`sequence_ai.engine.load`).
 
-Measured on an NVIDIA L4 with π0.5-DROID, one action at a time: 178 ms (the median of 19) with openpi's own loading and
-a batch function that already left out the unseen camera, 122 ms (the median of 16) with `openpi_fast.py`.
+Measured on an NVIDIA L4 with π0.5-DROID, one action at a time: with `openpi_fast.py` 1.45 times faster (medians of 16
+and of 19 actions) than with openpi's own loading and a batch function that already left out the unseen camera.
 
 The actions are not the same bits. The operations are the same, but XLA compiles them with other kernels: measured on
 the same L4 against the code before, the actions differed by at most 0.0015 for one action, 0.0023 for two together and

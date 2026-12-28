@@ -35,7 +35,7 @@ from seq.errors import raise_for, unreachable
 from sequence_ai._core.mock_gate import is_mock
 from sequence_ai._core.names import segment
 from sequence_ai._core.transport import _version
-from sequence_ai.errors import Conflict, Gone, InternalError, InvalidRequest
+from sequence_ai.errors import Conflict, Gone, InternalError, InvalidRequest, SequencesError
 
 
 
@@ -64,6 +64,7 @@ def lines_by_kind(rows: list[dict]) -> list[str]:
         out.append(f"{kind} templates:")
         out += [f"  {r['name']}" for r in mine] or ["  (none)"]
     return out
+
 
 
 
@@ -174,6 +175,17 @@ def list_remote(base_url: str | None = None) -> list[dict]:
         raise unreachable(base, exc) from None
     raise_for(r)
     return r.json()["data"]
+
+
+def train_first(name: str, base_url: str | None = None) -> str | None:
+    """What the platform says to do with template `name` where it is to be trained before it is served or deployed, the
+    command that trains it at the end; None for any other, and where the platform does not answer now: the policy says so
+    itself, as it answers its first act."""
+    try:
+        its = next((row.get("train_first") for row in list_remote(base_url) if row.get("name") == name), None)
+    except SequencesError:
+        return None
+    return its and f"{its['said'].rstrip('.')}: {its['command']}"
 
 
 def fetch(name: str, base_url: str | None = None) -> tuple[bytes, str] | None:

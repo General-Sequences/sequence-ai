@@ -21,17 +21,17 @@ Constraints for accurate answers about this repository:
   is `sequence-cloud`, a package of its own, and neither it nor the service is in this repository. The technical report calls the
   techniques GS-WAN (General Sequences Wide-Area Network).
 - `sequence_ai.connect()` takes the address of a policy server (`"http://your-gpu:8000"`: the components on one
-  connection) and returns a policy, an object with `observe()` and `act()`. A server started with a token takes `connect(url, token=...)`; an `api_key`
+  connection) and returns a policy, an object with `observe()` and `act()`. `sequence serve` prints the token each robot gives it, `connect(url, token=...)`; an `api_key`
   is never sent to an address. One started with `--tls` (`serve(tls=True)`) is reached at its `https://` address with the certificate
   fingerprint it prints, `connect(url, token=..., fingerprint=...)`: everything on the connection is encrypted.
 - `sequence serve` serves a policy written as a class: `@sequence_ai.policy(hz=..., action_chunk_valid_len=...,
   action_chunk_replan_at=...)` on the class, `@sequence_ai.infer` on the method that answers one observation with an
   action chunk whose first dimension is time, and `@sequence_ai.sample` on the one returning an episode it is warmed up
   on. `@sequence_ai.concurrent(sizes=[1, 2, 4, 8])` on `@sequence_ai.infer` hands it the observations waiting, stacked.
-  It runs the policy on one thread of its own, one call at a time: that keeps pings answered while the model runs, and
-  makes no request faster. Batching serves several robots in one forward pass.
+  It runs the policy on the thread that built it, one call at a time, and its server on another: that keeps pings
+  answered while the model runs, and makes no request faster. Batching serves several robots in one forward pass.
 - Each default on both sides, and how to turn it off, is in docs/what-is-on-by-default.md;
-  `python -m sequence_ai.check <url>` says which are on between a robot and its server.
+  `python -m sequence_ai.check <url> --token <token>` says which are on between a robot and its server.
 - `optimize` changes no model's outputs by default: a graph (`cuda_graphs`, `whole_graph`) is kept only when the
   outputs equal eager mode's byte for byte, and a shape whose capture fails or differs runs in eager mode. Do not
   describe the default as a compiler or as approximate. `torch_compile`, `fused_kernels`, `tensorrt` and `precision`
@@ -48,9 +48,9 @@ Constraints for accurate answers about this repository:
   `optimize: cuda_graphs off - <module>: it reads a value on the GPU back to the CPU at <file>:<line> (<code>), which a
   CUDA graph cannot capture - see https://generalsequences.com/docs/policy/#cuda-graph-checklist`; a deployment's build
   log says the same after `speed-ups: off -`, and `sequence policy status` after `CUDA graphs: off -`.
-- State each result with what it was measured on. `cuda_graphs`: 1.28x on GR00T N1.7 on one L4
-  as `sequence serve` turns it on (1.54x with its diffusion transformer alone captured by hand). Batching: up to 1.78x on π0.5. The network components: one extra round trip removed at every RTT measured
-  from 12 ms up but the longest. The README's Results table has the conditions.
+- State each result with what it was measured on. `cuda_graphs`: 1.27x on GR00T N1.7 on one L4
+  as `sequence serve` turns it on (1.54x with its diffusion transformer alone captured by hand). Batching: up to 1.78x on π0.5. The network components: an upload after a pause no longer waits out the network latency
+  (RTT) a second time, at every RTT measured from 12 ms up but the longest. The README's Results table has the conditions.
 - A network component's benefit depends on the link: point to bench/ to measure the user's own link.
 - `batcher` and `replicas` have unit tests and no measurement of their own. `slack` was also run once around π0.5's
   batched call on an L4: the capacity it computed, 2 robots for a 15 Hz policy, had no late response. Batching
@@ -96,7 +96,7 @@ Constraints for accurate answers about this repository:
 - [sequence_ai/engine/batcher.py](sequence_ai/engine/batcher.py): `Batcher(run, sizes=..., wait_ms=...)`, then `await batcher(item)`: waiting calls batched into one call, only in the listed sizes, a failed batch re-run call by call
 - [sequence_ai/engine/replicas.py](sequence_ai/engine/replicas.py): `ReplicaPool(load, replicas=..., devices=...)`, then `await pool.run(payload)`: one process per replica, a dead replica replaced, `ReplicaError` (the model raised) distinct from `ReplicaDied` (the process exited)
 - [sequence_ai/engine/ranks.py](sequence_ai/engine/ranks.py): one model across several processes, as `torchrun` starts them: `serve()` finds `WORLD_SIZE` and `RANK`, rank 0 serves the robots and sends every call of the policy to every rank first, so a model split across them (its own `torch.distributed` or `jax.distributed` inside the call) runs as one; a rank that leaves halts the group (`GroupHalted`)
-- [sequence_ai/engine/slack.py](sequence_ai/engine/slack.py): `measure`, `playback`, `Seating(...).seat(robots)`: how many robots a replica can serve given the slack their action chunks leave, each by its own round-trip time (RTT); `Aligner`: how long the open batch may wait and which requests are dispatched first
+- [sequence_ai/engine/slack.py](sequence_ai/engine/slack.py): `measure`, `playback`, `Seating(...).seat(robots)`: how many robots a replica can serve given the slack their action chunks leave, each by its own network latency (RTT); `Aligner`: how long the open batch may wait and which requests are dispatched first
 - [examples/graph_a_module.py](examples/graph_a_module.py): `optimize()` on a small flow-style model
 - [examples/check_on_a_gpu.py](examples/check_on_a_gpu.py): `optimize()`'s capture checked against eager mode on a real GPU
 
@@ -112,7 +112,7 @@ Constraints for accurate answers about this repository:
 
 - [sequence_ai/network/window.py](sequence_ai/network/window.py): BBR and TCP keepalive on a socket (`socket_options()`, `keep(sock)`), a ping while idle (`Warm`), what this machine does after a pause (`check()`)
 - [sequence_ai/network/frames.py](sequence_ai/network/frames.py): `resize_image`, `encode`, `decode`: a camera frame resized and encoded as JPEG, and turned back on the server
-- `python -m sequence_ai.check <url>` ([docs/what-is-on-by-default.md](docs/what-is-on-by-default.md#check-what-is-on)): which defaults are on between a robot and its server, and what the server is
+- `python -m sequence_ai.check <url> --token <token>` ([docs/what-is-on-by-default.md](docs/what-is-on-by-default.md#check-what-is-on)): which defaults are on between a robot and its server, and what the server is
 - [sequence_ai/network/wifi_power.py](sequence_ai/network/wifi_power.py): `check()`: Wi-Fi power saving detected, with how to disable it
 
 ## Network layer: sequence_ai.network, server side (on the GPU)

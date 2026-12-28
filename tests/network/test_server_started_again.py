@@ -28,10 +28,13 @@ httpx = pytest.importorskip("httpx")
 pytest.importorskip("sequence_ai.base")
 
 import sequence_ai  # noqa: E402
+from sequence_ai._core import worker_stream  # noqa: E402
+from sequence_ai.act import waits  # noqa: E402
 from sequence_ai.base import SeqFlags  # noqa: E402
 from sequence_ai.engine import serve as serving  # noqa: E402
-from sequence_ai.errors import SequencesError  # noqa: E402
+from sequence_ai.errors import SequencesError, Unavailable  # noqa: E402
 from tests.engine.test_episodes import _copy  # noqa: E402
+from tests.network._slow_line import _SlowLine  # noqa: E402
 from tests.network.test_stream import _serving  # noqa: E402
 
 RESET = "episode was reset"
@@ -186,6 +189,50 @@ def test_a_policy_that_keeps_its_episodes_begins_one_anew_on_a_server_started_ag
         assert (after["x"], later[-1]["x"]) == (3, 5)
 
 
+def test_red_what_is_on_its_way_of_the_episode_it_lost_holds_up_no_act(monkeypatch):
+    """Its camera goes on as its act is asked, and makes more than its line brings in 6 s. Its server, one from before
+    it could be asked by the first of them, says that it lost the episode once it has what goes before that act: the act
+    goes again on another connection, ahead of the rest."""
+    pictures, asked = np.random.default_rng(0).integers(0, 256, (16, 128, 160, 3), np.uint8), threading.Event()
+    submit = worker_stream.WorkerStream.submit
+
+    def noted(stream, method, path, *args, **more):
+        if path == "/act":
+            asked.set()
+        return submit(stream, method, path, *args, **more)
+    apps = [_keeping("an observe function") for _ in range(2)]
+    for app in apps:
+        app._formats = app._formats.replace(serving.LOST_FORMAT.encode(), b"x-seq-none/1")
+    (url, stop), (again, stop_again) = map(_running, apps)
+    line = _SlowLine(url, 1e9)
+    try:
+        with sequence_ai.connect(line.url, token="", timeout_s=60.0) as policy_user:
+            _acts(policy_user, range(3))
+
+            def sees(numbers) -> None:
+                for k in numbers:
+                    policy_user.observe({"x": np.int64(k), "cam": pictures[k % 16]})
+            line._to, line.rate = int(again.rsplit(":", 1)[1]), 500_000
+            stop()
+            sees(range(3, 11))
+            monkeypatch.setattr(worker_stream.WorkerStream, "submit", noted)
+            camera = threading.Thread(target=lambda: asked.wait(30) and sees(range(11, 63)), daemon=True)
+            camera.start()
+            began = time.monotonic()
+            with pytest.warns(UserWarning, match=RESET) as said:
+                after = policy_user.act()
+            took = time.monotonic() - began
+            camera.join(30)
+            later = _acts(policy_user, [63])
+    finally:
+        stop()
+        stop_again()
+        line.close()
+    print(f"answered after {took:.1f} s: {after['seen']}, {later[0]['seen']}")
+    assert took < 4.0 and len(_resets(said)) == 1
+    assert min(after["seen"]) > 10 and later[0]["seen"] == list(range(after["seen"][0], 64))
+
+
 @pytest.mark.parametrize("make", [_function, _class_of_the_newest], ids=["a function", "a class handed no episode"])
 def test_a_policy_that_reads_the_newest_alone_goes_on_where_its_server_started_again(make):
     url, stop = _running(make())
@@ -317,6 +364,64 @@ def test_which_policies_keep_their_episodes():
     assert not _copy(_Reads, {SeqFlags.INFER: "act"}).keeps_state
     assert (_copy(_Batched, {SeqFlags.INFER: "act"}).keeps_state,
             _copy(_BatchedEpisodes, {SeqFlags.INFER: "act"}).keeps_state) == (False, True)
+
+
+@pytest.mark.parametrize("make", [_function, lambda: _keeping("an observe function")],
+                         ids=["reads the newest", "reads each"])
+def test_red_a_robot_told_that_its_server_is_gone_moves_next_on_a_new_picture(make):
+    """Its server is started again as its next act waits with a picture some seconds old. A robot that stands already is
+    told so, and the act after, on a new one, is answered at once."""
+    url, stop = _running(make())
+    back: dict = {}
+
+    def start_again() -> None:
+        time.sleep(2.0)
+        back["stop"] = _running(make(), int(url.rsplit(":", 1)[1]))[1]
+
+    again = threading.Thread(target=start_again, daemon=True)
+    try:
+        with sequence_ai.connect(url, token="", timeout_s=20.0) as policy_user, warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            _acts(policy_user, range(3))
+            stop()
+            stop, told = None, []
+            for k in (3, 4):
+                policy_user.observe({"x": np.int64(k)})
+                if k == 4:
+                    again.start()
+                with pytest.raises(Unavailable) as raised:
+                    policy_user.act()
+                told.append(raised.value.details["reason"])
+            began = time.monotonic()
+            after = _acts(policy_user, [5])[0]
+            took = time.monotonic() - began
+    finally:
+        if again.ident is not None:
+            again.join(30)
+        for end in (stop, back.get("stop")):
+            if end is not None:
+                end()
+    assert told == ["network", "waited"]
+    assert (after["seen"][-1] if "seen" in after else after["x"]) == 5 and took < 1.0, (after, took)
+
+
+def test_a_robot_slow_by_itself_is_answered_as_ever_once_its_server_is_back():
+    """Its own code takes longer from each picture to its act than a new picture may be old: that is no wait for a
+    connection, and it is told so once, as its server is gone, not at every act after."""
+    url, stop = _running(_function())
+    try:
+        with sequence_ai.connect(url, token="", timeout_s=20.0) as policy_user:
+            _acts(policy_user, range(3))
+            stop()
+            policy_user.observe({"x": np.int64(3)})
+            with pytest.raises(Unavailable):
+                policy_user.act()
+            _, stop = _running(_function(), int(url.rsplit(":", 1)[1]))
+            policy_user.observe({"x": np.int64(4)})
+            time.sleep(waits.NEW_S + 0.5)
+            assert policy_user.act()["x"] == 4
+    finally:
+        stop()
 
 
 def test_an_act_that_reads_the_robot_goes_on_once_its_server_killed_under_it_is_back():

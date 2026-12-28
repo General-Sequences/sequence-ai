@@ -233,8 +233,8 @@ def test_a_group_of_one_is_refused_saying_how_to_start_it(monkeypatch):
 def test_a_trial_keeps_the_fastest_form_within_the_tolerance_and_none_without_one():
     """trial, its calls and toggles given as serve() gives them on rank 0: the blocks found, each form they can take
     tried - two and four patches of their tokens - every run held to eager mode's, the act timed both ways and the
-    fastest kept (min_speedup 0 here); none faster by 10%, each form's reason said; with no tolerance, nothing
-    tried."""
+    fastest kept (min_speedup 0 here); none faster by what is asked, each form's reason said; with no tolerance,
+    nothing tried."""
     chain = _Chain()
 
     def policy(observation):
@@ -254,7 +254,7 @@ def test_a_trial_keeps_the_fastest_form_within_the_tolerance_and_none_without_on
     said: list = []
     with torch.inference_mode():
         slow = pipeline_parallel.trial(policy, policy, lambda spec, on: None, examples, size=2,
-                                       limits={"max_abs": 1e-6}, min_speedup=10.0, rounds=1, say=said.append)
+                                       limits={"max_abs": 1e-6}, min_speedup=1e9, rounds=1, say=said.append)
     assert slow["on"] == [] and said[0].startswith("optimize: pipeline_parallel off - each call's tokens in 2 "
                                                    "patches, ") and "each call's tokens in 4 patches, " in said[0]
     said = []

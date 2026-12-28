@@ -69,7 +69,7 @@ INFO:     Waiting for application startup.
 INFO:     Application startup complete.
 INFO:     optimize: nothing turned on - the policy holds no torch module
 INFO:     warm-up: one observation took 10.6 ms, then 0.2 ms at the median of 10
-INFO:     seats about 1 robot (an estimate: a default round trip, the warm-up's batch times); it changes as robots connect, each seated by the round trip it reports
+INFO:     seats about 1 robot (an estimate: a default network latency, the warm-up's batch times); it changes as robots connect, each seated by the network latency it reports
 INFO:     ready
 ```
 
@@ -271,7 +271,7 @@ On the robot, `connect()` did what your code would otherwise have to do:
 | Sent the rest as msgpack, its bytes as they are | JSON carries bytes as base64, a third larger on the wire | [`msgpack_io`](../sequence_ai/network/msgpack_io.py) |
 | Timed every act | `policy.stats()` gives p50, p95 and p99 once there are enough samples | [`latency_stats`](../sequence_ai/network/latency_stats.py) |
 
-On the server, `sequence serve` built the class, warmed it up on its sample, and ran it on a thread of its own; it
+On the server, `sequence serve` built the class, warmed it up on its sample and ran it, all on one thread; on another it
 answered each ping at once, turned the frame back into the array the policy reads, put each response in one write
 ([`one_write`](../sequence_ai/network/one_write.py)) and told the robot in each answer how long it took (`perf`). It
 names the robot's stream (`X-Seq-Act-Formats`) and what it is (`X-Seq-Server`) on every response.
@@ -283,7 +283,8 @@ the README's [results](../README.md#results).
 ## Put your own model and robot in
 
 1. **Your model.** Load it in the class's `__init__` and call it in `infer_user`, which takes the observation the robot
-   sent and returns what the robot needs, its first dimension time. A PyTorch model or an openpi policy goes in the
+   sent and returns what the robot needs, its first dimension time. A small weights file can stay beside `policy.py`:
+   open it as `Path(__file__).parent / "model.pt"`. A PyTorch model or an openpi policy goes in the
    same way: [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
    Write a PyTorch model as the [CUDA graph checklist](#cuda-graph-checklist) below says.
 2. **Your robot.** Put it in the pretend arm's place in `read_obs_user`, `move_user` and `hold_user` in
@@ -318,8 +319,10 @@ when a graph can capture it. Write your model so that one can:
 - **Make checks and mask decisions at the start of each act, outside the denoising loop.**
 - **Keep each step's shapes the same.**
 - **Hand what changes between two acts to the call as an argument.** A graph sees no change to the model itself:
-  another LoRA, a number set on it or a picture kept on it, and it goes on answering as before the change.
-  Or serve with `--no-cuda-graphs --no-whole-graph`.
+  another LoRA, a number set on it, an instruction's features kept until the next one, and it goes on answering as
+  before the change. A call that keeps pictures for its next acts is looked for as it is checked, and is not graphed;
+  one that writes them over in place, or begins to keep them only some acts into an episode, may not be found.
+  Where yours is one of those, serve with `--no-cuda-graphs --no-whole-graph`.
 - **Draw noise from a generator with a seed.**
 - **Run `sequence serve . --time` on your own machine first,** and read its optimize lines.
 
@@ -336,6 +339,10 @@ after that while the version that serves has them on. Where a capture failed, it
 
 ## Where to go next
 
+- An SO-100 or SO-101, and a policy trained on its recordings:
+  [one line runs it](https://generalsequences.com/docs/run/arm/).
+- No GPU of your own: [deploy this policy to one of ours](https://generalsequences.com/docs/deploy/), from the same
+  folder.
 - [How do I serve a robot policy from my own GPU?](how-do-i-serve-a-robot-policy-from-my-own-gpu.md)
 - [How do I run π0 (openpi) on a remote GPU?](how-do-i-run-pi0-openpi-on-a-remote-gpu.md)
 - [How do I get a GPU near my robot?](how-do-i-get-a-gpu-near-my-robot.md)

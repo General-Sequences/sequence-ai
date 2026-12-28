@@ -292,6 +292,27 @@
       "default": null,
       "title": "Clear Entrypoint"
     },
+    "clones": {
+      "anyOf": [
+        {
+          "additionalProperties": {
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})?$",
+            "type": "string"
+          },
+          "maxProperties": 16,
+          "propertyNames": {
+            "maxLength": 512,
+            "minLength": 3
+          },
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Clones"
+    },
     "dockerfile": {
       "anyOf": [
         {
@@ -349,5 +370,5 @@
   },
   "title": "ImageSpec",
   "type": "object",
-  "x-contract-version": "0.5.79"
+  "x-contract-version": "0.5.81"
 }

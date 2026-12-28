@@ -5,7 +5,9 @@ answers as it does, whatever the policy is made of, and told from a folder that 
 import copy
 import json
 import math
+import re
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,7 +16,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 pytest.importorskip("sequence_ai.base")         # how the loss is handed its observations is the contract's
 
-from sequence_ai.engine import trained  # noqa: E402
+from sequence_ai.engine import lerobot, trained  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 from tests.engine._memory import most_beside  # noqa: E402
 from tests.engine.test_train import Data, Plain, Policy, ends_as, run, stopped, tensors  # noqa: E402
@@ -124,6 +126,60 @@ def test_statistics_come_back_under_the_keys_they_had(tmp_path):
             for key in at:
                 a, b = a[key], b[key]
             assert a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) and a[k].dtype == b[k].dtype for k in a)
+
+
+def test_a_policy_that_moves_from_where_it_is_answers_as_the_docs_train_one(tmp_path):
+    """The class of "Normalize by the data" that is handed how far each step goes, on demonstrations whose arm goes 4 a
+    step, served from what its training wrote."""
+    from tests.engine.test_lerobot import lerobot as demonstrations
+
+    page = (Path(__file__).resolve().parents[2] / "docs/how-do-i-train-a-policy-on-my-own-data.md").read_text()
+    code, = [c for c in re.findall(r"```python\n(.*?)```", page, re.S) if 'stats["relative_actions"]' in c]
+    names: dict = {"DEVICE_user": "cpu"}
+    exec(code, names)
+
+    class Model_user(torch.nn.Module):
+        """What the page's own model is: as many numbers a step as its state has, for each of 4 steps."""
+
+        def __init__(self):
+            super().__init__()
+            torch.manual_seed(0)
+            self.layer = torch.nn.Linear(2, 8)
+
+        def forward(self, observations_user):
+            return self.layer(observations_user["observation.state"] / 100).view(-1, 4, 2)
+
+    class Moves(names["PushT_user"]):
+        def __init__(self):
+            self.model_user = Model_user()
+
+        def optimizer(self, params):
+            return torch.optim.Adam(params, lr=0.05)
+
+    data = lerobot.Episodes(demonstrations(tmp_path / "demos", "v2.1", lengths=(60, 60)), hz=20, horizon=4)
+    data.cameras, state = [], np.arange(120, dtype=np.float32)[:, None] * np.array([4, -4], np.float32)
+    data.numbers["observation.state"], data.action = state, state + np.array([2, -2], np.float32)
+    policy, served = Moves(), Moves()
+    run(policy, tmp_path / "out", data, loss="loss_user", steps=400, batch_size=16)
+    trained.lay(tmp_path / "out", served)
+    assert served.low_user.tolist() == policy.low_user.tolist() == [2, -14]
+    kept, of_data = trained.stats_of(tmp_path / "out"), lerobot.stats(data)
+    for name, shape in (("relative_actions", (2,)), ("relative_actions_by_step", (4, 2))):
+        for k, value in of_data[name]["observation.state"].items():
+            its = kept[name]["observation.state"][k]
+            assert its.shape == shape and np.array_equal(its, value), (name, k)
+    state, answer = torch.as_tensor(state[20:40]), Moves.infer_user.raw_fn
+    with torch.no_grad():
+        got = answer(served, {"observation.state": state})
+        assert torch.equal(got, answer(policy, {"observation.state": state}))
+    wanted = state[:, None] + torch.tensor([[2.0, -2.0]]) + torch.arange(4)[:, None] * torch.tensor([[4.0, -4.0]])
+    assert (got - wanted).abs().max() < 1.0
+
+
+def test_a_policy_with_no_use_for_the_statistics_waits_for_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(lerobot, "stats", lambda *_: pytest.fail("worked out for a policy that takes none"))
+    run(Plain(), tmp_path, steps=1)
+    assert trained.stats_of(tmp_path) is None
 
 
 @pytest.mark.parametrize("lora", [None, LORA], ids=["every weight", "lora"])

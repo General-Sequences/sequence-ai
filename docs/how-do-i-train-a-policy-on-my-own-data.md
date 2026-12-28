@@ -322,6 +322,44 @@ class PushT_user:
         return (self.model_user(observations_user) - wanted_user).square().mean()
 ```
 
+A policy that answers how far to move from where the robot is, as π0.5 does, normalizes by
+`stats["relative_actions"]["observation.state"]`: the same six, of every step of `actions` less the `observation.state`
+it was answered from. There is one for each of the observation's numbers that has the shape of an action. Past an
+episode's end its last action counts again, as the loss is handed it.
+
+`stats["relative_actions_by_step"]["observation.state"]` has the same six for each step of an answer apart, as GR00T
+normalizes: arrays with a row for each step, of the examples that have all their steps before the episode's end. It is
+not there where no episode is as long as an answer. Where your observation has a key of its own named
+`relative_actions` or `relative_actions_by_step`, the statistics under that name are that key's.
+
+```python
+import torch
+
+import sequence_ai
+
+
+class PushT_user:
+    low_user, high_user = -1, 1                            # until it is trained
+
+    @sequence_ai.stats
+    def stats_user(self, stats):
+        moved_user = stats["relative_actions"]["observation.state"]
+        self.low_user = torch.as_tensor(moved_user["q01"], device=DEVICE_user)
+        self.high_user = torch.as_tensor(moved_user["q99"], device=DEVICE_user)
+
+    @sequence_ai.infer
+    def infer_user(self, observations_user: dict[str, torch.Tensor]):
+        part_user = (self.model_user(observations_user) + 1) / 2                # 0 at the low end, 1 at the high
+        moved_user = self.low_user + part_user * (self.high_user - self.low_user)
+        return observations_user["observation.state"][:, None] + moved_user
+
+    @sequence_ai.loss(steps=1_000, batch_size=64)
+    def loss_user(self, observations_user: dict[str, torch.Tensor], actions):
+        moved_user = actions - observations_user["observation.state"][:, None]
+        wanted_user = (moved_user - self.low_user) / (self.high_user - self.low_user) * 2 - 1
+        return (self.model_user(observations_user) - wanted_user).square().mean()
+```
+
 ## What only the training needs
 
 A constructor that takes `training` is handed True by `sequence train`, and nothing by `sequence serve`:
@@ -383,6 +421,8 @@ its revisions.
 - **Names.** An observation holds what the dataset does, by the same names: `observation.state`, an array;
   `observation.images.top`, `(height, width, 3)` uint8 RGB; and `task`, the episode's instruction. Depth saved as
   16-bit or float images comes as it was saved, `(height, width)`.
+- **What the robot is asked.** Where a dataset says it in other words than you will, such as `so101_test`,
+  `--task "fold the towel"` has the policy learn every episode as that. Have your robot send the same words.
 - **A dataset openpi's scripts wrote** is read as it is, by the names it has: `image`, `wrist_image`, `state`, and
   `actions` in the place of `action`. So is any other with no name that begins `observation.`: its pictures and its
   floats, and no reward, no counter and no other form of the action, which your robot does not send. The run says which
@@ -411,6 +451,12 @@ cannot be trained on:
 
 A training leaves such an episode out, by its number, and learns from the others. A column no policy is handed, a depth
 video or one of words, is named here and as a training begins, with why.
+
+Under `worth a look` it lists what a training does learn from: an episode in which a joint's reading never changes while
+the action of the same name does, from an encoder that stopped or a gripper that held one thing all along, and those
+that do not say what the robot was asked to do. A policy that reads its task is given none for those, and a training
+through an arm says so as it begins. To leave an episode out, label it a failure and the others a success, with
+`sequence data label`.
 
 `sequence volume put demos ./demos` keeps a dataset on [General Sequences](https://generalsequences.com/docs/datasets/),
 where its episodes are listed and played.
@@ -504,6 +550,8 @@ sequence train towels --dataset ./towels-runs
 - **Moving the arm home is not recorded**, and needs no label: an episode is what moves from its first `act()` or
   `observe()`, or from the first step with `intervention=True`, to its `end_episode()`. A camera on a thread of its own
   that goes on calling `observe()` begins the next one at once: stop it until the arm is home.
+- **Each frame keeps what your robot was asked to do by then**, the text under `prompt`, `task` or `instruction`. It may
+  be asked after its episode began, and something else later in the same one.
 - **Again into the same folder**, it goes on with that dataset, which is whole after each episode. Nothing of it leaves
   the robot.
 - **The motors never wait for the disk.** An episode that is written slower than the robot makes it is not kept, and a
@@ -705,7 +753,11 @@ which card that is, about how long the whole training takes and what it costs.
 There, `--method` and `--steps` take the place of what its code says: `--method lora`, or `full` for all of its weights,
 and `--steps 30000`. `auto`, for either, leaves it to the platform: an official template trains for the steps it is
 published with, or for more where your datasets hold more frames than those see once, five times as many at most, and any
-other policy as its code says.
+other policy as its code says. `--budget 20`, in place of `--steps`, trains for as many steps as $20 pays for,
+its machine's start and end counted in.
+
+With `--online`, what it learned is deployed by itself once it is trained, for a robot to connect to: as `towels`, or as
+`towels-v1` where you have a `towels` deployed. No machine of it is on, or billed, until a robot connects.
 
 What it learned is kept there as `towels-v1`, the next training's as `towels-v2`. Ctrl-C only stops following it:
 

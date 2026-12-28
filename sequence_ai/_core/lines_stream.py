@@ -4,22 +4,27 @@ a WorkerStream by each line, its connection bound to the line's interface; each 
 open, and its first answer is the one used.
 
 In one sentence: each line opens a stream of its own (worker_stream.open_stream, bind=) → an observation post goes on
-every open line with room, and counts as taken once the first line's server took it (a server keeps a number once:
-StreamStore.put) → an act goes on every open line not still carrying the act before, under its one request id, which
-the server runs once and answers on each line → the first answer is returned, the others read as they come and how much
-later counted → a line that ended opens again in the background while the others carry everything; the stream ends
-only when every line has.
+every open line, at once where it has room, else as soon as it has (_keep_up), and counts as taken once the first line's
+server took it (a server keeps a number once: StreamStore.put); one that another line has not begun by then never goes
+there → an act goes on every open line, on one still carrying the act before once it does not, under its one request
+id, which the server runs once and answers on each line → the first answer is returned, the others read as they come and
+how much later counted → a line that ended opens again in the background while the others carry everything; the stream
+ends only when every line has.
 
 WHY every observation on every line: an act waits at the server for the observations before it, so posted on one line
 alone, an act that went on another would wait for that line.
 WHY an act is never given a line still carrying the act before: a line that stopped answering would collect a queue of
 acts behind it.
 
-The cost: every observation and every act is sent on each line - two lines, twice the upload.
+WHY one that a line had no room for goes on it still: that line may be the fast one, full for a moment, and an act would
+wait for the slow one to bring it.
+
+The cost: every act is sent on each line, and every observation but one that another line brought before this one began
+it - two lines, up to twice the upload.
 """
 from __future__ import annotations
 
-import concurrent.futures
+import math
 import statistics
 import threading
 import time
@@ -34,6 +39,13 @@ from .daemons import Daemons
 
 REOPEN_S = 1.0
 
+
+
+NEW_FIRST_S, MADE_S = 0.02, 1.0
+
+
+STILL_S = 0.3
+
 LATER_KEPT = 64
 
 LATELY_S = 2.0
@@ -42,7 +54,8 @@ LATELY_S = 2.0
 class _Line:
     """One uplink: its name (a network interface), its stream while it is open, and what it carried."""
 
-    __slots__ = ("name", "stream", "opening", "acts", "first", "errors", "busy", "later_ms", "why")
+    __slots__ = ("name", "stream", "opening", "acts", "first", "errors", "busy", "later_ms", "why", "passed",
+                 "moved_at")
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -54,11 +67,36 @@ class _Line:
         self.busy = 0
         self.later_ms: deque = deque(maxlen=LATER_KEPT)
         self.why: Optional[str] = None
+        self.passed: Any = None
+        self.moved_at = 0.0
 
     @property
     def alive(self) -> bool:
         stream = self.stream
         return stream is not None and stream.alive
+
+    def stands(self) -> bool:
+        """Whether it has some of what it was given yet to pass on, and passed none on for STILL_S - or twice its round
+        trip, where that is longer."""
+        stream, now = self.stream, time.monotonic()
+        passed = stream, stream.passed_on()
+        if passed != self.passed or not stream.to_bring():
+            self.passed, self.moved_at = passed, now
+        return now - self.moved_at >= max(STILL_S, 2 * stream.trip_s())
+
+
+class _Shared:
+    """One request, `merged`, on the streams it was given to - `on`: each one's own of it, None while it is queued
+    there; `left`: how many still carry it -, each given `asks` and the body `again` makes (WorkerStream.submit).
+    `done` with the first that brings it (LinesStream._over)."""
+
+    __slots__ = ("merged", "on", "left", "asks", "refused", "error", "done")
+
+    def __init__(self, merged: Any, streams: list, **asks: Any) -> None:
+        self.merged, self.asks, self.done = merged, asks, False
+        self.on, self.left = dict.fromkeys(streams), len(streams)
+        self.refused: Any = None
+        self.error: Optional[BaseException] = None
 
 
 class _Climbs:
@@ -101,11 +139,20 @@ class _Climbs:
     def mute(self, since: float) -> bool:
         return any(climb.mute(since) for climb in self._each)
 
+    def silent_s(self) -> float:
+        """... of those it went up: one still at the act before it, or opened since, says nothing of this one."""
+        return min((climb.silent_s() for climb in self._each if climb.pending is not None), default=0.0)
+
     def silent(self, for_s: float) -> bool:
         return self.brought() and all(climb.silent(for_s) or not climb.brought() for climb in self._each)
 
     def gone_s(self) -> float:
         return max(climb.gone_s() for climb in self._each)
+
+    def loaded(self) -> bool:
+        """Never: an act stays with a worker that answers nothing as that is dialed beside its line meanwhile, and none
+        is beside several lines (StreamLink.beside)."""
+        return False
 
 
 class LinesStream:
@@ -132,6 +179,11 @@ class LinesStream:
         self._open_line, self._reopen_s, self._timeout_s = open_line, reopen_s, timeout_s
         self._lock = threading.Lock()
         self._closed: Optional[str] = None
+
+        self._posts: list[_Shared] = []
+        self._told_room = 0.0
+        self._lacks = threading.Condition(self._lock)
+        self._turn = threading.Condition(self._lock)
         self._pool = Daemons(4 * len(names), "seq-line")
 
 
@@ -158,7 +210,10 @@ class LinesStream:
             if first_error:
                 raise first_error.pop()
             raise _stream.NotOpened(f"no line of {self.names} opened in {timeout_s:.1f} s")
+        self.opened_at = time.monotonic()
         threading.Thread(target=self._keep, daemon=True, name="seq-lines").start()
+        for line in self._lines:
+            threading.Thread(target=self._keep_up, args=(line,), daemon=True, name=f"seq-line-{line.name}-up").start()
 
     @property
     def names(self) -> list:
@@ -187,6 +242,8 @@ class LinesStream:
                         line.stream, line.why = stream, None
                         if not self.said:
                             self.said = stream.said
+                        self._lacks.notify_all()
+                        self._turn.notify_all()
                 if closed is not None:
                     stream.close(closed)
             finally:
@@ -251,114 +308,208 @@ class LinesStream:
     def submit(self, method: str, path: str, headers: list, body: bytes, trace: Any = None, *, control: bool = False,
                silent: bool = False, on_done: Optional[Callable[[Any], None]] = None, key: Optional[str] = None,
                after: Optional[str] = None, again: Optional[Callable[[], bytes]] = None) -> Any:
-        """One request queued on every open line (an observation post on those with room, where any has), never
-        waiting: a pending done as the first line's is done well - an observation post its server took, an answer -
-        or, once every line's is done and none was, with the first line's refusal, else its error. StreamClosed with no
-        line open, or none whose server a post was made for (worker_stream._refuse_untaken)."""
+        """One request queued on every open line - an observation post on those with room, where any has, and on the
+        others once they have (_keep_up) -, never waiting: a pending done as the first line's is done well - an
+        observation post its server took, an answer - or, once every line's is done and none was, with the first line's
+        refusal, else its error; one its server had no room for, at once. StreamClosed with no line open, or none whose
+        server a post was made for (worker_stream._refuse_untaken).
+        WHY not once each line's was refused for want of room: a slow line brings its own seconds later, and all that
+        while nothing more would go up the fast one."""
         lines = self._open_lines()
         if not lines:
             raise _stream.StreamClosed(self._closed or "no line is open")
-        if not control:
-            lines = [line for line in lines if line.stream.room(0.0)] or lines
-        if silent and body:
+        post = silent and bool(body)
+        if post:
+            self._told_room = 0.0
+            lines = self._roomy(lines) or lines
             measured, self.measures = self.measures, False
             self._on = [line.stream for line in lines]
             if measured:
                 self._measured, self._measured_at = self._on, time.monotonic()
             for stream in self._on:
                 stream.measures = measured
+        elif key is not None:
+            self._ends(key)
         merged = _stream._Pending(0, trace, control, silent, on_done)
         merged.begun = True
-        state = {"left": len(lines), "refused": None, "error": None, "done": False}
-
-        def done(pending: Any, line: _Line) -> None:
-            well = pending.error is None and (pending.answer is None or not silent)
-            with self._lock:
-                if state["done"]:
-                    return
-                if not well:
-                    line.errors += pending.error is not None
-                    if pending.error is None and state["refused"] is None:
-                        state["refused"] = pending
-                    elif pending.error is not None and state["error"] is None:
-                        state["error"] = pending.error
-                    state["left"] -= 1
-                    if state["left"] > 0:
-                        return
-                    pending = state["refused"]
-                state["done"] = True
-                merged.answer = pending.answer if pending is not None else None
-                merged.error = state["error"] if pending is None else None
-                if pending is not None:
-                    merged.began_at, merged.sent_at = pending.began_at, pending.sent_at
-            merged.sent.set()
-            merged._finish()
-
-        taken, closed = 0, []
-        for line in lines:
-            try:
-                line.stream.submit(method, path, headers, body, None, control=control, silent=silent,
-                                   on_done=lambda pending, line=line: done(pending, line), key=key, after=after,
-                                   again=again)
-                taken += 1
-            except _stream.StreamClosed as exc:
-                closed.append((line, exc))
-        if not taken:
+        one = _Shared(merged, [line.stream for line in lines], method=method, path=path, headers=headers,
+                      control=control, silent=silent, key=key, after=after, again=again or (lambda: body))
+        failed = [(line, self._give(one, line, stream, body)) for line, stream in zip(lines, list(one.on))]
+        failed = [(line, exc) for line, exc in failed if exc is not None]
+        if len(failed) == len(lines):
             raise _stream.StreamClosed(self._closed or "no line took it")
-        for line, exc in closed:
-            failed = _stream._Pending(0, None, control, silent, None)
-            failed.error = exc
-            done(failed, line)
+        for line, exc in failed:
+            self._failed(one, line, exc)
+        if post:
+            with self._lock:
+                if not one.done:
+                    self._posts.append(one)
+                    self._lacks.notify_all()
         return merged
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
-        """One httpx request on every open line - an act on those not still carrying the act before -, each on a thread
-        of its own: the first answer, the others read as they come and how much later counted. What the first line met
-        when every line failed."""
-        act = request.method == "POST" and request.url.path == "/act"
+    def _give(self, one: _Shared, line: _Line, stream: Any, body: bytes) -> Optional[_stream.StreamClosed]:
+        """`one` queued on `stream`, that of `line`: why not, where that takes it no more."""
+        try:
+            one.on[stream] = stream.submit(body=body, on_done=lambda own: self._over(one, own, line), **one.asks)
+        except _stream.StreamClosed as exc:
+            return exc
+        return None
+
+    def _failed(self, one: _Shared, line: _Line, exc: BaseException) -> None:
+        own = _stream._Pending(0, None, False, True, None)
+        own.error = exc
+        self._over(one, own, line)
+
+    def _over(self, one: _Shared, own: Any, line: _Line) -> None:
+        """`one` is over on `line`, as `own` says: and so it is, where that ends it (submit)."""
+        post = one.asks["silent"]
         with self._lock:
-            lines = self._open_lines()
-            if act:
-                lines = [line for line in lines if not line.busy] or lines
-                for line in lines:
+            if one.done:
+                return
+            if own.error is not None or post and own.answer is not None:
+                line.errors += own.error is not None
+                if own.error is None and one.refused is None:
+                    one.refused = own
+                elif own.error is not None and one.error is None:
+                    one.error = own.error
+                one.left -= 1
+                if one.left > 0 and not (own.error is None and own.answer[0] == 413):
+                    return
+                own = one.refused
+            one.done = True
+            self._posts = [other for other in self._posts if other is not one]
+            others = [(stream, its) for stream, its in one.on.items() if post and its is not None and its is not own]
+        one.merged.answer = own.answer if own is not None else None
+        one.merged.error = one.error if own is None else None
+        if own is not None:
+            one.merged.began_at, one.merged.sent_at = own.began_at, own.sent_at
+        for stream, its in others:
+            stream.drop(its)
+        one.merged.sent.set()
+        one.merged._finish()
+
+
+    def _ends(self, episode: str) -> None:
+        """None of the episode's observation posts goes on another line from here on, behind its end: its server would
+        begin it again."""
+        with self._lock:
+            self._posts = [one for one in self._posts if one.asks["key"] != episode]
+
+    def _next_of(self, line: _Line) -> Optional[_Shared]:
+        """The first observation post on its way that `line`, open, was not given (under self._lock)."""
+        stream = line.stream
+        return next((one for one in self._posts if stream not in one.on), None) if line.alive else None
+
+    def _roomy(self, lines: list) -> list:
+        """Those of the open `lines` that a new observation post goes on: with room, that pass on what they have - or
+        where none does -, and lack none that only a line which does not carries: that goes there first."""
+        moving = [line for line in lines if not line.stands()] or lines
+        streams = {line.stream for line in moving}
+        with self._lock:
+            lacks = [(line, self._next_of(line)) for line in moving]
+        return [line for line, one in lacks if (one is None or streams & one.on.keys()) and line.stream.room(0.0)]
+
+    def _keep_up(self, line: _Line) -> None:
+        """`line` given what it lacks, in order, as it has room for it that no new one takes, until the stream ends."""
+        while self._closed is None:
+            with self._lock:
+                if self._next_of(line) is None:
+                    self._lacks.wait()
+                    continue
+                stream = line.stream
+            if not stream.room(self._reopen_s):
+                continue
+            time.sleep(NEW_FIRST_S)
+            if time.monotonic() - self._told_room < MADE_S:
+                continue
+            with self._lock:
+                one = self._next_of(line)
+            if one is None or line.stream is not stream or not stream.room(0.0):
+                continue
+            body = one.asks["again"]()
+            with self._lock:
+                if one not in self._posts:
+                    continue
+                one.on[stream] = None
+                one.left += 1
+                stream.measures = False
+                exc = self._give(one, line, stream, body)
+            if exc is not None:
+                self._failed(one, line, exc)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        """One httpx request on every open line, each on a thread of its own - an act on one still carrying the act
+        before once it does not, where none answered it by then -: the first answer, the others read as they come and
+        how much later counted. What the first line met once every open line failed, or once those it went on at first
+        did and its time is up (its read bound, which one that it goes on later has what is left of)."""
+        act = request.method == "POST" and request.url.path == "/act"
+        request.read()
+        if (ended := request.extensions.get(_stream.ENDS)) is not None:
+            self._ends(ended)
+        bounds, began = request.extensions.get("timeout") or {}, time.monotonic()
+        until = math.inf if bounds.get("read") is None else began + bounds["read"]
+        asked: dict = {}
+        at_first = 0
+        while True:
+            with self._lock:
+                lines = [line for line in self._open_lines() if all(line.stream is not on for _, on in asked.values())]
+                lines = [line for line in lines if not act or not line.busy] or ([] if asked else lines)
+                given = [(line, line.stream) for line in lines]
+                for line in lines if act else ():
                     line.busy += 1
                     line.acts += 1
-        if not lines:
-            raise _stream.Unwritten(self._closed or "no line is open")
-        request.read()
-        asked: dict = {}
-        for line in lines:
-            try:
-                asked[self._pool.submit(self._one, line, request, act)] = line
-            except RuntimeError:
-                if act:
-                    with self._lock:
-                        line.busy -= 1
-        if not asked:
-            raise _stream.Unwritten(self._closed or "the stream ended")
-        first_error: Optional[BaseException] = None
-        for future in concurrent.futures.as_completed(asked):
-            try:
-                response = future.result()
-            except Exception as exc:
-                first_error = first_error or exc
-                continue
-            line, came = asked[future], time.monotonic()
-            if act:
-                with self._lock:
-                    line.first += 1
-            for other, behind in asked.items():
-                if other is not future:
-                    other.add_done_callback(lambda f, behind=behind, came=came: self._later(behind, came, f))
-            return response
-        assert first_error is not None
-        raise first_error
+            for line, stream in given:
+                try:
+                    own = self._pool.submit(self._one, line, stream, request, act)
+                except RuntimeError:
+                    if act:
+                        with self._lock:
+                            line.busy -= 1
+                    continue
+                asked[own] = line, stream
+                own.add_done_callback(self._told)
+            if not asked:
+                raise _stream.Unwritten(self._closed or "no line is open")
+            at_first = at_first or len(asked)
+            answered = self._first_of(asked, act, at_first, until)
+            if answered is not None:
+                return answered
+            took = time.monotonic() - began
+            request = httpx.Request(request.method, request.url, headers=request.headers, content=request.content,
+                                    extensions={**request.extensions, "timeout": {
+                                        k: v if v is None else max(0.05, v - took) for k, v in bounds.items()}})
 
-    def _one(self, line: _Line, request: httpx.Request, act: bool) -> httpx.Response:
-        stream = line.stream
+    def _first_of(self, asked: dict, act: bool, at_first: int, until: float) -> Optional[httpx.Response]:
+        """The first answer to a request that went on the lines of `asked`, waited for: None where another line is there
+        for it before one came. Raises what the first of them met once each failed, with no line there or to come, or,
+        past `until`, once the `at_first` ones did."""
+        with self._turn:
+            while True:
+                over = [own for own in asked if own.done()]
+                first = next((own for own in over if own.exception() is None), None)
+                if first is not None:
+                    break
+                left, waits = until - time.monotonic(), not all(own.done() for own in list(asked)[:at_first])
+                others = [line for line in self._open_lines() if act and left > 0
+                          and all(line.stream is not on for _, on in asked.values())]
+                if any(not line.busy for line in others):
+                    return None
+                if len(over) == len(asked) and not others or left <= 0 and not waits:
+                    raise next(iter(asked)).exception()
+                self._turn.wait(None if waits or left == math.inf else left)
+            came = time.monotonic()
+            asked[first][0].first += act
+        for own, (line, _) in asked.items():
+            if own is not first:
+                own.add_done_callback(lambda f, line=line: self._later(line, came, f))
+        return first.result()
+
+    def _told(self, _: Any = None) -> None:
+        with self._turn:
+            self._turn.notify_all()
+
+    def _one(self, line: _Line, stream: Any, request: httpx.Request, act: bool) -> httpx.Response:
         try:
-            if stream is None:
-                raise _stream.Unwritten(f"line {line.name} is not open")
             return stream.handle(request)
         except Exception:
             with self._lock:
@@ -380,7 +531,8 @@ class LinesStream:
         end = time.monotonic() + timeout_s
         while True:
             lines = self._open_lines()
-            if not lines or any(line.stream.room(0.0) for line in lines):
+            if not lines or self._roomy(lines):
+                self._told_room = time.monotonic()
                 return True
             left = end - time.monotonic()
             if left <= 0:
@@ -408,6 +560,11 @@ class LinesStream:
     def passed_on(self) -> int:
         """WorkerStream.passed_on, of the line that brought the most: each carries the same."""
         return max((line.stream.passed_on() for line in self._open_lines()), default=0)
+
+    def line_has(self) -> Optional[tuple]:
+        """WorkerStream.line_has, of its one line: None while it has another open, which may bring the same sooner."""
+        each = self._open_lines()
+        return each[0].stream.line_has() if len(each) == 1 else None
 
     def to_bring(self) -> int:
         """WorkerStream.to_bring, of the line the least behind."""
@@ -496,6 +653,7 @@ class LinesStream:
                 return
             self._closed = why
             streams = [line.stream for line in self._lines if line.stream is not None]
+            self._lacks.notify_all()
         for stream in streams:
             stream.close(why)
         self._pool.shutdown()

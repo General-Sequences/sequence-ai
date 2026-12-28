@@ -252,9 +252,9 @@ _SEQ_CLOUD_NAMES = frozenset((
     "DeploymentHandle", "audit", "deploy", "deployment_request", "gpu_add", "gpu_allow", "gpu_history", "gpu_list",
     "gpu_places", "gpu_remove", "gpu_save", "gpu_saved", "gpu_saved_remove", "gpu_ssh", "gpu_usage", "policy_fork",
     "policy_list", "policy_logs", "policy_metrics", "policy_rm", "policy_set", "policy_settings", "policy_source",
-    "policy_start", "policy_status", "policy_stop", "storage", "training_gpu", "training_list", "training_logs",
-    "training_rm", "training_start", "training_status", "training_stop", "volume_files", "volume_get", "volume_list",
-    "volume_put", "volume_rm", "volume_show",
+    "policy_start", "policy_status", "policy_stop", "storage", "training_auto", "training_gpu", "training_list",
+    "training_logs", "training_rm", "training_start", "training_status", "training_stop", "volume_files", "volume_get",
+    "volume_list", "volume_put", "volume_rm", "volume_show",
 ))
 
 
@@ -301,6 +301,7 @@ def connect(
     language_model: str | None = None,
     observe: Callable[[], Any] | None = None,
     max_observation_age_s: float | None = None,
+    catch_up: bool = True,
     move: Callable[[Any], Any] | None = None,
     limits: dict[str, Any] | None = None,
     record: str | os.PathLike[str] | None = None,
@@ -416,6 +417,12 @@ def connect(
                 keep up. It only ever stops an act sooner: with observe=, 5 s stops it still. None, the default: a loop
                 that calls observe() itself is answered however long its policy takes, and, on a connection that takes
                 seconds to carry each observation, from one that is seconds old, where it is answered at all
+    catch_up    what comes first once a network that was out for more than 5 s is back, for a policy that reads every
+                observation. True, the default: its episode goes on, and it reads each one your robot made meanwhile, in
+                order; your robot stands still until they are up. False: your robot acts at once. What it made meanwhile
+                is left out, which a warning says, and its policy begins a new episode from the newest observation: what
+                it remembered is gone, an instruction that came with the first alone too. A policy that reads each act's
+                newest observation acts at once either way
     move        the function that writes one step to your motors - arm_user.move_to - which policy.move(step) calls,
                 once, on the thread that called it, with the step as it was handed, after checking it: every number
                 finite, and what limits= declares. A step that fails is not written: move() raises StepRefused saying
@@ -477,6 +484,9 @@ def connect(
     from .act.oldest import oldest_of
 
     oldest_s = oldest_of(max_observation_age_s)
+    if not isinstance(catch_up, bool):
+        raise InvalidRequest("catch_up= is True or False - whether a policy that reads every observation reads what "
+                             f"your robot made while its network was out before your robot acts again - not {catch_up!r}")
     gate = None
     if move is not None or limits is not None:
         from .act.gate import gate_of
@@ -527,7 +537,7 @@ def connect(
                                   pictures=pictures, startup_timeout_s=startup_timeout_s, on_warming=on_warming,
                                   on_stale=on_stale, on_resume=on_resume,
                                   arm=_loaded(arm, api_key=api_key, base_url=base_url, timeout_s=timeout_s)),
-                      observe, wait, gate, unlimited, recording, oldest_s)
+                      observe, wait, gate, unlimited, recording, oldest_s, catch_up)
     if fingerprint is not None:
 
         raise InvalidRequest(f"fingerprint= pins the certificate of a server of your own, reached at its https:// "
@@ -549,19 +559,21 @@ def connect(
 
 
                              **({"language_model": language_model} if language_model is not None else {}))
-    return _ready(policy, observe, wait, gate, unlimited, recording, oldest_s)
+    return _ready(policy, observe, wait, gate, unlimited, recording, oldest_s, catch_up)
 
 
 def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any = None,
-           unlimited: tuple | None = None, recording: Any = None, oldest_s: float | None = None) -> Any:
+           unlimited: tuple | None = None, recording: Any = None, oldest_s: float | None = None,
+           catch_up: bool = True) -> Any:
     """connect()'s handle, made either way - a server of your own's, a deployment's (sequence-cloud's by_name, which
     takes none of these): act() reading the robot with `observe`; move() writing through `gate` - the one gate of each
     handle one connect() made, as they drive one robot's motors; `unlimited`, (arm=, the policies, whether move= was
     given) as the robot wrote them where it gave no limits=: told where nothing checks that arm's steps (arms.unlimited);
     `recording`, connect(record=)'s, where the steps move() writes go; `oldest_s`, connect(max_observation_age_s=)'s,
-    which each handle holds its acts to; and, `wait`, the policy waited for until it is ready (Policy._connect_wait).
-    Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first, then is raised: nothing is left
-    open for a handle the robot never got but the report of how its connect ended, on its way (Reporter.close_behind)."""
+    which each handle holds its acts to; `catch_up`, connect(catch_up=)'s; and, `wait`, the policy waited for until it is
+    ready (Policy._connect_wait). Whatever ends that wait - its bound, Ctrl-C, an error - closes the connection first,
+    then is raised: nothing is left open for a handle the robot never got but the report of how its connect ended, on its
+    way (Reporter.close_behind)."""
     handles = policy if isinstance(policy, tuple) else (policy,)
     costs = [cost for cost in (getattr(handle, "_cost", None) for handle in handles) if cost is not None]
     for cost in costs[1:]:
@@ -580,6 +592,13 @@ def _ready(policy: Any, observe: Callable[[], Any] | None, wait: bool, gate: Any
                     raise InvalidRequest(f"max_observation_age_s= is act()'s, and this connection's handle "
                                          f"({type(handle).__name__}) has no act() that holds to it")
                 holds(oldest_s)
+        if not catch_up:
+            for handle in handles:
+                catches_up = getattr(handle, "_catches_up", None)
+                if catches_up is None:
+                    raise InvalidRequest(f"catch_up= is observe()'s, and this connection's handle "
+                                         f"({type(handle).__name__}) has no observe()")
+                catches_up(False)
         if gate is not None:
             for handle in handles:
                 through = getattr(handle, "_move_through", None)

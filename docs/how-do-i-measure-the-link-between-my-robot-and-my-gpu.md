@@ -1,7 +1,7 @@
 # How do I measure the link between my robot and my GPU?
 
-Run one file where the GPU is and one where the robot is. The client prints how many round trips an upload takes after a
-pause, with a ping through the pause, back to back, and as a camera stream. That tells you which network components
+Run one file where the GPU is and one where the robot is. The client prints how many times over an upload waits out the
+network latency: after a pause, with a ping through the pause, back to back, and as a camera stream. That tells you which network components
 help on your link and which do not.
 
 ```bash
@@ -38,14 +38,14 @@ continuous   1000000       0.2       0.3         -    1.14
 10Hz          500000       0.3       0.5       0.6    1.29
 ```
 
-- **The first line** is the link itself: how long the TCP handshake took, the round-trip time (RTT) with no data on it
+- **The first line** is the link itself: how long the TCP handshake took, the network latency (RTT) with no data on it
   (`baseline`), and the congestion control the connection uses (`None` where the system does not report it, as on
   macOS).
 - **`mode`** is what was sent, and **`size`** how many bytes each upload had.
 - **`p50`, `p95`, `p99`** are how long an upload took to be acknowledged. `p99` is given for streams only, which have
   enough frames for it.
-- **`x rtt`** is the median over the baseline RTT: how many round trips an upload took. This is the column to
-  read.
+- **`x rtt`** is the median over the baseline RTT: how many times over an upload waited out the network latency. This is the
+  column to read.
 
 It also writes `result.json` with every sample and the kernel's state of the connection around each upload.
 
@@ -68,7 +68,7 @@ silence, a ping every 100 ms, and 20 samples of each.
 
 | You see | It means | What to add |
 |---|---|---|
-| `idle` near 2 or 3, `continuous` near 1 | A pause costs your uploads extra round trips | A ping or BBR: the next two rows show which |
+| `idle` near 2 or 3, `continuous` near 1 | After a pause, your uploads wait out the network latency more than once | A ping or BBR: the next two rows show which |
 | `ping` or `keepwarm` near 1 | A ping through the pause keeps the window | `connect()` on the robot, or [`ping`](how-do-i-keep-a-websocket-policy-servers-connection-warm.md) on a WebSocket server |
 | `ping` no better than `idle` | A ping does not help on this link | Run again with `--bbr`; if that is near 1, use `window` |
 | `idle` and `continuous` both near 1 | The pause costs nothing here | Nothing for the pause |
@@ -104,7 +104,7 @@ python3 bench/client.py --host HOST --sizes 24k --idle-ms 530 --samples 40 --mod
 On Linux, as root, where the client sends from:
 
 ```bash
-# about 40 ms more on the round trip
+# about 40 ms more network latency
 sudo tc qdisc add dev eth0 root netem delay 40ms
 sudo tc qdisc change dev eth0 root netem delay 40ms loss 1%
 sudo tc qdisc del dev eth0 root
@@ -114,7 +114,7 @@ sudo tc qdisc del dev eth0 root
 
 | Link | Upload | After 500 ms of silence | Server pinging every 100 ms | One after another |
 |---|---|---|---|---|
-| Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 round trips | 1.1 | 1.05 |
+| Three machines, RTTs of 11.7 ms and a longer one, 20 samples per cell | 100 KB | 3.0 times the RTT | 1.1 | 1.05 |
 | the same | 500 KB | 3.0 | 1.1 | 1.1 |
 | the same | 1 MB | 3.0 | 1.25 | 1.3 |
 
@@ -135,4 +135,4 @@ tcp_link.of(scope_user["client"])    # in an ASGI app served with one_write_http
 ```
 
 and on the robot, `policy.stats()["latency_us"]["act_us"]` gives each act's p50, p95 and p99 as the robot saw them, and
-`worker_us` and `network_us` beside it split each act into its worker's own time and the rest of the round trip.
+`worker_us` and `network_us` beside it split each act into its worker's own time and the rest of its latency.

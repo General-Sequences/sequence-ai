@@ -36,8 +36,8 @@ WHY only the sizes listed: a model is traced, compiled or graphed for the shapes
 has not seen is a new shape. The waiting calls are dispatched in the largest listed size they fill, in arrival order,
 and the remainder is dispatched the same way: 3 calls with sizes [1, 2, 4] are dispatched as 2, then 1. So 1 is always
 listed.
-WHY it helps: on one GPU a policy measured 68.1 ms at batch 1 and 39.6 ms per sample at batch 16 (1.72x), because the
-GPU is already near its compute limit at batch 1.
+WHY it helps: on one GPU a policy answered 1.71 times as many samples a second at batch 16 as at batch 1, and no more,
+because the GPU is already near its compute limit at batch 1.
 
 `run` may be a plain function or an async one. A plain one runs on a thread, so a forward pass never blocks the
 server's event loop. `runners` is how many batches may run concurrently: one per replica of the model.

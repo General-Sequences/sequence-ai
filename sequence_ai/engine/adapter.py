@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -342,9 +342,13 @@ class RegisteredAdapter:
                                   training=training)
             self._bind(built)
             if trained is not None:
-                lay(trained, self._inst)
+                lay(trained, self._inst, on_robot_io=self._plays_robot_io)
         # what it declares of its inputs and answers, done where its code runs, last before its code (engine.convert)
         self._convert = convert.of(self._infer, io_mode=self.io_mode, observe=self._observe)
+
+    def _plays_robot_io(self, profile: Mapping) -> None:
+        # The loaded checkpoint plays at the recording's rate, even where its base class declares another.
+        self.declared_plays = {**(self.declared_plays or {}), "hz": profile["fps"]}
 
     @property
     def built(self) -> Any:
@@ -649,9 +653,9 @@ class RegisteredAdapter:
 
     def state_snapshot(self, episode_ids: list) -> dict:
         """What is saved of each of these episodes as it goes: {episode_id:
-        {"state", "skipped", "steps", "through"}} - its state but the record's own two, made storable as at its end
-        (record.state_of), how many of its acts were answered, and the newest frame this copy observed of it (None for
-        one whose frames come with its acts); one this copy holds no Episode of is left out.
+        {"state", "skipped", "types", "changed", "steps", "through"}} - its state but the record's own two, made
+        storable (record.state_of), how many of its acts were answered, and the newest frame this copy observed of it
+        (None for one whose frames come with its acts); one this copy holds no Episode of is left out.
         WHY the copy's newest frame: a frame its worker took a moment ago may not have reached this copy yet, and a
         state read back as holding it would never be handed that frame again."""
         out = {}
@@ -662,20 +666,22 @@ class RegisteredAdapter:
         return out
 
     def restore_episode(self, episode_id: str, *, state: dict | None = None, steps: int = 0, through: int | None = None,
-                        observations: dict | None = None, actions: dict | None = None) -> bool:
-        """An episode that began on another worker, handed to this copy before anything else of it
-: its Episode made with what was saved of it - the policy's own keys and seq.plans,
-        its count of answered acts, its record put back step by step - with no @seq.on_episode, as it goes on rather
-        than begins, its episode.local empty; and its observations from their last keyframe up to `through` taken as
-        its frames were (obs_format), so an act reads the newest saved and a video frame after it decodes as it would
-        have there. False when this copy holds it already."""
+                        types: dict | None = None, observations: dict | None = None,
+                        actions: dict | None = None) -> bool:
+        """An episode that began on another worker, handed to this copy before anything else of it: its Episode made
+        with what was saved of it - the policy's own keys and seq.plans, each the type it was (`types`, as
+        state_snapshot said them; None from one that says none), its count of answered acts, its record put back step
+        by step - with no @seq.on_episode, as it goes on rather than begins, its episode.local empty; and its
+        observations from their last keyframe up to `through` taken as its frames were (obs_format), so an act reads
+        the newest saved and a video frame after it decodes as it would have there. False when this copy holds it
+        already."""
         if not episode_id or episode_id in self._episodes:
             return False
         observations = {int(k): v for k, v in (observations or {}).items()}   # a JSON channel names its keys as strings
         actions = {int(k): v for k, v in (actions or {}).items()}
         if self._keeps_episodes:
             episode = self._episodes[episode_id] = self._made(episode_id)
-            episode.state.update(state or {})
+            episode.state.update(record.as_it_was(state or {}, types))
             object.__setattr__(episode, "_steps", int(steps or 0))    # the server's count, as answered() keeps it
             if self._records:
                 record.restored(episode, self._rec(episode_id), observations, actions)
