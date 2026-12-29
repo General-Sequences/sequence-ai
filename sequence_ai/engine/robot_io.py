@@ -15,10 +15,10 @@ from typing import Any
 
 import numpy as np
 
-from sequence_ai.base.contract.robot_io import infer_robot_io
+from sequence_ai.base.contract.robot_io import infer_robot_io, limit_training_cameras
 from sequence_ai.errors import InvalidRequest
 
-from .lerobot import Episodes
+from .lerobot import _CAMERA, Episodes, trades
 from .lerobot_check import VECTOR_FIELDS as _VECTOR_FIELDS
 from .lerobot_check import read_capture, read_info, says_nothing
 
@@ -90,11 +90,30 @@ def _same(key: str, one: Any, other: Any) -> bool:
     return one == other or (key == "robot_type" and one in SO_ARMS and other in SO_ARMS and SO_ARMS[0] in (one, other))
 
 
+def roles_and_trades(folder: Path, cameras: Mapping[str, str]) -> tuple[dict, dict]:
+    """What `cameras` says of the recording in `folder`: {a role of the policy's: the camera that has it}, and {a
+    camera's column: the other's}, of two of its own that trade names. Those are each other's from then on, whatever
+    they were, and no role is meant by them."""
+    own = {name.removeprefix(_CAMERA): name for name, feature in read_info(folder)["features"].items()
+           if feature.get("dtype") in ("video", "image")}
+    both = trades({name: other for name, other in cameras.items() if name != other and {name, other} <= own.keys()})
+    return ({role: name for role, name in cameras.items() if role not in both},
+            {own[name]: own[other] for name, other in both.items()})
+
+
+def with_names_traded(profile: dict, traded: Mapping[str, str]) -> dict:
+    """`profile` once two of its cameras have each other's name (roles_and_trades): how large its pictures are goes with
+    each."""
+    shapes = {camera["feature"]: camera["shape"] for camera in profile["cameras"]}
+    return {**profile, "cameras": [{**camera, "shape": shapes[traded.get(camera["feature"], camera["feature"])]}
+                                   for camera in profile["cameras"]]}
+
+
 def said_of(policy: type) -> Mapping:
     """What `policy`'s module says of it in TRAINING_ROBOT_IO, which the platform reads too; {} where it says nothing.
     "task": False, it is told no instruction; "cameras_any_order": True, it tells none of its cameras from another;
     "most_pixels": 307_200, a picture of more is read as its own shrunk(picture) makes it, here as it is trained
-    (shrinking) and by itself as it answers."""
+    (shrinking) and by itself as it answers. "max_cameras": 3, its local training takes up to three recorded views."""
     says = getattr(sys.modules.get(policy.__module__), "TRAINING_ROBOT_IO", None)
     return says if isinstance(says, Mapping) else {}
 
@@ -120,6 +139,16 @@ def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, suppl
         available = {view["feature"]: view for view in profile["cameras"]}
         profile["cameras"] = [{**available[feature], "role": None} if role is None else available[feature]
                               for feature, role in pinned.items() if feature in available]
+    elif (maximum := says.get("max_cameras")) is not None:
+        if type(maximum) is not int or maximum < 0:
+            raise InvalidRequest("TRAINING_ROBOT_IO max_cameras must be a non-negative integer.")
+        if len(chosen) > maximum:
+            raise InvalidRequest(f"{folder}: this policy accepts up to {maximum} cameras. "
+                                 f"You selected {len(chosen)}.")
+        if chosen:
+            profile["cameras"] = [view for view in profile["cameras"] if view["feature"] in chosen.values()]
+        else:
+            profile["cameras"] = limit_training_cameras(profile["cameras"], maximum)
     keys = [camera["key"] for camera in profile["cameras"]]
     if len(keys) != len(set(keys)) or {"state", "task", "prompt"}.intersection(keys):
         raise InvalidRequest(f"{folder}: give each camera a distinct name apart from state, task and prompt.")
@@ -202,7 +231,7 @@ def shrinking(policy: Any, data: Any, profile: Mapping | None) -> Iterator[None]
     shrunk makes it: they are kept so, of 1080p nearly seven in the room of two. Whole again after it, as a robot
     sends them."""
     most, parts = (profile or {}).get("most_pixels"), getattr(data, "parts", (data,))
-    large = [one["feature"] for one in profile["cameras"]                       # the fewest are its colors
+    large = [one["key"] for one in profile["cameras"]                           # the fewest are its colors
              if math.prod(one["shape"]) // min(one["shape"]) > most] if most else []
 
     def of(part: RobotEpisodes, camera: str) -> Callable:
@@ -211,7 +240,7 @@ def shrinking(policy: Any, data: Any, profile: Mapping | None) -> Iterator[None]
 
     if large:
         for part in parts:
-            part.shrinks = {camera: of(part, camera) for camera in large}
+            part.shrinks = {camera: of(part, camera) for camera in (part._images[key] for key in large)}
     try:
         yield
     finally:
@@ -221,11 +250,13 @@ def shrinking(policy: Any, data: Any, profile: Mapping | None) -> Iterator[None]
 
 
 class RobotEpisodes(Episodes):
-    """LeRobot's raw units, under the observation keys the trained policy will declare."""
+    """LeRobot's raw units, under the observation keys the trained policy will declare. `traded`: the columns of its
+    cameras that have each other's name (roles_and_trades)."""
 
-    def __init__(self, folder: Path, *, profile: dict, horizon: int, videos: bool = True) -> None:
-        state, action = profile["state"], profile["action"]
-        names = {camera["key"]: camera["feature"] for camera in profile["cameras"]}
+    def __init__(self, folder: Path, *, profile: dict, horizon: int, videos: bool = True,
+                 traded: Mapping[str, str] | None = None) -> None:
+        state, action, self._traded = profile["state"], profile["action"], dict(traded or {})
+        names = {one["key"]: self._traded.get(one["feature"], one["feature"]) for one in profile["cameras"]}
         super().__init__(folder, hz=profile["fps"], horizon=horizon,
                          state_column=state["feature"], action_column=action["feature"],
                          camera_columns=set(names.values()), videos=videos)
@@ -260,7 +291,7 @@ class RobotEpisodes(Episodes):
 
     def fingerprint(self, **kwargs) -> str:
         """What tells these recordings, read as their contract says, from others (Episodes.fingerprint)."""
-        identity = [super().fingerprint(**kwargs), self._profile]
+        identity = [super().fingerprint(**kwargs), self._profile, *([self._traded] if self._traded else [])]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
 
 

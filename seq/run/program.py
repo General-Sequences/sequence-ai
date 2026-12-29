@@ -5,7 +5,8 @@ goals a second - and two functions left: how that robot is read, and how it is m
 
 In one sentence: Needs → whether its answers are places for the joints to go to (_places) → the table of its joints →
 the program, which shows where the robot is beside where the recordings had it, takes it slowly to where they begin, and
-then follows the policy no faster and no further than they went.
+then follows the policy no faster and no further than they went, asking for its next goals while the robot still goes to
+the last of these.
 
 WHY what comes from the recordings goes in as literals of Python, or stripped to plain words (_plain): they may be
 somebody else's, off the internet, and whoever runs this program runs all that is in it.
@@ -31,6 +32,7 @@ _PROGRAM = '''\
 The robot goes no further and no faster than it did in your recordings. Ctrl-C stops it.
 """
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2  # pip install opencv-python
 import numpy as np
@@ -59,19 +61,49 @@ def move(goal):
 # ---- Nothing below is left to fill in. ----
 <columns>
 <through>eyes = {}
+pool = ThreadPoolExecutor(1)  # the policy is asked beside the robot's moves, not between them
 
 
-def look(name):
-    """What a camera sees now. It keeps up to four old pictures, and gives those first: the fifth is new."""
-    for _ in range(5):
+def look():
+    """What the cameras see now. Each keeps up to four old pictures, and gives those first: the fifth is new."""
+    for name in [*CAMERAS] * 5:
         if not eyes[name].grab():
             raise SystemExit(f"Camera {CAMERAS[name][0]} sends no picture for {name}. Is it another number in CAMERAS?")
-    return cv2.cvtColor(cv2.resize(eyes[name].retrieve()[1], CAMERAS[name][1:]), cv2.COLOR_BGR2RGB)
+    return {name: cv2.cvtColor(cv2.resize(eyes[name].retrieve()[1], CAMERAS[name][1:]), cv2.COLOR_BGR2RGB)
+            for name in CAMERAS}
 
 
-def observe():
-    """What the policy is sent each time it is asked."""
-    return {<state><prompt>, **{name: look(name) for name in CAMERAS}}
+def observe(sees, at):
+    """What the policy is sent each time it is asked: what the cameras see, and where the robot is as they do."""
+    return {<state><prompt>, **sees}
+
+
+def ask(sees, at):
+    """The policy's next goals, the first of them for now."""
+    policy.observe(observe(sees, at))
+    return np.clip(policy.act()[<action>][:policy.action_chunk_valid_len], LOW, HIGH)
+
+
+def goals():
+    """The policy's goals, one after another. The next ones are asked for while the last of these are still to go, so
+    the robot does not wait for them. Where they come late, it stands still until they do. Where they are far from
+    where it went meanwhile, it stands still as well, and asks again from there."""
+    rows, n, sees, asked = ask(look(), read()), 0, None, None
+    while True:
+        if not (sees or asked) and n >= min(policy.action_chunk_replan_at or len(rows) // 2, len(rows)):
+            sees = pool.submit(look)
+        if sees and sees.done():
+            asked, since, sees = pool.submit(ask, sees.result(), read()), n, None  # where it is as they see it
+        if asked and asked.done():
+            later, begins, asked = asked.result(), n - since, None  # on from the step it is at by now
+            if (np.abs(later[begins:begins + 1] - goal) > np.maximum(10 * STEP, (HIGH - LOW) / 4)).any():
+                later, begins = ask(look(), read()), 0
+            rows, n = later, begins
+        if n < len(rows):
+            yield rows[n]
+            n += 1
+        else:
+            time.sleep(0.002)
 
 
 now = np.array(read(), float)
@@ -88,27 +120,25 @@ for name, (number, width, height) in CAMERAS.items():
     eyes[name].set(cv2.CAP_PROP_FRAME_WIDTH, width)
     eyes[name].set(cv2.CAP_PROP_FRAME_HEIGHT, height)
 time.sleep(1)  # a camera just opened finds how bright the room is
-for name in CAMERAS:
+for name, sees in look().items():
     picture = f"{name.replace('/', '_')}-now.jpg"
-    cv2.imwrite(picture, look(name)[:, :, ::-1])
+    cv2.imwrite(picture, sees[:, :, ::-1])
     print(f"{picture} is what {name} sees now: it has to look like your recordings")
 
 print("<starts>. The robot does not move yet.")
 limits = {"unit": "as recorded", "low": LOW, "high": HIGH, "max_step": STEP}
 try:
-    with sequence_ai.connect(<name>, observe=observe, move=<send>, limits=limits, pictures="auto") as policy:
+    with sequence_ai.connect(<name>, move=<send>, limits=limits, pictures="auto", max_observation_age_s=5) as policy:
         try:
 <begin>
             policy.reset(goal)
-            while True:
-                rows = policy.act()[<action>][:policy.action_chunk_replan_at]
-                due = time.monotonic()
-                for row in rows:
-                    goal = goal + np.clip(np.clip(row, LOW, HIGH) - goal, -STEP, STEP)
-                    policy.move(goal)
-                    due = max(due + 1 / HZ, time.monotonic() + 0.8 / HZ)  # a late one is not made up for in a rush
-                    while time.monotonic() < due:
-                        time.sleep(0.002)  # a Mac wakes late from a longer sleep
+            due = time.monotonic()
+            for row in goals():
+                goal = goal + np.clip(row - goal, -STEP, STEP)
+                policy.move(goal)
+                due = max(due + 1 / HZ, time.monotonic() + 0.8 / HZ)  # a late one is not made up for in a rush
+                while time.monotonic() < due:
+                    time.sleep(0.002)  # a Mac wakes late from a longer sleep
         except KeyboardInterrupt:
             print("\\nStopped. Nothing more is sent to the robot.")
 except (KeyboardInterrupt, sequence_ai.SequencesError) as why:
@@ -167,7 +197,7 @@ LOW, HIGH, STEP = np.array(list(ACTION.values()), float).T
 LEAST, MOST = np.array(list(STATE.values()), float).T''',
     "reads": "STATE", "low": "LEAST", "high": "MOST",
     "begin": '''\
-            goal = np.clip(policy.act()[<action>][0], LOW, HIGH)
+            goal = ask(look(), read())[0]
             print("The first goal:", ", ".join(f"{name} {number:.4g}" for name, number in zip(ACTION, goal)))
             while input("Bring the robot to where your recordings begin. It is sent goals like this until Ctrl-C.\\n"
                         "Stand clear, with its stop button in reach. Type go and press Enter: ").strip() != "go":
@@ -230,7 +260,7 @@ def program(needs: Needs, starts: str = _STARTS) -> str:
 
     read = [state.turns[i] for i in order] if order is not None and state.turns else state.turns
     reads, moves = _alike(names, read), _alike(action.names, action.turns)
-    numbers = f"np.array({'joined(read())' if reads else 'read()'}, np.float32)"
+    numbers = f"np.array({'joined(at)' if reads else 'at'}, np.float32)"
     if order is not None and order != sorted(order):
         numbers += f"[{[order.index(i) for i in range(len(order))]}]"
     said = {

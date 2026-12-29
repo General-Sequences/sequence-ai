@@ -123,6 +123,11 @@ WINDOW = 64
 # One policy's first run of batch 2, 4 and 8 took 31 to 38 s where its later runs took 0.3 to 0.8 s. WHY ten: a size is
 # taken to last its runs' p90, which one slow run in ten does not move, and one in three does.
 RUNS = 10
+# How many times its quickest timed run the p90 of a size's runs may be, for them to say that no robot could wait for a
+# batch of it (too_slow): past that, the machine was busy with something else as they ran. On an L4 the p90 was within
+# 4% of the median at each batch size of π0.5 and GR00T N1.7 for DROID; that of a stand-in on a machine with a load
+# average of 80 to 100 was 1.8 to 7.4 times its quickest run.
+STEADY = 1.25
 # The most robots one replica serves, however fast its forward pass: past some number the server's own handling of the
 # requests (parsing, checking, the hop to the replica), not the GPU, is what they wait for, and that is not timed here.
 MAX_ROBOTS_PER_REPLICA = 64
@@ -513,6 +518,26 @@ def _whole(value: Any) -> bool:
 
 
 # ── how many robots a replica can serve ──────────────────────────────────────────────────────────────────────────────
+
+def too_slow(table: Table, size: int, play: Playback | None) -> bool:
+    """Whether no robot could be answered in time in a batch of `size`, however near its server it is: even the quickest
+    of `size`'s timed runs, with MARGIN_MS to spare and no RTT at all, is past how long a robot may wait - the wait its
+    policy sets, else its buffer. False with no playback, and for a size not timed. A batch is never quicker than a
+    smaller one, so no larger size seats a robot more: a server that times its sizes from the smallest up stops there,
+    and compiles and times none of the rest.
+    WHY no RTT: Seating seats each robot by its own, and a size too slow for one at ROUND_TRIP_MS may still answer one
+    beside its server.
+    WHY the quickest run, and only of runs that agree (STEADY): a machine busy with something else makes runs longer, no
+    two alike, and none quicker; and a size left out is never run later, where one timed too long is put right by what
+    its batches take (Served). Stopped by the median, a server whose batches of 1 took four times as long in six of
+    their ten runs refused its second robot for as long as it ran; timed at every size, it seated it once the first had
+    acted a few times. Where a robot has no more than MARGIN_MS to wait, no machine is quick enough: any run says so."""
+    runs = table._runs(size)
+    if not play or not runs:
+        return False
+    left, quickest = play.get("wait_s", play["buffer_s"]) * 1000.0 - MARGIN_MS, min(runs)
+    return quickest > left and (left <= 0 or quantile(runs, 0.9) <= STEADY * quickest)
+
 
 def per_replica(table: Table, buffer_ms: float, *, sizes: list[int], served: Served | None = None,
                 outside_ms: float | None = None, cycle_ms: float | None = None, wait_ms: float | None = None,

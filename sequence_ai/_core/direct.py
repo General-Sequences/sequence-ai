@@ -39,7 +39,6 @@ import functools
 import logging
 import math
 import random
-import shlex
 import sys
 import threading
 import time
@@ -76,6 +75,7 @@ from . import observe_stream as _observe
 from . import which as _which
 from . import worker_addresses as _addresses
 from .notice_words import _moving_words, _newer_arm_words
+from .printable import shell_word
 from .rid import new_rid
 from .worker_transport import (_EPISODE_END_S, _REOPEN_S, _STILL_OPENING, _StillOpening, _WorkerGone, _WorkerTransport,
                                _wait_set)
@@ -1860,7 +1860,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         """The worker an act was on (`stale`) stopped answering - `why`, in words that name no machine - so the act goes
         to the standby copy at once, its connection already open: no connect between, the platform told after it, in
         the background (_report_switch). The robot's episode goes on there under its id when the standby reads its state
-        back, or was not heard yet (_resumes_on, plan 99 U8), else in a new one, as after a reconnect to another worker:
+        back, or was not heard yet (_resumes_on), else in a new one, as after a reconnect to another worker:
         a copy that reads nothing back holds none of this one's state. False when there is no standby to go to, or none
         that is there (_failover): the act's reconnect goes through the platform, as before. True too when another thread
         already moved on from `stale`: the act goes again on what it moved to. A standby that said it reads no episode
@@ -2487,7 +2487,7 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         other = window.reconnects - standby - gateway
         extra = f", {other} other counted attempts" if other else ""
 
-        advice = (f"Run `sequence policy status {shlex.quote(self._model)}` to see why its worker stopped"
+        advice = (f"Run `sequence policy status {shell_word(self._model)}` to see why its worker stopped"
                   if standby > gateway else "Check this robot's network path to its worker")
         return (f"this robot reached its worker reconnect limit of {RECONNECTS_MOST} in {RECONNECTS_WITHIN_S:.0f} s: "
                 f"{standby} {'switch' if standby == 1 else 'switches'} to standby by the platform, "
@@ -2841,7 +2841,7 @@ def _say_its_start(exc: BaseException, model: str) -> None:
     START <NAME>""}"""
     if not isinstance(exc, SequencesError) or exc.hint or exc.details.get("state") != "stopped":
         return
-    name = shlex.quote(model)
+    name = shell_word(model)
     start = f"sequence policy start {name}"
 
     budget = f"sequence policy set {name} budget.monthly_usd=<usd> (or budget.monthly_usd= to clear it)"

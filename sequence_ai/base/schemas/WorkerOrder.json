@@ -58,7 +58,7 @@
     },
     "DeploymentPolicy": {
       "additionalProperties": false,
-      "description": "The policy block of the deployments body. Only `handler_ref` is required. Its inputs and outputs are its own\n(north star 5): they pass through the worker untouched.\n\n`secrets` carries the policy's declared secret BUNDLES BY NAME ONLY (list[SecretRef]) — the gateway\nvalidates each name exists and belongs to the deployer at submit time, and the\nworker bootstrap fetches the matching env group by name. A secret VALUE never travels here: SecretRef is\nname-only, so this field cannot carry one. Defaults to `[]` so a policy with no secrets is\nunaffected.",
+      "description": "The policy block of the deployments body. Only `handler_ref` is required. Its inputs and outputs are its own:\nthey pass through the worker untouched.\n\n`secrets` carries the policy's declared secret BUNDLES BY NAME ONLY (list[SecretRef]) — the gateway\nvalidates each name exists and belongs to the deployer at submit time, and the\nworker bootstrap fetches the matching env group by name. A secret VALUE never travels here: SecretRef is\nname-only, so this field cannot carry one. Defaults to `[]` so a policy with no secrets is\nunaffected.",
       "properties": {
         "action_chunk_replan_at": {
           "anyOf": [

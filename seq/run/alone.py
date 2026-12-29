@@ -27,6 +27,7 @@ EMPTY, HOLDS, LET_GO, LOST, STILL = "empty", "holds", "let go", "lost", "still"
 DID, AGAIN, HOLDING, IDLE = "did one", "again", "holding", "idle"
 NEXT, OTHER = "next", "other"
 RESTS = "rests"
+_WORDS = DID, AGAIN, HOLDING, IDLE, NEXT, OTHER, RESTS
 
 
 NOTHING_LEFT, STUCK, INTERNET, TIME, HOT, ROBOT, CREDIT, ASLEEP = (
@@ -70,6 +71,10 @@ _PLACES_M = 0.04
 
 
 _BESIDE_M = 0.02
+
+
+
+_AGAIN = 0.5
 _HOLDS = 0.37
 _LOSES_S = 1.0
 _SEEN_S = 0.3
@@ -100,9 +105,14 @@ class Watch:
         self._last: Optional[float] = None
 
     def places_seen(self) -> List[Optional[np.ndarray]]:
-        """For each gripper that let go just now: where, above the table, and how far open it was till then; None for one that did
-        not."""
+        """For each gripper that let go just now: where, above the table, how far open it was till then, and where it had picked that
+        up; None for one that did not."""
         return [grip.let_go for grip in self._grips]
+
+    @property
+    def again(self) -> bool:
+        """Whether what a gripper is known to have in its hand from this step on is what it let go of last, said to be done."""
+        return any(grip.again for grip in self._grips)
 
     @property
     def holding(self) -> bool:
@@ -117,6 +127,11 @@ class Watch:
         """Somebody was there, and set it to work again: what they took out of its hand it did not put away."""
         for grip in self._grips:
             grip.anew = True
+
+    def told(self) -> None:
+        """Somebody gave their word on what it let go of last: what it picks up next says nothing of that any more."""
+        for grip in self._grips:
+            grip.put = None
 
     def step(self, now: float, joints: np.ndarray, goal: np.ndarray, holds: Optional[bool] = None) -> Optional[str]:
         """What this step shows, None for nothing new. `holds`: whether a gripper that knows it says that it has something."""
@@ -148,14 +163,20 @@ class _Grip:
                  tip: Optional[Callable[[np.ndarray], np.ndarray]], places: Optional[np.ndarray]) -> None:
         self._at, self._low, self._way, self._some, self._body = at, low, max(high - low, 1e-6), held, body
         self._tip, self._took = tip, np.zeros(0)
-        self._places, self._near, self._wide = None if places is None else places[:, :2], np.inf, 0.0
+        self._places, self._near, self._wide, self._short = None if places is None else places[:, :2], np.inf, 0.0, 0.0
         if places is not None:
+
+            ways = np.linalg.norm(places[:, None, 3:] - places[None, :, :2], axis=2)
+            self._short = min(_AGAIN * float(np.median(ways.diagonal())), float(np.percentile(ways, 1)))
             apart = np.linalg.norm(places[:, None, :2] - places[None, :, :2], axis=2) + 9.0 * np.eye(len(places))
             self._near = max(_BESIDE_M, 2 * float(np.percentile(apart.min(axis=1), 95)))
 
 
             self._wide = _HOLDS * float(np.percentile(places[:, 2], 10))
         self.let_go: Optional[np.ndarray] = None
+        self.again = False
+        self._same = False
+        self.put: Optional[np.ndarray] = None
         self._gaps: Deque[Tuple[float, float]] = deque()
         self._held_so: List[Tuple[float, float]] = []
         self._shut = False
@@ -164,6 +185,7 @@ class _Grip:
         self._since = 0.0
         self._where = np.zeros(0)
         self._up: Optional[float] = None
+        self._free = np.zeros(0)
         self._gone: Optional[float] = None
         self.holds = False
         self.anew = False
@@ -195,19 +217,34 @@ class _Grip:
         self._gaps.clear()
         self._up = self._gone = None
 
+    def _as_theirs(self, holds: Optional[bool]) -> bool:
+        """Whether it has something between its fingers as people had theirs: by its own word, or by how far open it is."""
+        return holds is not None or self._held() - self._low > self._wide
+
+    def _knows(self, holds: Optional[bool]) -> None:
+        """It is known to have something in its hand: whether that is the last it let go of. What is thinner than all that people
+        carried is not, and says nothing of that one: a bowl has an edge too, right where it lies."""
+        self.again = self._same = False
+        if self._as_theirs(holds):
+            put, self.put = self.put, None
+            self.again = self._same = bool(
+                put is not None and self._tip is not None and np.linalg.norm(self._tip(self._took) - put) < self._short)
+
     def _done(self, joints: np.ndarray, holds: Optional[bool]) -> bool:
         """Whether what it lets go of here is where it belongs: away from where it took it, and, where that is known, near to where
         people let go, and held as they held theirs, by its own word or by how far open it was."""
         if self._tip is None:
             return True
-        here, wide = self._tip(joints), self._held() - self._low
-        self.let_go = np.append(here, wide)
-        return bool(np.linalg.norm(here - self._tip(self._took)) >= _PLACES_M and (holds is not None or wide > self._wide) and (
+        here, took = self._tip(joints), self._tip(self._took)
+        self.let_go = np.array([*here, self._held() - self._low, *took])
+        done = bool((self._same or np.linalg.norm(here - took) >= _PLACES_M) and self._as_theirs(holds) and (
             self._places is None or np.linalg.norm(self._places - here, axis=1).min() <= self._near))
+        self.put = here if done else self.put
+        return done
 
     def step(self, now: float, joints: np.ndarray, goal: np.ndarray, holds: Optional[bool]) -> Optional[str]:
         told, way = float(goal[self._at]), self._way
-        self.let_go, anew, self.anew = None, self.anew, False
+        self.let_go, self.again, anew, self.anew = None, False, self.anew, False
         if anew and self._shut and (self._opened(float(joints[self._at])) if holds is None else not holds):
             self._shut, self._known, self._peak, self.holds, self._gone = False, True, told, False, None
         if not self._shut:
@@ -226,16 +263,23 @@ class _Grip:
             while self._gaps[0][0] < now - _SEEN_S:
                 self._gaps.popleft()
         elif self._up is None:
-            self._up = now
+            self._up, self._free = now, np.zeros(0)
+        if self._up is not None and not len(self._free) and (self._opened(float(joints[self._at])) if holds is None else not holds):
+            self._free = joints
         has = self._has(holds)
         if self._up is not None and now - self._up >= _OPENS_S and (holds is not None or self._opened(float(joints[self._at]))):
             carried = not self._known and has and now - self._since >= _LIFTS_S / 2 and bool(
                 np.abs(joints[self._body] - self._where).max(initial=0.0) > _CARRIES)
-            said = (LET_GO if self._done(joints, holds) else LOST) if self.holds or carried else None if self._known else EMPTY
+            if carried:
+                self._knows(holds)
+            said = (LET_GO if self._done(self._free if len(self._free) else joints, holds) else LOST) if self.holds or carried else (
+                None if self._known else EMPTY)
             self._shut, self._known, self._peak, self.holds, self._gone = False, True, told, False, None
             return said
         if self._up is None and not self._known and now - self._since >= _LIFTS_S:
             self._known, self.holds = True, has
+            if has:
+                self._knows(holds)
             return HOLDS if has else EMPTY
         self._gone = (self._gone or now) if self._up is None and self.holds and not has else None
         if self._gone is not None and now - self._gone >= _LOSES_S:
@@ -261,6 +305,7 @@ class Shift:
     empty: int = 0
     drops: int = 0
     row: int = 0
+    tried: int = 0
     over: Optional[str] = None
     _again: int = 0
     _one: int = 0
@@ -287,6 +332,16 @@ class Shift:
         self._busy, self.row, self._again = None, 0, 0
         self.watch.begins()
 
+    def told(self, did: bool) -> None:
+        """Somebody saw its last try, and says whether it `did` it: so it counts, whatever its joints had of it. Not where the table is
+        seen: what is gone from there is what it did."""
+        if self.seen:
+            return
+        missed = self._let_go is not None and not did
+        self.done, self.drops, self._let_go = self.done + (did and not self.tried) - missed, self.drops + missed, None
+        if self.tried:
+            self.watch.told()
+
     def step(self, now: float, joints: np.ndarray, goal: np.ndarray, holds: Optional[bool] = None) -> Optional[str]:
         """Told each step of work(). A word ends it there (loop.Drive.watch): what is next is after()'s to say."""
         seen = self.watch.step(now, joints, goal, holds)
@@ -297,14 +352,16 @@ class Shift:
         self._since = now if self._since is None else self._since + gone
         self._busy = now if self._busy is None or seen in (EMPTY, HOLDS, LET_GO, LOST) else self._busy + gone
         self.row *= paused <= _LONG_S
-        if self._let_go is not None and seen == HOLDS:
+        if self.watch.again and not self.seen:
+            self.done, self.drops, self.tried = self.done - 1, self.drops + 1, max(0, self.tried - 1)
+        if self._let_go is not None and seen in (HOLDS, LET_GO):
             self._let_go, self._since = None, now
         if self._let_go is not None:
             return DID if now - self._let_go >= AFTER_S and not self.watch.unsure else None
         if seen == LET_GO:
             self._since = self._let_go = now
             self.done, self._puts = self.done + (not self.seen), self._puts + 1
-            self.row = self._again = 0
+            self.row, self._again, self.tried = 0, 0, self.tried + 1
         elif seen in (EMPTY, LOST):
             self.empty, self.drops = self.empty + (seen == EMPTY), self.drops + (seen == LOST)
             self.row, self._one, self._since = self.row + 1, self._one + 1, now
@@ -343,11 +400,18 @@ class Shift:
         self.done += did
         return did
 
+    def keeps(self, what: str) -> bool:
+        """Whether an arm that `what` stopped has something in its hand, or may have, and has only to try again: from there, for with
+        that it is moved nowhere else.
+"""
+        return what not in _WORDS and (self.watch.holding or self.watch.unsure)
+
     def after(self, what: str, now: float, cause: Optional[str] = None) -> Optional[str]:
-        """Why it is over, once work() ended by `what`; None: it goes back to its start and works on. `cause`: why, where what
-        stopped it is nothing that going back would mend."""
+        """Why it is over, once work() ended by `what`; None: it goes back to its start, or on from there (keeps()), and works on.
+        `cause`: why, where what stopped it is nothing that trying again would mend."""
         self._let_go, self._since, self._last, self._one = None, None, None, 0
-        if self.watch.holding and cause not in (HOT, ROBOT, ASLEEP) or what == HOLDING:
+        holds = self.watch.holding
+        if what == HOLDING or holds and (what in _WORDS or cause not in (None, HOT, ROBOT, ASLEEP)):
             self.over = HOLDING
         elif cause is not None:
             self.over = cause
@@ -355,7 +419,7 @@ class Shift:
             self.over = NOTHING_LEFT if self.picks else STUCK
         elif what not in (DID, NEXT, RESTS):
             self._again += 1
-            self.over = STUCK if self._again >= AGAIN_MOST else None
+            self.over = None if self._again < AGAIN_MOST else HOLDING if holds else STUCK
         if self.over is None and now - self.began >= LONGEST_S:
-            self.over = TIME
+            self.over = HOLDING if holds else TIME
         return self.over

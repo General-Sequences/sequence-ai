@@ -49,6 +49,7 @@ import httpx
 from .._core.capacity import card_out_said as _card_out_said
 from .._core.capacity import default_queue_notice as _default_queue_notice
 from .._core.capacity import frames_said as _frames_said
+from .._core.capacity import queue_phrase as _queue_phrase
 from .._core.capacity import runs_too as _runs_too
 from .._core.capacity import queue_wait as _queue_wait
 from .._core import direct as _direct
@@ -82,7 +83,7 @@ from .cost import ModelCallsCost
 from .episodes import _NAMES_KEPT, _Episodes
 from .gate import _Moving
 from .oldest import _Oldest
-from .ready import _Ready, _default_warming_notice, _stage_words
+from .ready import SAY_WAITED_S, _Ready, _default_warming_notice, _stage_words
 from .stuck_camera import Cameras
 from .._core.latency_stats import LatencyStats, now_us
 from ..errors import NOT_THE_PLATFORM, InvalidRequest, SequencesError, Unavailable
@@ -241,7 +242,8 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
 
         self._arm_on = threading.current_thread()
-        self._late = LateAnswers(on_run=self._report_run, pace=self._pace)
+        own = getattr(getattr(transport, "_gateway", None), "own", False) is True
+        self._late = LateAnswers(on_run=self._report_run, pace=self._pace, policy=None if own else model)
 
 
         self._stale = StaleWatch(on_stale, on_resume, pace=self._pace)
@@ -545,10 +547,10 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
     def _say_queued(self, position: Any, eta_s: Any, waited_s: float, reason: Any, note: Any = None,
                     details: Any = None) -> None:
         """Tell on_queue where this robot stands - as its connect's line answer says it (_wait_out), never a ready
-        poll's, which leaves out why it waits and for about how long. The default notice at a new place or after 5 s
-        (the head of the line asks every second); one of the caller's own, on every ask. The default notice also says,
-        once a Policy, when the seats this robot waits for come back (`note`, the line answer's hint) - so a line that
-        stalls behind a robot that left without closing reads as what it is.
+        poll's, which leaves out why it waits and for about how long. The default notice as its place or why it waits
+        changes, and every SAY_WAITED_S else (the head of the line asks every second); one of the caller's own, on every
+        ask. The default notice also says, once a Policy, when the seats this robot waits for come back (`note`, the
+        line answer's hint) - so a line that stalls behind a robot that left without closing reads as what it is.
         
 
         Where its answer (`details`) says the platform has none of its card anywhere and names the cards this policy
@@ -576,9 +578,11 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
             elif isinstance(note, str) and note and not self._seat_note_said:
                 self._seat_note_said = True
                 print(f"[sequences] while in line: {note}", file=sys.stderr, flush=True)
-            if position == self._queue_said[0] and now - self._queue_said[1] < 5.0:
+
+            said = (position, _queue_phrase(reason))
+            if said == self._queue_said[0] and now - self._queue_said[1] < SAY_WAITED_S:
                 return
-            self._queue_said = (position, now)
+            self._queue_said = (said, now)
             _default_queue_notice(position, eta_s, waited_s, reason, details=details)
             return
         self._on_queue(position, eta_s, waited_s, reason)
@@ -689,6 +693,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         if wait_for is None:
             wait_for = (_StartWait(timeout_s, "wait_until_ready timeout_s") if timeout_s is not None
                         else _StartWait(self._startup_timeout_s or None))
+        self._waits_for = wait_for
         started = wait_for.began
         said_at = started
         missed = 0
@@ -1097,10 +1102,15 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         off, self._asked_off = getattr(self, "_asked_off", False), arm_on is not None and not still
         if still and off and None not in (ends, asks_s) and ends <= asked_at:
             dropped = True
+        plays = plays_of(getattr(self._t, "_plays", None))
+
+
+        if still and off and None not in (ends, plays) and asked_at < ends - (plays[1] - plays[2] + 1) / plays[0]:
+            dropped = True
         rows_end, since = rows or (None, 0.0)
 
 
-        again, plays = getattr(self, "_playing_again", None), plays_of(getattr(self._t, "_plays", None))
+        again = getattr(self, "_playing_again", None)
         if None not in (ends, again, plays) and again <= asked_at + (plays[1] - plays[2] + 0.5) / plays[0] < ends:
             ends = again
         stood = 0.0

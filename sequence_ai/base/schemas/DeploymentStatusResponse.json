@@ -12,7 +12,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "GET /v1/deployments/{id}. `error` carries the build-failure reason when status is FAILED —\nthe failure channel the spec and the old goal both lacked (goal 8).",
+  "description": "GET /v1/deployments/{id}. `error` carries the build-failure reason when status is FAILED.",
   "properties": {
     "error": {
       "anyOf": [

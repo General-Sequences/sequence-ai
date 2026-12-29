@@ -22,6 +22,8 @@ from typing import Any, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from seq.run.needs import DEGREES, Needs
+from sequence_ai._core.printable import shell_word
+from sequence_ai.base.contract.robot_io import names_in
 
 MORE = 30
 _ENOUGH = 100
@@ -67,7 +69,7 @@ def folder(at: Path, needs: Needs, home: Path) -> Optional[Recorded]:
         features, robot = info["features"], str(info["robot_type"])
         for lane, column in ("state", "observation.state"), ("action", "action"):
             said = needs.said[lane]
-            if _names(features[said.get("feature") or column]["names"]) != list(said["names"]):
+            if names_in(features[said.get("feature") or column]["names"]) != list(said["names"]):
                 return None
         eyes = [features[camera["feature"]] for camera in needs.said["cameras"]]
         same = all(list(eye["shape"]) == list(camera["shape"]) for eye, camera in zip(eyes, needs.said["cameras"]))
@@ -104,10 +106,6 @@ def longest(one: Recorded, release: Tuple[int, ...]) -> int:
     return max(60, round(3 * one.seconds)) if hears(release) else max(5, round(1.5 * one.seconds))
 
 
-def _names(said: Any) -> List[str]:
-    return list(next(iter(said.values())) if isinstance(said, Mapping) else said)
-
-
 def _tasks(at: Path) -> Tuple[str, ...]:
     try:
         if (lines := at / "meta" / "tasks.jsonl").is_file():
@@ -125,21 +123,21 @@ def line(one: Recorded, at: Path, goes_on: bool, many: int, needs: Needs, task: 
     """What records `many` more of `one` into `at` (into()), row by row. `cameras`: kept.Answers' word of each; `arm`
     and `leader`: arms.Found, None for a leader that is not plugged in."""
     so = "so100" if one.robot == "so100_follower" else "so101"
-    lead = [f"--teleop.port={shlex.quote(leader.port)}" if leader else "--teleop.port=PORT",
-            *([f"--teleop.id={shlex.quote(leader.name)}"] if leader and leader.name else [])]
+    lead = [f"--teleop.port={shell_word(leader.port)}" if leader else "--teleop.port=PORT",
+            *([f"--teleop.id={shell_word(leader.name)}"] if leader and leader.name else [])]
     eyes = ", ".join(_eye(camera, cameras[camera.key], needs.hz) for camera in needs.cameras)
 
     other = [] if (units == DEGREES) == (release >= (0, 4, 4)) else [str(units == DEGREES).lower()]
     rows = [
         ["lerobot-record", *(["--resume=true"] if goes_on else [])],
-        [f"--robot.type={so}_follower", f"--robot.port={shlex.quote(arm.port)}",
-         *([f"--robot.id={shlex.quote(arm.name)}"] if arm.name else []),
+        [f"--robot.type={so}_follower", f"--robot.port={shell_word(arm.port)}",
+         *([f"--robot.id={shell_word(arm.name)}"] if arm.name else []),
          *(f"--robot.use_degrees={said}" for said in other)],
-        ["--robot.cameras=" + shlex.quote(f"{{{eyes}}}")],
+        ["--robot.cameras=" + shell_word(f"{{{eyes}}}")],
         [f"--teleop.type={so}_leader", *lead, *(f"--teleop.use_degrees={said}" for said in other)],
-        [f"--dataset.repo_id={shlex.quote(one.name + at.name[len(one.at.name):])}"],
-        [f"--dataset.root={shlex.quote(str(at))}"],
-        [f"--dataset.single_task={shlex.quote(task or (one.tasks or ('',))[0])}", f"--dataset.fps={needs.hz:g}",
+        [f"--dataset.repo_id={shell_word(one.name + at.name[len(one.at.name):])}"],
+        [f"--dataset.root={shell_word(str(at))}"],
+        [f"--dataset.single_task={shell_word(task or (one.tasks or ('',))[0])}", f"--dataset.fps={needs.hz:g}",
          f"--dataset.num_episodes={many}"],
         [f"--dataset.episode_time_s={longest(one, release)}", f"--dataset.reset_time_s={RESET_S}"],
         ["--dataset.push_to_hub=false", *([] if one.video else ["--dataset.video=false"]), "--play_sounds=false"],

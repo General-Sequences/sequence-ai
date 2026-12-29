@@ -149,10 +149,10 @@ class Tries:
         if self._recording is not None:
             self._recording.end(True)
 
-    def said(self) -> str:
-        """How it does, so far."""
+    def said(self, own: int = 0) -> str:
+        """How it does, so far, in the words of who saw it. `own`: how many more it did, as the screen has it, that are not in there."""
         did, of = self._answers.did()
-        return f"It did {did} of {of}."
+        return f"It did {did} of the {of} you gave Y or N." if own else f"It did {did} of {of}."
 
     def picture(self) -> Optional[Path]:
         """Where the table is on one picture, as it stood each time it missed, a numbered place each. None: this disk

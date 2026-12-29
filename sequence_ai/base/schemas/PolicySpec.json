@@ -450,7 +450,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs\nare its own (north star 5): the platform hands it what its robot sends, and its robot what it answers.",
+  "description": "What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs\nare its own: the platform hands it what its robot sends, and its robot what it answers.",
   "properties": {
     "action_chunk_replan_at": {
       "anyOf": [

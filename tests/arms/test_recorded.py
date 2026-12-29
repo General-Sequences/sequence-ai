@@ -161,6 +161,9 @@ def test_a_camera_the_dataset_names_otherwise_is_said_with_those_it_has(tmp_path
     # openpi's scripts put nothing before a camera's name, and one of either kind is read as none of the other
     ("image", ["wrist_image"], "its camera is wrist_image. Where that is image, say so as you train: --camera "
      "image=wrist_image, or cameras={'image': 'wrist_image'}"),
+    # whoever recorded it named it, and what a shell would run of a name is not there to be pasted
+    ("image", ["image'$(touch ran)'"], "its camera is image'$(touch ran)'. Where that is image, say so as you train: "
+     "--camera image=<its name>, or cameras={'image': '<its name>'}"),
     ("observation.images.up", ["wrist_image"], None), ("image", ["left"], None),
     ("observation.images.up", [], None), ("gripper_position", ["left"], None)])
 def test_what_a_dataset_has_in_place_of_a_column_is_its_cameras_for_a_camera_alone(missed, cameras, says):

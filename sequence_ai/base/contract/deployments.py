@@ -4,11 +4,11 @@ Contract 2 — `POST /v1/deployments` (SDK `sequence deploy` → gateway) and it
 The request is the normalized wire form of a PolicySpec: one big body (new config adds a field, never a
 new endpoint) whose sub-shapes reuse contract 1's types
 (ImageSpec, VolumeMount, Concurrency). Field names align with the PolicySpec side —
-`gpu` is normalized to list[str] here, the memory field is `memory_gb` (goal 7). A container's deployment (kind
+`gpu` is normalized to list[str] here, the memory field is `memory_gb`. A container's deployment (kind
 "container") is the same body holding an image to run as it is, with its ContainerSpec in place of a policy's blocks.
 
 Responses have no open-ended fields: 202 → status fixed to `building`; GET → status is a restricted
-enum building | ready | failed, with a failure channel (`error`) when failed (goal 8).
+enum building | ready | failed, with a failure channel (`error`) when failed.
 """
 from __future__ import annotations
 
@@ -171,8 +171,8 @@ def describe(param: "InferParam") -> str:
 
 
 class DeploymentPolicy(BaseModel):
-    """The policy block of the deployments body. Only `handler_ref` is required. Its inputs and outputs are its own
-    (north star 5): they pass through the worker untouched.
+    """The policy block of the deployments body. Only `handler_ref` is required. Its inputs and outputs are its own:
+    they pass through the worker untouched.
 
     `secrets` carries the policy's declared secret BUNDLES BY NAME ONLY (list[SecretRef]) — the gateway
     validates each name exists and belongs to the deployer at submit time, and the
@@ -331,7 +331,7 @@ _READY = re.compile(r"/[!-~]{0,2047}")
 
 class DeploymentRequest(BaseModel):
     """The full `POST /v1/deployments` body. Required: name, image, resources, and the block of its kind - `policy`
-    for a policy's deployment (the kind a body that names none has), `container` for a container's (goal 18); weights
+    for a policy's deployment (the kind a body that names none has), `container` for a container's; weights
     unless the policy has no checkpoint. autoscaler / concurrency are typed optional knobs with sane defaults."""
 
     model_config = ConfigDict(extra="forbid")
@@ -451,8 +451,7 @@ class DeploymentState(str, Enum):
 
 
 class DeploymentStatusResponse(BaseModel):
-    """GET /v1/deployments/{id}. `error` carries the build-failure reason when status is FAILED —
-    the failure channel the spec and the old goal both lacked (goal 8)."""
+    """GET /v1/deployments/{id}. `error` carries the build-failure reason when status is FAILED."""
 
     model_config = ConfigDict(extra="forbid")
 

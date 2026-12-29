@@ -356,7 +356,8 @@ class Image:
 
         torch, torchvision and torchaudio: a build you name, +cu128 or +cpu, is installed as written on every machine.
         Name none - "torch", "torch==2.7.1" - and the machine picks it: with a GPU the newest CUDA build of that version
-        it runs, without one the CPU build. Any other package that comes in CUDA builds is the one its name says
+        it runs, or, where your lines hold NVIDIA's CUDA libraries too, as a `pip freeze` on Linux does, the build for
+        the same CUDA; without one the CPU build. Any other package that comes in CUDA builds is the one its name says
         ("onnxruntime-gpu", "jax[cuda12]"). A build the deployment's GPU does not run - +cu121 on an RTX-PRO-6000,
         which runs CUDA 12.8 builds and later - is refused as it deploys, before anything is built, with a line that runs.
 

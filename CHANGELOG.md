@@ -3,6 +3,39 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.86.0 — 2026-12-29
+
+Train on recordings of your own robot arm: the policy keeps your joints, cameras and frame rate as you recorded them, and
+answers in your arm's own moves.
+
+### Added
+
+- `sequence data show` points out wrist cameras that look swapped and actions recorded a frame late, and says what to do.
+
+### Fixed
+
+- The program that `sequence run` writes for another robot moves on while it waits for the next answer, where it stood still.
+
+### Upgrading
+
+Upgrade your server and your robots in any order, one at a time: 0.85 and 0.86 work with each other.
+
+`sequence deploy` installs what your project's exported lock or pinned requirements name, so NumPy and PyTorch are the ones
+on your computer. Your next deploy may install other versions than your last one did.
+
+Where an arm stands still between answers on a slow connection, have it ask for the next one sooner, once your robot's
+computer has 0.86: `sequence policy set my_act action_chunk_replan_at=75`, or 25 for a SmolVLA.
+
+With `sequence run`, what an SO-101 lets go of beside the bowl no longer counts as done, and one you stop with something in
+its hand goes on from there.
+
+A training on two cameras you swapped with `--camera` says as it starts by which name your robot must send each: the new
+one, to a policy with `use_robot_io` too, where 0.83 to 0.85 had it keep the dataset's. One you trained before runs as it
+did.
+
+An arm's `recorded(row)` takes a number by its joint's name, `row["action"]["left_waist"]`, where a dataset has the names in
+a list in a list, `[["left_waist", ...]]`, as many ALOHA datasets do, or each with its place. Until now it was refused.
+
 ## 0.85.0 — 2026-12-29
 
 With `sequence run`, an SO-101 goes on from one object to the next by itself, and once done or stuck it lies down, stops the

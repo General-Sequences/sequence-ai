@@ -13,6 +13,7 @@ _CAMERA_ROLES = ("scene", "left_wrist", "right_wrist")
 _CHANNELS = (1, 3, 4)
 _SCENE_WORDS = {"scene", "fixed", "external", "exterior", "overhead"}
 _IMAGE_DTYPES = ("image", "video")
+_HAND_WORDS = {"wrist", "hand", "gripper"}
 _JOINT_WORDS = {"joint", "waist", "shoulder", "elbow", "forearm", "wrist"}
 _BODY_WORDS = {"base", "caster", "neck", "torso", "wheel", "leg"}
 _UNKNOWN = {"", "none", "unknown", "unspecified"}
@@ -90,6 +91,18 @@ def select_training_cameras(
     return {**profile, "cameras": views}, issues
 
 
+def limit_training_cameras(views: list[dict], maximum: int) -> list[dict]:
+    """At most `maximum` of them, in the recording's order: those in color first, then those whose role is theirs alone,
+    then those on a hand, whichever arm's (a lone `wrist` has no role), and of equals the first by its column's name."""
+    if len(views) <= maximum:
+        return views
+    roles = Counter(view["role"] for view in views if view["role"] is not None)
+    ranked = sorted(range(len(views)), key=lambda at: (
+        views[at]["shape"][2:] != [3], roles[views[at]["role"]] != 1,
+        _HAND_WORDS.isdisjoint(_words(views[at]["key"])), views[at]["feature"]))
+    return [views[at] for at in sorted(ranked[:maximum])]
+
+
 def _placed(views: list[dict]) -> list[dict]:
     """Each view in a slot of its own: one on a wrist or a side by its name in that wrist's, another in the scene's.
     WHY no question: the robot sends its cameras by their own names, and the checkpoint is trained and served with the
@@ -107,7 +120,7 @@ def _likely(key: str) -> str:
     words = set(_words(key))
     if "right" in words and "left" not in words:
         return "right_wrist"
-    return "left_wrist" if words & {"left", "wrist", "hand", "gripper"} else "scene"
+    return "left_wrist" if words & {"left", *_HAND_WORDS} else "scene"
 
 
 def _ask(unresolved: list[dict], field: str, message: str, choices: list[str] | None = None) -> None:
@@ -130,10 +143,18 @@ def _label(raw) -> str | None:
     return None
 
 
-def _flat_names(raw):
+def names_in(raw) -> list:
+    """The names a recording gives the numbers of a column, in their order: a list, or lists of them, under what they are of
+    ({"motors": [...]}) or in one more ([[...]]), or each with its place ({"joint_1": 0})."""
     if isinstance(raw, Mapping):
-        return [name for group in raw.values() if isinstance(group, list) for name in group]
-    return raw or []
+        if sorted(map(str, raw.values())) == sorted(map(str, range(len(raw)))):
+            return sorted(raw, key=lambda name: int(raw[name]))
+        groups = list(raw.values())
+    else:
+        groups = raw if isinstance(raw, (list, tuple)) else []
+        if not any(isinstance(held, (list, tuple)) for held in groups):
+            return list(groups)
+    return [name for held in groups if isinstance(held, (list, tuple)) for name in held]
 
 
 def _shape(feature: Mapping) -> list[int]:
@@ -192,11 +213,7 @@ def _word_list(raw, width: int) -> list[str]:
 def _axes(raw, shape: list[int]) -> list[str]:
     if len(shape) != 1:
         return []
-    if isinstance(raw, Mapping) and sorted(map(str, raw.values())) == sorted(map(str, range(len(raw)))):
-        raw = sorted(raw, key=lambda name: int(raw[name]))
-    elif isinstance(raw, (list, tuple)) and len(raw) == 1 and isinstance(raw[0], (list, tuple)):
-        raw = raw[0]
-    names = _word_list(_flat_names(raw), shape[0])
+    names = _word_list(names_in(raw), shape[0])
     plain = [name.strip() for name in names]
     if len(set(plain)) != len(names) or all(name.isdecimal() for name in plain):
         return []

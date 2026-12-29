@@ -40,6 +40,7 @@ import numpy as np
 from seq import hub
 from seq.errors import PolicyDefinitionError
 from seq.registry import registration
+from sequence_ai._core.printable import printed, shell_word
 from sequence_ai.engine import robot_io, trained
 from sequence_ai.errors import InvalidRequest, MissingPackage
 
@@ -74,7 +75,7 @@ def learned(weights: str, policy: type, out: str | os.PathLike, *, recording: Op
     there = weights.startswith("hf://")
     if _takes(policy) is None or not (there or os.path.isdir(weights)):
         return None
-    given = weights
+    given, say = weights, printed(say)
     if there:
         _can_read()
         given, weights = _downloaded(weights, say)
@@ -86,17 +87,21 @@ def learned(weights: str, policy: type, out: str | os.PathLike, *, recording: Op
     if recording is None:
         raise InvalidRequest(f"{weights} does not say what it learned from, which says what robot it is for: name that "
                              "recording with --dataset, a folder here or hf://org/name")
+    its, frames = recording, recording
     if recording.startswith("hf://"):
         _can_read()
+        its = recording.partition("@")[0]
         try:
-            recording = hub.folder(recording, dataset=True, only=("meta/*", "data/*"), say=say)
+            frames = hub.folder(recording, dataset=True, only=("meta/*", "data/*"), say=say)
         except PolicyDefinitionError as exc:
             if named:
                 raise
             raise PolicyDefinitionError(f"{exc}. {weights} learned from it, and it says what robot that is: if you "
                                         "have it elsewhere, name it with --dataset, a folder here or hf://org/name"
                                         ) from exc
-    return adopt(folder, policy, recording, out)
+    robot = adopt(folder, policy, frames, out)
+    say(f"robot       {_robot(robot)}, as recorded in {its}")
+    return robot
 
 
 def deployed_alone(weights: Any, policy: type) -> None:
@@ -106,8 +111,9 @@ def deployed_alone(weights: Any, policy: type) -> None:
         return
     for given in map(os.fspath, [weights] if isinstance(weights, (str, os.PathLike)) else weights or ()):
         if given.startswith("hf://") or _found(given, given) is not None:
-            raise PolicyDefinitionError(f"--weights {given}: a policy that LeRobot trained goes to the platform as it "
-                                        f"is, with sequence deploy <the policy's folder> --weights {given}; here "
+            typed = shell_word(given)
+            raise PolicyDefinitionError(f"--weights {typed}: a policy that LeRobot trained goes to the platform as it "
+                                        f"is, with sequence deploy <the policy's folder> --weights {typed}; here "
                                         "--weights takes what sequence train wrote")
 
 
@@ -137,7 +143,7 @@ def adopt(folder: str | os.PathLike, policy: type, recording: str | os.PathLike,
     _whole(folder, "this checkpoint", recording)
     numbers, steps = _scales(folder, config, name, takes)
 
-    says = {word: said for word, said in robot_io.said_of(policy).items() if word != "most_pixels"}
+    says = {word: said for word, said in robot_io.said_of(policy).items() if word not in {"most_pixels", "max_cameras"}}
     profile, own = robot_io.profile_for(Path(recording), says=says), {}
     if "does" in takes:
         profile, own = _own(config, numbers, profile, steps, recording)
@@ -177,8 +183,9 @@ def _downloaded(weights: str, say: Callable[[str], Any]) -> tuple[Optional[str],
         return None, weights
     its = next((at for at in _PLACES if at in held), held[0] if len(held) == 1 else None)
     if its is None:
+        one = shell_word(f"{weights.rstrip('/')}/{held[-1]}")
         raise InvalidRequest(f"{weights} holds {len(held)} checkpoints, each in a folder of its own. Name one: --weights "
-                             f"{weights.rstrip('/')}/{held[-1]}")
+                             f"{one}")
     if its:
         weights = f"{weights.rstrip('/')}/{its}"
     return hub.folder(weights, say=say, only=() if its else tuple(map(glob.escape, sorted(names[""])))), weights
@@ -211,12 +218,13 @@ def _whole(folder: Path, called: str, recording: Any) -> None:
             continue
         repo = called.removeprefix("hf://").rstrip("/") if called.startswith("hf://") else ""
 
-        its = repo if re.fullmatch("[^/@]+/[^/@]+", repo) else folder
-        to = f"./{Path(repo.partition('@')[0] or folder.resolve()).name}_migrated"
+        its = shell_word(repo if re.fullmatch("[^/@]+/[^/@]+", repo) else folder)
+        to = shell_word(f"./{Path(repo.partition('@')[0] or folder.resolve()).name}_migrated")
+        learned_from = shell_word(recording) if recording else "<the recording it learned from>"
         raise InvalidRequest(
             f"{called} has no {side}, which says how it scales {what}: LeRobot wrote none before 0.4. Have LeRobot write it "
             f"again:\n    python -m lerobot.processor.migrate_policy_normalization --pretrained-path {its} --output-dir "
-            f"{to}\nThen deploy with --weights {to} --dataset {recording or '<the recording it learned from>'}")
+            f"{to}\nThen deploy with --weights {to} --dataset {learned_from}")
 
 
 def _takes(policy: type) -> Optional[Mapping]:
@@ -230,7 +238,7 @@ def _network(config: Mapping, policy: type, name: str) -> Mapping:
     kind = config.get("type")
     if takes is None or takes["type"] != kind:
         its = "no checkpoint of LeRobot's" if takes is None else f"LeRobot's {takes['type']}"
-        then = (f"sequence init {kind} my_{kind} makes one that takes it" if kind in _TEMPLATES else
+        then = (f"sequence init {shell_word(kind)} {shell_word(f'my_{kind}')} makes one that takes it" if kind in _TEMPLATES else
                 f"wrap it in a class of your own, {_WRAP}")
         raise InvalidRequest(f"this is a{'n' if str(kind)[:1] in 'aeiou' else ''} {kind} that LeRobot trained, and {name} "
                              f"takes {its}: {then}")
@@ -456,6 +464,16 @@ def _cameras(features: list[str]) -> str:
 def _words(names: list[str]) -> str:
     """Names in a sentence: "top", "top and wrist", "top, side and wrist"."""
     return " and ".join(filter(None, (", ".join(names[:-1]), *names[-1:])))
+
+
+def _robot(profile: Mapping) -> str:
+    """A robot as its owner recorded it: "6 joints, cameras top and wrist, 30 frames a second"."""
+    moves, cameras = len(profile["action"]["names"]), [camera["key"] for camera in profile["cameras"]]
+
+    joints = sum(len(arm["action"]) for arm in profile["arms"] or ())
+    sees = f", camera{'s' * (len(cameras) > 1)} {_words(cameras)}" if cameras else ""
+    return (f"{moves} joints" if joints == moves else f"an action of {moves} numbers") + (
+        f"{sees}, {profile['fps']:g} frames a second")
 
 
 def _shaped(shape: tuple) -> str:

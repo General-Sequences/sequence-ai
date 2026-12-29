@@ -949,8 +949,8 @@ class _WorkerTransport(StreamLink):
 
     @property
     def resumes(self) -> Optional[bool]:
-        """Whether this worker reads an episode's state back when a robot's act comes to it as the episode's standby
-        (plan 99 U8), as its latest answer said: None until it has answered."""
+        """Whether this worker reads an episode's state back when a robot's act comes to it as the episode's standby,
+        as its latest answer said: None until it has answered."""
         return self._resumes
 
     def open_for_observations(self) -> None:

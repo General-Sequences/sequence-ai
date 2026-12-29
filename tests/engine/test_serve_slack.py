@@ -275,6 +275,130 @@ def test_the_warm_up_times_each_size_as_slack_measure_does_and_ping_says_how_rob
     assert said["batch_ms"] == {"1": 80.0, "2": 110.0}               # each size's time, the stand-in's own (TIMES)
 
 
+def _timed_on(monkeypatch, takes: dict, sizes_run: list, slowed: tuple = ()):
+    """A policy on a list whose batches take `takes` on the clock serve() times them with, the first of them as many
+    times as long as `slowed` says of each; each one's size kept."""
+    clock = _clock.Clock()
+    monkeypatch.setattr(importlib.import_module("sequence_ai.engine.serve"), "time", _clock.TimeWith(clock.counted))
+
+    def timed(observations: list) -> list:
+        sizes_run.append(len(observations))
+        clock.wait(takes[len(observations)] * (slowed[len(sizes_run) - 1] if len(sizes_run) <= len(slowed) else 1))
+        return [{"actions": [[0.0] * 7] * 15} for _ in observations]
+
+    return timed
+
+
+@pytest.mark.parametrize("play, takes, run", [
+    # the robot asks for its next answer as this one ends: no time to wait on any card, however quick
+    (dict(hz=20, action_chunk_valid_len=15, action_chunk_replan_at=15), {1: 0.010, 2: 0.012, 4: 0.015}, [1]),
+    # one act alone is past the 350 ms left of an answer: nor is a batch of 2 ever in time
+    (PLAY, {1: 0.310, 2: 0.500, 4: 0.900}, [1]),
+    # a batch of 4 is past it by 1 ms, with 50 to spare; one of 2 is not
+    (PLAY, {1: 0.080, 2: 0.110, 4: 0.301, 8: 0.600}, [1, 2, 4]),
+    # a policy that says how long its robots wait is held to that
+    ({**PLAY, "max_wait_for_batch": 0.2}, {1: 0.080, 2: 0.160, 4: 0.170}, [1, 2]),
+], ids=["no-time-left", "alone-too-slow", "the-third-too-slow", "past-its-wait"])
+def test_the_warm_up_runs_no_batch_past_the_first_too_slow(monkeypatch, caplog, play, takes, run):
+    """A larger batch is never quicker, so it seats no robot more: compiled and timed all the same, it kept the first
+    robot of each start waiting. cosmos-droid's took 120 of the 143 s before its robot had an answer, on an L4."""
+    sizes_run: list = []
+    timed, gate = _timed_on(monkeypatch, takes, sizes_run), threading.Event()
+
+    def policy(observations: list) -> list:
+        gate.wait(10)
+        return timed(observations)
+
+    async def go():
+        gate.set()
+        app = App(policy, batch=sorted(takes), example=OBSERVATION, **play)
+        try:
+            said = await _ready(app)
+            warmed = list(sizes_run)
+            # five that name no robot, four of them waiting as the first is answered: in batches as large as it warmed
+            # up, and in none of a size it did not, which may compile then
+            gate.clear()
+            asked = [asyncio.ensure_future(_act(app)) for _ in range(5)]
+            for _ in range(1000):
+                if len(app._batcher._open) == 4:
+                    break
+                await asyncio.sleep(0.01)
+            gate.set()
+            answers = await asyncio.gather(*asked)
+            return said, warmed, [status for status, _, _ in answers], sizes_run[len(warmed):]
+        finally:
+            gate.set()
+            app.close()
+
+    with caplog.at_level("INFO", logger="sequence_ai.serve"):
+        said, warmed, statuses, after = _run(go())
+    assert warmed == [n for n in run for _ in range(1 + slack.RUNS)]
+    assert statuses == [200] * 5 and after == [1] + [run[-1]] * (4 // run[-1])
+    assert said["batch_ms"] == {str(n): round(takes[n] * 1000.0, 1) for n in run}      # none said for those left out
+    left_out = " or ".join(str(n) for n in sorted(takes) if n > run[-1])
+    waits = {0.2: "the 200 ms a robot waits for an answer",
+             15: "the 0 ms left of each answer as a robot asks for the next (0 of 15 steps at 20 Hz)",
+             8: "the 350 ms left of each answer as a robot asks for the next (7 of 15 steps at 20 Hz)"}
+    waits = waits[play.get("max_wait_for_batch", play["action_chunk_replan_at"])]
+    assert f"warm-up: a batch of {run[-1]} already takes up {waits}, so none of {left_out} is run" in [
+        r.getMessage() for r in caplog.records if r.name == "sequence_ai.serve"]
+
+
+def test_a_second_robot_of_a_server_that_stopped_its_warm_up_is_refused_as_before(monkeypatch):
+    async def go():
+        app = App(_timed_on(monkeypatch, {1: 0.310, 2: 0.500}, []), batch=[1, 2], example=OBSERVATION, **PLAY)
+        try:
+            said = await _ready(app)
+            return said, await _act(app, "a"), await _act(app, "b")
+        finally:
+            app.close()
+
+    said, a, b = _run(go())
+    assert said["seats"] == 1 and a[0] == 200
+    words = _refusal(b)
+    assert "beside the 1 robot it serves" in words, words
+    # timed on a machine busy all through its warm-up, it would seat more once started again
+    assert ("(a batch takes 1: 310 ms here, and no larger one was timed: if the server's machine was busy with "
+            "something else as it started, restart the server once its robots have stopped)") in words, words
+
+
+@pytest.mark.parametrize("slowed", [(4,) * slack.RUNS, (6, 5.1, 7.4, 4.2, 9, 6.6, 4.4, 8.1, 5.7, 7, 4.9)],
+                         ids=["one-run-in-its-own-time", "none-in-its-own-time"])
+def test_a_machine_busy_as_its_server_warms_up_costs_no_robot_its_seat(monkeypatch, slowed):
+    """A batch of 1 was timed past what a robot waits, nine of its ten runs or all of them, the machine busy with
+    something else: 2 and 4 are timed all the same, and a second robot is seated once the first has acted a few times.
+    A size left out is never run later: left out by those runs, the second robot was refused for as long as its server
+    ran."""
+    sizes_run: list = []
+
+    async def go():
+        app = App(_timed_on(monkeypatch, {1: 0.080, 2: 0.110, 4: 0.150}, sizes_run, slowed), batch=[1, 2, 4],
+                  example=OBSERVATION, **PLAY)
+        try:
+            said, warmed = await _ready(app), list(sizes_run)
+            first = [(await _act(app, "a", outside=30))[0] for _ in range(slack.SERVED_MIN)]
+            return said, warmed, first, await _act(app, "b", outside=30)
+        finally:
+            app.close()
+
+    said, warmed, first, second = _run(go())
+    assert warmed == [n for n in (1, 2, 4) for _ in range(1 + slack.RUNS)]
+    assert said["seats"] == 1 and (said["batch_ms"]["2"], said["batch_ms"]["4"]) == (110.0, 150.0)
+    assert first == [200] * slack.SERVED_MIN and second[0] == 200, second
+
+
+def test_sequence_serve_time_times_every_listed_size(monkeypatch):
+    """--time serves no robot: what a batch of each size takes is what it is asked for (App.time_acts)."""
+    sizes_run: list = []
+    app = App(_timed_on(monkeypatch, {1: 0.400, 2: 0.700, 4: 1.300}, sizes_run), batch=[1, 2, 4], example=OBSERVATION,
+              **PLAY)
+    try:
+        app.time_acts(runs=2)
+    finally:
+        app.close()
+    assert sizes_run[:3 * (1 + slack.RUNS)] == [n for n in (1, 2, 4) for _ in range(1 + slack.RUNS)]
+
+
 def test_two_slow_batches_of_the_largest_size_cost_a_server_its_seats_for_ten_minutes_and_not_for_good(monkeypatch):
     """A server of four seats, whose robots came one after another, takes 200 ms longer over two batches of 4: it seats
     two, whose batches never fill 4 again - and four once no batch of 4 has run for ten minutes."""
@@ -365,6 +489,7 @@ def test_a_robot_is_seated_at_its_first_act_and_one_that_would_be_late_beside_it
                             "asks for the next (7 of 15 steps at 20 Hz) beside the 1 robot it serves, however their "
                             "requests fall, with this robot at the network latency it reports (a batch takes 1: ")
     assert " ms away" not in words                                    # no robot's network latency as a number
+    assert "no larger one was timed" not in words                     # its warm-up left none out
     assert words.endswith("Serve it from a GPU nearer it, or from this one once the others have stopped: a robot gives "
                           "its place up as its connection closes, or 3 s after its last act")
     assert said["robots"] == 1

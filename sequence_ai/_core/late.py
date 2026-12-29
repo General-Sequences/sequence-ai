@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import math
+import shlex
 import threading
 import time
 import uuid
@@ -101,12 +102,25 @@ def _split(ms: float, worker_ms: Optional[float]) -> str:
     return f"{ms:.0f} ms: {worker_ms:.0f} ms in the worker, {ms - worker_ms:.0f} ms on the way"
 
 
+def _to_ask_at(step: int, policy: Optional[str]) -> str:
+    """What whoever runs the robot does for its answers to be asked for at `step`: `policy` as in LateAnswers."""
+    number = f"action_chunk_replan_at={step}"
+    if policy is None:
+        return (f"To ask at step {step}, put {number} into your policy's @sequence_ai.policy(...), then start "
+                f"sequence serve and your robot's program again.")
+    if policy.startswith("system-") or "/" in policy:
+        return f"This policy is one of ours: have your robot's program ask at step {step}."
+    return lines(f"To ask at step {step}, run this, then start your robot's program again. Nothing is deployed again.",
+                 f"    sequence policy set {shlex.quote(policy)} {number}")
+
+
 def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int] = None,
           slowest: Optional[tuple] = None, helped: int = 0, worst: Optional[tuple] = None,
-          replan: Optional[int] = None, held: int = 0, judged: int = 0) -> str:
+          replan: Optional[int] = None, held: int = 0, judged: int = 0, policy: Optional[str] = None) -> str:
     """What is said: how many of the answers came late; then the step `ask` that leaves time for the `helped` of them
-    a step makes room for, `slowest` the slowest of those (ms, its worker's ms) - and, for the rest, `worst` the pair
-    that took longest together (the answer before's ms, the answer's ms, its worker's ms), that no step does.
+    a step makes room for, `slowest` the slowest of those (ms, its worker's ms), and what to do for it, by where its
+    `policy` runs (_to_ask_at) - and, for the rest, `worst` the pair that took longest together (the answer before's ms,
+    the answer's ms, its worker's ms), that no step does.
     `replan` the step its policy asks at now: a step no earlier than it is never said - asked at that step on time,
     these answers had room, so the robot asked later than the step at hz, and that is said instead, with why: where
     each of them whose act before was asked ahead (`judged`, one at least) was asked within two steps of the answer
@@ -142,23 +156,20 @@ def words(late: int, acts: int, hz: float, valid_len: int, *, ask: Optional[int]
                 f"send.",
                 f"Count action_chunk_replan_at steps from when each act goes out, a step every {1000.0 / hz:.0f} ms.")
         else:
-            said = (f"; asking for the next one at step {ask} or earlier (action_chunk_replan_at={ask} on @policy) "
-                    f"leaves {(valid_len - ask) / hz * 1000.0:.0f} ms, enough for {for_} ({_split(*slowest)})")
+            said = ".\n" + lines(
+                f"Asking at step {ask} or earlier leaves {(valid_len - ask) / hz * 1000.0:.0f} ms, enough for {for_} "
+                f"({_split(*slowest)}).",
+                _to_ask_at(ask, policy))
     if helped == late or worst is None:
         return lead + said
     before, ms, worker_ms = worst
     if not said:
         return lead + ".\n" + _no_room(before, ms, worker_ms, hz, valid_len)
     two, fit = steps(before, hz) + steps(ms, hz), _fit(valid_len)
-    if said.startswith(".\n"):
-
-        return lead + said + "\n" + lines(
-            f"The other {late - helped} came with the answer before them past {fit}, the "
-            f"slowest two {two}, each rounded up to a whole one.",
-            f"A robot has one act on its way at a time, so no step makes room for them; {_REST}.")
-    return (f"{lead}{said}; the other {late - helped} came with the answer before them past {fit}, the slowest "
-            f"two {two}, each rounded up to a whole one, and as a robot has one act on its way at a time no step makes "
-            f"room for them: {_REST}")
+    return lead + said + "\n" + lines(
+        f"The other {late - helped} came with the answer before them past {fit}, the "
+        f"slowest two {two}, each rounded up to a whole one.",
+        f"A robot has one act on its way at a time, so no step makes room for them; {_REST}.")
 
 
 def _fit(valid_len: int) -> str:
@@ -220,10 +231,12 @@ def slow_words(late: int, acts: int, asks: Asks, *, whole: bool = True) -> str:
 class LateAnswers:
     """One Policy's answers, each held to what was left of the one before as it asked (see the module); `on_run` takes
     each run's row as it ends; `pace` (pace.py) when its robot asks, said in place of a step to ask at where its own
-    loop asked later than the declared numbers have it while its answers came late - never what an answer is held to."""
+    loop asked later than the declared numbers have it while its answers came late - never what an answer is held to;
+    `policy` the name its robot connected by, None for a policy server of its own."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic,
-                 on_run: Optional[Callable[[dict], None]] = None, pace: Optional[Pace] = None) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic, on_run: Optional[Callable[[dict], None]] = None,
+                 pace: Optional[Pace] = None, policy: Optional[str] = None) -> None:
+        self._policy = policy
         self._clock = clock
         self._on_run = on_run
         self._pace = pace
@@ -442,7 +455,7 @@ class LateAnswers:
                 hz, valid_len = self._plays
                 said = words(late, acts, hz, valid_len, ask=self._ask, slowest=self._slowest,
                              helped=self.helped, worst=self._worst, replan=self._replan, held=self._held,
-                             judged=self._judged)
+                             judged=self._judged, policy=self._policy)
 
                 first = explain_once() if asked_later(self._ask, self._slowest, self._replan, self._held,
                                                       self._judged) else True

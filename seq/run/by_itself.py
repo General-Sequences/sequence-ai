@@ -71,12 +71,14 @@ class ByItself:
         self.tray: Any = None
         self.mail: Any = None
         self.last = ""
+        self._theirs = 0
         self._from = 0.0
         self._felt, self._heat = 0.0, ("", 0, 0)
         self._held = 0, 0
         self._let_go = False
         self._missed = False
         self.unanswered: Any = None
+        self.standing: Any = None
         self.places: Any = None
         self.many: Optional[bool] = None
         self.chooses = False
@@ -190,19 +192,19 @@ class ByItself:
                 if stopped is not None:
                     if stopped.what in ("key", ANEW) or (cause := self._cause(stopped)) == "key":
                         return stopped
-                    if cause is None and stopped.what == "asleep":
-                        self.run.screen.say(f"       {time.strftime('%H:%M')}   This computer stood still for {stopped.seconds:.1f} seconds, and "
-                                            f"the arm with it.{'' if self.asks else ' It goes on.'}")
+                    if cause == alone.INTERNET and first and shift.still:
+                        self.unanswered = stopped
+                        return stopped
+                    slept = cause is None and stopped.what == "asleep"
+                    over = None if slept else shift.after(stopped.what, time.monotonic(), cause)
+                    on = slept or over is None and shift.keeps(stopped.what)
+                    self._tells(stopped, over, on)
+                    if on:
                         if (key := self._counts(True)) is not None:
                             return key
                         back = False
                         continue
-                    if cause == alone.INTERNET and first and shift.still:
-                        self.unanswered = stopped
-                        return stopped
                     self.run.tries.passed()
-                    over = shift.after(stopped.what, time.monotonic(), cause)
-                    self._tells(stopped, over)
                     if over is not None:
                         return self._over_now(stopped)
                     if stopped.what == alone.RESTS and self.asks and shift.fed:
@@ -221,14 +223,31 @@ class ByItself:
             drive.watch, drive.goes_on, drive.left, drive.shows, self.nobody = None, False, False, None, False
 
     def ends(self) -> Any:
-        """Its first answer did not come, and nobody pressed a key at the menu either: over, as after any other that stays away."""
+        """Nobody pressed a key at the menu. Its first answer had not come: over, as after any other that stays away. Or it was over,
+        and stood with something in its hand till its motors got warm."""
         stopped, self.unanswered, self.nobody = self.unanswered, None, True
         try:
+            if stopped is None:
+                return self._lays_that_down()
             self.run.tries.passed()
             self.shift.after(stopped.what, time.monotonic(), alone.INTERNET)
             return self._over_now(stopped)
         finally:
             self.nobody = False
+
+    def _lays_that_down(self) -> Any:
+        """Before its motors let go by themselves, and all falls from up there: down slowly, with what it holds. Once: what stops it
+        then is for whoever comes. OVER as it lies."""
+        run, self.standing = self.run, None
+        run.screen.say(f"       {time.strftime('%H:%M')}   {self._warmed()}")
+        if (stopped := self._counts(True) or run._lie_down(keeps=True)) is not None:
+            return stopped
+        try:
+            run.arm.release()
+        finally:
+            run.up = run._holds()
+        run.screen.say("       It lies down, its motors off.", *self._lies_there())
+        return Stop(None, OVER)
 
     def _counts(self, stood: bool) -> Any:
         """Before an arm that `stood` moves again with nobody's key: the bell, and the seconds in which one stops it. Where one alone
@@ -279,6 +298,7 @@ class ByItself:
         """One job, or as many as the policy goes on to by itself, until something stops the arm."""
         self.run._doing = "Moving slowly"
         self.run.tries.go(self.run.drive.policy)
+        self.shift.tried *= self.run.tries.now
         if self.tray is None:
             return self.run.drive.work()
         self.tray.works()
@@ -335,31 +355,63 @@ class ByItself:
         """Whether one of its motors is near letting go, looked at every FEELS_S: that takes a read of its own."""
         if now - self._felt <= FEELS_S:
             return False
-        self._felt, heat = now, self.run.arm.heat()
+        self._felt = now
+        return self.warm()
+
+    def warm(self) -> bool:
+        """The same, looked at now."""
+        heat = self.run.arm.heat()
         if heat is None or heat[1] < heat[2] - alone.COOLER:
             return False
         self._heat = heat
         return True
+
+    def _warmed(self) -> str:
+        from seq.run.loop import called
+
+        print("%s: %d C, and it lets go near %d" % self._heat, file=sys.stderr)
+        said = called(self._heat[0])
+        return f"{said[:1].upper()}{said[1:]} got warm. Let it cool before you go on."
 
     def _watched(self, now: float, joints: np.ndarray, goal: np.ndarray) -> Optional[str]:
         """Told of each goal, on the thread at the motors: a word stops the arm."""
         shift, own = self.shift, getattr(self.run.arm, "grips", None)
         done = shift.done
         word = shift.step(now, joints, goal, None if own is None else own())
-        if shift.done > done:
-            self._did(1)
+        if shift.done != done:
+            self._did(shift.done - done)
         if self.tray is not None and self.tray.other:
             return alone.OTHER
         return alone.HOT if self._warm_now(now) else word
 
     def _did(self, count: Optional[int]) -> None:
-        """A line for each time that it did some; and for one that it let go of where that is not away from the table."""
+        """A line for each time that it did some; for one that it let go of where that is not away from the table; and for one said to
+        be done that it is not: less than none."""
         let_go, self._let_go = self._let_go, False
-        if count:
+        if count is None:
+            return
+        if count > 0:
             self.last = time.strftime("%H:%M")
             self.run.screen.say(f"       {self.last}   {self.shift.done} done")
-        elif count == 0 and let_go:
+        elif count or let_go:
             self.run.screen.say(f"       {time.strftime('%H:%M')}   It dropped one on the table.")
+
+    def told(self, did: bool) -> None:
+        """Somebody saw its last try, and says whether it `did` it: what the screen and the mail count goes by that."""
+        shift, clock = self.shift, time.strftime("%H:%M")
+        if not shift.picks:
+            return
+        done = shift.done
+        shift.told(did)
+        self._theirs += did
+        if shift.done != done:
+            self.last = clock if did else self.last
+            self.run.screen.say(f"       {clock}   {shift.done} done")
+
+    @property
+    def own(self) -> int:
+        """How many of those done nobody gave a word on."""
+        return max(0, self.shift.done - self._theirs)
 
     def _cause(self, stopped: Any) -> Optional[str]:
         """Which end it is that `stopped` an arm with nobody there; None where it goes back to its start and tries again; "key" where
@@ -391,10 +443,11 @@ class ByItself:
             return None
         return stopped.what if stopped.what in (alone.HOT, alone.STUCK) else None
 
-    def _tells(self, stopped: Any, over: Optional[str]) -> None:
-        """A line for what stopped it by itself, but for one done, which has its own."""
-        self._missed = stopped.what == alone.NEXT
-        if stopped.what in (alone.DID, alone.RESTS) or over is not None:
+    def _tells(self, stopped: Any, over: Optional[str], on: bool = False) -> None:
+        """A line for what stopped it by itself, but for one done, which has its own. `on`: it goes on from there."""
+        rests = stopped.what == alone.RESTS and self.asks
+        self._missed = stopped.what == alone.NEXT or rests
+        if stopped.what in (alone.DID, alone.RESTS) and not rests or over is not None:
             return
         if stopped.what == alone.NEXT:
             self.run.screen.say(f"       {time.strftime('%H:%M')}   " + (
@@ -405,9 +458,12 @@ class ByItself:
         if stopped.what in ("further", "faster"):
             print(*why, sep="\n", file=sys.stderr)
             why = []
-        said = "It stood still." if stopped.what == alone.AGAIN else why[0].strip() if why else "It stopped."
-        again = "and tries again once you press Enter" if self.asks else "and tries again"
-        self.run.screen.say(f"       {time.strftime('%H:%M')}   {said} It goes back {again}.")
+        said = ("It stood still." if stopped.what in (alone.AGAIN, alone.RESTS) else
+                f"This computer stood still for {stopped.seconds:.1f} seconds, and the arm with it." if stopped.what == "asleep" else
+                why[0].strip() if why else "It stopped.")
+        then = "" if rests or on and self.asks else " It goes on." if on else (
+            f" It goes back and tries again{' once you press Enter' if self.asks else ''}.")
+        self.run.screen.say(f"       {time.strftime('%H:%M')}   {said}{then}")
 
     def _over_now(self, stopped: Any) -> Any:
         """It is over with nobody there: its GPU given back, the arm laid down where that is known to be safe, its owner
@@ -416,17 +472,20 @@ class ByItself:
         either: it has nothing to lie down for, and whoever comes to see why it stopped is near it by then."""
         shift, arm, at = self.shift, self.run.arm, time.time()
         assert arm is not None and self.run.platform is not None
-        self.run._give_back()
+        self.run._give_back(at - stopped.seconds if shift.over == alone.ASLEEP else at)
         off, usd = self.run.bill.in_all() if self.run.bill is not None else (None, None)
         brakes = self.run.ur is not None
-        if brakes and shift.over not in (alone.ROBOT, alone.ASLEEP) and self.run.ur.holds():
+        has = brakes and self.run.ur.holds()
+        if has and shift.over not in (alone.ROBOT, alone.ASLEEP):
             shift.over = alone.HOLDING
         clock, why = time.strftime("%H:%M"), self._ended_for(stopped)
 
-        keeps = shift.watch.holding or shift.over == alone.HOT and shift.watch.unsure
+
+        keeps = has or shift.watch.holding or shift.watch.unsure and shift.over in (alone.HOT, alone.ROBOT, alone.ASLEEP)
 
         stands = brakes or keeps and not self.lies() or (
             shift.over in (alone.HOLDING, alone.ROBOT, alone.ASLEEP) or stopped.what == alone.STUCK)
+        left: Any = None
         self.run.screen.say(f"       {clock}   {why}" + (" It stands still." if stands else ""))
         if not stands and (pressed := self._counts(True)) is not None:
             return pressed
@@ -445,7 +504,8 @@ class ByItself:
         mails = self.run.record and self.run.platform.mails_to
         seen = self.run.tries.sees(self.run.cameras.latest()) if mails else None
         self.mail = _Mail(self.run.platform, self.run.newer.runs, {
-            "id": uuid.uuid4().hex, "began_at": _iso(self._from), "ended_at": _iso(at), "done": shift.done,
+            "id": uuid.uuid4().hex, "began_at": _iso(self._from), "ended_at": _iso(at),
+            "done": shift.done if shift.picks else None,
             "missed": shift.empty + shift.drops, "left": shift.left, "holding": holds,
             "why": alone.STUCK if stopped.what == "held back" else shift.over,
             "arm": "lies" if lies else "stands", "usd": usd, "gpu_off_at": off and _iso(off), "picture": seen})
@@ -457,7 +517,11 @@ class ByItself:
         if lies:
             return Stop(None, OVER)
         threading.Thread(target=self._mail_beside, daemon=True, name="seq-run-mail").start()
-        return stopped if shift.over in (alone.ROBOT, alone.ASLEEP) and stopped.what != alone.STUCK else Stop(None, "stands")
+        said = stopped if shift.over in (alone.ROBOT, alone.ASLEEP) and stopped.what != alone.STUCK else Stop(None, "stands")
+
+        if holds and self.lies() and shift.over != alone.ROBOT and (left is None or left.what == alone.HOLDING):
+            self.standing = said
+        return said
 
     def _ended_for(self, stopped: Any) -> str:
         """Why it ended by itself, in a sentence."""
@@ -472,13 +536,11 @@ class ByItself:
             left = shift.left
             return (f"{left} {'is' if left == 1 else 'are'} left: it could not pick {'it' if left == 1 else 'them'} up." if left else
                     "Nothing is left on the table." if left == 0 else
-                    "It finds nothing more to pick up." if shift.done else "It finds nothing to pick up.")
+                    "It finds nothing more to pick up." if shift.done else
+                    f"It missed {'once' if shift.row == 1 else f'{shift.row} times in a row'}." if shift.row else
+                    "It finds nothing to pick up.")
         if over == alone.HOT:
-            from seq.run.loop import called
-
-            print("%s: %d C, and it lets go near %d" % self._heat, file=sys.stderr)
-            said = called(self._heat[0])
-            return f"{said[:1].upper()}{said[1:]} got warm. Let it cool before you go on."
+            return self._warmed()
         if over == alone.STUCK and stopped.what == alone.IDLE:
             return f"It stood still for {round(alone.IDLE_S / 60)} minutes."
         return {alone.HOLDING: "It holds something, and does not go on with it.",
@@ -493,18 +555,20 @@ class ByItself:
         did = "It worked for" if not shift.picks else f"About {shift.done} done in" if shift.done else "None done in"
         how = ("It lies down, its motors off." if lies else "It stands still, and keeps holding what it has." if holds else
                "It stands still.")
-        lines = ["", f"       {did} {about(time.monotonic() - shift.began)}{f', {cost}' if cost else ''}. It stopped by itself at {clock}: "
-                     f"{why[:1].lower() + why[1:]}",
+        said = shift.over == alone.TIME and not shift.picks
+        lines = ["", f"       {did} {about(time.monotonic() - shift.began)}{f', {cost}' if cost else ''}. It stopped by itself at {clock}"
+                     + ("." if said else f": {why[:1].lower() + why[1:]}"),
                  f"       {how}" + (f" Nothing is billed after {time.strftime('%H:%M', time.localtime(off + 59))}." if off else ""), ""]
         if shift.over == alone.NOTHING_LEFT and (shift.left or shift.row):
-            lines.append("       If one is left there, add more recordings.")
-        if lies and shift.watch.holding:
-            lines.append("       It held something as it lay down, and let go of it there.")
+            lines.append("       If one is left there, add more recordings." if shift.done else "       If it misses, add more recordings.")
         if holds:
             lines.append("       Take hold of that, then press 4: its gripper opens.")
-        if lies:
-            lines.append(f"       To go on:  {self.run.again}")
-        return lines
+        return lines + self._lies_there() if lies else lines
+
+    def _lies_there(self) -> List[str]:
+        """Of an arm that lies: what it had in its hand, and how to go on."""
+        held = self.shift.watch.holding or self.shift.over == alone.HOLDING
+        return ["       It held something as it lay down, and let go of it there."] * held + [f"       To go on:  {self.run.again}"]
 
     def lies(self) -> bool:
         """Whether the arm can be laid down with nobody there: as it lay before it was taken up."""

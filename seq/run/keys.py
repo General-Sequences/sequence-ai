@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from seq.run.robot import Halt
+from sequence_ai._core.printable import printable
 
 ENTER = "\n"
 CTRL_C = "\x03"
@@ -267,11 +268,11 @@ class Screen:
     def say(self, *lines: str) -> None:
         """Each of `lines` in as many rows as this window needs (fold)."""
         width = max(40, min(_width() - 1, _WIDEST))
-        self._write(self._clear() + "".join(f"{row}\n" for line in lines for row in fold(line, width)))
+        self._write(self._clear() + "".join(f"{row}\n" for line in lines for row in fold(printable(line), width)))
 
     def live(self, line: str) -> None:
         """`line` in place of the changing line there was: one row, and what does not fit in it is not seen."""
-        line = line[:max(20, _width() - 1)]
+        line = printable(line)[:max(20, _width() - 1)]
         self._write(self._clear() + line)
         self._live = len(line)
 
@@ -347,7 +348,7 @@ def long(seconds: float) -> str:
 def about(seconds: float) -> str:
     if seconds < 90:
         return f"{max(1, round(seconds))} seconds"
-    return f"{round(seconds / 60)} minutes"
+    return f"{round(seconds / 60)} minutes" if seconds < 7200 else f"{seconds / 3600:.1f}".removesuffix(".0") + " hours"
 
 
 def _width() -> int:

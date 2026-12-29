@@ -17,7 +17,6 @@ import inspect
 import json
 import os
 import re
-import shlex
 import sys
 import traceback
 import unicodedata
@@ -33,6 +32,7 @@ from seq.errors import MissingPackage, PolicyDefinitionError
 from seq.recorded_units import check_checkpoint_units, fixed_degrees, keep_checkpoint_units, one_unit, throughout
 from seq.torch_fits import unfit
 from seq.training import HOW_LOSS, Recipe, recipe
+from sequence_ai._core.printable import printed, shell_word
 from sequence_ai.base.constants.limits import MAX_TRAINING_TASK_CHARS
 from sequence_ai.errors import InvalidRequest
 
@@ -50,8 +50,9 @@ def train_folder(folder: str | os.PathLike, name: str | None = None, *, dataset:
     """The folder's @seq.policy trained (train), found as `sequence serve` finds it. `prints`: what its loss or its step
     raises is printed on stderr with each call on the way there, for the command, which says one line of an error;
     Python prints that for who calls the function."""
-    from seq.loading import its_packages, load_folder
+    from seq.loading import installed, its_packages, load_folder
 
+    installed(folder, say)
     _needs(_each(dataset))
     _, cls = load_folder(folder, name, verb="train")
     try:
@@ -140,6 +141,26 @@ def on_the_platform(hold_out: int | None = None, cameras: Mapping[str, str] | No
     return there
 
 
+def _called_by(named: Sequence, folders: Sequence[Path], cameras: Mapping[str, str]) -> list[Mapping[str, str]]:
+    """`cameras` for each of the datasets in `folders`. Of several, two wrist cameras that it has trade names do so in
+    those where they look swapped (engine.wrists) and in no other: what a robot recorded since it was put right has
+    each by its own. Where they look so in none, in every one, as it is asked."""
+    from sequence_ai.engine.lerobot_check import check
+    from sequence_ai.engine.wrists import swapped
+
+    if len(folders) < 2 or not any(name != own and cameras.get(own) == name for name, own in cameras.items()):
+        return [cameras] * len(folders)
+    look = []
+    for d, folder in zip(named, folders):
+        with called(d, folder):
+            its = swapped(check(folder)) or {}
+        pair = {its.get("left"): its.get("right"), its.get("right"): its.get("left")}
+        look.append(pair if pair.items() <= cameras.items() else None)
+    pair = next(filter(None, look), {})
+    others = {name: own for name, own in cameras.items() if name not in pair}
+    return [others if pair and its is None else cameras for its in look]
+
+
 def how_it_trains(cls: type) -> tuple[Recipe, int]:
     """A policy class's recipe, and how many steps of actions its loss is handed. PolicyDefinitionError, saying what to
     write, for a class that does not say one of them."""
@@ -213,10 +234,11 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     from sequence_ai.engine.adapter import RegisteredAdapter
     from sequence_ai.engine.handed import WITH_HISTORY, asked, hand
     from sequence_ai.engine.kept import compiled_dir, leave_out_cpu_programs
-    from sequence_ai.engine.lerobot import Episodes, Together, digests, held_out
+    from sequence_ai.engine.lerobot import Episodes, Together, digests, held_out, trades
     from sequence_ai.engine.lerobot_check import _and
 
     leave_out_cpu_programs()
+    say = printed(say)
     cls, reg = policy, registration(policy)
     spec, (how, horizon) = reg.spec, how_it_trains(cls)
     fields = {} if how.observation_offsets is None else {"batch_fields": WITH_HISTORY}
@@ -250,15 +272,16 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     captures = [] if raw_io else [_capture(folder) for folder in folders]
     for d, capture in zip(named, captures):
         its_arm = capture and capture.get("arm")
+        typed = shell_word(its_arm)
         if its_arm and robot is None:
             raise PolicyDefinitionError(f"{d} holds a robot's own units, as its arm {its_arm} takes them, and the "
-                                        f"policy learns from its own: add --arm {its_arm}, or that arm's folder")
+                                        f"policy learns from its own: add --arm {typed}, or that arm's folder")
         if its_arm and its_arm != robot.name:
             raise PolicyDefinitionError(f"{d} was recorded with the arm {its_arm}, and --arm is {robot.name}, which is "
-                                        f"in other units: train on it with --arm {its_arm}, or that arm's folder")
+                                        f"in other units: train on it with --arm {typed}, or that arm's folder")
         if capture is None and robot is not None:
             recorded.needs_recorded(robot)
-    profile = None
+    profile = pinned = None
     read, takes = [], list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
     if raw_io:
         from sequence_ai.engine.robot_io import (
@@ -268,16 +291,23 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
             one_robot,
             platform_profile,
             profile_for,
+            roles_and_trades,
             said_of,
+            with_names_traded,
         )
 
         pinned = platform_profile()
+
+        called_by = _called_by(named, folders, cameras or {}) if pinned is None else [cameras or {}] * len(folders)
         previous = trained.about(before).get("robot_io") if pinned is None and before is not None else None
         checkpoint = (before, previous) if isinstance(previous, Mapping) else None
-        declared = []
-        for d, folder in zip(named, folders):
+        declared, traded = [], []
+        for d, folder, names in zip(named, folders, called_by):
             with called(d, folder):
-                own_profile = profile_for(folder, cameras=cameras, supplied=pinned, says=said_of(cls), keep_robot_type=True)
+                roles, both = roles_and_trades(folder, names) if pinned is None else (names, {})
+                traded.append(both)
+                own_profile = with_names_traded(profile_for(folder, cameras=roles, supplied=pinned, says=said_of(cls),
+                                                            keep_robot_type=True), both)
                 if isinstance(previous, Mapping):
                     check_checkpoint_units(d, before, previous, own_profile)
                 declared.append(own_profile)
@@ -290,7 +320,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                 if unlike is not None:
                     raise InvalidRequest(f"{folder}: its robot I/O differs from {unlike}. Train together on "
                                          "recordings with the same observation and action layout.")
-                read.append(RobotEpisodes(folder, profile=own_profile, horizon=horizon))
+                read.append(RobotEpisodes(folder, profile=own_profile, horizon=horizon, traded=traded[i]))
                 throughout(d, read[-1], pinned=pinned, weights=checkpoint)
         profile = profiles[0]
         if pinned is None:
@@ -298,15 +328,18 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
             if checkpoint is not None:
                 profile = keep_checkpoint_units(profile, checkpoint[1])
     else:
+        called_by = _called_by(named, folders, cameras or {})
         manifest = getattr(sys.modules.get(cls.__module__), "TRAINING_DATA", None)
         its = manifest if isinstance(manifest, Mapping) else {}
         columns, fps = its.get("columns"), its.get("recording_fps")
         own_columns = isinstance(columns, list) and columns and all(isinstance(column, str) for column in columns)
         recording_fps = fps if own_columns and type(fps) is int and fps > 0 else None
-        for d, folder in zip(named, folders):
+        resample = (its.get("resample_next_state_actions") is True and recording_fps is not None
+                    and {"observation.state", "action"}.issubset(columns))
+        for d, folder, names in zip(named, folders, called_by):
             with called(d, folder):
-                one = Episodes(folder, hz=spec.hz, horizon=horizon, cameras=cameras, action_column=how.action_column,
-                               recording_fps=recording_fps)
+                one = Episodes(folder, hz=spec.hz, horizon=horizon, cameras=names, action_column=how.action_column,
+                               recording_fps=recording_fps, resample_next_state_actions=resample, training_data=its)
                 if robot is None and spec.arm in ("so100", "so101") and isinstance(manifest, Mapping):
                     fixed_degrees(d, one, manifest)
                 read.append(one)
@@ -322,8 +355,25 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                      *left_out_lines(d, one),
                      *still_lines(d, one)):
             say(line)
-    if cameras and not raw_io:
-        say(f"reading its camera {_and([f'{own} as {name}' for name, own in cameras.items()])}")
+        if one.late:
+            say(f"{d}: {one.late}")
+    if cameras:
+
+
+        so: dict = {}
+        for d, one, names in zip(named, read, called_by):
+            both = trades({name: own for name, own in names.items() if name != own}) if pinned is None else {}
+            for robots, its in ((": your robot must send them that way round too", both),
+                                (": your robot still sends each by its name in the dataset" if raw_io else "",
+                                 {name: own for name, own in names.items() if name not in both})):
+                if its := [f"{own} as {name}" for name, own in its.items() if name not in one.passed_by]:
+                    so.setdefault((_and(its), robots), []).append(str(d))
+        for (its, robots), of in so.items():
+            say(f"reading its camera {its}{robots}" if len(named) == 1 else
+                f"{_and(of)}: reading {'its' if len(of) == 1 else 'their'} camera {its}{robots}")
+        for d, names in zip(named, called_by):
+            if as_they_are := [name for name in cameras if name not in names]:
+                say(f"{d}: {_and(as_they_are)} do not look swapped, and are read as they are")
     if task is not None:
         say(f"every episode is asked to {_cut(task)}, whatever the dataset says of it")
         if raw_io and said_of(cls).get("task") is False:
@@ -339,7 +389,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
             was = kept_of(used[0]) if len(used) == 1 else None
             say(f"{some} recorded with {robot.name} as it was then, and its files have changed since: every frame is "
                 "read with the arm as it is now, so if its calibration changed, train with the arm as it was"
-                + (f": --arm {shlex.quote(str(was))}" if was else ""))
+                + (f": --arm {shell_word(was)}" if was else ""))
         with called(d, folders[i]):
             read[i] = recorded.Recorded(read[i], robot)
         for line in read[i].notes:

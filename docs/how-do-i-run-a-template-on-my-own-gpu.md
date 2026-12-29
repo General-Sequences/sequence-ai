@@ -11,7 +11,7 @@ pip install sequence-ai
 export SEQUENCES_API_KEY=...
 sequence init pi05-droid my_pi05_user
 cd my_pi05_user
-# on port 8000, until Ctrl-C
+# once you have what its image installs, by the lines below: on port 8000, until Ctrl-C
 sequence serve
 ```
 
@@ -27,6 +27,8 @@ answer_user = policy_user.act()
 
 ## What `sequence serve` does
 
+- Before it downloads anything, it names the packages the template's image installs and your machine lacks, and stops if
+  torch or JAX is one of them.
 - It builds the folder's `@sequence_ai.policy` class as a deployment does: its `init=` filled, `{weights}` with the
   folder its weights are in.
 - It downloads a template's weights with your key (an inference key is enough) into
@@ -73,8 +75,9 @@ change the outputs.
 ## Install what the image installs
 
 The template's `policy.py` names its image: a base, the packages `requirements-policy.lock` pins, and the steps after
-them. Install the same on your machine before `sequence serve`. For pi05-droid, which deploys on an L4 and holds about
-17 GiB of memory while it loads, on a Linux machine with an NVIDIA GPU:
+them. Install the same on your machine before `sequence serve`; where the template's README has the lines for it, as
+gr00t-droid's has, use those. For pi05-droid, which deploys on an L4 and holds about 17 GiB of memory while it loads,
+on a Linux machine with an NVIDIA GPU:
 
 ```bash
 uv venv --python 3.11 && . .venv/bin/activate
@@ -92,8 +95,43 @@ export SEQUENCES_API_KEY=...
 sequence serve
 ```
 
+The same lines install pi05-droid-qwen. Another template's `policy.py` names the Python its lock is made for, mostly
+`python="3.12"`: give `uv venv` that one. Where the lock's `torch` ends in `+cu128` or `+cu130`, it is a build PyPI does
+not have, and the line that installs the lock names PyTorch's own two pages. For abc-vla-yam, whose image installs its
+lock and nothing after it:
+
+```bash
+uv venv --python 3.12 && . .venv/bin/activate
+uv pip install sequence-ai "uv>=0.12.22"
+sequence init abc-vla-yam my_vla_user && cd my_vla_user
+echo hf-xet > left_out_user.txt
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock \
+    --find-links https://download.pytorch.org/whl/torch/ --find-links https://download.pytorch.org/whl/torchvision/
+export SEQUENCES_API_KEY=...
+sequence serve
+```
+
+Leave the two pages out for any other lock, such as pi05-droid's: uv would take a build for another card from them, and
+stop at its hash.
+
 The first `sequence serve` downloads the weights; the template's README says how large they are, under Weights. The
 server is ready when it prints `ready`: the robot's `connect()` waits for that, 10 minutes at most.
+
+## On a Mac
+
+toy-policy, act and smolvla run on a Mac too, on its CPU; the others need an NVIDIA GPU. Each answer takes longer there
+than on a GPU, smolvla's by a second or more, and an arm may stand still until it comes. The lock also pins what a Linux
+machine's `torch` brings for a GPU, which has no build for a Mac: leave that out.
+
+```bash
+uv venv --python 3.12 && . .venv/bin/activate
+uv pip install sequence-ai "uv>=0.12.22"
+sequence init act my_act_user && cd my_act_user
+(echo hf-xet; grep -oE '^(nvidia-|cuda-|triton)[a-z0-9-]*' requirements-policy.lock) > left_out_user.txt
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
+```
+
+The template's README goes on from there: act is trained on your recordings first, then served.
 
 ## Try it on a CPU
 

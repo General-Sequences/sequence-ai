@@ -25,6 +25,7 @@ _SHARE, _LEAST = 0.8, 5
 class Places(NamedTuple):
 
 
+
     each: List[np.ndarray]
     several: bool
 
@@ -73,7 +74,7 @@ def _read(at: Path, needs: Needs, arm: Any, most: int, until: float) -> Places:
         return Places([], False)
     if shown < max(_LEAST, _SHARE * len(times)):
         raise ValueError(f"{shown} of {len(times)} let go of something that they had carried")
-    return Places([np.array(its).reshape(-1, 3) for its in places], sum(each > 1 for each in times) > len(times) / 2)
+    return Places([np.array(its).reshape(-1, 5) for its in places], sum(each > 1 for each in times) > len(times) / 2)
 
 
 def _numbers(column: Any) -> np.ndarray:

@@ -203,7 +203,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     from sequence_ai.base.contract import SeqFlags
 
     from seq import lerobot_checkpoint
-    from seq.loading import its_packages, load_folder
+    from seq.loading import installed, its_packages, load_folder
     from seq.registry import models_declared, registration
     from seq.training import trains
     from sequence_ai.engine.adapter import RegisteredAdapter
@@ -211,6 +211,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     from sequence_ai.engine.kept import compiled_dir
 
     folder = Path(folder)
+    installed(folder, say)
     _, cls = load_folder(folder, name, verb="serve")
     reg = registration(cls)
     spec = reg.spec

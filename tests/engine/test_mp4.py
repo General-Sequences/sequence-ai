@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 General Sequences Company
 # SPDX-License-Identifier: Apache-2.0
-"""When each frame of a video is shown (engine/mp4.py): what a decoder gives, for each way a video is put in a file."""
+"""When each frame of a video is shown, and single pictures of it (engine/mp4.py): what a decoder gives, for each way a
+video is put in a file."""
 import contextlib
 import tracemalloc
 from fractions import Fraction
@@ -10,19 +11,19 @@ import pytest
 
 av = pytest.importorskip("av")
 
-from sequence_ai.engine.mp4 import shown  # noqa: E402
+from sequence_ai.engine.mp4 import Stills, shown  # noqa: E402
 
 
-def film(path, codec="libx264", rate=20, options=None, muxer=None, sound=False, first=0):
+def film(path, codec="libx264", rate=20, options=None, muxer=None, sound=False, first=0, high=48):
     with av.open(str(path), "w", options=muxer or {}) as out:
         if sound:
             voice = out.add_stream("aac", rate=16000)
             voice.codec_context.layout = "mono"
         stream = out.add_stream(codec, rate=rate, options=options or {})
         context = stream.codec_context
-        context.width, context.height, context.pix_fmt, context.gop_size = 64, 48, "yuv420p", 12
+        context.width, context.height, context.pix_fmt, context.gop_size = 64, high, "yuv420p", 12
         for i in range(50):
-            frame = av.VideoFrame.from_ndarray(np.full((48, 64, 3), 20 + 4 * i, np.uint8), format="rgb24")
+            frame = av.VideoFrame.from_ndarray(np.full((high, 64, 3), 20 + 4 * i, np.uint8), format="rgb24")
             frame.pts, frame.time_base = i + first, 1 / Fraction(rate)
             out.mux(stream.encode(frame))
         out.mux(stream.encode())
@@ -47,6 +48,47 @@ def test_each_frame_is_at_the_time_a_decoder_gives_it(tmp_path, name, how):
     with av.open(str(path)) as video:
         packets = sorted((p.pts, p.size) for p in video.demux(video=0) if p.pts is not None)
     assert sizes.tolist() == [size for _, size in packets] and len(times) == 50
+
+
+@pytest.mark.parametrize("name, how", [
+    ("one.mp4", {}), ("backwards.mp4", {"options": {"bf": "3"}}), ("ntsc.mp4", {"rate": Fraction(30000, 1001)}),
+    ("front.mp4", {"muxer": {"movflags": "faststart"}, "options": {"bf": "2"}}), ("sound.mp4", {"sound": True}),
+    ("late.mp4", {"first": 7}), ("hevc.mp4", {"codec": "libx265"}), ("mpeg4.mp4", {"codec": "mpeg4"}),
+    ("av1.mp4", {"codec": "libsvtav1", "high": 64}), ("vp9.mp4", {"codec": "libvpx-vp9"})])
+def test_a_picture_is_the_one_a_decoder_shows_then_and_no_more_of_the_file_is_read(tmp_path, name, how):
+    if how.get("codec", "libx264") not in av.codecs_available:
+        pytest.skip(f"this PyAV writes no {name}")
+    path = film(tmp_path / name, **how)
+    with av.open(str(path)) as video:
+        whole = [(float(f.pts * f.time_base), f.to_ndarray(format="gray")) for f in video.decode(video=0)]
+    stills, asked = Stills(path), {whole[i][0] + by: i for i, by in ((0, 0), (3, .01), (16, -.01), (17, 0), (49, 1))}
+    spans, held = stills.spans(asked), path.read_bytes()
+    left = bytearray(len(held))
+    for begin, n in spans:
+        left[begin:begin + n] = held[begin:begin + n]
+    path.write_bytes(left)
+    pictures = dict(stills.at(asked))
+    assert pictures.keys() == asked.keys()
+    for second, i in asked.items():
+        assert (pictures[second].to_ndarray(format="gray") == whole[i][1]).all(), f"at {second}, not the {i}th"
+    assert stills.frames(asked) < 50 and sum(n for _, n in spans) < len(held) / 2
+
+
+@pytest.mark.parametrize("name, how, says", [
+    ("parts.mp4", {"muxer": {"movflags": "frag_keyframe+empty_moov"}}, "no table"), ("another.mkv", {}, "no table"),
+    ("jpeg.mp4", {"codec": "mjpeg"}, "its frames are coded as mp4v 6c")])
+def test_no_picture_is_taken_of_a_video_whose_frames_it_does_not_tell_apart(tmp_path, name, how, says):
+    if how.get("codec") == "mjpeg":
+        with av.open(str(tmp_path / name), "w") as out:
+            stream = out.add_stream("mjpeg", rate=20)
+            context = stream.codec_context
+            context.width, context.height, context.pix_fmt = 64, 48, "yuvj420p"
+            out.mux(stream.encode(av.VideoFrame(64, 48, "yuvj420p")))
+            out.mux(stream.encode())
+    else:
+        film(tmp_path / name, **how)
+    with pytest.raises(ValueError, match=says):
+        Stills(tmp_path / name)
 
 
 def test_what_holds_no_whole_video_says_why(tmp_path):

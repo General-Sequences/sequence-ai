@@ -77,7 +77,7 @@ pip install sequence-ai
 answers them in one forward pass:
 [How do I use the inference components with openpi, LeRobot or GR00T?](how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md#openpi-and-lerobot-more-than-one-robot-on-a-gpu)
 says what it does. One observation at a time needs no `infer_batch`: `@sequence_ai.infer` returns
-`self.policy_user.infer(observation_user)`. The policy's JAX model compiles each listed batch size once, in the warm-up
+`self.policy_user.infer(observation_user)`. The policy's JAX model compiles each batch size it runs once, in the warm-up
 on its sample. A PyTorch checkpoint runs its observations one by one. Every default of [What is on by
 default](what-is-on-by-default.md) applies: the robot sends each 224×224 picture as it is, every pixel, and the policy
 reads that very array; `connect(url, pictures="keyframes")` sends each as a lossy video keyframe instead, to save upload.

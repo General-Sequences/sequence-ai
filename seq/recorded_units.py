@@ -64,7 +64,7 @@ def one_unit(named: Sequence, read: Sequence, profile: dict, say: Callable[[str]
                                      "was recorded in. If they match, add the units per axis to observation.state and action "
                                      "under features in each meta/info.json. If they differ, train on one dataset at a time "
                                      "or record them in the same units.")
-            as_first = str(its == DEGREES).lower()
+            as_first = "true" if its == DEGREES else "false"
             raise InvalidRequest(f"the joints of {d} are {_so(units)}, and those of {first} {_so(its)}: record it again with "
                                  f"--robot.use_degrees={as_first} --teleop.use_degrees={as_first}, or train on one of them alone.")
     if robot is None:

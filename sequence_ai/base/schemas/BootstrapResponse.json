@@ -29,7 +29,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "What a worker receives when it starts — everything it needs to serve direct TLS `/act`. `direct_secret` + `tls_key` are DOWN-direction platform secrets; `env` is the\nWRITE-direction injection of the policy's declared user secrets into its subprocess (goal 15).",
+  "description": "What a worker receives when it starts — everything it needs to serve direct TLS `/act`. `direct_secret` + `tls_key` are DOWN-direction platform secrets; `env` is the\nWRITE-direction injection of the policy's declared user secrets into its subprocess.",
   "properties": {
     "direct_secret": {
       "description": "Platform-minted bearer the worker's guard checks",

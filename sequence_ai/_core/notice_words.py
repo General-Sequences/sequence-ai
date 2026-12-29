@@ -5,12 +5,13 @@ that its arm has a newer version (a connect's `newer_arm`).
 """
 from __future__ import annotations
 
-import shlex
 import sys
 import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 from urllib.parse import urlsplit
+
+from .printable import shell_word
 
 
 
@@ -108,12 +109,12 @@ def _newer_arm_words(arm: Optional[str], new: Any, local: bool, base_url: str) -
     if sys.executable:
 
         python = ("& '" + sys.executable.replace("'", "''") + "'" if sys.platform == "win32"
-                  else shlex.quote(sys.executable))
-        pull = f"arm pull {shlex.quote(arm)}"
+                  else shell_word(sys.executable))
+        pull = f"arm pull {shell_word(arm)}"
         address = urlsplit(base_url)
         if (address.scheme in ("http", "https") and address.hostname and address.username is None
                 and address.path in ("", "/") and not address.query and not address.fragment):
-            words += f" For your next connect, run `{python} -m seq --base-url {shlex.quote(base_url)} {pull}`."
+            words += f" For your next connect, run `{python} -m seq --base-url {shell_word(base_url)} {pull}`."
         else:
             words += f" Set SEQUENCES_BASE_URL to this robot's platform address, then run `{python} -m seq {pull}`."
     if local:

@@ -28,7 +28,6 @@ import json
 import math
 import os
 import re
-import shlex
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -37,6 +36,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from .._core.printable import shell_word
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
@@ -66,6 +66,23 @@ _MOVES = 0.03                   # of how far a number goes in its episode: as fa
 _STANDS_S = 0.5                 # a robot that stands as long before it moves is worth a word
 _TOLD = 0.1                     # of how far a number of the action goes in the dataset: as far, it is told to move
 _HELD = 0.005                   # of how far most of the action's go: one that goes no farther is held, and shakes
+# Of an action written a row late (_Check._row_late). It is told by the joints alone, by the words in their names, and
+# by three at the least: a speed, a force and a step are no place to go to, what a gripper closes on stops it, and a
+# hand's pose may be written from what its robot read, beside joints that are what it was sent
+_JOINT = re.compile(r"joint|shoulder|elbow|forearm|wrist|waist|torso|neck|hip|knee|ankle|(?:^|[^a-z])(?:[lr]?j|q)\d",
+                    re.I)
+_NO_JOINT = re.compile(r"grip|jaw|claw|hand|finger|thumb|index|middle|ring|pinky|vel|speed|accel|rate|torque|effort|"
+                       r"force|current|(?:^|[^a-z])(?:[xyz]|[rq][xyzw]|eef|ee|tcp|pose|quat|euler|effector)"
+                       r"(?:[^a-z]|$)", re.I)
+_JOINTS = 3
+_BACK = 6                       # rows back, as far as a change of the action may still move the robot
+_GAP = 4.0                      # of a number's usual step: as far in one row, frames are missing between two
+_LESS = 0.8                     # of what a frame's own action leaves unexplained: no more is left by the next frame's
+_FIRST = 1.25                   # of the most the robot does in any step after: as much of it, before the row is seen
+_EVEN = 0.25                    # of how unevenly the action goes: what it asks for is so much more even, and so is
+#                                 a step from where its robot was read to be
+_ROWS, _AGAIN = 500, 100        # of fewer frames, nothing is said of it; and of one that is its state again
+_LONG = 50_000                  # frames of one episode, as many are looked at: it may be hours long
 UNASKED = "unspecified"         # the task that is recorded of a robot that sent none (engine/lerobot_writer)
 # What a policy's contract (base/contract/robot_io.py) says of its robot's numbers: where they are, then of each axis,
 # which a recording says in its column's own words. Here, as a robot records on a Python that contract is not read on.
@@ -214,6 +231,9 @@ class Found:
     unread_files: set = field(default_factory=set)      # the data files that cannot be read
     between: set = field(default_factory=set)           # the episodes whose videos hold more frames between their own
     idle: dict = field(default_factory=dict)            # {an episode: how many frames pass before its robot sets off}
+    late: str = ""                                      # what is said of an action that is surely written a row late
+    late_episodes: tuple = ()                           # and the episodes it is so of, where one row up puts it right
+    data: dict = field(default_factory=dict)            # {an episode: the data file its frames are in}
 
     def left_out(self) -> dict:
         """{an episode that cannot be trained on: why}. InvalidRequest where none can."""
@@ -326,11 +346,12 @@ def with_numpy(needs: str = "a LeRobot dataset is parquet files, and") -> None:
 
 def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = True,
           action_column: str | None = None, state_column: str | None = None,
-          camera_columns: set[str] | None = None) -> Found:
+          camera_columns: set[str] | None = None, strict_columns: Sequence[str] = ()) -> Found:
     """The LeRobot dataset in `folder`, held to what it says of itself. InvalidRequest, saying why, for a folder that
     is no such dataset. `videos=False`: of one whose videos are not here, everything but them. `pictures=False`: of one
     whose data files hold none of their pictures' bytes here, everything but which episodes are one again.
-    `camera_columns` limits camera validation to the views the policy reads."""
+    `camera_columns` limits camera validation to the views the policy reads. With `strict_columns` a bad vector in one
+    of those columns refuses the whole recording."""
     with_numpy()
     try:
         import pyarrow  # noqa: F401
@@ -338,7 +359,7 @@ def check(folder: str | os.PathLike, *, videos: bool = True, pictures: bool = Tr
         raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                              hint="pip install 'sequence-ai[data]'") from None
     with _reading(Path(folder)):
-        return _Check(Path(folder), videos, pictures, action_column, state_column, camera_columns).run()
+        return _Check(Path(folder), videos, pictures, action_column, state_column, camera_columns, strict_columns).run()
 
 
 @dataclass
@@ -360,6 +381,8 @@ class _Rows:
     between: bool = False                               # whether a video of it holds more frames between them
     idle: int = 0                                       # how many of them pass before its robot sets off
     driven: Optional[bool] = None                       # whether a person drove any of them (_by_hand)
+    lag: Optional[np.ndarray] = None                    # how its robot follows its action (_lag)
+    again: Optional[np.ndarray] = None                  # of each joint, whether its action is its state again
     run: str = ""                                       # its numbers and when each frame was seen, to the microsecond:
     #                                                     no two runs of a robot have the same; "" of a single frame,
     #                                                     which is seen as its episode begins
@@ -369,8 +392,10 @@ class _Check:
     """One look through a dataset."""
 
     def __init__(self, folder: Path, opened: bool, pictures: bool,
-                 action_column: str | None, state_column: str | None, camera_columns: set[str] | None) -> None:
+                 action_column: str | None, state_column: str | None, camera_columns: set[str] | None,
+                 strict_columns: Sequence[str]) -> None:
         self.folder, self.opened, self.pictures, info = folder, opened, pictures, read_info(folder)
+        self.strict_columns = strict_columns
         self.fps, self.v3 = float(info["fps"]), str(info["codebase_version"]).startswith("v3.")
         self.action = action_column or action_of(info["features"])
         self.state = state_column or "observation.state"
@@ -397,6 +422,13 @@ class _Check:
         self.drove = [k for k in _DRIVEN if k in info["features"]][:1]
         # as info.json lists them: of a dataset that is not all here, no other column is (the platform's reader)
         self.single = [k for k in (*self.drove, "observed_at") if one_number(info["features"].get(k))]
+        # the joints that the state and the action both name, by their places in each
+        self.joints: list = []
+        if {self.state, self.action} <= self.numbers.keys():
+            names = self._called(self.state)
+            its = [(i, j) for i, j, *_ in self._joints(0, 0)
+                   if _JOINT.search(names[i]) and not _NO_JOINT.search(names[i])]
+            self.joints = its if len(its) >= _JOINTS else []
         self.rows: dict = {}                            # {an episode: [_Rows]}
 
     def run(self) -> Found:
@@ -414,7 +446,7 @@ class _Check:
         blank = [n for n in good if found.success[n] is None]
         if blank and len(blank) < len(good):
             named, others = _named(blank)
-            label = " ".join(["sequence data label", shlex.quote(str(self.folder)), *named])
+            label = " ".join(["sequence data label", shell_word(self.folder), *named])
             self._wrong(None, "", f"{len(blank)} of its {len(good)} episodes are labelled neither a success nor a "
                                   f"failure: label episode{'s' * (len(blank) > 1)} {' '.join(named)}"
                                   f"{f' and {others:,} more' if others else ''} too, with `{label} --success` or "
@@ -521,16 +553,23 @@ class _Check:
         digest, wrong, blank = hashlib.blake2b(digest_size=16), [], {}
         for c, width in self.numbers.items():
             why = _unfit(c, *held[c], width)
-            if why and c not in (self.action, self.state) and np.isnan(held[c][0]).all() and held[c][1].all():
-                blank[c] = why
-            elif why:
-                wrong.append(why)
+            if why:
+                if c in self.strict_columns:
+                    bad, joints = np.argwhere(~np.isfinite(held[c][0])), names_of(self.found.info["features"][c])
+                    where = [f"episode {held['episode_index'][0][0, 0]:g}", *(joints[i] for _, i in bad[:1] if joints)]
+                    raise InvalidRequest(f"{self.folder}: {why} ({', '.join([*where, file])})")
+                if c not in (self.action, self.state) and np.isnan(held[c][0]).all() and held[c][1].all():
+                    blank[c] = why
+                else:
+                    wrong.append(why)
             digest.update(held[c][0].tobytes())
         wrong += [f"frame {np.flatnonzero(gone[a:b])[0]} has no {c}" for c, gone in absent.items()
                   if gone is not None and gone[a:b].any()]
         numbers = np.concatenate([held[c][0] for c in self.numbers] or [np.zeros((b - a, 1))], axis=1)
         index = held["index"][0][:, 0] if "index" in held else None
         frame, at = (held[c][0][:, 0] if c in held else None for c in ("frame_index", "timestamp"))
+        its = [held[c][0][:_LONG, list(places)].astype(float) for c, places in
+               zip((self.state, self.action), zip(*self.joints))] if self.joints and not wrong else ()
         took = float(at[-1] - at[0]) if at is not None else 0
         run = digest.copy()
         run.update(held["observed_at"][0].tobytes() if "observed_at" in held else b"")
@@ -540,7 +579,8 @@ class _Check:
                      {c: _said(held[c][0]) for c in self.won if c in held}, [*wrong, *self._in_time(frame, at)], blank,
                      numbers.min(axis=0), numbers.max(axis=0), (b - a - 1) / took if took > 0 else 0.0, digest,
                      idle=_idle([held[c][0] for c in self.moves if c in self.numbers]),
-                     driven=next((_by_hand(held[c][0]) for c in self.drove if c in held), None), run=run)
+                     driven=next((_by_hand(held[c][0]) for c in self.drove if c in held), None), run=run,
+                     lag=_lag(*its) if its else None, again=_again(*its) if its else None)
 
     def _in_time(self, frame: Optional[np.ndarray], at: Optional[np.ndarray]) -> Iterable[str]:
         """What is wrong of when an episode's frames are. A picture in a video is found by its frame's place among the
@@ -573,7 +613,7 @@ class _Check:
                 f"none of its {length} frames is in the data" if length else "it has no frame"))
             return
         first, others = rows[0], rows[1:]
-        self.found.idle[n] = first.idle
+        self.found.idle[n], self.found.data[n] = first.idle, first.file
         for why in first.wrong:
             self._wrong(n, first.file, why)
         begin, end = said.get("dataset_from_index"), said.get("dataset_to_index")
@@ -706,6 +746,7 @@ class _Check:
         before = len(self.found.suspicious)
         self._read_still(rows, low, high)
         self.found.joints = self.found.suspicious[before:]
+        self._row_late(rows, low, high)
         unasked = [n for n in self.found.unasked() if n in rows]
         if len(unasked) < len(rows) and unasked:        # where none is asked anything, no policy need read it
             self._odd(None, unasked_said(unasked, len(rows)))
@@ -719,8 +760,7 @@ class _Check:
         """The numbers of the robot's state that stay the very same through an episode while its action moves them: of a
         joint that is not read any more, a policy learns that what it is told does nothing. `low`, `high`: the least and
         the most of every number in each of `rows`."""
-        # where the numbers of each column begin among all of them
-        begins = dict(zip(self.numbers, np.cumsum([0, *self.numbers.values()]).tolist()))
+        begins = self._begins()
         if not {self.state, self.action} <= begins.keys():
             return
         with np.errstate(invalid="ignore"):                         # of a column nobody filled in
@@ -740,6 +780,73 @@ class _Check:
             for k in found:
                 self._odd(int(numbers[k]), f"{here} stays at {low[k, state]:.4g} all along, while {by} goes from "
                                            f"{low[k, action]:.4g} to {high[k, action]:.4g}")
+
+    def _row_late(self, rows: Mapping, low: np.ndarray, high: np.ndarray) -> None:
+        """An action that says where the robot goes one row late: it stands beside a frame that was seen after it was
+        sent, or is the state of its own frame again. A training on it ends well, and its robot falls short.
+        `low`, `high`: the least and the most of every number in each of `rows`.
+        WHY only where it is sure: of an arm that follows slowly a row more or less is hardly told, nor does it lose
+        much by it, and whoever puts a right dataset one row up has it wrong. So nothing is said of one that is not."""
+        if not self.joints:
+            return
+        state = self._begins()[self.state]
+        here = [state + i for i, _ in self.joints]
+        low, high = low[:, here], high[:, here]
+        most = high.max(axis=0) - low.min(axis=0)
+        goes = high - low > _TOLD * np.maximum(most, _TOLD * most.max())    # one held all along shakes in each
+        # by every joint that goes anywhere in it, and all of them in one where none does. Of a robot stepped
+        # from where it is, those that nobody steps are told to be there, and the one that moves is not.
+        again = {n: its.any() for (n, r), its in zip(rows.items(), goes)
+                 if r.again is not None and r.again[its if its.any() else slice(None)].all()}
+        lags = {n: r.lag for n, r in rows.items() if r.lag is not None}
+        sure, own, following = _late(sum(lags.values())) if lags else (False, 0, 0)
+        sure = sure and sum(first > after for first, after in map(_answers, lags.values())) * 3 >= len(lags) * 2
+        learns = "A policy learns every move a frame late from it, and its robot falls short"
+        put = "Move each action up one row: the one at frame 1 belongs to frame 0"
+        if sum(rows[n].n for n, moves in again.items() if moves) >= _AGAIN:
+            named, others = _named(again)
+            which = ", ".join(named) + f" and {others:,} more" * bool(others)
+            some = f"{len(again):,} of {len(rows):,} episodes ({which})" if len(again) < len(rows) else "every episode"
+            self.found.late = (f"{self.action} is {self.state} again in {some}: it says where the robot is, not "
+                               f"where it goes. {learns} or stands still. {put}")
+        elif sure:
+            self.found.late = (f"{self.action} is a row late: what the robot does after a frame is what the next "
+                               f"frame's action says ({following:.0%} off), not its own ({own:.0%} off). {learns}. "
+                               f"{put}")
+        else:
+            return
+        if self._can_shift_action():
+            # One recorder writes all of a dataset, and a training of half of it put right learns both. Where the
+            # whole is sure, leave an episode alone only if its own row says what the robot does as well as the next.
+            self.found.late_episodes = tuple(
+                n for n in rows if n in again or sure and not (n in lags and np.less_equal(*_off(lags[n])[:2])))
+        self._odd(None, self.found.late)
+
+    def _can_shift_action(self) -> bool:
+        """Whether the aligned joints describe positions in the same units in the action column we can shift."""
+        if (self.state, self.action) != ("observation.state", "action"):
+            return False
+        features = self.found.info["features"]
+        if features[self.action].get("mode") not in (None, "absolute", "position"):
+            return False
+        units = []
+        for column in (self.state, self.action):
+            held = features[column].get("units")
+            width = self.numbers[column]
+            if isinstance(held, str):
+                held = [held] * width
+            if held is not None and (not isinstance(held, list) or len(held) != width
+                                     or any(not isinstance(unit, str) or not unit.strip() for unit in held)):
+                return False
+            units.append(held)
+        state, action = units
+        if state is None or action is None:
+            return state is None and action is None
+        return all(state[i] == action[j] for i, j in self.joints)
+
+    def _begins(self) -> dict:
+        """{a column: where its numbers begin among those of all of them}"""
+        return dict(zip(self.numbers, np.cumsum([0, *self.numbers.values()]).tolist()))
 
     def _joints(self, state: int, action: int) -> Iterator[tuple]:
         """(where a number of the robot's state is among all of them, where the one of its action is that moves the same
@@ -798,6 +905,81 @@ def _idle(parts: Sequence[np.ndarray]) -> int:
         idle = int(moved.argmax()) - 1                                      # the first is as far as itself: none
         pace = np.abs(np.diff(values[:, goes > 0] / goes[goes > 0], axis=0)).mean(axis=1)
         return idle if idle and pace[:idle].mean() < pace[idle:].mean() / 2 else 0
+
+
+def _again(state: np.ndarray, action: np.ndarray) -> np.ndarray:
+    """Of each joint, a column of both, whether its action is its state again: at nearly every frame, and at nearly all
+    of the tenth of its steps that go the farthest. While a robot stands, where it is told to go may well be there."""
+    same = np.abs(action - state) <= 1e-6 * np.maximum(1.0, np.abs(state))
+    again, step = same.mean(axis=0) >= 0.9, np.abs(np.diff(state, axis=0))
+    for joint in np.flatnonzero(again):
+        moves = np.flatnonzero(step[:, joint])
+        most = moves[np.argsort(-step[moves, joint])[:max(5, len(moves) // 10)]]
+        again[joint] = same[most, joint].mean() >= 0.9 if len(most) else True
+    return again
+
+
+def _lag(state: np.ndarray, action: np.ndarray) -> Optional[np.ndarray]:
+    """How the robot follows its action in one episode, a joint a column of both: sums, which are those of several
+    episodes added up (_answers, _late); None of one too short. Of each step from a row to the next: by how much each
+    change of the action moves it, from the one that the next row makes to that of _BACK rows before; and how far it is
+    from what the action asks at its own row, at the next and at the one after; and how unevenly the action goes, and
+    what it asks at its own row. A step near frames that are missing is left out: there both leap at once."""
+    moved, sent = np.diff(state, axis=0), np.diff(action, axis=0)
+    n, joints = moved.shape
+    if n - 1 - _BACK < _BACK:
+        return None
+    whole = np.ones(moved.shape, bool)
+    for step in (np.abs(moved), np.abs(sent)):
+        most = (0.05 * (step > 0).sum(axis=0)).astype(int)                      # of those that move at all, a twentieth
+        whole &= step <= _GAP * np.sort(step, axis=0)[n - 1 - most, np.arange(joints)]
+    near = [slice(_BACK + k, n - 1 + k) for k in range(1, -_BACK - 1, -1)]
+    clean = np.ones((n - 1 - _BACK, joints), bool)
+    for at in near:
+        clean &= whole[at]
+    changes, went = [sent[at].ravel() for at in near], moved[_BACK:n - 1].ravel()
+    pairs, by = np.zeros((len(near), len(near))), np.zeros(len(near))
+    for a, change in enumerate(changes):
+        change = np.where(clean.ravel(), change, 0.0)
+        pairs[a, a:], by[a] = [change @ other for other in changes[a:]], change @ went
+    full = _BACK + np.flatnonzero(clean.all(axis=1))
+    asks = ((action[full + k] - state[full], moved[full]) for k in (0, 1, 2))
+    uneven = sent[full] - sent[full - 1]
+    return np.concatenate([(pairs + np.triu(pairs, 1).T).ravel(), by,
+                           *([(ask * did).sum(), (ask * ask).sum()] for ask, did in asks),
+                           [(uneven ** 2).sum(), ((uneven - moved[full] + moved[full - 1]) ** 2).sum(),
+                            (moved[full] ** 2).sum(), len(full)]])
+
+
+def _answers(sums: np.ndarray) -> tuple:
+    """Of a change of the action, how much of it the robot has made by the very row that it is written in, and the most
+    that it makes in any one step from there on, by _lag's sums."""
+    k = _BACK + 2
+    changes, moved = sums[:k * k].reshape(k, k), sums[k * k:k * k + k]
+    if not np.trace(changes) > 0:
+        return 0.0, 0.0
+    made = np.linalg.solve(changes + 1e-9 * np.trace(changes) * np.eye(k), moved)
+    return float(made[1]), float(made[2:].max())
+
+
+def _off(sums: np.ndarray) -> np.ndarray:
+    """What is off of the robot's steps by the action of the row they begin at, by the next row's and by that of the one
+    after it, by _lag's sums."""
+    asks, went = sums[-10:-4].reshape(3, 2), sums[-2]
+    return np.sqrt(np.maximum(0.0, 1 - asks[:, 0] ** 2 / np.maximum(asks[:, 1], 1e-300) / max(went, 1e-300)))
+
+
+def _late(sums: np.ndarray) -> tuple:
+    """(whether the action is surely written a row late, what is off of the robot's steps by the action of the row they
+    begin at, and by the next row's), by _lag's sums of all episodes.
+    WHY not of one that asks for more than its robot does, evenly, and goes unevenly itself: it was put together from
+    where the robot was read to be in that very row, and what shook in the reading is in it too."""
+    asked, (goes, asks, went, n) = sums[-9], sums[-4:]
+    if n < _ROWS or not went > 0:
+        return False, 0.0, 0.0
+    off, (first, after) = _off(sums), _answers(sums)
+    late = off[1] <= _LESS * off[0] and off[1] < off[2] and first >= _FIRST * after
+    return bool(late and not (asked >= went and asks < _EVEN * goes)), float(off[0]), float(off[1])
 
 
 # what follows idle_said where a training is near
@@ -894,13 +1076,24 @@ def action_of(features: Iterable[str]) -> Optional[str]:
     return next((name for name in _ACTION if name in features), None)
 
 
+def names_in(raw: object) -> list[object]:
+    """Match sequence_ai.base.contract.robot_io, which a robot's Python 3.9 cannot import.
+    tests/engine/test_lerobot_check.py checks that both read the same names."""
+    if isinstance(raw, Mapping):
+        if sorted(map(str, raw.values())) == sorted(map(str, range(len(raw)))):
+            return sorted(raw, key=lambda name: int(raw[name]))
+        groups = list(raw.values())
+    else:
+        groups = raw if isinstance(raw, (list, tuple)) else []
+        if not any(isinstance(held, (list, tuple)) for held in groups):
+            return list(groups)
+    return [name for held in groups if isinstance(held, (list, tuple)) for name in held]
+
+
 def names_of(feature: Mapping) -> tuple:
-    """The names a dataset gives the numbers of one of its columns, in order: a list of them, or lists of them under
-    what they are of ({"motors": [...]}); none where it names no number, or not each."""
-    names = feature.get("names") or []
-    if isinstance(names, Mapping):
-        names = [name for held in names.values() if isinstance(held, list) for name in held]
-    shape = feature.get("shape") or [1]
+    """The names a dataset gives the numbers of one of its columns, in order (names_in); none where it names no number,
+    or not each."""
+    names, shape = names_in(feature.get("names")), feature.get("shape") or [1]
     return tuple(map(str, names)) if len(shape) == 1 and len(names) == shape[0] else ()
 
 

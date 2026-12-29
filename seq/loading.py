@@ -9,7 +9,7 @@ import importlib.util
 import os
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -119,25 +119,84 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str, verb: str = "deploy"
             "heavy import into the method that uses it)")
 
 
+
+INSTALL_HERE = ("https://generalsequences.com/docs/open-source/how-do-i-run-a-template-on-my-own-gpu/"
+                "#install-what-the-image-installs")
+_HOW = f"to install what its image installs, see {INSTALL_HERE}"
+
+
+def installed(folder: str | os.PathLike, say: Callable[[str], Any]) -> None:
+    """What the image of `folder`'s policy installs (requirements-policy.lock) and this machine lacks, all of it named at
+    once and before anything is downloaded: a policy imports its torch as it is built, by when its weights are down.
+    MissingPackage where torch or JAX is missing: the policy runs on them. Anything else is only named, and it goes on:
+    the lock pins all the image has, and which of it the policy never imports, only its code knows."""
+    from sequence_ai.engine.lerobot_check import _and
+
+    from seq import discover
+    from seq.image import _on_platform
+
+    place = Path(folder)
+    place = place.parent if place.is_file() else place
+    lock = place / "requirements-policy.lock"
+
+
+    if _on_platform() or not lock.is_file() or not any(
+            lock.name in code.read_text("utf-8", "replace") for code in place.glob("*.py") if code.is_file()):
+        return
+
+    pins = re.findall(r"^([\w.-]+)==[^;\n]*$", lock.read_text("utf-8"), re.M)
+    runs_on = [name for name in ("torch", "jax") if name in pins]
+    if not runs_on:
+        return
+    stops = [name for name in runs_on if not importlib.util.find_spec(name)]
+    lacks = stops + [name for name in pins if name not in runs_on and not _version_of(name)]
+    if importlib.util.find_spec("cv2"):
+        lacks = [name for name in lacks if not name.startswith("opencv-")]
+    if not sys.platform.startswith("linux"):
+        lacks = [name for name in lacks if not re.match(r"nvidia-|cuda-|triton$", name)]
+    if not lacks:
+        return
+    named = lacks[:8] + [f"{len(lacks) - 8} more"] * (len(lacks) > 8)
+    said = f"not installed here: {_and(named)}, which {discover.shown(lock.parent, lock.name)} pins"
+    if stops:
+        raise MissingPackage(said, hint=_HOW)
+    say(f"{said} - {_HOW}")
+
+
+def inside(folder: str | os.PathLike) -> bool:
+    """Whether `folder` is the name of the folder the command runs in, a policy in it: typed again after `cd` there."""
+    from seq import discover
+
+    return Path(folder).parts == (Path.cwd().name,) and bool(discover.find(discover.files_of(Path.cwd()))[0])
+
+
 @contextmanager
 def its_packages(folder: str | os.PathLike) -> Iterator[None]:
     """The policy in `folder` built, or trained, on this machine: a package that its own methods import, as an official
     template's do, and that is not installed here is said in a line, with what installs it. A template's folder names
-    all that its image installs (requirements-policy.lock), which is what it needs here too. As it was raised where
-    neither that nor _PACKAGES has the name: it may be a file of the folder's own."""
+    all that its image installs (requirements-policy.lock), which is what it needs here too; on the platform, where the
+    image is the machine, what it lacks goes into that. As it was raised where neither that nor _PACKAGES has the name:
+    it may be a file of the folder's own."""
+    from seq.image import _on_platform
+
     try:
         yield
     except ModuleNotFoundError as exc:
         missing = (exc.name or "").split(".", 1)[0]
         package, lock = _PACKAGES.get(missing, missing), Path(folder) / "requirements-policy.lock"
         named = missing and missing not in (*_OWN_DISTS, *_MOVED) and lock.is_file() and re.search(
-            rf"^{re.escape(package).replace('_', '[-_]')}[\w-]*==", lock.read_text(encoding="utf-8"), re.M | re.I)
+            rf"^{re.escape(package).replace('_', '[-_]')}[\w-]*==[^\s;+]+", lock.read_text(encoding="utf-8"), re.M | re.I)
         if not named and missing not in _PACKAGES:
             raise
-        raise MissingPackage(
-            f"{folder} imports {missing!r}, which is not installed here",
-            hint=f"install what its image installs: uv pip install --no-deps --require-hashes -r {lock}" if named else
-            f"pip install {package}") from exc
+        if _on_platform():
+
+
+            adds = named.group() if named else package
+            raise MissingPackage(f"{folder} imports {missing!r}, which its image does not install",
+                                 hint=f'add .uv_pip_install("{adds}") to the image= in your policy, then train again'
+                                 ) from exc
+        raise MissingPackage(f"{folder} imports {missing!r}, which is not installed here",
+                             hint=_HOW if named else f"pip install {package}") from exc
 
 
 def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, Any]:
@@ -167,6 +226,9 @@ def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str
         if not path.is_dir():
             from seq.template_fetch import names_a_template
 
+            if inside(folder):
+                raise SeqAuthoringError(f"{folder}: no such folder - you are in it: leave its name out, "
+                                        f"`sequence {verb}`")
             named = str(folder).partition("@")[0] if verb == "deploy" and names_a_template(str(folder)) else None
             raise SeqAuthoringError(f"{folder}: no such folder" + (
                 f" - if it is a template, `sequence init {named}` writes its code here first" if named else ""))

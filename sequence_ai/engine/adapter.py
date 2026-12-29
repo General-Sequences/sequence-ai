@@ -347,15 +347,17 @@ class RegisteredAdapter:
 
             if trained is None:
                 trained, weights_dir = apart(weights_dir, self._spec)
+            saved = about(trained) if trained is not None else {}
             # a merged one alone says that it draws none of torch's, which is then not imported for it
-            of_torch = trained is None or bool(sys.modules.get("torch")) or about(trained).get("draws", True)
+            of_torch = trained is None or bool(sys.modules.get("torch")) or saved.get("draws", True)
+            pending = trained is not None and not training and not saved.get("merged")
             with _drawing_the_same(of_torch) if training or trained is not None else contextlib.nullcontext() as drew:
                 built = construct(self._cls, self._constructor, base_dir=self._base_dir, weights=weights_dir,
-                                  training=training)
+                                  training=training, pending_trained_weights=pending)
                 self.draws = drew is not None and drew()
-            self._bind(built)
             if trained is not None:
-                lay(trained, self._inst, on_robot_io=self._plays_robot_io)
+                lay(trained, built, on_robot_io=self._plays_robot_io)
+            self._bind(built)
         # what it declares of its inputs and answers, done where its code runs, last before its code (engine.convert)
         self._convert = convert.of(self._infer, io_mode=self.io_mode, observe=self._observe)
 
@@ -1120,15 +1122,19 @@ def _say(line: str) -> None:
     say(line)
 
 
-def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any, training: bool = False) -> object:
+def construct(cls: type, constructor: Any, *, base_dir: str, weights: Any, training: bool = False,
+              pending_trained_weights: bool = False) -> object:
     """A policy's instance, as its load builds it: `cls()`, or - a class that declares its constructor's arguments
     (init=, a PolicyConstructor) - its constructor called with them, its config files read from `base_dir` and
     "{weights}" filled with `weights` (sequence_ai.base.construct.build). Built to be trained, one with a parameter
     `training` is handed True: what training alone wants of a model - gradient checkpointing, weights kept in float32 -
-    it does there."""
+    it does there. A serving constructor that declares `pending_trained_weights` is handed True when the weights
+    learned in training will be laid over this instance immediately after it is built."""
     from sequence_ai.base.construct import build, taken
 
     given = {"training": True} if training else {}
+    if pending_trained_weights:
+        given["pending_trained_weights"] = True
     if constructor is None:
         return cls(**taken(cls, given))
     return build(cls, constructor, base_dir=base_dir, weights=weights, given=given)

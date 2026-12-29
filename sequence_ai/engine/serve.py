@@ -84,10 +84,11 @@ What each part does by default, and how to change it:
                          (engine.ranks)
 
 Each robot's time and its seat (`hz`, with `action_chunk_valid_len` or `action_chunk_replan_at`, as @seq.policy declares
-them; `example` times the batches): the warm-up times each listed batch size (engine.slack.measure's rules: one untimed
-run, then slack.RUNS) → a robot's Policy takes them from /ping and names its robot on each request (X-Seq-Session: a
-robot's episodes are its own by it, data_plane.kept_id), with, on each act, the network latency its acts spend outside
-the server (X-Seq-Outside-Ms) and what is left of the answer it plays as it asks (X-Seq-Chunk-Left-Ms) → at a robot's
+them; `example` times the batches): the warm-up times each listed batch size, from the smallest up to the first that no
+robot could wait for (engine.slack.measure's rules: one untimed run, then slack.RUNS) → a robot's Policy takes them from
+/ping and names its robot on each request (X-Seq-Session: a robot's episodes are its own by it, data_plane.kept_id),
+with, on each act, the network latency its acts spend outside the server (X-Seq-Outside-Ms) and what is left of the
+answer it plays as it asks (X-Seq-Chunk-Left-Ms) → at a robot's
 first act it is seated if the robots seated and it are all answered in time
 however their acts fall, each by its own network latency (slack.Seating, which runs them on a clock from every start),
 none of them put out for it; else that act is refused 503, unavailable, reason not_seated, with why, and so is each next
@@ -276,6 +277,7 @@ class _Fleet:
         self._waited = (0.0, 0.0, 0.0)                     # the latest batch: when dispatched, behind frames, for them
         self._share = 0.0                                  # one robot's frames' part, as the seats were last counted by
         self._said_over = 0                                # the robots past its seats that its log last said
+        self.untimed: list = []                            # the listed sizes its warm-up left out (no_larger)
         self._at_work = 0                                  # the calls on the policy's thread, or in line for it
         self._came_back: Optional[asyncio.Event] = None    # one of them is back: who waits for a turn looks again
         self.gone_s = slack.GONE_PERIODS * play["play_s"]  # how long a robot with no act in flight keeps its seat
@@ -285,10 +287,22 @@ class _Fleet:
         self._asking, self._came = 0, 0.0                  # robots asking for a seat now, and when one last had one
         self._counter = Daemons(1, "sequence_ai-seats")    # no program that ends waits for a count
 
+    def no_larger(self, size: int) -> list:
+        """The listed sizes past `size` that would seat no robot more, timed or not: all of them where no robot could
+        wait even for a batch of `size` (slack.too_slow), else none."""
+        return [n for n in self.sizes if n > size] if slack.too_slow(self.table, size, self.play) else []
+
+    def batch_ms(self) -> dict:
+        """What a batch of each size takes here once dispatched, in ms, as /ping and a refusal say it: of the listed
+        sizes, those that ran."""
+        ran = set(self.table.sizes())
+        return {n: ms for n in self.sizes if n in ran and (ms := self.served.post_ms(n, self.table)) is not None}
+
     def timed(self, frame_ms: Optional[float] = None, ahead_ms: Optional[dict] = None) -> None:
-        """The seating, once the warm-up has timed each listed size: the capacity of this one policy by the rules the
-        platform's workers seat robots by, its largest listed size the most robots it seats. `frame_ms`: what one frame
-        takes its observe function, `ahead_ms` of each size's time the frames of its acts; None: it reads the newest."""
+        """The seating, once the warm-up has timed the listed sizes it runs: the capacity of this one policy by the
+        rules the platform's workers seat robots by, its largest listed size the most robots it seats. `frame_ms`: what
+        one frame takes its observe function, `ahead_ms` of each size's time the frames of its acts; None: it reads the
+        newest."""
         if frame_ms is not None:
             self.frames = _frames.FrameTime(frame_ms, ahead_ms)
         self.seating = slack.Seating(self.table, most=self.sizes[-1], sizes=self.sizes, **self._how(),
@@ -636,9 +650,10 @@ class _Fleet:
 
     def _batches(self) -> str:
         """What each listed batch size takes here, for a refusal."""
-        sizes = [n for n in self.sizes if self.served.post_ms(n, self.table) is not None]
-        said = ", ".join(f"{n}: {self.served.post_ms(n, self.table):.0f} ms" for n in sizes)
-        return f"a batch takes {said} here"
+        said = ", ".join(f"{n}: {ms:.0f} ms" for n, ms in self.batch_ms().items())
+        return f"a batch takes {said} here" + (
+            ", and no larger one was timed: if the server's machine was busy with something else as it started, "
+            "restart the server once its robots have stopped" if self.untimed else "")
 
     def _again(self) -> str:
         return f"a robot gives its place up as its connection closes, or {self.gone_s:.0f} s after its last act"
@@ -1173,7 +1188,13 @@ class App:
     async def _warm_up(self) -> None:
         """Every rank of a group joined first, where this is rank 0 of one; then the policy on the example, twice at
         each batch size: the first call compiles what it compiles, the second shows the time it settles at. The example
-        reaches it as a robot's observation does: read back from msgpack."""
+        reaches it as a robot's observation does: read back from msgpack.
+
+        Where it seats robots, as it serves (not for time_acts), it goes from the smallest size up and no further than
+        the first that no robot could wait for (_Fleet.no_larger): a larger one is never quicker and would seat none
+        more, so it is neither compiled nor timed, nor any batch run in it later (Batcher.at_most).
+        WHY: cosmos-droid, whose robot asks for its next answer at the last step of this one, seats one robot on any
+        GPU. On an L4 each start ran batches of 2 and 4 for 120 of the 143 s before its robot had an answer."""
         if self._group is not None:
             try:
                 await _taken(None, self._group.wait_joined)
@@ -1239,6 +1260,13 @@ class App:
                         self._fleet.table.add(n, seconds * 1000.0)
                     log.info("warm-up: %s took %s, then %s at the median of %d", what, _duration(took[0]),
                              _duration(sorted(took[1:])[len(took[1:]) // 2]), len(took) - 1)
+                    left_out = self._fleet.no_larger(n) if self._warming is not None else []
+                    if left_out:
+                        self._fleet.untimed = left_out
+                        log.info("warm-up: a batch of %d already takes up %s, so none of %s is run", n,
+                                 self._fleet._chunk(), " or ".join(str(size) for size in left_out))
+                        self._batcher.at_most(n)
+                        break
             if self._fleet is not None:
                 self._say_short(answered[0][0])
                 self._fleet.timed(frame_ms, {n: slack.quantile((_frames.taken_ms(n, ms, frame_ms) for ms in read[1:]),
@@ -1480,8 +1508,7 @@ class App:
                 fleet = self._fleet
                 fleet.let_go(time.perf_counter())
                 said.update(play=dict(self._play_said), robots=len(fleet.seats), seats=fleet.capacity,
-                            batch_ms={str(n): round(ms, 1) for n in fleet.sizes
-                                      if (ms := fleet.served.post_ms(n, fleet.table)) is not None})
+                            batch_ms={str(n): round(ms, 1) for n, ms in fleet.batch_ms().items()})
             elif self._play_said:
                 # how its robots play an answer where it seats none by it: its policy's declarations, which a robot's
                 # Policy reads its hz and chunk from and holds its answers to (late.py)

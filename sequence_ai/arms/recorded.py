@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from .._core.printable import shell_word
 from ..engine.lerobot import _CAMERA, _VISUAL, _WIDE, Episodes, _wide
 from ..engine.lerobot_check import _and, names_of, unasked_said
 from ..engine.stack import _pictures
@@ -113,7 +114,9 @@ class Row(Mapping):
         own = [c.removeprefix(_CAMERA) for c in self._cameras if c.startswith(_CAMERA) == named]
         if not own or "image" not in column:
             return f"it has {', '.join(self._columns)}"
-        camera, one = column.removeprefix(_CAMERA), own[0] if len(own) == 1 else "<its name>"
+        camera, one = shell_word(column.removeprefix(_CAMERA)), shell_word(own[0])
+        if len(own) > 1 or one != own[0]:                   # one in quotes too: KeyError quotes what it says again
+            one = "<its name>"
         return (f"its camera{' is' if len(own) == 1 else 's are'} {_and(own)}. Where "
                 f"{'that' if len(own) == 1 else 'one of them'} is {camera}, say so as you train: --camera "
                 f"{camera}={one}, or cameras={{{camera!r}: {one!r}}}")
@@ -144,7 +147,7 @@ def needs_recorded(arm: RobotArm) -> None:
             f"{arm.name} has no recorded(self, row), which reads a dataset of its robot's own units: write one that "
             "returns (raw, native) - raw, a frame as observation(raw) takes it, and native, the frame's action as the "
             "policy answers it, {\"actions\": [[...]]}",
-            hint=None if arm.local else f"`sequence arm pull {arm.name}` moves this machine to its newest")
+            hint=None if arm.local else f"`sequence arm pull {shell_word(arm.name)}` moves this machine to its newest")
 
 
 def one_step(got: Any) -> Tuple[Any, Any, np.ndarray]:

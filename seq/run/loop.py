@@ -15,6 +15,8 @@ an answer.
 WHY it waits for a key once answers stay away, and goes on by itself only where its owner said so (Drive.goes_on): whoever
 sees an arm stand reaches in. Told to, it says that it waits, counts down before it moves again, and begins gently, from what
 it sees then: an answer to a picture from before may be of a pen that somebody took meanwhile.
+WHY an answer too far from the arm to go after is asked for again, once, and only then stops it: it answers a picture of
+half a second ago, and the arm went on since then by the one before, to the other side of the table maybe.
 WHY the limits are the recordings': whoever runs the arm has seen it go that far and that fast. The policy's own numbers
 bound nothing.
 WHY the arm has a limit besides its joints': people move one joint at its fastest, not all of them. All at once, each
@@ -468,7 +470,10 @@ class Drive:
                             self._take()
                         dry = time.monotonic()
                         continue
-                    rows, row = answer, played
+                    if played and self._beyond(self._aim(answer[played])) is not None:
+                        rows, dry = None, now
+                    else:
+                        rows, row = answer, played
             if rows is not None and row >= len(rows):
                 rows, dry = None, now
             if asked is None and ended.done() and now >= not_yet and (
@@ -500,13 +505,19 @@ class Drive:
 
     def _chase(self, row: np.ndarray, furthest: np.ndarray, meters: float) -> None:
         aim = self._aim(row)
+        if (beyond := self._beyond(aim)) is not None:
+            raise beyond
+        self._towards(aim, furthest, meters)
+
+    def _beyond(self, aim: np.ndarray) -> Optional[_Stop]:
+        """The stop for an `aim` too far from the arm's goal to go after; None for any other."""
         assert self.goal is not None
         if (np.abs(aim - self.goal) > self.bounds.reach).any():
-            raise self._too_fast(aim - self.goal)
+            return self._too_fast(aim - self.goal)
         if self.bounds.travel(self.goal, aim) > _ASTRAY:
-            raise _Stop(Stopped("it wanted to move the whole arm faster than 1 meter a second, and that is as fast as "
-                                "it may go.", FASTER))
-        self._towards(aim, furthest, meters)
+            return _Stop(Stopped("it wanted to move the whole arm faster than 1 meter a second, and that is as fast as "
+                                 "it may go.", FASTER))
+        return None
 
     def _aim(self, row: np.ndarray) -> np.ndarray:
         past = np.where(self._body, np.maximum(self.bounds.least - row, row - self.bounds.most), 0)

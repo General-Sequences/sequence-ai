@@ -4,7 +4,7 @@ declarative building blocks (ImageSpec / VolumeMount / Concurrency), defined onc
 deployments request so the two sides cannot drift.
 
 Every shape here forbids unknown fields and pins exact field types — no `Optional[Any] = None`, no bare
-`dict` standing in for a structured sub-shape (goal 2 / 4 / 5 / 18).
+`dict` standing in for a structured sub-shape.
 """
 from __future__ import annotations
 
@@ -411,7 +411,7 @@ MAX_WAIT_FOR_BATCH_IS = ("How long, in seconds, a robot waits for an answer from
 
 class PolicySpec(BaseModel):
     """What `@seq.policy(...)` accrues — a policy's complete infra declaration, losslessly. Its inputs and outputs
-    are its own (north star 5): the platform hands it what its robot sends, and its robot what it answers.
+    are its own: the platform hands it what its robot sends, and its robot what it answers.
     """
 
     model_config = ConfigDict(extra="forbid")

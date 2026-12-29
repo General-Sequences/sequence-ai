@@ -24,6 +24,7 @@ import operator
 import os
 import platform
 import re
+import shlex
 import sys
 import sysconfig
 from importlib import metadata
@@ -78,6 +79,29 @@ def install() -> str:
     `pip install -U sequence-ai` brings it: what a name of the platform's, and sequence doctor, say of it."""
     lacking = lacks()
     return "; ".join(lacking) if lacking else INSTALLS
+
+
+
+_UV = {
+    "win32": ('$env:UV_UNMANAGED_INSTALL = "$HOME\\sequence-try"; irm https://astral.sh/uv/install.ps1 | iex',
+              '& "$HOME\\sequence-try\\uv.exe"'),
+    None: ("(curl -LsSf https://astral.sh/uv/install.sh || wget -qO- https://astral.sh/uv/install.sh) "
+           "| UV_UNMANAGED_INSTALL=~/sequence-try sh -s -- -q", "~/sequence-try/uv"),
+}
+
+
+def connect_install() -> str:
+    """install(), and where an older Python is all that this machine lacks, the two lines that run the program on another."""
+    here, marker = _here(), _marker()
+    newer = dict(here, python_version="3.12", python_full_version="3.12.0", implementation_version="3.12.0")
+    if _numbers(here["python_version"]) >= (3, 10) or not marker or not _holds(_Marker(marker).parse(), newer):
+        return install()
+    get, uv = _UV.get(here["sys_platform"], _UV[None])
+    ran = os.path.basename(sys.argv[0] or "")
+    program = shlex.quote(ran) if ran.endswith(".py") else "your_program.py"
+    return (f"{install()}. These two lines run it on a Python of their own, beside yours:\n\n  {get}\n"
+            f"  {uv} run --no-project --python 3.12 --with sequence-ai {program}\n\n"
+            "Whatever else your program imports, add in the second line, a --with <package> for each")
 
 
 def lacks() -> list[str]:

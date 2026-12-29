@@ -16,13 +16,14 @@ platform. WHY kept: pi05-libero's are 12.4 GB, and a second `sequence serve` rea
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, BinaryIO, Callable
+from typing import Any, BinaryIO, Callable, Iterator
 
 import httpx
 
@@ -36,10 +37,15 @@ _CHUNK = 1024 * 1024
 _EXPIRED = (401, 403, 410)
 TRIES = 6
 PAUSES_S = (0.5, 1.0, 2.0, 4.0, 8.0)
+SAID_EVERY_S = 30.0
 
 
 class _Expired(Exception):
     """A file's URL ran out before it was read: ask for the list again."""
+
+
+class _Stopped(Exception):
+    """Whoever asked for the files is gone: what is here of them stays for the next to go on from."""
 
 
 def cache_dir() -> Path:
@@ -100,8 +106,15 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
         return folder
     verified = _Verified(folder)
     todo = [f for f in files if not verified.holds(f)]
+    coming, size, said = todo, sum(int(f["size"]) for f in todo), time.monotonic()
+
+    def tell() -> None:
+        nonlocal said
+        if time.monotonic() - said >= SAID_EVERY_S:
+            said = time.monotonic()
+            say(f"{name}: {_here(folder, coming, verified) / 1e9:.2f} of {size / 1e9:.2f} GB")
+
     if todo:
-        size = sum(int(f["size"]) for f in todo)
         say(f"{name}: {len(todo)} of {len(files)} files to download, {size / 1e9:.2f} GB, "
             f"into {folder}")
     for attempt in range(2):
@@ -109,10 +122,16 @@ def fetch(name: str, version: int | str | None = None, *, dest: str | os.PathLik
         expired: list[dict] = []
 
 
-        pool = Daemons(max(1, workers), "seq-weights")
-        jobs = {pool.submit(_download, folder, f, urls.get(f["path"]), verified): f for f in todo}
-        finished(jobs)
-        pool.shutdown()
+        pool, jobs = Daemons(max(1, workers), "seq-weights"), {}
+        try:
+            for f in todo:
+                jobs[pool.submit(_download, folder, f, urls.get(f["path"]), verified)] = f
+            finished(jobs, tell)
+        except BaseException:
+            verified.stop()
+            raise
+        finally:
+            pool.shutdown()
         for job, f in jobs.items():
             try:
                 job.result()
@@ -151,6 +170,8 @@ class _Verified:
         self.path = folder / VERIFIED
         self.folder = folder
         self.lock = threading.Lock()
+        self.begun: set[str] = set()
+        self.stopped = threading.Event()
         try:
             self.seen: dict[str, str] = json.loads(self.path.read_text())
         except (OSError, ValueError):
@@ -161,39 +182,84 @@ class _Verified:
         return (target.is_file() and target.stat().st_size == int(f["size"])
                 and self.seen.get(str(f["path"])) == f.get("sha256"))
 
-    def add(self, f: dict) -> None:
+    def go_on(self) -> None:
+        if self.stopped.is_set():
+            raise _Stopped
+
+    @contextlib.contextmanager
+    def ours(self) -> Iterator[None]:
+        """Held by a download for as long as it is at a file, which it is no more once this run was stopped: the next may
+        be at the same one by then, or be done with it."""
         with self.lock:
+            self.go_on()
+            yield
+
+    def stop(self) -> None:
+        """Returns once no download of this run touches a file any more."""
+        self.stopped.set()
+        with self.lock:
+            pass
+
+    def place(self, f: dict, part: Path, target: Path) -> None:
+        """A file that was checked, into its place and the record, both under the lock _here looks with."""
+        with self.ours():
+            os.replace(part, target)
             self.seen[str(f["path"])] = str(f.get("sha256"))
             tmp = self.path.with_name(self.path.name + ".part")
             tmp.write_text(json.dumps(self.seen, indent=0, sort_keys=True))
             os.replace(tmp, self.path)
 
 
+def _here(folder: Path, files: list[dict], verified: _Verified) -> int:
+    """How many bytes of `files` are here, by the disk: a file's own once it is in place, and those of one still coming, or
+    that a download which stopped left for the next to go on from (_download) - as long as the file, once that is checked:
+    of other bytes, it is read from its first again."""
+    n = 0
+    for f in files:
+        size = int(f["size"])
+        with verified.lock, contextlib.suppress(OSError):
+            if verified.holds(f):
+                n += size
+                continue
+            had = (folder / f"{f['path']}.part").stat().st_size
+            n += had if had < size or had == size and f["path"] in verified.begun else 0
+    return n
+
+
 def _download(folder: Path, f: dict, url: str | None, verified: _Verified) -> None:
     """Read one file from its URL into place, checked by its size and sha256 before it takes its place."""
+    verified.go_on()
     target = folder / f["path"]
     if folder.resolve() not in target.resolve().parents:
         raise _unavailable(f"{f['path']}: a path outside the weights folder")
-    target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(target.name + ".part")
     digest, have = hashlib.sha256(), 0
-    if part.is_file() and part.stat().st_size < int(f["size"]):
+    if part.is_file() and part.stat().st_size <= int(f["size"]):
         with part.open("rb") as had:
             while chunk := had.read(_CHUNK):
+                verified.go_on()
                 digest.update(chunk)
                 have += len(chunk)
-    with part.open("r+b" if have else "wb") as out:
+        if have == int(f["size"]) and digest.hexdigest() != f.get("sha256"):
+            digest, have = hashlib.sha256(), 0
+
+    with verified.ours():
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        out = part.open("r+b" if have else "wb", buffering=0)
+        verified.begun.add(f["path"])
+    with out:
         out.seek(have)
-        size, got = _read(f, url, out, have, digest)
+        size, got = _read(f, url, out, have, digest, verified)
     if size != int(f["size"]) or (f.get("sha256") and got != f["sha256"]):
-        part.unlink(missing_ok=True)
+        with verified.ours():
+            part.unlink(missing_ok=True)
         raise _unavailable(f"{f['path']}: {size} bytes with sha256 {got[:12]}, where the template lists "
                            f"{f['size']} bytes and {str(f.get('sha256'))[:12]}: run the command again")
-    os.replace(part, target)
-    verified.add(f)
+    verified.place(f, part, target)
 
 
-def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any) -> tuple[int, str]:
+def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any, verified: _Verified) -> tuple[int, str]:
     """A file's bytes after its first `n`, which `out` and `digest` hold, read from its URL and written to `out` as they
     arrive: how many it has then - past the listed size, nothing more is read, so a body without end never fills the
     disk - and the sha256 of them all. A link that fails on the way is asked for the rest, from the byte it reached,
@@ -218,14 +284,17 @@ def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any) -> tuple
                 if r.status_code in (200, 206):
                     if n and r.status_code == 200:
                         n, digest = 0, hashlib.sha256()
-                        out.seek(0)
-                        out.truncate()
+                        with verified.ours():
+                            out.seek(0)
+                            out.truncate()
                     for chunk in r.iter_bytes(_CHUNK):
                         digest.update(chunk)
                         n += len(chunk)
                         if n > size:
                             break
-                        out.write(chunk)
+                        with verified.ours():
+                            if out.write(chunk) != len(chunk):
+                                raise OSError(f"only part of {path} could be written")
                 elif r.status_code == 429 or r.status_code >= 500:
                     met = f"its link answered {r.status_code}"
                 else:
@@ -236,13 +305,15 @@ def _read(f: dict, url: str | None, out: BinaryIO, n: int, digest: Any) -> tuple
                 side = _http._FROM[1] if side == _http._FROM[0] else _http._FROM[0]
         if n >= size:
             break
+        verified.go_on()
         stuck = 0 if n > reached else stuck + 1
         if stuck >= TRIES:
             raise _unavailable(f"{path}: its download stopped at {n:,} of {size:,} bytes, {TRIES} tries in a row bringing "
                                f"nothing more, the last: {met} - run the command again, and it goes on from there")
         pause = PAUSES_S[stuck - 1] if stuck else 0.0
         _http._say(f"{path}: {met}, at {n:,} of {size:,} bytes; asking for the rest" + (f" in {pause:g} s" if pause else ""))
-        time.sleep(pause)
+        if verified.stopped.wait(pause):
+            raise _Stopped
     return n, digest.hexdigest()
 
 

@@ -576,6 +576,52 @@ def test_two_cameras_change_places(tmp_path):
         assert (turned[f"observation.images.{a}"] == plain[f"observation.images.{b}"]).all()
 
 
+def test_two_cameras_of_a_robots_own_recording_change_places_and_none_has_another_name(tmp_path):
+    """Its policy or its arm reads each by the key its robot sent it under, so the keys stay as they are: of two that
+    were wired the wrong way round, each key has the other's pictures, of their own size."""
+    rows = []
+    for step in range(4):
+        cameras = {"left": np.full((24, 32, 3), 40, np.uint8), "right": np.full((25, 41, 3), 200, np.uint8)}
+        rows += [{"kind": "observe", "episode_id": "e", "step": step, "ts": step / 20,
+                  "observation": {"cameras": cameras, "top": np.full((24, 32, 3), 120, np.uint8), "q": [step]}},
+                 {"kind": "act", "episode_id": "e", "step": step + 1, "ts": step / 20 + 0.01,
+                  "outputs": {"actions": [[step, 0.5]]}}]
+    write_steps({"e": rows}, {}, str(tmp_path / "d"), hz=20)
+
+    def read(**cameras):
+        return Episodes(tmp_path / "d", hz=20, horizon=2, cameras={k.replace("__", "."): v for k, v in cameras.items()})
+
+    left, right = {"cameras__left": "cameras.right"}, {"cameras__right": "cameras.left"}
+    plain, turned = read()[2]["observation"], read(**left, **right)
+    seen = turned[2]["observation"]
+    assert seen.keys() == plain.keys() and seen["cameras"].keys() == plain["cameras"].keys()
+    assert (seen["cameras"]["left"] == plain["cameras"]["right"]).all() and seen["cameras"]["left"].shape == (25, 41, 3)
+    assert (seen["cameras"]["right"] == plain["cameras"]["left"]).all() and (seen["top"] == plain["top"]).all()
+    assert turned.passed_by == {} and turned.fingerprint() != read().fingerprint()
+    # under a name that is none of its keys, or two of them with one camera's pictures, no policy finds what it reads
+    no_key = "gives each camera under the key its robot sent it by"
+    one_way = "has a camera cameras.left of its own: to read its {} as cameras.left, say which its cameras.left is"
+    for others, why in ((left, one_way.format("cameras.right")), ({"over": "top"}, no_key),
+                        ({**left, "cameras__right": "top"}, one_way.format("cameras.right")),
+                        ({"cameras__left": "top", "over": "cameras.left"}, one_way.format("top"))):
+        alone = read(**others)
+        assert alone.called == {} and len(alone.passed_by) == len(others)
+        assert why in next(iter(alone.passed_by.values()))
+    both = read(**left, **right, over="top")
+    assert both.called == turned.called and list(both.passed_by) == ["over"]
+
+
+def test_a_camera_that_changes_places_with_the_one_picture_of_a_robot_has_its_column(tmp_path):
+    """observation.image, as PushT's is called, has no observation.images. before its name."""
+    held = {name: np.full((3, 24, 32, 3), shade, np.uint8) for name, shade in (
+        ("observation.image", 40), ("observation.images.wrist", 200))}
+    data = Episodes(stills(tmp_path / "d", held), hz=FPS, horizon=1, cameras={
+        "observation.image": "wrist", "wrist": "observation.image"})
+    seen = data[1]["observation"]
+    assert sorted(seen) == ["observation.image", "observation.images.wrist", "task"]
+    assert (seen["observation.image"] == 200).all() and (seen["observation.images.wrist"] == 40).all()
+
+
 def two_cameras(folder):
     """lerobot()'s, with a second camera whose picture is another."""
     lerobot(folder, "v2.1")

@@ -6,7 +6,8 @@ and its episodes a page at a time, each with the seconds of the videos it is in.
 
 In one sentence: a folder that says it is a LeRobot dataset (is_lerobot) -> engine.lerobot_check reads it -> whole()
 counts it, its cameras, its labels and what is wrong of it, recorded() says which policies it was recorded with, ran()
-how each training's weights did on the robot, and pages() lists its episodes, broken ones among them.
+how each training's weights did on the robot, wrists() whether its two wrist cameras have each other's name, and pages()
+lists its episodes, broken ones among them.
 """
 from __future__ import annotations
 
@@ -15,19 +16,19 @@ import json
 import math
 import os
 import re
-import shlex
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from seq.data_local import _size
+from sequence_ai._core.printable import shell_word
 from sequence_ai.base.contract.volumes import parse_vol
 from sequence_ai.errors import InvalidRequest
 
 if TYPE_CHECKING:
     from sequence_ai.engine.lerobot_check import Found
 
-__all__ = ["is_lerobot", "pages", "ran", "recorded", "whole"]
+__all__ = ["is_lerobot", "pages", "ran", "recorded", "rows_late", "whole", "wrists"]
 
 EPISODES_MOST = 200_000
 PAGE = 1_000
@@ -90,6 +91,14 @@ def recorded(found: Found) -> list[dict] | None:
     return list(out.values()) if 0 < len(out) <= _POLICIES else None
 
 
+def rows_late(found: Found) -> dict | None:
+    """The episodes whose action stands a row late and is right one row up, as the check has it; None for none, and of a
+    dataset that no training takes."""
+    if not found.late_episodes or any(problem["episode"] is None for problem in found.wrong):
+        return None
+    return {"column": "action", "episodes": sorted(found.late_episodes)}
+
+
 def ran(found: Found) -> list[dict] | None:
     """How each volume of weights did on a robot, by what connect(record=) keeps beside each episode: {"weights":
     "vol://towels-v3@v1", "episodes", "succeeded", "helped", "failed", "recording"}, how many episodes it answered every
@@ -115,6 +124,21 @@ def ran(found: Found) -> list[dict] | None:
             its["helped"] += won is True and hand is True
             its["failed"] += won is False
     return list(out.values()) if 0 < len(out) <= _VOLUMES else None
+
+
+def wrists(found: Found, *, seconds: float = 20.0, bring: Callable[[dict], object] | None = None) -> dict | None:
+    """The two wrist cameras of a robot with two arms where they look swapped, by the names whole() gives them, and the
+    moments that show it, three at most: {"left": "left_wrist", "right": "right_wrist", "seen": [{"episode": 12,
+    "from": 7.1, "to": 9.0, "moves": "left"}]}, from which second of the episode to which its left arm alone moves, and
+    the camera named right with it. None where they do not, or it cannot be told: it never fails, nor takes longer than
+    `seconds`. `bring`, of a dataset whose videos are not all here: what puts the parts of them there that this reads,
+    handed {a video's file: [(from which byte, how many)]}. Apart from whole(), as recorded() is."""
+    from sequence_ai.engine.wrists import _CAMERA, swapped
+
+    its = swapped(found, seconds, bring)
+    shown = {column.removeprefix(_CAMERA): name for column, name in _cameras(found).items()} if its else {}
+    return {**its, **{arm: shown[its[arm]] for arm in ("left", "right")}} if its and {its["left"], its["right"]} <= \
+        shown.keys() else None
 
 
 def _volumes(weights: Any, revisions: Any) -> list[str]:
@@ -143,7 +167,7 @@ def _refused(found: Found) -> str:
         found.left_out()
     except InvalidRequest as exc:
         folder, label = str(found.folder), "sequence data label"
-        said = exc.message.replace(f"{label} {shlex.quote(folder)} ", f"{label} FOLDER ")
+        said = exc.message.replace(f"{label} {shell_word(folder)} ", f"{label} FOLDER ")
         return said.removeprefix(folder).lstrip(": ")
     return ""
 

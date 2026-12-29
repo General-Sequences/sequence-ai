@@ -115,12 +115,19 @@ sequence train my_act_user --dataset ./demos
 sequence serve my_act_user --weights my_act_user-trained
 ```
 
-Six larger ones, trained on many robots before yours, come with an arm that reads the dataset of a robot like theirs:
+These larger templates learn from recordings of the robots listed below. Each README gives its training command and
+the cameras and control units it reads.
 
 - [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
   DROID's cameras
 - [molmoact2-yam](https://generalsequences.com/templates/molmoact2-yam/): Ai2's MolmoAct2, for two YAM arms
+- [flux-3-action-so101](https://generalsequences.com/templates/flux-3-action-so101/): Black Forest Labs' FLUX 3 Action,
+  for an SO-101
+- [flux-3-action-droid](https://generalsequences.com/templates/flux-3-action-droid/): Black Forest Labs' FLUX 3 Action,
+  for a Franka Panda with DROID's cameras
+- [praxis-1-droid](https://generalsequences.com/templates/praxis-1-droid/): Runway's Praxis-1, for a Franka Panda with
+  DROID's cameras
 - [gr00t-droid](https://generalsequences.com/templates/gr00t-droid/): NVIDIA's GR00T N1.7, for a Franka Panda with
   DROID's cameras
 - [pi05-droid](https://generalsequences.com/templates/pi05-droid/): Physical Intelligence's π0.5, for a Franka Panda
@@ -134,7 +141,8 @@ sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
 sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
 ```
 
-Each needs what its image installs too, and its README says which cameras and numbers it reads.
+Install what the template's image installs. The MolmoAct2 example uses its arm to read the recording. The two FLUX
+templates and Praxis-1 DROID read their required dataset columns directly, so their training commands omit `--arm`.
 
 ## The loss
 
@@ -390,6 +398,11 @@ class Towels_user:
 A network that the training changes, such as a critic or a target network, is made in both: `sequence serve` refuses the
 trained policy where one of them has no place. A teacher that nothing changes can be made there.
 
+A policy that starts its own inference engine can declare `pending_trained_weights=False` on its constructor.
+When `sequence serve` will apply a training checkpoint on top of the base weights, it passes `True`. The policy can
+then start its engine at the end of `@sequence_ai.trained`, once those weights are ready. A checkpoint that already
+contains the full model starts in the constructor.
+
 ## A policy that answers in JAX
 
 What is trained is a torch module. A policy that answers with something else, in JAX, TensorFlow or an engine of its
@@ -472,6 +485,39 @@ the action of the same name does, from an encoder that stopped or a gripper that
 that do not say what the robot was asked to do. A training names the former as it begins. A policy that reads its task
 is given none for the latter, and a training through an arm says so. To leave episodes out, label them a failure with
 [`sequence data label`](#failures); in a dataset with no labels, label all of it a success first.
+
+It says so too where an action stands a row late: beside the frame that was seen after it was sent, or where the action
+is only the robot's own state again. A training on that runs to its end and its loss goes down, and the robot falls short
+of what it reaches for. Its log says it as it begins. Where it cannot tell, as of an arm that follows slowly, it says
+nothing: that is no word that the dataset is right. This puts each action beside the frame it was sent from:
+
+```python
+import pathlib
+
+import numpy as np
+import pyarrow as pa                                            # pip install "sequence-ai[data]"
+import pyarrow.parquet as pq
+
+for path in pathlib.Path("demos/data").glob("*/*.parquet"):
+    rows = pq.read_table(path)
+    action, episode = np.stack(rows["action"].to_numpy()), rows["episode_index"].to_numpy()
+    same = np.flatnonzero(episode[1:] == episode[:-1])          # every row but the last of an episode
+    action[same] = action[same + 1]
+    kind = rows.schema.field("action")
+    put = rows.set_column(rows.column_names.index("action"), kind, pa.array(list(action), kind.type))
+    pq.write_table(put, path)
+```
+
+There too it says when the wrist cameras of a robot with two arms look swapped: only the robot's own left arm moves, and
+the camera named for its right one moves with it. It says in which episodes and when, for you to look. If they are, name
+each as the other to train:
+
+```bash
+sequence train towels --dataset ./demos --camera left_wrist=right_wrist --camera right_wrist=left_wrist
+```
+
+As it starts, the training says by which name your robot must send each of them. Of several datasets, it swaps the two
+names only in those that look swapped, and says which. Where none looks swapped, it swaps them in all.
 
 `sequence volume put demos ./demos` keeps a dataset on [General Sequences](https://generalsequences.com/docs/datasets/),
 where its episodes are listed and played.

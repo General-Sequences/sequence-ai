@@ -49,6 +49,23 @@ def recording(folder: Path, *, cameras: tuple[str, ...] = (), frame_shape: tuple
     return info
 
 
+def recording_for_camera_selection(folder: Path, names: tuple[str, ...] = (
+        "z_fixture", "right_wrist", "fixed_corner", "a_loading", "tool_rgb", "overhead")) -> None:
+    features = {
+        "observation.state": {"dtype": "float32", "shape": [1], "names": ["joint"]},
+        "action": {"dtype": "float32", "shape": [1], "names": ["joint"]},
+    }
+    for name in names:
+        features[f"observation.images.{name}"] = {"dtype": "video", "shape": [16, 18, 3]}
+    if "tool_rgb" in names:
+        features["observation.images.tool_rgb"]["role"] = "left_wrist"
+    if "depth" in names:
+        features["observation.images.depth"] = {"dtype": "image", "shape": [16, 18, 1]}
+    metadata = folder / "meta" / "info.json"
+    metadata.parent.mkdir()
+    metadata.write_text(json.dumps({"codebase_version": "v3.0", "fps": 24, "features": features}))
+
+
 @seq.policy(name="raw-robot-io-probe", action_chunk_valid_len=1)
 class Policy:
     events = []
@@ -367,6 +384,61 @@ class RobotIOTrainingTest(unittest.TestCase):
             self.assertEqual(set(frame), {"state", "top_eye", "task"})
             self.assertEqual(frame["top_eye"].shape, (16, 18, 3))
             self.assertEqual(frame["state"].tolist(), [2.0, 2.0])
+
+    def test_recorded_camera_limit_prefers_unique_roles_and_preserves_recorded_order(self):
+        from sequence_ai.engine.robot_io import profile_for
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            recording_for_camera_selection(data)
+            legacy = profile_for(data, says={"cameras_any_order": True})
+            self.assertEqual(len(legacy["cameras"]), 6)
+            self.assertEqual({camera["key"]: camera["role"] for camera in legacy["cameras"] if camera["role"]},
+                             {"right_wrist": "right_wrist", "tool_rgb": "left_wrist"})
+
+            found = profile_for(data, says={"max_cameras": 3})
+            self.assertEqual(found["cameras"], [
+                {"key": key, "feature": f"observation.images.{key}", "role": role, "shape": [16, 18, 3]}
+                for key, role in (("right_wrist", "right_wrist"), ("a_loading", None), ("tool_rgb", "left_wrist"))
+            ])
+
+    def test_recorded_camera_limit_keeps_the_camera_on_a_hand_and_leaves_a_depth_map_out(self):
+        from sequence_ai.engine.robot_io import profile_for
+
+        for names, kept in ((("front", "side", "top", "wrist"), ["front", "side", "wrist"]),
+                            (("base", "laptop", "phone", "gripper_cam"), ["base", "laptop", "gripper_cam"]),
+                            (("depth", "front", "left_wrist", "right_wrist"), ["front", "left_wrist", "right_wrist"])):
+            with self.subTest(names=names), tempfile.TemporaryDirectory() as tmp:
+                recording_for_camera_selection(Path(tmp), names)
+                found = profile_for(Path(tmp), says={"max_cameras": 3})
+                self.assertEqual([view["key"] for view in found["cameras"]], kept)
+
+    def test_recorded_camera_limit_keeps_the_explicit_selection(self):
+        from sequence_ai.engine.robot_io import profile_for
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            recording_for_camera_selection(data)
+            selected = {"scene": "z_fixture", "left_wrist": "observation.images.a_loading"}
+            found = profile_for(data, cameras=selected, says={"max_cameras": 3})
+            self.assertEqual([(view["key"], view["role"]) for view in found["cameras"]],
+                             [("z_fixture", "scene"), ("a_loading", "left_wrist")])
+            with self.assertRaisesRegex(InvalidRequest, "accepts up to 2 cameras"):
+                profile_for(data, cameras={**selected, "right_wrist": "right_wrist"}, says={"max_cameras": 2})
+
+    def test_recorded_camera_limit_leaves_the_supplied_selection_to_contract_validation(self):
+        from sequence_ai.engine.robot_io import profile_for
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            recording_for_camera_selection(data)
+            supplied = profile_for(data)
+            cameras = {view["key"]: view for view in supplied["cameras"]}
+            supplied["cameras"] = [cameras[name] for name in ("tool_rgb", "z_fixture", "right_wrist", "a_loading")]
+            self.assertEqual(profile_for(data, supplied=supplied, says={"max_cameras": 3}), supplied)
+            supplied["cameras"][0]["shape"] = [18, 16, 3]
+            with self.assertRaisesRegex(InvalidRequest, "contract in cameras"):
+                profile_for(data, supplied=supplied, says={"max_cameras": 3})
 
     def test_real_odd_recordings_train_and_keep_the_sent_shape_in_the_checkpoint(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -688,3 +760,17 @@ class RobotIOTrainingTest(unittest.TestCase):
             supplied["action"]["names"].reverse()
             with self.assertRaisesRegex(InvalidRequest, "axis order"):
                 profile_for(data, supplied=supplied)
+
+    def test_two_cameras_with_each_others_name_trade_their_sizes_and_are_other_data(self):
+        from sequence_ai.engine.robot_io import RobotEpisodes, profile_for, roles_and_trades, with_names_traded
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "recording"
+            recording(data, cameras=("left", "right", "top"))
+            roles, both = roles_and_trades(data, {"left": "right", "right": "left"})
+            profile = profile_for(data, cameras=roles)
+            plain, traded = (RobotEpisodes(data, profile=profile, horizon=1, traded=its) for its in ({}, both))
+            self.assertNotEqual(traded.fingerprint(), plain.fingerprint())
+            views = [{**view, "shape": [n, n, 3]} for n, view in enumerate(profile["cameras"], 16)]
+            sized, (left, right, top) = {**profile, "cameras": views}, (view["shape"] for view in views)
+            self.assertEqual([view["shape"] for view in with_names_traded(sized, both)["cameras"]], [right, left, top])

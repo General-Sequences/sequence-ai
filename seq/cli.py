@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
@@ -414,7 +415,7 @@ def _cmd_data(args: argparse.Namespace) -> int:
         if args.json:
             _print_json(shown)
         else:
-            print("\n".join(data_local.shown_lines(shown)))
+            print(_printable("\n".join(data_local.shown_lines(shown))))
         return 0
     chosen = list(dict.fromkeys(data_local.episodes_named(args.episodes)))
     now = list(data_local.data_label(args.folder, chosen, success=args.success).values())
@@ -444,8 +445,9 @@ def _served(given: str, base_url: str | None, command: str = "sequence serve") -
     from the official package; what serves here is what this machine has installed (requirements-policy.lock).
     """
     from seq import template_fetch
+    from seq.loading import inside
 
-    if Path(given).exists() or not template_fetch.names_a_template(given):
+    if Path(given).exists() or inside(given) or not template_fetch.names_a_template(given):
         return given
     name = template_fetch.template_name(given, command)
     got = template_fetch.fetch(name, base_url)
@@ -550,6 +552,7 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
     """Fetch the template from the platform and unpack it; None when the platform has no template by that name. With sequence-cloud installed, a policy's version this sequence-ai cannot deploy is said
     (_say_undeployable)."""
     from seq import template_fetch
+    from seq.loading import INSTALL_HERE
 
 
     name = template_fetch.template_name(spec, "sequence init", *([target] if target else []),
@@ -582,13 +585,17 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
         _init_arm(name, dest, base_url)
     readme = f"{dest}/README.md" if (dest / "README.md").exists() else None
     waits = template_fetch.train_first(name, base_url) if entry == "policy.py" else None
+    lerobots = ("deploy the one you trained with LeRobot, from Hugging Face or its folder on this computer: "
+                f"sequence deploy {dest} --weights hf://<yours> --gpu auto"
+                if entry == "policy.py" and template_fetch.takes_lerobots(dest, entry) else None)
     if waits:
 
         waits = waits.replace(f"{name} ", f"{dest} ")
         print(f"next: {waits if cloud else waits.removesuffix(' --gpu auto')}")
-    elif entry == "policy.py" and template_fetch.takes_lerobots(dest, entry):
-        print("next: deploy the one you trained with LeRobot, from Hugging Face or its folder on this computer: "
-              f"sequence deploy {dest} --weights hf://<yours> --gpu auto")
+        if cloud and lerobots:
+            print(f"or {lerobots}")
+    elif lerobots:
+        print(f"next: {lerobots}")
     elif entry == "policy.py":
 
 
@@ -599,7 +606,12 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
                  else f"; see {readme}" if readme else "")
 
 
-        print(f"next: `sequence serve {dest}` serves it from this machine - a robot on it connects with "
+        locks = "\n".join(lock.read_text("utf-8") for lock in dest.glob("requirements*.lock"))
+        needs = (f", once you have what its image installs: {INSTALL_HERE}"
+                 if re.search(r"^(torch|jax)==", locks, re.M) else "")
+
+
+        print(f"next: `sequence serve {dest}` serves it from this machine{needs} - a robot on it connects with "
               f'sequence_ai.connect("http://127.0.0.1:8000", token="...") and the token it prints, which waits until '
               f"it can answer; one on another machine as the line it prints says{after}")
         if template_fetch.weights_from_gs(dest, entry):

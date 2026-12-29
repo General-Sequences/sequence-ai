@@ -2808,7 +2808,7 @@ pip install sequence-ai
 export SEQUENCES_API_KEY=...
 sequence init pi05-droid my_pi05_user
 cd my_pi05_user
-# on port 8000, until Ctrl-C
+# once you have what its image installs, by the lines below: on port 8000, until Ctrl-C
 sequence serve
 ```
 
@@ -2824,6 +2824,8 @@ answer_user = policy_user.act()
 
 ## What `sequence serve` does
 
+- Before it downloads anything, it names the packages the template's image installs and your machine lacks, and stops if
+  torch or JAX is one of them.
 - It builds the folder's `@sequence_ai.policy` class as a deployment does: its `init=` filled, `{weights}` with the
   folder its weights are in.
 - It downloads a template's weights with your key (an inference key is enough) into
@@ -2870,8 +2872,9 @@ change the outputs.
 ## Install what the image installs
 
 The template's `policy.py` names its image: a base, the packages `requirements-policy.lock` pins, and the steps after
-them. Install the same on your machine before `sequence serve`. For pi05-droid, which deploys on an L4 and holds about
-17 GiB of memory while it loads, on a Linux machine with an NVIDIA GPU:
+them. Install the same on your machine before `sequence serve`; where the template's README has the lines for it, as
+gr00t-droid's has, use those. For pi05-droid, which deploys on an L4 and holds about 17 GiB of memory while it loads,
+on a Linux machine with an NVIDIA GPU:
 
 ```bash
 uv venv --python 3.11 && . .venv/bin/activate
@@ -2889,8 +2892,43 @@ export SEQUENCES_API_KEY=...
 sequence serve
 ```
 
+The same lines install pi05-droid-qwen. Another template's `policy.py` names the Python its lock is made for, mostly
+`python="3.12"`: give `uv venv` that one. Where the lock's `torch` ends in `+cu128` or `+cu130`, it is a build PyPI does
+not have, and the line that installs the lock names PyTorch's own two pages. For abc-vla-yam, whose image installs its
+lock and nothing after it:
+
+```bash
+uv venv --python 3.12 && . .venv/bin/activate
+uv pip install sequence-ai "uv>=0.12.22"
+sequence init abc-vla-yam my_vla_user && cd my_vla_user
+echo hf-xet > left_out_user.txt
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock \
+    --find-links https://download.pytorch.org/whl/torch/ --find-links https://download.pytorch.org/whl/torchvision/
+export SEQUENCES_API_KEY=...
+sequence serve
+```
+
+Leave the two pages out for any other lock, such as pi05-droid's: uv would take a build for another card from them, and
+stop at its hash.
+
 The first `sequence serve` downloads the weights; the template's README says how large they are, under Weights. The
 server is ready when it prints `ready`: the robot's `connect()` waits for that, 10 minutes at most.
+
+## On a Mac
+
+toy-policy, act and smolvla run on a Mac too, on its CPU; the others need an NVIDIA GPU. Each answer takes longer there
+than on a GPU, smolvla's by a second or more, and an arm may stand still until it comes. The lock also pins what a Linux
+machine's `torch` brings for a GPU, which has no build for a Mac: leave that out.
+
+```bash
+uv venv --python 3.12 && . .venv/bin/activate
+uv pip install sequence-ai "uv>=0.12.22"
+sequence init act my_act_user && cd my_act_user
+(echo hf-xet; grep -oE '^(nvidia-|cuda-|triton)[a-z0-9-]*' requirements-policy.lock) > left_out_user.txt
+uv pip install --excludes left_out_user.txt --no-deps --require-hashes -r requirements-policy.lock
+```
+
+The template's README goes on from there: act is trained on your recordings first, then served.
 
 ## Try it on a CPU
 
@@ -3001,7 +3039,7 @@ pip install sequence-ai
 answers them in one forward pass:
 [How do I use the inference components with openpi, LeRobot or GR00T?](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-use-the-inference-components-with-openpi-lerobot-or-gr00t.md#openpi-and-lerobot-more-than-one-robot-on-a-gpu)
 says what it does. One observation at a time needs no `infer_batch`: `@sequence_ai.infer` returns
-`self.policy_user.infer(observation_user)`. The policy's JAX model compiles each listed batch size once, in the warm-up
+`self.policy_user.infer(observation_user)`. The policy's JAX model compiles each batch size it runs once, in the warm-up
 on its sample. A PyTorch checkpoint runs its observations one by one. Every default of [What is on by
 default](https://github.com/General-Sequences/sequence-ai/blob/main/docs/what-is-on-by-default.md) applies: the robot sends each 224×224 picture as it is, every pixel, and the policy
 reads that very array; `connect(url, pictures="keyframes")` sends each as a lossy video keyframe instead, to save upload.
@@ -3602,12 +3640,19 @@ sequence train my_act_user --dataset ./demos
 sequence serve my_act_user --weights my_act_user-trained
 ```
 
-Six larger ones, trained on many robots before yours, come with an arm that reads the dataset of a robot like theirs:
+These larger templates learn from recordings of the robots listed below. Each README gives its training command and
+the cameras and control units it reads.
 
 - [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
   DROID's cameras
 - [molmoact2-yam](https://generalsequences.com/templates/molmoact2-yam/): Ai2's MolmoAct2, for two YAM arms
+- [flux-3-action-so101](https://generalsequences.com/templates/flux-3-action-so101/): Black Forest Labs' FLUX 3 Action,
+  for an SO-101
+- [flux-3-action-droid](https://generalsequences.com/templates/flux-3-action-droid/): Black Forest Labs' FLUX 3 Action,
+  for a Franka Panda with DROID's cameras
+- [praxis-1-droid](https://generalsequences.com/templates/praxis-1-droid/): Runway's Praxis-1, for a Franka Panda with
+  DROID's cameras
 - [gr00t-droid](https://generalsequences.com/templates/gr00t-droid/): NVIDIA's GR00T N1.7, for a Franka Panda with
   DROID's cameras
 - [pi05-droid](https://generalsequences.com/templates/pi05-droid/): Physical Intelligence's π0.5, for a Franka Panda
@@ -3621,7 +3666,8 @@ sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
 sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
 ```
 
-Each needs what its image installs too, and its README says which cameras and numbers it reads.
+Install what the template's image installs. The MolmoAct2 example uses its arm to read the recording. The two FLUX
+templates and Praxis-1 DROID read their required dataset columns directly, so their training commands omit `--arm`.
 
 ## The loss
 
@@ -3877,6 +3923,11 @@ class Towels_user:
 A network that the training changes, such as a critic or a target network, is made in both: `sequence serve` refuses the
 trained policy where one of them has no place. A teacher that nothing changes can be made there.
 
+A policy that starts its own inference engine can declare `pending_trained_weights=False` on its constructor.
+When `sequence serve` will apply a training checkpoint on top of the base weights, it passes `True`. The policy can
+then start its engine at the end of `@sequence_ai.trained`, once those weights are ready. A checkpoint that already
+contains the full model starts in the constructor.
+
 ## A policy that answers in JAX
 
 What is trained is a torch module. A policy that answers with something else, in JAX, TensorFlow or an engine of its
@@ -3959,6 +4010,39 @@ the action of the same name does, from an encoder that stopped or a gripper that
 that do not say what the robot was asked to do. A training names the former as it begins. A policy that reads its task
 is given none for the latter, and a training through an arm says so. To leave episodes out, label them a failure with
 [`sequence data label`](#failures); in a dataset with no labels, label all of it a success first.
+
+It says so too where an action stands a row late: beside the frame that was seen after it was sent, or where the action
+is only the robot's own state again. A training on that runs to its end and its loss goes down, and the robot falls short
+of what it reaches for. Its log says it as it begins. Where it cannot tell, as of an arm that follows slowly, it says
+nothing: that is no word that the dataset is right. This puts each action beside the frame it was sent from:
+
+```python
+import pathlib
+
+import numpy as np
+import pyarrow as pa                                            # pip install "sequence-ai[data]"
+import pyarrow.parquet as pq
+
+for path in pathlib.Path("demos/data").glob("*/*.parquet"):
+    rows = pq.read_table(path)
+    action, episode = np.stack(rows["action"].to_numpy()), rows["episode_index"].to_numpy()
+    same = np.flatnonzero(episode[1:] == episode[:-1])          # every row but the last of an episode
+    action[same] = action[same + 1]
+    kind = rows.schema.field("action")
+    put = rows.set_column(rows.column_names.index("action"), kind, pa.array(list(action), kind.type))
+    pq.write_table(put, path)
+```
+
+There too it says when the wrist cameras of a robot with two arms look swapped: only the robot's own left arm moves, and
+the camera named for its right one moves with it. It says in which episodes and when, for you to look. If they are, name
+each as the other to train:
+
+```bash
+sequence train towels --dataset ./demos --camera left_wrist=right_wrist --camera right_wrist=left_wrist
+```
+
+As it starts, the training says by which name your robot must send each of them. Of several datasets, it swaps the two
+names only in those that look swapped, and says which. Where none looks swapped, it swaps them in all.
 
 `sequence volume put demos ./demos` keeps a dataset on [General Sequences](https://generalsequences.com/docs/datasets/),
 where its episodes are listed and played.
@@ -5215,6 +5299,7 @@ loop in about fifty lines, on a simulated clock.
 |---|---|
 | `measure`, `Table`, `Served`, `SizeFailed` | the time a batch of each listed size takes, and its GPU memory where the server measured it (`Table.vram_mb`) |
 | `playback` | a policy's `hz`, N and k as `play_s`, `buffer_s`, `step_s` (and `wait_s`) |
+| `too_slow` | whether a batch of a size answers no robot in time, however near its server it is: a server that times its sizes from the smallest up may stop there |
 | `per_replica` | the capacity of a replica whose robots all have the same RTT |
 | `in_time`, `on_a_clock`, `starts`, `kept_only` | whether robots with these RTTs are answered in time, over the starts; one run on the clock; the starts a number of robots is run from; on one thread, answer only the verdicts already kept and raise `NotKept` for the rest, so a server's loop never runs the clock |
 | `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower; `at_most`: the seating of no more robots than that, whose `seat` asks only whether those it is given fit |
@@ -5763,7 +5848,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`). Like every request, it carries the server's token, else `401` | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
-| Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@sequence_ai.sample` |
+| Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, before `/ping` says ready. Where it seats robots, eleven times, and no size past the first that no robot could wait for; `GET /example` hands it out | leave out `@sequence_ai.sample` |
 | Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB), what any policy put in `$SEQ_COMPILED_DIR` (`~/.cache/sequence-ai/compiled`) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks none of it again ([what it keeps](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
@@ -5829,6 +5914,9 @@ sequence-ai check: http://127.0.0.1:8000
 A `no` line says what is off and why, and a `slow` one that answers take longer than your policy leaves for them, and
 what to do. The check sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes `--observation FILE` for a server
 that hands out no example. It exits 0 when no line says `no`.
+
+On the platform, run `sequence check my_policy_user`. With an account key it uses a saved sample when available.
+`--observation FILE` sends your own input instead, including with a key that only runs policies.
 
 ## Why each part is on
 

@@ -101,6 +101,12 @@ class Batcher:
         self.sent: collections.Counter = collections.Counter()
         self.reruns = 0
 
+    def at_most(self, size: int) -> None:
+        """From now on, batches of the listed sizes up to `size` alone: a larger one was never run, and a model that
+        meets a new shape while it serves may compile for it, every call waiting meanwhile."""
+        self._sizes = [n for n in self._sizes if n <= size]
+        self._max = self._sizes[-1]
+
     async def __call__(self, item: Any, key: Any = None) -> Any:
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()

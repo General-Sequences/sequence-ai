@@ -159,6 +159,7 @@ loop in about fifty lines, on a simulated clock.
 |---|---|
 | `measure`, `Table`, `Served`, `SizeFailed` | the time a batch of each listed size takes, and its GPU memory where the server measured it (`Table.vram_mb`) |
 | `playback` | a policy's `hz`, N and k as `play_s`, `buffer_s`, `step_s` (and `wait_s`) |
+| `too_slow` | whether a batch of a size answers no robot in time, however near its server it is: a server that times its sizes from the smallest up may stop there |
 | `per_replica` | the capacity of a replica whose robots all have the same RTT |
 | `in_time`, `on_a_clock`, `starts`, `kept_only` | whether robots with these RTTs are answered in time, over the starts; one run on the clock; the starts a number of robots is run from; on one thread, answer only the verdicts already kept and raise `NotKept` for the rest, so a server's loop never runs the clock |
 | `Seating` | `fit`: the largest batch that answers one robot in time; `seat`: the capacity, and which robots are over it; `seat_banded`: the same, its free seats those the replica still has with batches 5% slower, so a model timed again is less likely to get another number; `slower`: the seating with every batch a factor slower; `at_most`: the seating of no more robots than that, whose `seat` asks only whether those it is given fit |

@@ -1,16 +1,18 @@
 # Train it on the user's data
 
-`sequence train <folder> --dataset <dataset>` trains the same class on this machine, by a loss and an optimizer you add
-to `seq_policy.py`, on a LeRobot dataset. On the user's own machine it costs nothing; on a GPU they added, its hours are
-billed until it is removed. It takes the GPU for hours: ask before the long run.
+`sequence train <folder> --dataset <dataset>` trains a policy locally on LeRobot data using its loss and optimizer in
+`seq_policy.py`. A rented GPU is billed until removed. Ask before a long run.
 
-Some official templates have their loss already. `act` learns one task on any robot arm: `sequence init act <folder>`,
-then `sequence train <folder> --dataset <dataset>`. molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
-gr00t-droid, pi05-droid and pi05-droid-qwen (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms) are
-trained the same way, with the arm of their folder: `--arm ./<folder>/arm`. For any other policy:
+`act` learns one task on any arm. Run `sequence init act <folder>`, then the training command above. For SO-100 or
+SO-101 use `molmoact2-so101`, or `flux-3-action-so101` on SO-101. For two YAM arms use `molmoact2-yam`. For a Franka Panda
+with DROID cameras use `molmoact2-droid`, `gr00t-droid`, `pi05-droid`, `pi05-droid-qwen`, `flux-3-action-droid`
+or `praxis-1-droid`.
 
-Call the repository's own loss, with its own preprocessing, as `infer` calls its model. Find these in its training code
-and its config, and show the user each with file and line:
+Use the template README's training command, including `--arm` only where shown. Both FLUX templates and Praxis-1 DROID
+read their required dataset columns directly.
+
+For other policies, use the repository's loss and preprocessing just as `infer` uses its model. Find both in the
+training code and config, and show the user the file and line for each.
 
 | Find | Look at |
 |---|---|
@@ -58,9 +60,8 @@ and its config, and show the user each with file and line:
   stand: `skip_idle_start=True` in `@sequence_ai.loss` leaves those steps out.
 - **Failures are left out** where the dataset labels them, unless the loss takes `success`, one a frame. To label them:
   `sequence data label <dataset> 3 7 12-20 --failed`, and the others with `--success`.
-- **To test it on episodes it did not learn from**, `--hold-out 5` keeps 5 out, and the run ends with how far each number
-  of the policy's actions is from what was done in them, before the training and after it. It shows a training that went
-  wrong, not how often the robot finishes the task. It takes the GPU a few minutes more.
+- **`--hold-out 5`** reserves 5 episodes and compares each action component's error before and after training. Allow a
+  few extra GPU minutes and measure task completion separately.
 - **To let the user see it**, `sequence volume put <volume> hf://<org>/<repo>`, or a folder in its place, keeps it on
   the platform, its episodes played at https://app.generalsequences.com/datasets/. Storage past 100 GB is billed.
 - **Where its training step is not one batch and one step of the optimizer** - gradients added up over batches, a critic
@@ -96,9 +97,8 @@ sequence deploy <folder> --weights <name>-trained --gpu <card>
 
 ## On the platform instead
 
-Where this machine has no GPU that holds it, the same command with `--gpu` trains it on the platform. That costs
-money: end your turn with the card, its price in `sequence gpus`, CPU and memory billed on top, and the most it may
-spend, and wait for a yes.
+If the model does not fit locally, add `--gpu` to train on the platform. Before starting, ask the user to approve the
+card, its price from `sequence gpus`, the CPU and memory charges, and the spending cap.
 
 ```bash
 sequence volume put <volume> ./demos_user

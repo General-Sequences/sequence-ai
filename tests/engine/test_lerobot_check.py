@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -17,10 +18,11 @@ av = pytest.importorskip("av")
 
 from sequence_ai._core.dataset import _replaceable  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes  # noqa: E402
-from sequence_ai.engine.lerobot_check import check  # noqa: E402
+from sequence_ai.engine.lerobot_check import check, names_in  # noqa: E402
 from sequence_ai.engine.lerobot_writer import Writer  # noqa: E402
 from sequence_ai.errors import InvalidRequest, MissingPackage  # noqa: E402
 
+ROOT = Path(__file__).resolve().parents[2]
 FPS, LENGTHS = 20, (40, 30, 50)
 STARTS = [0, 40, 70, 120]
 _TOP = "observation.images.top"
@@ -514,7 +516,12 @@ def held(folder, column, at, value, episodes, names=None):
     (["pos", "pos"], ["pos", "pos"], [1], []),
     (None, None, [1], []),                                       # which number moves which joint is not known then
     (["motor_0", "motor_1"], ["motor_0", "motor_1"], [1], []),   # what LeRobot calls numbers it knows no names of
-], ids=["one episode", "every episode", "of another name", "one name twice", "of no name", "of their places' names"])
+    ([["pan.pos", "lift.pos"]], [["lift.pos", "pan.pos"]], [1], [       # as ALOHA datasets on the Hub have them
+        (1, "observation.state[1] (lift.pos) stays at 0 all along, while action[0] goes from 40 to 69")]),
+    ({"lift.pos": 1, "pan.pos": 0}, {"lift.pos": 0, "pan.pos": 1}, [1], [      # and HIL-SERL's, each with its place
+        (1, "observation.state[1] (lift.pos) stays at 0 all along, while action[0] goes from 40 to 69")]),
+], ids=["one episode", "every episode", "of another name", "one name twice", "of no name", "of their places' names",
+        "a list in a list", "with their places"])
 def test_a_joint_that_is_read_as_still_while_it_is_told_to_move_is_worth_a_look(tmp_path, state, action, still, says):
     """An encoder that stopped, or a cable that came off: its robot moves, and the policy learns that it does not."""
     folder = dataset(tmp_path / "d")
@@ -565,6 +572,187 @@ def test_a_joint_is_told_by_its_name_in_what_a_robot_recorded(tmp_path):
     (folder / "meta/capture.json").write_bytes(bytes(99))                   # laid out, and not read yet
     found = check(folder)
     assert found.wrong == [] and found.suspicious == []
+
+
+# --- an action written a row late -------------------------------------------------------------------------------------
+JOINTS = [f"joint_{i}.pos" for i in range(6)]
+
+
+def paths(episodes=6, steps=200):
+    """Where a person's hand leads six joints, episode by episode: from rest, and never twice the same."""
+    turns = np.random.default_rng(3)
+    for _ in range(episodes):
+        pace = np.cumsum(turns.normal(0, 0.4, (steps, len(JOINTS))), axis=0)
+        yield np.cumsum(pace - pace.mean(axis=0) * np.linspace(0, 1, steps)[:, None], axis=0) * 0.1
+
+
+def followed(sent, share, noise=0.0):
+    """Where a robot is at each step that is sent these targets, each from that step on: it goes `share` of the way
+    there by the next."""
+    turns, at, seen = np.random.default_rng(5), sent[0].copy(), []
+    for target in sent:
+        seen.append(at + turns.normal(0, noise, at.shape))
+        at = at + share * (target - at)
+    return np.array(seen)
+
+
+def wrote(folder, pairs, names=JOINTS, sent_names=None):
+    """A dataset of (the state, the action) of each episode, as another recorder writes one."""
+    with Writer(folder, fps=FPS, about={"action": [[name] for name in sent_names or names]}) as out:
+        for seen, sent in pairs:
+            for state, action in zip(seen, sent):
+                out.add(dict(zip(names, map(float, state))), [float(x) for x in action], task="fold")
+            out.end_episode()
+    return folder
+
+
+def late(pairs):
+    """The same, each action written with the row after its own."""
+    return [(seen[1:], sent[:-1]) for seen, sent in pairs]
+
+
+@pytest.mark.parametrize("share", [0.45, 0.9], ids=["half the way by each step", "nearly all of it"])
+def test_an_action_written_a_row_late_is_worth_a_look(tmp_path, share):
+    """Its training runs to the end and its loss goes down, and the robot falls short of what it reaches for."""
+    pairs = [(followed(sent, share, 0.002), sent) for sent in paths()]
+    assert check(wrote(tmp_path / "right", pairs)).suspicious == []
+    found = check(wrote(tmp_path / "late", late(pairs)))
+    (only,) = found.suspicious
+    assert found.wrong == [] and only["episode"] is None and only["why"] == found.late
+    assert re.fullmatch(r"action is a row late: what the robot does after a frame is what the next frame's action says "
+                        r"\(\d+% off\), not its own \(\d+% off\)\. A policy learns every move a frame late from it, "
+                        r"and its robot falls short\. Move each action up one row: "
+                        r"the one at frame 1 belongs to frame 0",
+                        found.late), found.late
+    assert Episodes(tmp_path / "late", hz=FPS, horizon=5).late == found.late
+
+
+def test_an_action_is_put_in_its_own_row_by_what_the_docs_say(tmp_path, monkeypatch):
+    page = (ROOT / "docs/how-do-i-train-a-policy-on-my-own-data.md").read_text()
+    puts = next(code for code in re.findall(r"^```python\n(.*?)^```", page, re.S | re.M) if "action[same + 1]" in code)
+    monkeypatch.chdir(tmp_path)
+    pairs = [(followed(sent, 0.45), sent) for sent in paths()]
+    for name, was in (("late", late(pairs)), ("again", [(sent, sent) for _, sent in pairs])):
+        folder = wrote(tmp_path / "demos", was)
+        assert check(folder).late, name
+        exec(compile(puts, "the docs", "exec"), {})
+        found = check(folder)
+        assert found.wrong == [] and found.suspicious == [], name
+        shutil.rmtree(folder)
+
+
+def test_an_action_that_is_the_state_again_is_worth_a_look(tmp_path):
+    pairs = [(sent, sent) for sent in paths()]
+    found = check(wrote(tmp_path / "all", pairs))
+    says = ("it says where the robot is, not where it goes. A policy learns every move a frame late from it, and its "
+            "robot falls short or stands still. Move each action up one row: the one at frame 1 belongs to frame 0")
+    assert [each["why"] for each in found.suspicious] == [f"action is observation.state again in every episode: {says}"]
+    # of some episodes alone, which
+    some = [pair if n in (1, 4) else (followed(pair[1], 0.45), pair[1]) for n, pair in enumerate(pairs)]
+    found = check(wrote(tmp_path / "some", some))
+    assert found.late == f"action is observation.state again in 2 of 6 episodes (1, 4): {says}"
+    # and where it is the state of the frame after, it is where the robot goes
+    assert check(wrote(tmp_path / "next", [(sent[:-1], sent[1:]) for sent in paths()])).suspicious == []
+
+
+def quiet(sent):
+    return np.repeat(sent[:1], len(sent), axis=0)
+
+
+@pytest.mark.parametrize("made, names, sent_names", [
+    (lambda sent: (followed(sent, 0.45)[:-1], sent[1:]), JOINTS, None),
+    (lambda sent: (followed(sent, 0.05, 0.02)[1:], sent[:-1]), JOINTS, None),
+    (lambda sent: (followed(sent, 0.2) - 3.0, sent), JOINTS, None),
+    (lambda sent: (quiet(sent), quiet(sent)), JOINTS, None),
+    (lambda sent: (quiet(sent), sent), ["a", "b", "c", "d", "e", "f"], ["g", "h", "i", "j", "k", "l"]),
+    (lambda sent: (followed(sent, 0.45)[1:], np.diff(sent, axis=0)), JOINTS, None),
+    (lambda sent: (followed(sent, 0.45)[1:], sent[:-1]), JOINTS, [f"motor_{i}" for i in range(6)]),
+    (lambda sent: (followed(sent, 0.45)[1:], sent[:-1]), [f"gripper_joint_{i}" for i in range(6)], None),
+    (lambda sent: (followed(sent, 0.45)[1:], sent[:-1]), ["x", "y", "z", "roll", "pitch", "yaw"], None),
+    (lambda sent: (np.hstack([followed(sent, 0.45)[:, :3], sent[:, 3:]]), sent),
+     [*JOINTS[:3], "left_eef_pos_x_m", "left_eef_pos_y_m", "left_eef_rot_euler_z_rad"], None),
+], ids=["a row early", "a row late, of an arm that hardly follows", "that never gets there", "that stands still",
+        "of other joints", "steps, not places", "of no name", "of grippers", "of a hand's pose",
+        "with a hand's pose as it was read"])
+def test_nothing_is_said_of_an_action_that_is_not_surely_a_row_late(tmp_path, made, names, sent_names):
+    """Said of a dataset that is right, it would have its owner put it wrong."""
+    assert check(wrote(tmp_path / "d", [made(sent) for sent in paths()], names, sent_names)).late == ""
+
+
+def test_an_action_put_together_from_where_the_robot_is_belongs_to_its_own_row(tmp_path):
+    """As a policy's that answers steps from the state it reads: the arm's own shaking is in the action after it."""
+    turns, pairs = np.random.default_rng(9), []
+    for path in paths():
+        at, seen, sent = path[0].copy(), [], []
+        for step in np.diff(path, axis=0):
+            seen.append(at)
+            sent.append(at + step * 2)
+            at = at + (sent[-1] - at) * 0.5 + turns.normal(0, 0.05, at.shape)
+        pairs.append((np.array(seen), np.array(sent)))
+    assert check(wrote(tmp_path / "d", pairs)).late == ""
+
+
+def test_a_robot_that_stands_and_is_told_to_be_where_it_is_has_no_action_that_is_its_state_again(tmp_path):
+    """As one that a person steps by a key: it goes a little on from where it is, now and then."""
+    pairs = []
+    for turn in range(4):
+        steps = np.zeros((400, len(JOINTS)))
+        steps[50 + turn::97] = 0.5
+        seen = np.cumsum(np.vstack([np.zeros(len(JOINTS)), steps[:-1]]), axis=0)
+        pairs.append((seen, seen + steps))
+    assert check(wrote(tmp_path / "d", pairs)).late == ""
+    # and one that leaps once, its action where it is at the next frame
+    leaps = [np.repeat([[0.0] * 6, [1.0 + n] * 6], [250 + n, 150], axis=0) for n in range(4)]
+    assert check(wrote(tmp_path / "leaps", [(at[:-1], at[1:]) for at in leaps])).late == ""
+
+
+@pytest.mark.parametrize("driven", [[2], [0, 2], []], ids=["one joint", "two joints", "the gripper alone"])
+def test_the_joints_that_nobody_steps_are_told_to_be_where_they_are_and_that_is_no_copy(tmp_path, driven):
+    """Only joints moved by a stick or a policy are told to go further from where they are.
+    In an episode in which none is, each shakes a little, as it does in all of them."""
+    turns, pairs = np.random.default_rng(4), []
+    for episode in range(8):
+        of = driven if episode < 6 else []
+        at, seen, sent = np.zeros(len(JOINTS)), [], []
+        for step in range(300):
+            seen.append(at + turns.normal(0, 1e-3, at.shape))
+            goal = seen[-1].copy()
+            goal[of] += 0.02 * np.sin((step + 40 * episode) / 30)
+            sent.append(goal)
+            at = at.copy()
+            at[of] += 0.4 * (goal[of] - at[of])
+        pairs.append((np.array(seen), np.array(sent)))
+    if not driven:                                  # beside one in which all of them are led somewhere
+        pairs += [(followed(path, 0.45), path) for path in paths(episodes=2)]
+    found = check(wrote(tmp_path / "d", pairs))
+    assert found.late == "" and found.late_episodes == ()
+
+
+def test_an_episode_in_which_one_joint_is_led_is_no_copy_of_its_state_however_many_others_are(tmp_path):
+    """Those are told to be where they are read to be, as of an arm that is stepped a joint at a time, and sags."""
+    path, *others = paths(episodes=4, steps=300)
+    seen = path.copy()
+    seen[:, 2] = followed(path, 0.45)[:, 2]
+    found = check(wrote(tmp_path / "d", [(seen, path), *((followed(sent, 0.45), sent) for sent in others)]))
+    assert found.late == "" and found.late_episodes == ()
+
+
+def test_frames_missing_from_a_recording_are_not_taken_for_a_late_action(tmp_path):
+    """Over a gap the state and the action leap in one row, as if the robot had been there before it was told."""
+    pairs = []
+    for sent in paths(steps=600):
+        seen = followed(sent, 0.2)
+        kept = np.ones(len(sent), bool)
+        for begin in range(60, 560, 100):
+            kept[begin:begin + 40] = False
+        pairs.append((seen[kept], sent[kept]))
+    assert check(wrote(tmp_path / "d", pairs)).late == ""
+
+
+def test_nothing_is_said_of_so_few_frames(tmp_path):
+    pairs = late([(followed(sent, 0.45), sent) for sent in paths(episodes=2)])
+    assert check(wrote(tmp_path / "late", pairs)).late == ""
+    assert check(wrote(tmp_path / "again", [(sent, sent) for sent in paths(episodes=1, steps=60)])).late == ""
 
 
 @pytest.mark.parametrize("version", ["v3.0", "v2.1"])
@@ -748,3 +936,12 @@ def test_who_drove_is_read_with_the_rest_of_a_file_in_the_one_read_it_has(tmp_pa
     assert check(folder).driven[1] is True
     frames = [columns for columns in opened if "action" in columns]
     assert len(frames) == 1 and "intervention" in frames[0]
+
+
+@pytest.mark.parametrize("raw", [
+    None, "ab", 3, {}, [], ["a", "b"], ("a", "b"), [["a", "b"]], [["a"], ["b", "c"]],
+    ["a", ["b", "c"]], {"motors": ["a", "b"]},
+    {"left": ["a"], "right": ["b"]}, {"motors": "a"}, {"b": 1, "a": 0}, {"b": "1", "a": "0"}, {"a": 1}], ids=str)
+def test_the_names_of_numbers_are_read_here_as_the_contract_reads_them(raw):
+    """The contract, sequence_ai.base, is not importable on a robot's Python 3.9: this is a copy of its names_in."""
+    assert names_in(raw) == pytest.importorskip("sequence_ai.base.contract.robot_io").names_in(raw)

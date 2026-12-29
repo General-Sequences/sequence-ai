@@ -508,6 +508,60 @@ def test_a_policy_without_a_torch_module_answers_as_the_one_that_was_trained(tmp
     assert torch.allclose(served.answer(STATE), wanted, atol=1e-5) and not torch.allclose(before, wanted, atol=1e-2)
 
 
+def test_an_external_engine_starts_once_with_the_weights_that_were_trained(tmp_path):
+    from types import SimpleNamespace
+
+    from safetensors.torch import save_file
+
+    from sequence_ai.base import SeqFlags
+    from sequence_ai.base.contract.policy import ImageSpec, PolicyRegistration, PolicySpec
+    from sequence_ai.engine.adapter import RegisteredAdapter
+
+    wanted = learned(tmp_path / "delta", LORA)
+    combined = tmp_path / "combined"
+    combined.mkdir()
+    save_file({}, combined / trained.FILE, metadata={"sequence_ai": json.dumps({"merged": True})})
+    starts = []
+    moved = 0.0
+
+    class Outside(Numbers):
+        def __init__(self, *, training=False, pending_trained_weights=False):
+            super().__init__(training=training, moved=moved)
+            if not training and not pending_trained_weights:
+                self.start()
+
+        def start(self):
+            starts.append(self.answer(STATE))
+
+        @takes
+        def take(self, changed):
+            super().take(changed)
+            self.start()
+
+    spec = PolicySpec(name="outside", gpu="cpu", image=ImageSpec(base="python:3.12-slim"))
+    reg = PolicyRegistration(spec=spec, handler_ref=f"{__name__}:Outside", bindings={SeqFlags.INFER: "answer"})
+
+    def adapter():
+        return RegisteredAdapter(Outside, SimpleNamespace(registration=reg, cls=Outside))
+
+    before = Numbers().answer(STATE)
+    adapter().load(None)
+    adapter().load(None, trained=combined)
+    adapter().load(None, training=True)
+    assert len(starts) == 2 and all(torch.equal(loaded, before) for loaded in starts)
+
+    served = adapter()
+    moved = 0.01
+    with pytest.raises(InvalidRequest, match="is not what it was before the training"):
+        served.load(None, trained=tmp_path / "delta")
+    assert len(starts) == 2 and served.built is None
+
+    moved = 0.0
+    served.load(None, trained=tmp_path / "delta")
+    served.load(None, trained=tmp_path / "delta")
+    assert len(starts) == 3 and torch.allclose(starts[-1], wanted, atol=1e-5)
+
+
 def test_one_built_to_be_trained_has_them_laid_over_its_module(tmp_path):
     """As one that trains on from an earlier run is: what it answers with is there."""
     wanted, again = learned(tmp_path), Numbers(training=True)

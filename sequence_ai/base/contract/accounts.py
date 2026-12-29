@@ -36,7 +36,7 @@ class SecretRef(BaseModel):
 
 class SecretCreateRequest(BaseModel):
     """POST /v1/secrets — one name = one group of env values (e.g. planner = {PLANNER_API_KEY}).
-    `env` carries plaintext values; this is the WRITE-direction allow-list field (goal 15)."""
+    `env` carries plaintext values; this is the WRITE-direction allow-list field."""
 
 
 
@@ -63,7 +63,7 @@ class SecretInfo(BaseModel):
 
 class BootstrapResponse(BaseModel):
     """What a worker receives when it starts — everything it needs to serve direct TLS `/act`. `direct_secret` + `tls_key` are DOWN-direction platform secrets; `env` is the
-    WRITE-direction injection of the policy's declared user secrets into its subprocess (goal 15)."""
+    WRITE-direction injection of the policy's declared user secrets into its subprocess."""
 
 
 

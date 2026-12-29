@@ -37,6 +37,7 @@ import json
 import math
 import mmap
 import os
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -60,6 +61,7 @@ from .lerobot_check import (
     check,
     columns_named,
     data_files,
+    names_of,
     no_action,
     observed,
     one_number,
@@ -78,6 +80,99 @@ _LIMITS = ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_b
 # how many videos stay open, whichever threads read them: each is a file open, where a Mac's shell gives a process 256,
 # and megabytes of decoded pictures
 _OPEN_VIDEOS = 64
+_NO_POSITION = re.compile(r"delta|relative|offset|velocity")     # in what `mode` calls an action, whatever else it says
+_JOINT_VECTORS = ("observation.state", "action")
+_GRIPPER_OVERRUN = 0.2                 # a gripper can move a little past its recorded stops
+_PERCENT_OPENINGS = {"%", "pct", "percent", "percentage", "0-100", "0..100", "0 to 100", "range_0_100",
+                     "-100..100", "-100 to 100", "range_m100_100"}
+
+
+class _JointLayout(NamedTuple):
+    names: dict[str, tuple]                 # {each vector: what the recording calls its joints}
+    radians: list[int]
+    radians_limit: float | None
+    grippers: list[int]
+
+
+def _absolute(action: Mapping) -> bool:
+    """Whether what an action column says of its `mode` leaves its numbers positions, and no steps from one."""
+    mode = action.get("mode")
+    said = mode.strip().lower() if isinstance(mode, str) else ""
+    return said in ("", "none", "unknown", "unspecified") or (
+        said.startswith(("position", "absolute")) and _NO_POSITION.search(said) is None)
+
+
+def _from_one(joints: Iterable[str], *, first: int = 1) -> list[str]:
+    """These joints as i2rt's driver and raiden count them, from 1, where they are counted from `first`: left_joint_0 is
+    left_joint_1, and left_joint1 is it too."""
+    return [re.sub(r"joint_?(\d+)$", lambda at: f"joint_{int(at[1]) + 1 - first}", joint) for joint in joints]
+
+
+def _joint_layout(folder: Path, features: Mapping, recipe: Mapping, action_column: str) -> _JointLayout | None:
+    """Check the vector headers before any retiming or training on the alternate named layout."""
+    layout = recipe.get("joint_layout")
+    if not isinstance(layout, Mapping):
+        return None
+    order, widths = layout.get("joint_order"), recipe.get("widths")
+    if not isinstance(order, (list, tuple)) or not order or not all(isinstance(joint, str) for joint in order):
+        return None
+    shapes = {column: features.get(column, {}).get("shape") for column in _JOINT_VECTORS}
+    alternate = [len(order)] in shapes.values()
+    widths = widths if isinstance(widths, Mapping) else {}
+    needed = dict.fromkeys(_JOINT_VECTORS, len(order)) if alternate else widths
+    for column, shape in shapes.items():
+        width = needed.get(column)
+        if width is not None and shape != [width]:
+            raise InvalidRequest(f"{folder}: {column} needs {width} numbers per frame. Choose a recording whose "
+                                 "observation.state and action use the same training layout.")
+    if not alternate:
+        return None
+    if action_column != "action":
+        raise InvalidRequest(f"{folder}: the alternate joint layout must be trained using the action column.")
+
+    target = tuple(joint.removesuffix(".pos") for joint in order)
+    positions = {}
+    for kind in ("radians", "grippers"):
+        names = layout.get(kind)
+        names = names if isinstance(names, (list, tuple)) else ()
+        positions[kind] = [i for i, joint in enumerate(order) if joint in names]
+    radians, grippers = positions["radians"], positions["grippers"]
+    for column in _JOINT_VECTORS:
+        feature = features[column]
+        actual = tuple(joint.removesuffix(".pos") for joint in names_of(feature))
+        if actual != target and _from_one(actual) != _from_one(target, first=0):
+            raise InvalidRequest(f"{folder}: {column} must give joint names in the order {', '.join(target)}.")
+        units = feature.get("units")
+        units = [units] * len(order) if isinstance(units, str) else units
+        units = units if isinstance(units, list) else ()
+        words = [unit.strip().lower() if isinstance(unit, str) else "" for unit in units]
+        if any(unit not in ("", "rad", "radian", "radians") for i, unit in enumerate(words) if i in radians):
+            raise InvalidRequest(f"{folder}: {column} must record its joint positions in radians.")
+        if any(unit in _PERCENT_OPENINGS for i, unit in enumerate(words) if i in grippers):
+            raise InvalidRequest(f"{folder}: {column} records gripper openings as percentages. "
+                                 "Use openings from 0 to 1.")
+    if not _absolute(features["action"]):
+        raise InvalidRequest(f"{folder}: action must give absolute joint positions.")
+    limit = layout.get("radians_limit")
+    limit = limit if type(limit) in (int, float) and 0 < limit < math.inf else None
+    return _JointLayout({column: names_of(features[column]) for column in _JOINT_VECTORS}, radians, limit, grippers)
+
+
+def _check_joint_ranges(folder: Path, column: str, values: np.ndarray, episodes: np.ndarray,
+                        layout: _JointLayout) -> None:
+    """InvalidRequest for a number of a named joint that cannot be one, which says the first: whose it is, and in which
+    of the `episodes`, one a row."""
+    limit, past = layout.radians_limit, _GRIPPER_OVERRUN
+    held, turns, openings = np.isfinite(values), np.zeros(values.shape[1], bool), np.zeros(values.shape[1], bool)
+    turns[layout.radians], openings[layout.grippers] = limit is not None, True
+    for wrong, why in ((~held, "must give finite joint positions and gripper openings"),
+                       (turns & (np.abs(values) > (limit or 0)),
+                        f"has joint positions outside ±{limit or 0:g} radians"),
+                       (openings & ((values < -past) | (values > 1 + past)), "has gripper openings outside 0 to 1")):
+        if wrong.any():
+            row, joint = np.argwhere(wrong)[0]
+            raise InvalidRequest(f"{folder}: {column} {why}: {layout.names[column][joint]} is {values[row, joint]:g} "
+                                 f"in episode {episodes[row]}.")
 
 
 class Learned(NamedTuple):
@@ -102,22 +197,29 @@ class Episodes:
     def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int,
                  cameras: Optional[Mapping[str, str]] = None, action_column: str | None = None,
                  state_column: str | None = None, camera_columns: set[str] | None = None,
-                 videos: bool = True, recording_fps: int | None = None) -> None:
+                 videos: bool = True, recording_fps: int | None = None,
+                 resample_next_state_actions: bool = False, training_data: Mapping | None = None) -> None:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
         `cameras`: {the name the policy, or the arm it is read with, has for a camera: the dataset's own for it}, for
         those it is read under another name (default: none). `camera_columns` gives the views that the policy reads,
         defaulting to all. `videos=False`: of one whose videos are not here, everything but them. InvalidRequest, saying
         why, for a folder that is no dataset, one whose rate `hz` does not divide, one with no episode to train on, or
-        no such camera. `recording_fps`: the only rate a policy trains on whose actions are each the state of the next
-        frame: of a faster recording, that is less than one of its steps."""
+        no such camera. `recording_fps`: the rate a policy expects. `resample_next_state_actions` keeps complete steps
+        of that rate in a faster recording, if each action really is the state of the next source frame.
+        `training_data` can declare a named joint layout beside the policy's usual vector widths."""
         self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
         self.fps, features = float(self.info["fps"]), self.info["features"]
+        self._source_stride = 1
         if recording_fps is not None and abs((times := self.fps / recording_fps) - 1) > 1e-6:
+            multiple = times > 1 and abs(round(times) - times) <= 1e-6 * times
             copy = (f", or a copy of this one that keeps one frame in {times:g}, with each action set to the state of "
-                    "the next frame kept" if times > 1 and abs(round(times) - times) <= 1e-6 * times else "")
-            raise InvalidRequest(f"{folder} was recorded at {self.fps:g} fps, and this policy trains on "
-                                 f"{recording_fps} fps only. Use a recording at {recording_fps} fps{copy}.")
+                    "the next frame kept" if multiple else "")
+            self._rate_refusal = (f"{folder} was recorded at {self.fps:g} fps, and this policy trains on "
+                                  f"{recording_fps} fps only. Use a recording at {recording_fps} fps{copy}.")
+            if not (multiple and resample_next_state_actions and recording_fps == self.hz):
+                raise InvalidRequest(self._rate_refusal)
+            self._source_stride = round(times)
         self.stride = round(self.fps / hz) if math.isfinite(self.fps) else 0
         if self.stride < 1 or abs(self.stride * hz - self.fps) > 1e-6 * self.fps:
             meant = max(1, self.stride) * hz                # of a robot that runs late, at the policy's rate
@@ -125,14 +227,17 @@ class Episodes:
                 f"if its robot was to observe {meant:g} a second and ran late, write it again with sequence data "
                 f"export --fps {meant:g}" if self.exported and abs(self.fps - meant) < 0.15 * meant else
                 "train on a dataset whose frame rate is a whole multiple of the policy's hz"))
+        self.stride //= self._source_stride
         self.action_column = action_column or action_of(features)
         if action_column is not None and action_column not in features:
             raise InvalidRequest(f"{folder} has no action column named {action_column!r}")
         if self.action_column is None:
             raise InvalidRequest(f"{folder} has {no_action(features)}")
+        layout = _joint_layout(self.folder, features, training_data or {}, self.action_column)
         with _reading(self.folder):
             self._sent, self._sizes = self._sent_as(), recorded_sizes(features, read_capture(self.folder))
-            self._read(features, state_column=state_column, camera_columns=camera_columns, videos=videos)
+            self._read(features, state_column=state_column, camera_columns=camera_columns, videos=videos,
+                       joint_layout=layout)
             for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
                 values = self.numbers[column]
                 self.numbers[column] = values.reshape(len(values), *self._sent[column].get("shape", values.shape[1:]))
@@ -142,13 +247,20 @@ class Episodes:
     def _called(self, cameras: Mapping[str, str]) -> dict:
         """{a camera's column: the one an example has it under} of those of `cameras` that this dataset has. One it has
         under the name asked for, and not under the other, is as it is: for another of several datasets to have the
-        other (passed_by). So is each of a robot's recording, under the name its policy or its arm reads."""
-        if self.exported:
-            why = (f"{self.folder} gives each camera under the key its robot sent it by, which its policy or its arm "
-                   "reads: train on it with no other name for one")
-            self.passed_by = dict.fromkeys(cameras, why)
-            return {}
+        other (passed_by). A robot's recording keeps the keys its robot sent, which its policy or its arm reads: only
+        those that trade names with one another have each other's pictures."""
         its = {column.removeprefix(_CAMERA): column for column in self.cameras}
+
+        def one_way(name: str, own: str) -> str:
+            return (f"{self.folder} has a camera {name} of its own: to read its {own} as {name}, say which its {name} "
+                    "is read as too")
+
+        if self.exported:
+            traded = trades({name: own for name, own in cameras.items() if own in its})
+            self.passed_by = {name: one_way(name, own) if name in its and own in its else (
+                f"{self.folder} gives each camera under the key its robot sent it by, which its policy or its arm "
+                "reads: train on it with no other name for one") for name, own in cameras.items() if name not in traded}
+            cameras = traded
         called: dict = {}
         for name, own in cameras.items():
             if own not in its:
@@ -162,12 +274,10 @@ class Episodes:
             if column in called:
                 raise InvalidRequest(f"{self.folder} has one camera {own}, to be read as both "
                                      f"{called[column].removeprefix(_CAMERA)} and {name}")
-            called[column] = _CAMERA + name if column.startswith(_CAMERA) else name
+            called[column] = its.get(name) or (_CAMERA + name if column.startswith(_CAMERA) else name)
         for column, name in called.items():
             if name in self.cameras and name not in called:
-                name, own = name.removeprefix(_CAMERA), column.removeprefix(_CAMERA)
-                raise InvalidRequest(f"{self.folder} has a camera {name} of its own: to read its {own} as {name}, say "
-                                     f"which its {name} is read as too")
+                raise InvalidRequest(one_way(name.removeprefix(_CAMERA), column.removeprefix(_CAMERA)))
         return {column: name for column, name in called.items() if column != name}
 
     def __len__(self) -> int:
@@ -355,7 +465,8 @@ class Episodes:
 
     # --- the numbers of every frame ---------------------------------------------------------------------------------
     def _read(self, features: dict, *, state_column: str | None = None,
-              camera_columns: set[str] | None = None, videos: bool = True) -> None:
+              camera_columns: set[str] | None = None, videos: bool = True,
+              joint_layout: _JointLayout | None = None) -> None:
         with_numpy()
         try:
             import pyarrow as pa
@@ -365,7 +476,7 @@ class Episodes:
                                  hint="pip install 'sequence-ai[train]'") from None
 
         found = check(self.folder, videos=videos, action_column=self.action_column, state_column=state_column,
-                      camera_columns=camera_columns)
+                      camera_columns=camera_columns, strict_columns=_JOINT_VECTORS if joint_layout else ())
         self.left_out, self.unread, self._between = found.left_out(), found.unread, found.between
         own = observed(features)
         if state_column is not None:
@@ -391,7 +502,14 @@ class Episodes:
         table = pa.concat_tables(tables, promote_options="permissive")
 
         self.action = self._column(self.action_column, table)
-        self.numbers = {name: self._column(name, table) for name in numbers}
+        states = None
+        if joint_layout is not None:
+            if "observation.state" not in numbers:
+                raise InvalidRequest(f"{self.folder}: observation.state must give numeric joint positions.")
+            states = self._column("observation.state", table)
+            # Check the recorded rows while the intermediate frames and action targets are still here.
+            for column, values in (("observation.state", states), ("action", self.action)):
+                _check_joint_ranges(self.folder, column, values, table["episode_index"].to_numpy(), joint_layout)
         driven = self._column(*drove, table).reshape(-1) if drove else np.zeros(len(self.action), bool)
         index = table["episode_index"].to_numpy()
         unsaid = np.flatnonzero(~np.isin(driven, (0, 1)))
@@ -399,6 +517,22 @@ class Episodes:
             raise InvalidRequest(f"{self.folder}: {drove[0]} is neither true nor false at {len(unsaid):,} of its "
                                  f"frames, the first in episode {index[unsaid[0]]}: write at each whether a person "
                                  "drove it, or leave the column out")
+        self._action_rows = self._kept
+        if self._source_stride > 1:
+            frames, ahead = self._retimed_rows(table, index, states)
+            actions = frames + ahead
+            self._action_rows, self._kept = self._kept[actions], self._kept[frames]
+            self.action = self.action[actions]
+            if drove:
+                driven_count = np.r_[0, np.cumsum(driven, dtype=np.int64)]
+                driven = driven_count[frames + self._source_stride] - driven_count[frames] == self._source_stride
+            else:
+                driven = driven[frames]
+            table, index = table.take(frames), index[frames]
+            if states is not None:
+                states = states[frames]
+        state = {"observation.state": states} if states is not None else {}
+        self.numbers = {name: state[name] if name in state else self._column(name, table) for name in numbers}
         self.intervention = driven.astype(bool)
         self._task_index = table["task_index"].to_numpy()
         self.start = np.flatnonzero(np.r_[True, index[1:] != index[:-1]])   # each episode's first frame, and its end
@@ -407,12 +541,44 @@ class Episodes:
         self.tasks, self._episodes = found.tasks, found.said
         self.unasked = [n for n in found.unasked() if n not in self.left_out]      # the episodes that say none
         self.still = found.still()
+        self.late = found.late
         self._own_index = index[self.start]                                 # each episode's number in the dataset
         waits = np.array([found.idle[int(e)] for e in self._own_index])
         self.waits_s = waits / self.fps                                     # how long each one's robot stands at first
-        self.idle = np.arange(len(index)) - self.start[self.episode] < waits[self.episode]     # whether a frame is then
+        self.idle = (np.arange(len(index)) - self.start[self.episode]) * self._source_stride < waits[self.episode]
         # a dataset that labels none is one of demonstrations
         self.success = np.array([found.success[int(e)] is not False for e in self._own_index])
+
+    def _retimed_rows(self, table: Any, episodes: np.ndarray, checked_states: np.ndarray | None) -> tuple:
+        """(the first row of each complete policy step of each episode, how many rows later its action is). An action
+        that is the next frame's state: the step's last, whose state the next step begins at. Of named joints, whose
+        `checked_states` are given, one may also be the command sent at its frame: that of the step's first, as a
+        recording at the policy's rate would hold. InvalidRequest where neither is shown."""
+        state, action = (self.info["features"].get(name, {}) for name in ("observation.state", self.action_column))
+        commands = checked_states is not None
+        if not commands and (
+                "observation.state" not in table.column_names or self.action_column != "action"
+                or state["shape"] != action["shape"] or not _absolute(action)
+                or any(state.get(key) and action.get(key) and state[key] != action[key] for key in ("names", "units"))):
+            raise InvalidRequest(self._rate_refusal)
+        states = checked_states if commands else self._column("observation.state", table)
+        edges = np.r_[0, np.flatnonzero(episodes[1:] != episodes[:-1]) + 1, len(episodes)]
+        frames, moved, reached = [], False, True
+        for first, end in zip(edges, edges[1:]):
+            episode = int(episodes[first])
+            if end - first < self._source_stride:
+                self.left_out[episode] = f"it has no complete step at {self.hz:g} fps"
+                continue
+            after = states[first + 1:end]
+            reached = reached and np.array_equal(self.action[first:end - 1], after)
+            if not reached and not commands:
+                raise InvalidRequest(f"{self.folder}: episode {episode} does not show that each action is the absolute "
+                                     f"position of the next frame. {self._rate_refusal}")
+            moved |= not np.array_equal(states[first:end - 1], after)
+            frames.append(np.arange(first, end - self._source_stride + 1, self._source_stride))
+        if not frames or not (moved or commands):
+            raise InvalidRequest(self._rate_refusal)
+        return np.concatenate(frames), self._source_stride - 1 if reached else 0
 
     def _column(self, name: str, table: Any = None) -> np.ndarray:
         """A column's value in every frame, a frame a row: of `table`, or read from its files."""
@@ -421,7 +587,7 @@ class Episodes:
 
         if table is None:
             table = pa.concat_tables([pq.read_table(f, columns=[name]) for f in self.files],
-                                     promote_options="permissive").take(self._kept)
+                                     promote_options="permissive").take(self._action_rows)
         return self._values(name, table[name])
 
     def _map(self, name: str, i: int) -> np.ndarray:
@@ -485,7 +651,7 @@ class Episodes:
     def _picture(self, camera: str, episode: int, i: int) -> np.ndarray:
         """Frame i of `camera`, (height, width, 3) uint8, as it was recorded: without the line that a video, whose sides
         are even, has more of an odd size. Of a depth camera's pictures, (height, width) distances."""
-        kept, name, shrink = _files().kept, (self.folder, camera, i), self.shrinks.get(camera)
+        kept, name, shrink = _files().kept, self._picture_key(camera, i), self.shrinks.get(camera)
         picture = None if kept is None else kept.get(name)
         if picture is None:
             still = self.info["features"][camera]["dtype"] == "image"
@@ -498,6 +664,12 @@ class Episodes:
         height, width = self._sizes.get(camera, (None, None))
         return picture[:height, :width]
 
+    def _picture_key(self, camera: str, i: int) -> tuple:
+        """A frame number is local to a sampling grid, even where it is of the same file."""
+        if self._source_stride > 1:
+            return self.folder, camera, self._source_stride, i
+        return self.folder, camera, i
+
     def _frame(self, camera: str, episode: int, i: int, kept: Optional[_Kept]) -> Any:
         """Frame i of a camera's video, as it is decoded; `kept` is given those before it that it is decoded from."""
         own = int(self._own_index[episode])
@@ -506,12 +678,14 @@ class Episodes:
                  "episode_chunk": own // int(self.info.get("chunks_size", 1000)),
                  "chunk_index": meta.get(f"videos/{camera}/chunk_index", 0),
                  "file_index": meta.get(f"videos/{camera}/file_index", 0)}
-        at = float(meta.get(f"videos/{camera}/from_timestamp") or 0.0) + (i - int(self.start[episode])) / self.fps
+        elapsed = (i - int(self.start[episode])) * self._source_stride / self.fps
+        at = float(meta.get(f"videos/{camera}/from_timestamp") or 0.0) + elapsed
         path = _inside(self.folder, self.info["video_path"], place)
 
         def passed(frame: Any, before: int) -> None:
-            if i - before >= self.start[episode]:
-                kept.keep((self.folder, camera, i - before), frame, self.shrinks.get(camera))
+            steps, skipped = divmod(before, self._source_stride)
+            if not skipped and i - steps >= self.start[episode]:
+                kept.keep(self._picture_key(camera, i - steps), frame, self.shrinks.get(camera))
 
         with _reading(path), _files().video(path) as video:
             if own in self._between:
@@ -1086,6 +1260,12 @@ def _wide(feature: dict) -> bool:
     """Whether a column of numbers is a map: a depth camera's, a cloud of points. The memory of a machine does not hold
     every frame's, and no statistics are of them."""
     return math.prod(feature.get("shape") or [1]) > _WIDE
+
+
+def trades(names: Mapping[str, str]) -> dict:
+    """Those of {a name: another} that are one another's: both of {"a": "b", "b": "a"}, and neither of {"a": "b"}."""
+    kept = {name: other for name, other in names.items() if name in names.values() and other in names}
+    return kept if len(kept) == len(names) else trades(kept)
 
 
 def _nest(out: dict, keys: Sequence, value: Any) -> None:

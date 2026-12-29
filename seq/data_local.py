@@ -5,8 +5,9 @@
 failure, on this machine - as `sequence train` reads them both.
 
 In one sentence: a dataset's folder, or an hf:// one downloaded -> engine.lerobot_check reads all of it but its pictures
--> what it holds, and by its number each episode that cannot be trained on or is worth a look (data_show) -> an
-episode's label is `success` in the dataset's own list of its episodes, and that value alone is what data_label writes.
+(and engine.wrists a few, where a robot has two arms) -> what it holds, and by its number each episode that cannot be
+trained on or is worth a look (data_show) -> an episode's label is `success` in the dataset's own list of its episodes,
+and that value alone is what data_label writes.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from seq.train_local import called, dataset_dir
+from sequence_ai._core.printable import shell_word
 from sequence_ai.errors import InvalidRequest
 
 __all__ = ["data_label", "data_show", "episodes_named", "left_out_lines", "shown_lines", "still_lines"]
@@ -34,17 +36,21 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     one of them).
 
     `wrong` and `suspicious` list [{"episode", "file", "why"}]: the episodes that cannot be trained on, which
-    `sequence train` leaves out, and those worth a look, which it does not. An "episode" of None is all of them.
+    `sequence train` leaves out, and those worth a look, which it does not. An "episode" of None is all of them: of a
+    robot with two arms, that the cameras on its wrists look swapped.
     `folder`: a folder here, or hf://org/name, which is downloaded."""
     from sequence_ai.base.contract.robot_io import recorded_sizes
-    from sequence_ai.engine.lerobot_check import action_of, check, observed, read_capture
+    from sequence_ai.engine.lerobot_check import action_of, check, names_of, observed, read_capture
+    from sequence_ai.engine.wrists import swapped
 
     here = dataset_dir(folder, say=say)
     with called(folder, here):
         found = check(here)
+    look = swapped(found)
+    wrists = [{"episode": None, "file": "", "why": swapped_said(look)}] if look else []
     labels = list(found.success.values())
     frames, features = sum(found.frames.values()), found.info["features"]
-    parts = [str(name) for name in features.get("observation.state", {}).get("names") or ()]
+    parts = names_of(features.get("observation.state") or {})
     action, seen = action_of(features), observed(features)
     held = {k: f for k, f in features.items() if k == action or k in seen and k not in found.unread and
             not any(f"{name}.".startswith(k.removeprefix("observation.") + ".") for name in parts)}
@@ -58,7 +64,8 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
             "succeeded": labels.count(True), "failed": labels.count(False), "unlabelled": labels.count(None),
             "tasks": {t: of_task.count(t) for t in dict.fromkeys(of_task)},
             "idle_start": found.idle_start(),
-            "wrong": found.wrong, "suspicious": found.suspicious}
+            "wrong": found.wrong,
+            "suspicious": wrists + found.suspicious}
 
 
 def data_label(folder: str | os.PathLike, episodes: Iterable[int], *, success: bool) -> dict:
@@ -135,6 +142,17 @@ def shown_lines(shown: Mapping) -> list:
     return lines
 
 
+def swapped_said(wrists: Mapping) -> str:
+    """What engine.wrists.swapped() tells of a dataset's two wrist cameras, in words: how it shows, and what to do."""
+    left, right, moves = wrists["left"], wrists["right"], wrists["seen"][0]["moves"]
+    when = [f"episode {each['episode']} at {int(each['from']) // 60}:{int(each['from']) % 60:02d}"
+            for each in wrists["seen"] if each["moves"] == moves]
+    typed = f"--camera {shell_word(f'{left}={right}')} --camera {shell_word(f'{right}={left}')}"
+    return (f"{left} and {right} look swapped: when only the robot's own {moves} arm moves, "
+            f"{right if moves == 'left' else left} moves with it ({', '.join(when)}). If they are, train with "
+            f"{typed}, and have your robot send them as that training says when it starts")
+
+
 def column_lines(dataset: Any, data: Any, *, arm: bool = False, handed: Iterable[str] = ()) -> list:
     """What `sequence train` says of the columns of `dataset`, which `data` (engine.lerobot.Episodes) read: each that is
     not read, and, where none is named observation., what is taken for what its robot saw. An `arm` is handed every
@@ -159,7 +177,7 @@ def left_out_lines(dataset: Any, data: Any) -> list:
     if not data.left_out:
         return []
     return [f"{dataset}: left out {len(data.left_out):,} of its {data.episodes + len(data.left_out):,} episodes, which "
-            "cannot be trained on:", *_listed(list(data.left_out.items()), f"sequence data show {dataset}")]
+            "cannot be trained on:", *_listed(list(data.left_out.items()), f"sequence data show {shell_word(dataset)}")]
 
 
 def still_lines(dataset: Any, data: Any) -> list:
@@ -170,7 +188,7 @@ def still_lines(dataset: Any, data: Any) -> list:
     if some:
         lines += [f"{dataset}: a joint's reading never changes in {len(dict(some)):,} of its "
                   f"{data.episodes + len(data.left_out):,} episodes. To leave one out, label it a failure with "
-                  "`sequence data label`:", *_listed(some, f"sequence data show {dataset}")]
+                  "`sequence data label`:", *_listed(some, f"sequence data show {shell_word(dataset)}")]
     return lines
 
 

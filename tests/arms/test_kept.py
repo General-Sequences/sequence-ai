@@ -247,6 +247,22 @@ def test_the_platforms_arm_changed_by_hand_says_the_command_that_writes_a_folder
     assert kept.is_symlink() and (tmp_path / "mine" / "robot.urdf").is_file()
 
 
+@pytest.mark.parametrize("own", ["meshes", "robot.urdf"])
+def test_a_link_to_ones_own_in_a_copy_is_said_and_kept(tmp_path, platform, own):
+    """A folder, or a file that still reads as the pushed one does: taken out with nothing said, the robot goes on with
+    what was pushed, and its owner believes it follows their own."""
+    first = platform.push("s1-user", write_arm(tmp_path / "s1"))
+    folder = robot.load("s1-user", base_url=platform.url).folder
+    mine = write_arm(tmp_path / "mine") / own
+    (folder / own).rename(tmp_path / "as_pushed")
+    (folder / own).symlink_to(mine)
+    with pytest.warns(UserWarning, match=f"arm s1-user: {own} changed in "):
+        assert robot.load("s1-user", base_url=platform.url).sha256 == first
+    kept, = (tmp_path / "cache" / "changed" / "s1-user").glob(f"*/{own}")
+    assert kept.is_symlink() and mine.exists()                              # the link, and never what it points to
+    assert (folder / own).exists() and not (folder / own).is_symlink()
+
+
 def test_a_copy_that_only_lacks_files_is_made_again_with_nothing_said(tmp_path, platform, recwarn):
     first = platform.push("s1-user", write_arm(tmp_path / "s1"))
     folder = robot.load("s1-user", base_url=platform.url).folder

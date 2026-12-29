@@ -15,6 +15,7 @@ buffer, and a robot's first request waits by it too, for the seated robots not h
 from __future__ import annotations
 
 import math
+import random
 
 import pytest
 
@@ -254,6 +255,61 @@ def test_a_replica_seats_by_the_listed_sizes_it_timed_alone():
 
 BUFFER_MS = AT_20["buffer_s"] * 1000.0                                   # 350 ms
 CYCLE_MS = (AT_20["play_s"] - AT_20["buffer_s"]) * 1000.0                # 400 ms: it holds 360 ms of batches
+
+
+@pytest.mark.parametrize("play, ms, slow", [
+    (AT_20, 300.0, False), (AT_20, 300.1, True),                         # 350 ms left, 50 to spare
+    (slack.playback(hz=20.0, valid_len=15, replan_at=15), 1.0, True),    # asked for as the last ends: nothing left
+    (slack.playback(hz=20.0, valid_len=15, replan_at=15, max_wait_s=0.2), 150.0, False),   # its own wait, in its place
+    (slack.playback(hz=20.0, valid_len=15, replan_at=15, max_wait_s=0.2), 151.0, True),
+    (None, 9000.0, False)])                                              # no playback: nothing to be late for
+def test_a_size_is_too_slow_where_no_robot_could_wait_for_a_batch_of_it(play, ms, slow):
+    assert slack.too_slow(_timed({2: ms}), 2, play) is slow
+    assert slack.too_slow(_timed({2: ms}), 4, play) is False             # a size not timed is not judged
+
+
+def test_a_busy_machines_runs_rule_out_no_size_a_robot_could_wait_for():
+    """It makes runs longer, no two alike, and none quicker. One of ten in time is what the size takes; where none is,
+    none of them need be, unless a robot has no time to wait on any machine."""
+    table = _timed({2: 900.0}, runs=9)
+    assert slack.too_slow(table, 2, AT_20)
+    table.add(2, 300.0)                                                  # 350 ms left, 50 to spare
+    assert not slack.too_slow(table, 2, AT_20)
+
+    apart, alike = slack.Table(), slack.Table()
+    for busy, left_to_itself in zip((571.9, 650.2, 790.3, 541.9, 366.5, 403.7, 846.4, 940.9, 639.9, 788.4),
+                                    (550.0, 541.2, 546.3, 541.9, 540.1, 547.7, 561.0, 543.4, 902.0, 545.2)):
+        apart.add(2, busy)
+        alike.add(2, left_to_itself)                                     # but for one run of ten
+    assert not slack.too_slow(apart, 2, AT_20)
+    assert slack.too_slow(alike, 2, AT_20)
+    assert slack.too_slow(apart, 2, slack.playback(hz=20, valid_len=15, replan_at=15))
+
+
+def test_no_robot_loses_a_seat_by_the_sizes_past_the_first_too_slow():
+    """Any times that grow with the size, any way a policy's responses play, a robot beside its server or far from it:
+    the seats counted by the sizes timed up to the stop are those counted by all of them."""
+    draw, stopped = random.Random(20261228), 0
+    while stopped < 40:
+        ms, took = draw.uniform(20.0, 400.0), {}
+        for size in (1, 2, 4, 8):
+            took[size] = ms
+            ms *= draw.uniform(1.0, 2.2)
+        valid = draw.randint(4, 30)
+        play = slack.playback(hz=draw.choice((5.0, 10.0, 20.0)), valid_len=valid, replan_at=draw.randint(1, valid),
+                              max_wait_s=draw.choice((None, None, draw.uniform(0.05, 0.6))))
+        late = [size for size in took if slack.too_slow(_timed(took), size, play)]
+        if not late or late[0] == 8:
+            continue                                                     # every size runs: there is none to leave out
+        stopped += 1
+        ran = [size for size in took if size <= late[0]]
+        buffer_ms, cycle_ms = play["buffer_s"] * 1000.0, (play["play_s"] - play["buffer_s"]) * 1000.0
+        wait_ms = play["wait_s"] * 1000.0 if play.get("wait_s") is not None else None
+        for trip in (0.0, 100.0):
+            by_all, by_some = (slack.per_replica(_timed({n: took[n] for n in sizes}), buffer_ms, sizes=[1, 2, 4, 8],
+                                                 cycle_ms=cycle_ms, outside_ms=trip, wait_ms=wait_ms,
+                                                 step_ms=play["step_s"] * 1000.0) for sizes in (took, ran))
+            assert by_all == by_some, (took, play, trip, by_all, by_some)
 
 
 def test_a_replica_seats_as_many_robots_as_a_batch_serves_in_time_for_its_furthest_robot():

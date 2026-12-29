@@ -75,6 +75,20 @@ def test_while_the_model_is_busy_calls_accumulate_and_are_dispatched_together_on
     assert seen == [[0], [1, 2], [3]] and got == [0, 10, 20, 30]
 
 
+def test_after_at_most_no_batch_is_larger_and_one_of_that_size_is_full():
+    """Told to batch no more than 2 of its sizes 1, 2 and 4, it dispatches two calls at once, waiting for no third, and
+    four as two batches."""
+    async def go():
+        seen: list = []
+        batcher = Batcher(_model(seen), sizes=[1, 2, 4], wait_ms=10_000)       # a wait no test would sit through
+        batcher.at_most(2)
+        two = await asyncio.wait_for(asyncio.gather(*(batcher(i) for i in (0, 1))), 2.0)
+        four = await asyncio.wait_for(asyncio.gather(*(batcher(i) for i in (2, 3, 4, 5))), 2.0)
+        return seen, two + four
+
+    assert asyncio.run(go()) == ([[0, 1], [2, 3], [4, 5]], [0, 10, 20, 30, 40, 50])
+
+
 def test_two_runners_take_two_batches_at_once():
     async def go():
         seen: list = []

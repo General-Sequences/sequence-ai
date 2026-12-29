@@ -62,10 +62,11 @@ class Daemons:
             self._asked.put(None)
 
 
-def finished(futures: "Iterable[Future[Any]]") -> None:
-    """Returns once each of `futures` is done, or raises the KeyboardInterrupt of a Ctrl-C meanwhile."""
+def finished(futures: "Iterable[Future[Any]]", meanwhile: Callable[[], Any] = lambda: None) -> None:
+    """Returns once each of `futures` is done, or raises the KeyboardInterrupt of a Ctrl-C meanwhile. `meanwhile` is
+    called every _HEARD_S until then."""
     while wait(futures, timeout=_HEARD_S).not_done:
-        pass
+        meanwhile()
 
 
 def _run(asked: "queue.SimpleQueue[Any]", free: threading.Semaphore) -> None:

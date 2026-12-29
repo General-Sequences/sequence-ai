@@ -11,11 +11,12 @@ import importlib.metadata
 import importlib.util
 import os
 import re
-import shlex
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
+
+from sequence_ai._core.printable import shell_word
 
 
 _CONDAS = ("~/miniconda3", "~/anaconda3", "~/miniforge3", "~/mambaforge", "~/micromamba", "/opt/miniconda3",
@@ -83,7 +84,7 @@ def updates(env: Path) -> str:
 
 def updates_this() -> str:
     """What puts the newest sequence-ai into the Python that runs this, whichever one this terminal takes for `python`."""
-    python = shlex.quote(sys.executable or "python3")
+    python = shell_word(sys.executable or "python3")
     if importlib.util.find_spec("pip") is None:
         return f"uv pip install --python {python} -P sequence-ai sequence-ai"
     return f"{python} -m pip install -U sequence-ai"

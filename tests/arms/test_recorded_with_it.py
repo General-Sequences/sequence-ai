@@ -10,6 +10,7 @@ Each robot here is recorded as one is: a real server on this machine, act(), and
     python -m pytest -q tests/arms/test_recorded_with_it.py
 """
 import json
+import re
 import threading
 
 import numpy as np
@@ -24,6 +25,7 @@ from sequence_ai.arms import robot  # noqa: E402
 from sequence_ai.arms.recorded import Recorded, load  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
+from tests import _typed  # noqa: E402
 from tests.arms._recording import scene, served  # noqa: E402
 from tests.arms.robots import write_arm  # noqa: E402
 
@@ -141,6 +143,27 @@ LED = {"hand": 37.0, "motors": {"wrist": 10.0, "lift": 80.0, "pan": 20.0}}
 def test_what_it_recorded_is_what_its_policy_saw_and_answered(robots):
     data, arm, handed, gave = robots()
     alike(Recorded(data, arm), handed, gave)
+
+
+class Wrists(Bench):
+    """One with two arms, a camera on the wrist of each."""
+
+    def read(self):
+        return {**super().read(), "cameras": {"left": scene(self.took, 32, 48), "right": scene(self.took + 9, 34, 48)}}
+
+
+def test_two_cameras_it_was_recorded_with_the_wrong_way_round_change_places_before_its_arm(robots):
+    """The arm reads the robot's own keys, and finds each camera's pictures under the other's."""
+    both = ARM.replace('"top": raw["cameras"]["top"]', '**{k: raw["cameras"][k] for k in ("left", "right")}')
+    data, arm, handed, gave = robots(arm=both, bench=Wrists)
+    swap = {"cameras.left": "cameras.right", "cameras.right": "cameras.left"}
+    turned = Recorded(Episodes(data.folder, hz=HZ, horizon=STEPS, cameras=swap), arm)
+    for act, (seen, rows) in enumerate(zip(handed, gave)):
+        example = turned[act * STEPS]
+        for name, own in (("left", "right"), ("right", "left")):
+            its, was = example["observation"][name], np.asarray(seen[own], np.uint8)
+            assert its.shape == was.shape and np.abs(its.astype(int) - was).mean() < 4, (act, name)
+        assert np.abs(example["actions"] - rows).max() < 1e-5, act
 
 
 class Untold(Bench):
@@ -577,6 +600,18 @@ def test_sequence_train_refuses_another_arm_than_it_was_recorded_with(robots, tm
     left, _, err = train("--arm", "./other")
     assert left == 2 and "./runs was recorded with the arm bench-user, and --arm is other-user" in err, err
     assert not (tmp_path / "learns-user-trained").exists()
+
+
+@pytest.mark.parametrize("beside", [(), ("--arm", "./arm")], ids=["no arm", "another arm"])
+@pytest.mark.parametrize("named", _typed.NAMES)
+def test_the_arm_to_train_with_is_a_name_to_the_shell_whoever_recorded_it(robots, tmp_path, train, beside, named):
+    robots()
+    capture = tmp_path / "runs" / "meta" / "capture.json"
+    capture.write_text(json.dumps({**json.loads(capture.read_text()), "arm": named}))
+    left, _, err = train(*beside)
+    words = re.search(r"(?:add|train on it with) (--arm .*), or that arm's folder", err, re.S)
+    assert left == 2 and words, err
+    assert _typed.as_read(words[1], tmp_path) == ["--arm", named]
 
 
 def test_a_dataset_of_another_recorder_still_needs_recorded(robots, tmp_path, train):

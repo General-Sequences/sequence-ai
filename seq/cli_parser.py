@@ -394,8 +394,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task", metavar='"..."', help="what the arm should do, in words like the ones you recorded with "
                                                    "(default: the recordings' own)")
     p.add_argument("--no-record", dest="record", action="store_false",
-                   help="keep nothing of what its cameras see. By default each try is kept on this computer alone, in "
-                        "~/<policy>-tries, to train on with your recordings")
+                   help="keep nothing of what its cameras see. By default a try that you stop and give Y or N, or that you "
+                        "show it by hand, is kept on this computer alone, in ~/<policy>-tries, to train on with your recordings")
 
     p = sub.add_parser("train", description="Train a folder's @sequence_ai.policy on this machine, by the loss and the "
                                             "optimizer its class has: @sequence_ai.loss(steps=, batch_size=) on the "
@@ -455,8 +455,9 @@ def build_parser() -> argparse.ArgumentParser:
                                     "holds, its cameras, its numbers, its tasks and how many episodes are labelled a "
                                     "success. Then, by its number and with the file, each episode that cannot be "
                                     "trained on - a video cut short, a frame missing, a NaN among its actions - which "
-                                    "sequence train leaves out, and each worth a look, which it does not. No picture "
-                                    "is decoded. sequence --json data show prints it as JSON.")
+                                    "sequence train leaves out, and each worth a look, which it does not. Of a robot "
+                                    "with two arms it looks at a few pictures too, and says so when the cameras on "
+                                    "its wrists look swapped. sequence --json data show prints it as JSON.")
     p.add_argument("folder", metavar="dataset", help="its folder, or hf://org/name, which is downloaded")
     p = dsub.add_parser("label", help="label episodes a success or a failure",
                         description="Label episodes of a LeRobot dataset, by their numbers and ranges of them: "

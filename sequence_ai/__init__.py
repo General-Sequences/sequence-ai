@@ -81,7 +81,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 
 
-from ._core.plugins import first, install, needs_cloud
+from ._core.plugins import connect_install, first, needs_cloud
 
 
 
@@ -549,7 +549,7 @@ def connect(
     if api is None:
         raise MissingPackage(f"connect({model!r}) names a deployment on GS's platform: an address of a server of your "
                              "own is http://... - a name is sequence-cloud's, GS's client for its platform",
-                             hint=install())
+                             hint=connect_install())
     from ._core.direct import placed_at_once
 
 

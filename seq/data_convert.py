@@ -36,7 +36,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from sequence_ai._core.printable import printable
+from sequence_ai._core.printable import printable, shell_word
 from sequence_ai.engine import hdf5
 from sequence_ai.errors import InvalidRequest
 
@@ -94,7 +94,7 @@ def command(args: Any) -> int:
         typed = shlex.join(["sequence", "data", "convert", *args.recordings, "-o", args.out])
         for line in whole(args.out, written(found(args.recordings, command=typed, **how), args.out)):
             print(line)
-    print(f"next: sequence volume put {_name(args.out)} {shlex.quote(args.out)}")
+    print(f"next: sequence volume put {shell_word(_name(args.out))} {shell_word(args.out)}")
     return 0
 
 
@@ -275,7 +275,7 @@ def _not_taken(like: hdf5.Recording, plan: hdf5.Plan, moved: Mapping, n: int) ->
     readings = [key for key in left if key.rsplit("/", 1)[-1] in ("qvel", "effort", "joint_vel", "joint_effort")]
     said = []
     for name, times in moved.items():
-        with_it = ",".join([*plan.action, name])
+        with_it = shell_word(",".join([*plan.action, name]))
         said.append(f"{name}, which is not zero in {times:,} of {n:,}: --action {with_it} adds it" if times else
                     f"{name} (all zero)")
     if readings:

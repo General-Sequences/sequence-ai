@@ -19,7 +19,6 @@ import contextlib
 import io
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -35,6 +34,7 @@ from seq import untar
 from seq.errors import raise_for, unreachable
 from sequence_ai._core.mock_gate import is_mock
 from sequence_ai._core.names import segment
+from sequence_ai._core.printable import shell_word
 from sequence_ai._core.transport import _version
 from sequence_ai.errors import Conflict, Gone, InternalError, InvalidRequest, SequencesError
 
@@ -153,7 +153,7 @@ def template_name(spec: str, command: str, *after: str) -> str:
     if named:
 
 
-        retry = " ".join([command, named[1], *map(shlex.quote, after)])
+        retry = " ".join([command, named[1], *map(shell_word, after)])
         raise InvalidRequest(f"{spec!r} asks for a version, and a template has only one, its newest: no other version "
                              "can be chosen", hint=f"drop {named[2]}: {retry}")
 

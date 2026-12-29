@@ -26,7 +26,7 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...")  # on the
 | Observations | Kept by episode, in order; a robot's `Video`, `Depth` and `Tactile` items turned back into the arrays they were. One that did not come is asked for again, and the act waits for it | always on |
 | Ping | `GET /ping` is answered at once: `503` with `Retry-After` until the warm-up is done, then `200` with what the server is, as JSON (`server`, `version`, `up_s`, `pid`, `policy`, `optimized`). Like every request, it carries the server's token, else `401` | always on |
 | Identity | `X-Seq-Server: sequence-ai/<version>` on every response, so a robot can tell `sequence serve` from another program at its address | always on |
-| Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, eleven times where it seats robots, before `/ping` says ready; `GET /example` hands it out | leave out `@sequence_ai.sample` |
+| Warm-up | With `@sequence_ai.sample`, the policy runs on its first observation twice at each batch size, before `/ping` says ready. Where it seats robots, eleven times, and no size past the first that no robot could wait for; `GET /example` hands it out | leave out `@sequence_ai.sample` |
 | Kept for the next start | What a JAX policy compiled (`~/.cache/sequence-ai/jax`, at most 4 GiB), what any policy put in `$SEQ_COMPILED_DIR` (`~/.cache/sequence-ai/compiled`) and which speed-ups a PyTorch policy's checks turned on (`~/.cache/sequence-ai/optimize`, at most 8 MiB): a second start compiles and checks none of it again ([what it keeps](how-do-i-run-a-template-on-my-own-gpu.md#what-it-keeps-for-the-next-start)) | JAX's: `JAX_COMPILATION_CACHE_DIR`, a folder of your own, or empty for none. The checks': delete the folder |
 | Inputs | The observation as the robot made it, numpy arrays as arrays, each the policy's own to write into | always on |
 | Outputs | torch tensors and JAX arrays are sent as numpy arrays (bfloat16 as float32), copied on the policy's thread | always on |
@@ -92,6 +92,9 @@ sequence-ai check: http://127.0.0.1:8000
 A `no` line says what is off and why, and a `slow` one that answers take longer than your policy leaves for them, and
 what to do. The check sends the server's token, `--token` or `$SEQ_SERVE_TOKEN`, and takes `--observation FILE` for a server
 that hands out no example. It exits 0 when no line says `no`.
+
+On the platform, run `sequence check my_policy_user`. With an account key it uses a saved sample when available.
+`--observation FILE` sends your own input instead, including with a key that only runs policies.
 
 ## Why each part is on
 

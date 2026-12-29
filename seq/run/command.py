@@ -40,6 +40,7 @@ from seq.run.newer import Newer
 from seq.run.platform import Bill, Platform, Price
 from seq.run.robot import Arm, Halt, Lost
 from seq.run.tray import MOST
+from sequence_ai._core.printable import shell_word
 
 CONSOLE = "https://app.generalsequences.com"
 NUMBERS = "123456789"
@@ -69,8 +70,8 @@ class _Run:
                  record: bool) -> None:
         self.name, self.task, self.base_url, self.screen, self.keys = name, task, base_url, screen, keys
         self.record = record
-        self._told = f" --task {shlex.quote(task)}" if task else ""
-        self.again = f"sequence run {shlex.quote(name)}{self._told}"
+        self._told = f" --task {shell_word(task)}" if task else ""
+        self.again = f"sequence run {shell_word(name)}{self._told}"
         self.answers = kept.Answers(name)
         self.newer = Newer(name, self.answers)
         self.platform: Optional[Platform] = None
@@ -323,7 +324,7 @@ class _Run:
         """Whether one of `names` is this one typed wrong: the line to type once it is done then names that one."""
         near = difflib.get_close_matches(self.name, names, 1)
         if near:
-            self.again = f"sequence run {shlex.quote(near[0])}{self._told}"
+            self.again = f"sequence run {shell_word(near[0])}{self._told}"
         return bool(near)
 
     def _find(self) -> None:
@@ -431,7 +432,9 @@ class _Run:
                 self.bill.on(on)
 
     def _wait(self, policy: Any, began: float, ahead: List[Optional[int]]) -> None:
-        """Until it has answered once, the seconds counted on the screen; Ctrl-C ends the wait."""
+        """Until it has answered once, the seconds counted on the screen, and about how many are left; Ctrl-C ends the wait."""
+        from sequence_ai.act.waits import _about as _in_words
+
         failed: List[BaseException] = []
 
         def wait() -> None:
@@ -446,8 +449,9 @@ class _Run:
         waiting.start()
         try:
             while waiting.is_alive():
-                place = f", {ahead[0]} ahead of you in line" if ahead[0] else ""
-                self.screen.live(f"       starting ... {_clock(time.time() - began)}{place}")
+                left = getattr(getattr(policy, "_waits_for", None), "left_s", None)
+                said = f", {ahead[0]} ahead of you in line" if ahead[0] else f", about {_in_words(left)} to go" if left else ""
+                self.screen.live(f"       starting ... {_clock(time.time() - began)}{said}")
                 waiting.join(0.2)
                 if CTRL_C in self.keys.came():
                     raise KeyboardInterrupt
@@ -458,15 +462,15 @@ class _Run:
         if failed:
             raise failed[0]
 
-    def _give_back(self) -> None:
-        """The connection closed. The GPU itself stays on for its idle time, and is billed for it."""
+    def _give_back(self, at: Optional[float] = None) -> None:
+        """The connection closed, or gone since `at`. The GPU itself stays on for its idle time, and is billed for it."""
         if self.drive is None or self.drive.policy is None:
             return
         policy, self.drive.policy = self.drive.policy, None
         with contextlib.suppress(Exception):
             policy.close()
         if self.bill is not None:
-            self.bill.given_back(time.time())
+            self.bill.given_back(time.time() if at is None else at)
 
     def _words(self, exc: Any) -> List[str]:
         """Why its GPU could not be had, in the words of who runs the arm."""
@@ -593,9 +597,14 @@ class _Run:
         came = self._press("       And this last one: did it do it? Y or N, or Enter to leave it out: ",
                            "yYnN" + ENTER + CTRL_C)
         if came not in (ENTER, CTRL_C):
-            self.tries.over(came in ("y", "Y"))
-            self.newer.counted()
-            self.screen.say(f"       {self.tries.said()}")
+            self._judged(came in ("y", "Y"))
+
+    def _judged(self, did: bool) -> None:
+        """Whoever saw its last try gave their word on it."""
+        self.tries.over(did)
+        self.alone.told(did)
+        self.newer.counted()
+        self.screen.say(f"       {self.tries.said(self.alone.own)}")
 
     def _which_next(self) -> None:
         """The arm lies, and one trained again worked it: how often that did its job here beside the one before, and which
@@ -669,14 +678,16 @@ class _Run:
         return one, more.most(one, self.needs, home) - self.answers.shown()
 
     def _keeps(self) -> List[str]:
-        """Where what its cameras see goes, said before any of it does."""
+        """What is kept of what its cameras see, and where, said before any of it is. WHY little is: of what it did by itself nobody
+        said how it went, and only a try with somebody's word on it is one to learn from (Tries.over)."""
         self.tries.go(self.drive.policy)
         why = self.tries.not_kept()
         mails = self.platform.mails_to
-        one = " One goes with the mail: the table, as it stops." if mails else ""
+        one = " One picture goes with the mail: the table, as it stops." if mails else ""
         return ["       What its cameras see is not kept" + (f": {why}." if why else ", and the mail has no picture." if mails else ".")
                 if why or not self.record else
-                f"       What its cameras see stays on this computer, in {_folder(self.tries.at)}.{one}",
+                "       What its cameras see is not kept, but for a try that you stop and give Y or N: that one stays on this "
+                f"computer, in {_folder(self.tries.at)}.{one}",
                 *([] if why or not self.record else [f"       To keep none of it, the next time:  {self.again} --no-record"])]
 
     def _cameras_there(self) -> Any:
@@ -728,9 +739,7 @@ class _Run:
             self.ur.over()
         if key in "yn":
             self._did = key == "y"
-            self.tries.over(self._did)
-            self.newer.counted()
-            self.screen.say(f"       {self.tries.said()}")
+            self._judged(self._did)
             return self._go(self._at_start()), False
         stopped = self._lie_down() if key == "3" and arm.lies_down else None
         if stopped is None and arm.turns_off:
@@ -759,8 +768,11 @@ class _Run:
                              if arm.turns_off else []))
         self.keys.settle()
         why = self._why(stopped) if stopped is not None else []
-        ends_s = by_itself.UNANSWERED_S if stopped is not None and stopped is self.alone.unanswered else None
+        stands = stopped is not None and stopped is self.alone.standing
+        ends_s = by_itself.FEELS_S if stands else (
+            by_itself.UNANSWERED_S if stopped is not None and stopped is self.alone.unanswered else None)
         stays = "The arm holds still and does not move until you say so." if ends_s is None else (
+            "The arm holds still. Nobody presses a key before its motors get hot? It lies down slowly, with what it holds." if stands else
             f"The arm holds still. Nobody presses a key for {round(ends_s / 60)} minutes? It {self.alone.ending()}, and its {self.price.what} is "
             "given back.")
         why = [*why, f"       {stays}"] if why or seen_to else [] if first else [f"       Stopped. {stays}"]
@@ -803,11 +815,13 @@ class _Run:
             while True:
                 self.screen.say("", *why, *([""] if why else []), *lines, "")
                 wanted = "".join(line.strip()[0] for line in lines if line)
-                key = str(self._press("       ", wanted + wanted.lower(), ends_s)).lower()
+                while (key := str(self._press("       ", wanted + wanted.lower(), ends_s)).lower()) == NOBODY and stands:
+                    if self.alone.warm():
+                        break
                 pressed.set()
                 if key != "9" or self._press(HOLD, ENTER + NUMBERS) == "9":
                     return key
-                why, ends_s = [], None
+                why, ends_s = [], ends_s if stands else None
         finally:
             pressed.set()
 
@@ -1007,7 +1021,7 @@ class _Run:
                                     "" if not unsaid else " The one that you gave neither Y nor N is not kept."
                                     if unsaid == 1 else f" The {unsaid} that you gave neither Y nor N are not kept."))
         worked = self.tries is not None and self.tries.worked and self.answers.did()[1] and not self.went_back
-        ends = [self.tries.said()] if worked else []
+        ends = [self.tries.said(self.alone.own)] if worked else []
         shift = self.alone.shift
         if self.bill is not None and self.bill.billed and not (shift and shift.over):
             cost, idle = self.bill.so_far(), self.bill.price.idle_s
@@ -1087,9 +1101,9 @@ class _Run:
             kept._write(at, script.encode())
         except OSError:
             return lines
-        typed = shlex.quote(str(at))
+        typed = shell_word(at)
         with contextlib.suppress(ValueError):
-            typed = f"~/{shlex.quote(str(at.relative_to(Path.home())))}"
+            typed = f"~/{shell_word(at.relative_to(Path.home()))}"
         return [f"    sh {typed}{'' if leader else ' PORT'}"]
 
     def _ends(self, one: Any) -> str:

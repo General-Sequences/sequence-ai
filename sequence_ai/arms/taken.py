@@ -106,7 +106,7 @@ class Taken:
         for c in data.maps:
             columns[c] = data._map(c, i) if blank is None else np.zeros(data.info["features"][c]["shape"], np.float32)
         for c in data.cameras:
-            columns[c] = data._picture(c, int(data.episode[i]), i) if blank is None else blank[c]
+            columns[data.called.get(c, c)] = data._picture(c, int(data.episode[i]), i) if blank is None else blank[c]
         columns["task"] = data.asked(i)
         sent = data._as_sent(columns)
         if self._empty:                             # its robot sent a task with no word in it, and so none is kept

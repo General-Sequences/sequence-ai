@@ -6,7 +6,7 @@ What is on, and what is not, between this machine and a policy server: run it on
     python -m sequence_ai.check http://<gpu>:8000
     python -m sequence_ai.check http://<gpu>:8000 --token "$TOKEN" --observation observation.npz
     python -m sequence_ai.check https://<gpu>:8000 --token "$TOKEN" --fingerprint <its SHA-256>   # sequence serve --tls
-    python -m sequence_ai.check my_policy_user --observation observation.npz      # a deployment on GS's platform
+    python -m sequence_ai.check my_policy_user                                    # a deployment on GS's platform
     sequence check http://<gpu>:8000                                                    # the same, as a command
 
 It reaches the server as a robot does - sequence_ai.connect(url, token=...), then wait_until_ready() - and each line is
@@ -46,14 +46,14 @@ something this machine or this server has, or nothing to measure it with):
 
 The lines that send an act - pings in inference, server time, first act, answers in time - send it as a robot does, on
 its stream: the observation handed over (policy.observe), then the act (policy.act). They need an observation -
-`--observation` (a file of msgpack as msgpack_io.pack writes it, a .npz of arrays, or .json), else the one the server
-hands out at GET /example (serve(example=...) does) - and a server that takes the robot's stream. Without either they
-say so.
+`--observation` (a file of msgpack as msgpack_io.pack writes it, a .npz of arrays, or .json), else the deployment's
+saved sample or an example from the server's GET /example (serve(example=...) does) - and a server that takes the
+robot's stream. If no observation is available, they say so.
 
 A deployment on GS's platform is checked by its name, as connect("my_policy_user") reaches it - sequence-cloud's, with
 the platform's key (--api-key, else $SEQUENCES_API_KEY) - on the worker the platform seats the robot on. That worker's
 address is never said: the lines name the deployment, and an act's time is said as its worker's own alone, the network's
-part of it in no number. Its acts' observation is --observation's: a deployment's worker hands out none.
+part of it in no number. Omit --observation to build an input from the sample the platform saved at build time.
 
 Exit status: 0 when no line is `no`, 1 when one is, 2 when the server cannot be reached, is not ready within --wait, or
 refuses this machine. A line that is `slow` leaves it 0: a script that starts a robot after its check starts it.
@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -80,6 +81,7 @@ PING = "/ping"
 
 
 _NO_STREAM = "needs a server that takes the robot's stream"
+_NO_OBSERVATION = object()
 
 
 class Row(NamedTuple):
@@ -133,6 +135,64 @@ def _observation_from(path: str) -> Any:
     if path.endswith(".json"):
         return json.loads(raw)
     return msgpack_io.unpack(raw)
+
+
+def _sample_value(description: Any) -> Any:
+    """An observation as the deployment's build check described its own: pictures grey, numbers nought."""
+    import numpy as np
+
+    from ._core.observe_stream import LARGEST_BYTES
+
+    remaining = LARGEST_BYTES
+
+    def value_of(spec: Any) -> Any:
+        nonlocal remaining
+        if not isinstance(spec, dict):
+            raise ValueError("no sample value described")
+        if isinstance(spec.get("dict"), dict):
+            return {key: value_of(value) for key, value in spec["dict"].items()}
+        shape, type_name = spec.get("array"), spec.get("dtype")
+        if isinstance(shape, list) and isinstance(type_name, str):
+            if not all(type(size) is int and size >= 0 for size in shape):
+                raise ValueError("invalid sample array shape")
+            dtype = np.dtype(type_name)
+            if dtype.hasobject or dtype.kind == "V" or dtype.itemsize == 0:
+                raise ValueError("unsupported sample array dtype")
+            remaining -= math.prod(shape) * dtype.itemsize
+            if remaining < 0:
+                raise ValueError("sample arrays exceed the observation size limit")
+            return np.full(shape, 128, dtype=dtype) if dtype == np.uint8 else np.zeros(shape, dtype=dtype)
+        if isinstance(spec.get("str"), str):
+            return spec["str"]
+        if spec.get("number") == "int":
+            return 0
+        if spec.get("number") == "float":
+            return 0.0
+        if isinstance(spec.get("bool"), bool):
+            return spec["bool"]
+        if spec.get("none") is True:
+            return None
+        items = spec.get("list")
+        if isinstance(items, list) and len(items) == spec.get("len"):
+            return [value_of(item) for item in items]
+        raise ValueError("unsupported sample value")
+
+    return value_of(description)
+
+
+def _saved_observation(policy: Any, name: str) -> Any:
+    """Read the sample with the connection's existing gateway and credentials."""
+    from ._core.names import segment
+    from .errors import SequencesError
+
+    try:
+        arms = policy._t.get(f"/v1/deployments/{segment(name)}/arms")
+        sample = arms.get("sample") if isinstance(arms, dict) else None
+        if isinstance(sample, dict):
+            return _sample_value(sample.get("observation"))
+    except (SequencesError, ValueError, TypeError, OverflowError):
+        pass
+    return None
 
 
 def _tcp_connect_s(url: str, n: int = 3) -> Optional[float]:
@@ -419,7 +479,7 @@ def _unsaid(text: str, url: Optional[str]) -> str:
     return text
 
 
-def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = None, observation: Any = None,
+def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = None, observation: Any = _NO_OBSERVATION,
         pings: int = 10, wait_s: float = 60.0, fingerprint: Optional[str] = None) -> "tuple[List[Row], int]":
     """Check the server at `target` - its address, or a deployment's name on GS's platform (the module's docstring):
     its rows, and the exit status they give. The server is reached as a robot reaches it - connect(), then
@@ -536,9 +596,12 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
                                                  "from going idle")
                     if streams else
                     Row("--", "pings when idle", _NO_STREAM))
-
-
         source = "--observation"
+        if observation is _NO_OBSERVATION:
+            observation = None
+            if name is not None and streams:
+                observation = _saved_observation(policy, name)
+                source = "the deployment's saved sample"
         if observation is None and name is None:
             try:
                 with proxy.client(base_url=url, headers=headers, timeout=10.0, verify=verify) as client:
@@ -626,7 +689,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument("--fingerprint", help="an https:// server's certificate fingerprint, the SHA-256 it printed "
                                               "as it started (sequence serve --tls): the only certificate accepted")
     parser.add_argument("--api-key", help="the platform's key, for a deployment by its name (else $SEQUENCES_API_KEY)")
-    parser.add_argument("--observation", help="an observation to send: msgpack, .npz or .json")
+    parser.add_argument("--observation", help="an observation to send: msgpack, .npz or .json (by default, use the "
+                                              "deployment's saved sample or the server's example)")
     parser.add_argument("--wait", type=float, default=60.0, help="seconds to wait for the server to be ready")
     return parser
 
@@ -636,7 +700,7 @@ def report(args: argparse.Namespace) -> int:
     sequence_ai.check` both end with."""
     from ._core.printable import printable
 
-    observation = _observation_from(args.observation) if args.observation else None
+    observation = _observation_from(args.observation) if args.observation else _NO_OBSERVATION
     rows, status = run(args.target, token=args.token, api_key=args.api_key, observation=observation, wait_s=args.wait,
                        fingerprint=args.fingerprint)
     width, mark = max(len(row.name) for row in rows), max(3, *(len(row.status) for row in rows))
