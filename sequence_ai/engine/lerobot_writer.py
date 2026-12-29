@@ -77,10 +77,12 @@ class Writer:
     were sent, there before each episode is: what is known from the first step on may be put in it."""
 
     def __init__(self, folder: str | os.PathLike, *, fps: float, like: Any = None,
-                 about: Optional[Mapping] = None) -> None:
+                 about: Optional[Mapping] = None, robot_io: Optional[Mapping] = None) -> None:
         """The dataset in `folder`, of `fps` steps a second. `like`: an observation with every item any step has
         (default: the first one added). `about`: what is said of the whole of it, {"arm": "so101"}; of a folder gone on
-        with, what it says already. InvalidRequest for a folder that holds another dataset."""
+        with, what it says already. `robot_io`: how the recordings its policy learned from name the robot, its joints
+        and its columns (base/contract/robot_io.py): said the same here, so that both can be learned from together.
+        InvalidRequest for a folder that holds another dataset."""
         self._pa, self._pq = _parquet()
         if not float(fps) > 0:
             raise InvalidRequest(f"fps={fps}: a dataset's frame rate is more than 0")
@@ -89,7 +91,8 @@ class Writer:
         self.about: dict = json.loads(json.dumps(dict(about or {})))         # as a file says it, or refused here
         for name in self.about.keys() & set(_CAPTURE_KEYS):
             raise InvalidRequest(f"about={about!r}: {name} is the dataset's own: say it under another name")
-        self._layout = _layout(like, self.fps) if like is not None else None
+        self._names = _Names(robot_io)
+        self._layout = _layout(like, self.fps, self._names) if like is not None else None
         self._features: dict = {}
         self._schema: Any = None
         self._episode_schema: Any = None
@@ -123,7 +126,7 @@ class Writer:
         InvalidRequest for a step unlike the ones before it, of which nothing is kept."""
         at = time.monotonic() if at is None else float(at)
         try:
-            layout = self._layout or _layout(observation, self.fps)
+            layout = self._layout or _layout(observation, self.fps, self._names)
             row = layout.row(observation)
             if action is not None and np.size(action):
                 row["action"] = np.asarray(action, dtype=np.float32).reshape(-1)
@@ -188,12 +191,14 @@ class Writer:
         empty = {"empty_task": list(self._layout.empty)} if self._layout.empty else {}
         self._keep([(self._json("capture.json", {**self.about, **pace, "sent_as": self._layout.sent_as, **empty}),
                      "meta/capture.json"),
-                    (self._task_table(), "meta/tasks.parquet"), *videos,
+                    (task_table(self._pa, self._pq, self._tasks, self._parts / "tasks.parquet"), "meta/tasks.parquet"),
+                    *videos,
                     (self._parts / "data.parquet", _DATA.format(**place))],
                    [(self._episode_row(row), _EPISODE.format(**place))],
                    [(self._json("stats.json", {name: {stat: np.asarray(v).tolist() for stat, v in held.items()}
                                                for name, held in whole.items()}), "meta/stats.json"),
-                    (self._json("info.json", self._info(episodes, frames)), "meta/info.json")])
+                    (self._json("info.json", info_of(self._features, self.fps, episodes, frames, len(self._tasks),
+                                                     self._names.robot)), "meta/info.json")])
         self.episodes, self.frames, self._stats = episodes, frames, whole
         return episodes - 1
 
@@ -229,7 +234,7 @@ class Writer:
         """InvalidRequest for a step unlike those before it; the first one says what the dataset holds."""
         now = {name: _own_column(name, value) for name, value in columns.items()}
         if "action" in row:
-            now = {"action": {"dtype": "float32", "shape": [len(row["action"])], "names": None}, **now}
+            now = {"action": self._names.action(len(row["action"])), **now}
         if not self._features:
             self._features = {**layout.features, **now,
                               **{name: {"dtype": dtype, "shape": [1], "names": None} for name, dtype in _FRAME.items()}}
@@ -304,29 +309,6 @@ class Writer:
         self._pq.write_table(table, path)
         return path
 
-    def _task_table(self) -> Path:
-        pa = self._pa
-        columns = [{"name": name, "field_name": name, "pandas_type": kind, "numpy_type": kept, "metadata": None}
-                   for name, kind, kept in (("task_index", "int64", "int64"), ("task", "unicode", "object"))]
-        # as pandas writes it with the words its index, which is how LeRobot reads them back
-        pandas = {"index_columns": ["task"], "columns": columns, "attributes": {}, "pandas_version": "2.0.0",
-                  "column_indexes": [{"name": None, "field_name": None, "pandas_type": "unicode",
-                                      "numpy_type": "object", "metadata": {"encoding": "UTF-8"}}],
-                  "creator": {"library": "pyarrow", "version": pa.__version__}}
-        table = pa.table({"task_index": pa.array(list(self._tasks.values()), pa.int64()),
-                          "task": pa.array(list(self._tasks), pa.string())})
-        path = self._parts / "tasks.parquet"
-        self._pq.write_table(table.replace_schema_metadata({"pandas": json.dumps(pandas)}), path)
-        return path
-
-    def _info(self, episodes: int, frames: int) -> dict:
-        return {"codebase_version": VERSION, "robot_type": "unknown", "total_episodes": episodes,
-                "total_frames": frames, "total_tasks": len(self._tasks), "chunks_size": _CHUNK,
-                "data_files_size_in_mb": 100, "video_files_size_in_mb": 200, "fps": self.fps,
-                "splits": {"train": f"0:{episodes}"}, "data_path": _DATA,
-                "video_path": _VIDEO if any(f["dtype"] == "video" for f in self._features.values()) else None,
-                "features": self._features}
-
     def _json(self, name: str, held: dict) -> Path:
         path = self._parts / name
         path.write_text(json.dumps(held, indent=2))
@@ -365,6 +347,7 @@ class Writer:
         if float(info["fps"]) != float(self.fps):
             raise InvalidRequest(f"{self.folder} holds {info['fps']:g} steps a second and these are {self.fps:g}: name "
                                  "another folder")
+        self._names.go_on(info, self.folder)
         said = {name: held for name, held in capture.items() if name not in _CAPTURE_KEYS}
         for name, held in self.about.items():
             if said.get(name) != held:
@@ -448,6 +431,51 @@ class _Episode:
 
 
 # --- what an observation holds ----------------------------------------------------------------------------------------
+class _Names:
+    """What a policy's own recordings call its robot, its joints and its columns: `robot_io`, or nothing."""
+
+    def __init__(self, robot_io: Optional[Mapping]) -> None:
+        said = robot_io or {}
+        self.robot: Optional[str] = said.get("robot_type")
+        self._state, self._action = said.get("state") or {}, said.get("action") or {}
+        lanes = [self._state, *(said.get("cameras") or ())]
+        self._columns = {lane["key"]: lane["feature"] for lane in lanes if lane.get("key") and lane.get("feature")}
+
+    def column(self, keys: tuple, kind: tuple) -> Optional[str]:
+        """The column of the item under `keys`, where the policy's own recordings had one of its kind."""
+        name = self._columns.get(keys[0]) if len(keys) == 1 else None
+        if name == self._state.get("feature"):
+            return name if kind == ("number", (len(self._state.get("names") or ()),)) else None
+        return name if kind[0] == "video" else None
+
+    def state(self, column: str) -> dict:
+        return _axes(self._state) if column == self._state.get("feature") else {"names": None}
+
+    def action(self, size: int) -> dict:
+        its = _axes(self._action) if size == len(self._action.get("names") or ()) else {"names": None}
+        return {"dtype": "float32", "shape": [size], **its}
+
+    def go_on(self, info: dict, folder: Path) -> None:
+        """With a folder begun before: what it says stays, and what it does not say yet is said from here on."""
+        held = info.get("robot_type")
+        held = None if held in (None, "unknown") else held
+        if held and self.robot and held != self.robot:
+            raise InvalidRequest(f"{folder} holds recordings of a robot named {held} and these are of {self.robot}: "
+                                 "name another folder")
+        self.robot = held or self.robot
+        for column, feature in info["features"].items():
+            size = feature["shape"][0] if len(feature["shape"]) == 1 else 0
+            its = self.action(size) if column == "action" else self.state(column) if (
+                size == len(self._state.get("names") or ())) else {}
+            if feature.get("names") is None and its.get("names"):
+                feature.update({key: its[key] for key in ("names", "units") if key in its})
+
+
+def _axes(lane: Mapping) -> dict:
+    """An axis' names, and its units where they are known: what tells degrees from -100 to 100 to whoever reads it."""
+    return {"names": list(lane["names"]), **({"units": list(lane["units"])} if lane.get("units") else {})}
+
+
 class _Layout:
     """The column of each item of an observation, by the item's keys in it."""
 
@@ -520,11 +548,13 @@ class _Layout:
         return value.strip() if isinstance(value, str) else ""
 
 
-def _layout(example: Any, fps: float) -> _Layout:
-    """The columns of a dataset of observations like `example`."""
+def _layout(example: Any, fps: float, called: _Names) -> _Layout:
+    """The columns of a dataset of observations like `example`, `called` as its policy's own recordings call them."""
     items = list(_items(example))
     kinds = {keys: _kind(value) for keys, value in items}
-    columns = {keys: _cut(name) if kinds[keys][0] == "video" else name for keys, name in _column_names(kinds).items()}
+    own = {keys: name for keys, kind in kinds.items() if (name := called.column(keys, kind))}
+    columns = {keys: _cut(name) if kinds[keys][0] == "video" else name
+               for keys, name in _column_names(kinds, own).items()}
     features, sent_as = {}, {}
     if "observation.state" not in columns.values():
         names = []
@@ -536,7 +566,7 @@ def _layout(example: Any, fps: float) -> _Layout:
     for keys, value in items:
         column, (dtype, shape) = columns[keys], kinds[keys]
         features[column] = {"dtype": _held(value.dtype) if dtype == "number" else dtype, "shape": list(shape),
-                            "names": None}
+                            **called.state(column)}
         # what the column has lost of it: a number alone is a list of one there, and a picture's sides are even
         sent_as[column] = {"key": list(keys), "dtype": "|u1" if dtype == "video" else value.dtype.str,
                            "shape": list(shape if dtype == "video" else value.shape)}
@@ -599,11 +629,14 @@ def _held(kind: np.dtype) -> str:
     return "float64" if kind.itemsize > 4 else "float32"
 
 
-def _column_names(kinds: dict) -> dict:
+def _column_names(kinds: dict, own: Mapping = {}) -> dict:                                 # noqa: B006 - read alone
     """{an item's keys: its column}, as LeRobot names them: observation.images.<its key> for a camera, observation.<its
-    key> for any other, nested keys joined by dots. Two that would come out the same keep their keys whole."""
-    out: dict = {}
+    key> for any other, nested keys joined by dots. Two that would come out the same keep their keys whole. `own`: those
+    that have a column already."""
+    out: dict = dict(own)
     for keys, (dtype, _) in kinds.items():
+        if keys in own:
+            continue
         whole = [p for p in re.split(r"[./\\]", _dotted(keys)) if p] or [_dotted(keys)]
         head, short = "observation.", whole[1:] if len(whole) > 1 and whole[0].lower() == "observation" else whole
         if dtype == "video":
@@ -798,6 +831,30 @@ def _decoded(item: Mapping) -> Any:
     except ImportError as missing:
         raise MissingPackage(f"a robot's {item['__seq__']} items are read with {missing.name}, which is not installed",
                              hint="pip install -U sequence-ai, on Python 3.10 or later") from None
+
+
+def task_table(pa: Any, pq: Any, tasks: Mapping, path: Path) -> Path:
+    """A dataset's meta/tasks.parquet, {a task's words: its number}, written at `path`."""
+    columns = [{"name": name, "field_name": name, "pandas_type": kind, "numpy_type": kept, "metadata": None}
+               for name, kind, kept in (("task_index", "int64", "int64"), ("task", "unicode", "object"))]
+    # as pandas writes it with the words its index, which is how LeRobot reads them back
+    pandas = {"index_columns": ["task"], "columns": columns, "attributes": {}, "pandas_version": "2.0.0",
+              "column_indexes": [{"name": None, "field_name": None, "pandas_type": "unicode",
+                                  "numpy_type": "object", "metadata": {"encoding": "UTF-8"}}],
+              "creator": {"library": "pyarrow", "version": pa.__version__}}
+    table = pa.table({"task_index": pa.array(list(tasks.values()), pa.int64()),
+                      "task": pa.array(list(tasks), pa.string())})
+    pq.write_table(table.replace_schema_metadata({"pandas": json.dumps(pandas)}), path)
+    return path
+
+
+def info_of(features: dict, fps: Any, episodes: int, frames: int, tasks: int, robot: Optional[str] = None) -> dict:
+    """A dataset's meta/info.json."""
+    return {"codebase_version": VERSION, "robot_type": robot or "unknown", "total_episodes": episodes,
+            "total_frames": frames, "total_tasks": tasks, "chunks_size": _CHUNK, "data_files_size_in_mb": 100,
+            "video_files_size_in_mb": 200, "fps": fps, "splits": {"train": f"0:{episodes}"}, "data_path": _DATA,
+            "video_path": _VIDEO if any(f["dtype"] == "video" for f in features.values()) else None,
+            "features": features}
 
 
 def _nested(pa: Any, kind: Any, depth: int) -> Any:

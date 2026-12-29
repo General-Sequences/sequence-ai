@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from functools import partial
 from typing import Any
 
@@ -58,22 +58,31 @@ SEED = 2_718_281_828
 
 
 @contextlib.contextmanager
-def _drawing_the_same() -> Iterator[None]:
-    """While a policy is built to be trained, or for what training changed of it to be laid over it, its constructor
-    draws the same numbers at each build: a layer it makes at random is the one the rest was trained over. The process
-    draws its own again after it, but for a seed the constructor set torch."""
+def _drawing_the_same(of_torch: bool = True) -> Iterator[Callable[[], bool]]:
+    """While a policy is built to be trained, or with what training changed of it, its constructor draws the same
+    numbers at each build: a layer it makes at random is the one the rest was trained over. The process draws its own
+    again after it, but for a seed the constructor set torch. Yields what says whether any were torch's, which is not
+    imported for a constructor that draws none of it (`of_torch` False)."""
     import numpy as np
-    import torch
 
     random.seed(SEED)
     np.random.seed(SEED)
-    torch.manual_seed(SEED)                                 # every GPU's too
+    if of_torch:
+        import torch
+
+        torch.manual_seed(SEED)                             # every GPU's too
+
+    def torchs() -> list:
+        gpus = range(torch.cuda.device_count()) if torch.cuda.is_initialized() else ()
+        return [state.numpy().tobytes() for state in (torch.get_rng_state(), *map(torch.cuda.get_rng_state, gpus))]
+
+    began = torchs() if of_torch else None
     try:
-        yield
+        yield lambda: of_torch and torchs() != began
     finally:
         random.seed()
         np.random.seed()
-        if torch.initial_seed() == SEED:
+        if of_torch and torch.initial_seed() == SEED:
             torch.seed()
 
 
@@ -180,6 +189,7 @@ class RegisteredAdapter:
         self._names = dict(registration.bindings)
         self._constructor = registration.constructor
         self._spec, self._convert = registration.spec, None
+        self.draws = False      # whether its constructor drew torch's random numbers, built with what training changed
         self._cls = target if isinstance(target, type) else type(target)
         if SeqFlags.RESET in self._names:
             raise TypeError(f"{self._cls.__name__}.{self._names[SeqFlags.RESET]}: {RESET_GONE}")
@@ -333,13 +343,16 @@ class RegisteredAdapter:
         {name: folder}. `trained`: the folder of what `sequence train` changed of them, laid over them - one of
         `weights_dir` where it is among those (engine.trained.apart). `training`: it is built to be trained."""
         if self._inst is None:
-            from .trained import apart, lay
+            from .trained import about, apart, lay
 
             if trained is None:
                 trained, weights_dir = apart(weights_dir, self._spec)
-            with _drawing_the_same() if training or trained is not None else contextlib.nullcontext():
+            # a merged one alone says that it draws none of torch's, which is then not imported for it
+            of_torch = trained is None or bool(sys.modules.get("torch")) or about(trained).get("draws", True)
+            with _drawing_the_same(of_torch) if training or trained is not None else contextlib.nullcontext() as drew:
                 built = construct(self._cls, self._constructor, base_dir=self._base_dir, weights=weights_dir,
                                   training=training)
+                self.draws = drew is not None and drew()
             self._bind(built)
             if trained is not None:
                 lay(trained, self._inst, on_robot_io=self._plays_robot_io)

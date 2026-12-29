@@ -634,12 +634,12 @@ they go`, after sixteen seconds.
 ### `Unavailable: observe(): this observation is not sent - its policy reads every observation, and those not up yet would take about ... s to go`
 
 Your policy has a `@sequence_ai.observe` method, so it is sent every observation and none is left out behind its
-back - and your connection carries fewer than your cameras make, so what waits to go grew past 5 s of it. No act could
-be answered from an observation that old, so `observe()` refuses the next rather than queue it, and says what your
-cameras make and what the connection carried - or, where that could not be measured, that the first of those on their
-way was not answered for in 5 s. Once what waits has gone up, `observe()` takes observations again. `connect(...,
-pictures="auto")` sends pictures as video keyframes where the connection asks for it; smaller pictures, or fewer a
-second, keep up too.
+back - and your connection carries fewer than your cameras make, so what waits to go grew past 5 s of it, or past 2.5 s
+before your robot's first act is answered. No act could be answered from an observation that old, so `observe()` refuses
+the next rather than queue it, and says what your cameras make and what the connection carried - or, where that could not
+be measured, that the first of those on their way was not answered for in 5 s. Once what waits has gone up, `observe()`
+takes observations again. `connect(..., pictures="auto")` sends pictures as video keyframes where the connection asks
+for it; smaller pictures, or fewer a second, keep up too.
 
 With `connect(max_observation_age_s=2.0)` and a camera on a thread of its own, once `observe()` has refused one and your
 program went on, no more than half of what your policy's own time leaves of those 2 s wait, and the message says so: an

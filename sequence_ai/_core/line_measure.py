@@ -117,6 +117,7 @@ class Start:
 
     def __init__(self) -> None:
         self.brings = 0.0
+        self.less_at = 0.0
         self._points: list = []
         self._all: list = []
         self._handed: list = []

@@ -4,10 +4,10 @@
 to `seq_policy.py`, on a LeRobot dataset. On the user's own machine it costs nothing; on a GPU they added, its hours are
 billed until it is removed. It takes the GPU for hours: ask before the long run.
 
-Six official templates have their loss already: molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
-gr00t-droid, pi05-droid and pi05-droid-qwen (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms). For
-one of those: `sequence init <template> <folder>`, then
-`sequence train <folder> --dataset <dataset> --arm ./<folder>/arm`. For any other policy:
+Some official templates have their loss already. `act` learns one task on any robot arm: `sequence init act <folder>`,
+then `sequence train <folder> --dataset <dataset>`. molmoact2-so101 (an SO-100 or SO-101 arm), molmoact2-droid,
+gr00t-droid, pi05-droid and pi05-droid-qwen (a Franka Panda with DROID's cameras), and molmoact2-yam (two YAM arms) are
+trained the same way, with the arm of their folder: `--arm ./<folder>/arm`. For any other policy:
 
 Call the repository's own loss, with its own preprocessing, as `infer` calls its model. Find these in its training code
 and its config, and show the user each with file and line:
@@ -41,7 +41,7 @@ and its config, and show the user each with file and line:
   tensors on the GPU, pictures `[batch, height, width, 3]` uint8. Its names are the dataset's, `observation.state`,
   `observation.images.top`, `task`: `infer` reads the same, and the robot sends the same.
 - **`actions`** is a tensor too, `[batch, action_chunk_valid_len, numbers]`, and `mask` is False past an episode's end.
-  A model that answers more rows than are played: `action_chunk_len=` in `@sequence_ai.loss`.
+  More rows than are played: `action_chunk_len=` in `@sequence_ai.loss`; earlier frames, `observation_offsets=(-5, 0)`.
 - **A column of the dataset**, such as a reward the user added, is one more argument of the loss, by its name and with
   no default: `def loss_user(self, obs, actions, mask, advantage)`, `[batch, steps]`; `reward` is also `next.reward`.
 - **The dataset's `fps` is a whole multiple of `hz`**, and its version v3.0 or v2.1. `--dataset` repeats.
@@ -108,8 +108,8 @@ sequence deploy <folder> --weights <name>-v1 --gpu <card>
 ```
 
 For an official template, as it is or with only its steps changed, `--gpu auto` picks the card: of the cards that can be
-had now, the fastest of those that cost at most a fifth more than the cheapest. As it begins, the command says which
-card, and about how many hours and dollars the whole training takes: tell the user. Of any policy,
+had now, the fastest of those that cost at most a fifth, or $0.25, more than the cheapest. As it begins, the command
+says which card, and about how many hours and dollars the whole training takes: tell the user. Of any policy,
 `--method lora|full|auto` and `--steps <n>|auto`, with `--gpu` alone, train it another way than its code says: `full` is
 all of its weights, and `auto` the platform's choice, more steps for a dataset an official template's do not see once.
 `--budget 20`, in place of `--steps`, trains for as many as $20 pays for. `--online` deploys what it learned.

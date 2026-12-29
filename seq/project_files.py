@@ -1,7 +1,7 @@
 """
 The files of a folder a policy is read from: what `sequence serve` looks for classes in and `sequence deploy` uploads - every file
-but version control, caches, a virtualenv or build output at the folder's root, a version's build context, a .env file,
-and what a .seqignore leaves out - each left one said with why. Open, so the folder `sequence serve` reads on your own GPU is
+but version control, caches and virtualenvs, build output at the folder's root, a version's build context, a .env file, and
+what a .seqignore leaves out - each left one said with why. Open, so the folder `sequence serve` reads on your own GPU is
 the one a deployment would hold; the deployment's own packing (sequence-cloud) reads it from here.
 """
 from __future__ import annotations
@@ -57,6 +57,9 @@ ASSISTANT_WHY = "a coding assistant's own files"
 TRAINED_WHY = "what `sequence train` wrote: a deployment serves it with `sequence deploy --weights`"
 
 
+VENV_WHY = "a virtualenv of this machine's"
+
+
 _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "version control"}
 
 
@@ -108,6 +111,15 @@ def is_trained(folder: Path) -> bool:
         return "sequence_ai" in json.loads(head).get("__metadata__", {})
     except (OSError, ValueError, AttributeError, TypeError):
         return False
+
+
+def is_virtualenv(folder: Path) -> bool:
+    """Whether `folder` is a virtualenv or a conda environment, of any name: `uv sync` writes one inside a clone. A folder
+    named env/ or venv/ there may be source, so it is told by what each has at its top: pyvenv.cfg (PEP 405), or
+    conda-meta/. Not one made around a project (`python -m venv .`), whose code is in it."""
+    if not ((folder / "pyvenv.cfg").is_file() or (folder / "conda-meta/history").is_file()):
+        return False
+    return not any((folder / made).exists() for made in (".git", "pyproject.toml")) and not any(folder.glob("*.py"))
 
 
 def _why(name: str, is_dir: bool) -> str:
@@ -213,7 +225,9 @@ def _folder_files(root: Path, official: set[str]) -> tuple[list[tuple[Path, str]
             elif not here and d in ASSISTANT_DIRS:
                 why = _decided(rel, True, layers, ASSISTANT_WHY)
             else:
-                why = _decided(rel, True, layers, TRAINED_WHY if is_trained(Path(dirpath) / d) else None)
+                full = Path(dirpath) / d
+                why = _decided(rel, True, layers, VENV_WHY if is_virtualenv(full) else
+                               TRAINED_WHY if is_trained(full) else None)
             if why:
                 left.append((rel + "/", why))
             else:

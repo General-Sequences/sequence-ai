@@ -145,10 +145,7 @@ class Bounds:
 
     def points(self, joints: np.ndarray) -> np.ndarray:
         """Where each arm's elbow, wrist and fingertip are, in meters from its base."""
-        at = np.radians(joints * self.degrees)[..., self.bends]
-        pan, bent = at[..., :1], np.cumsum(at[..., 1:], axis=-1)
-        out = _SHOULDER + np.cumsum(_BONES * np.exp(-1j * bent), axis=-1)
-        return np.stack([out.real * np.cos(pan), -out.real * np.sin(pan), out.imag], axis=-1)
+        return points_of((joints * self.degrees)[..., self.bends])
 
     def travel(self, begin: np.ndarray, end: np.ndarray) -> float:
         """How far the one of them goes that goes furthest between two poses, in meters."""
@@ -165,11 +162,13 @@ class Drive:
     pressed     whether a key was pressed since it was last asked. It is asked all the time, and never waits
     tell        called each step: "go" and the seconds left, "work" and the seconds it has worked
     locked      whether the screen is locked, and a key pressed there comes to nothing. Asked as often as `pressed`
+    kept        told of each goal the policy had written: when the joints were read, where they were, what the cameras
+                saw, and the goal. It never raises, and never waits
     """
 
     def __init__(self, needs: Needs, arm: Arm, cameras: Cameras, policy: Any, task: Optional[str],
                  pressed: Callable[[], bool], tell: Optional[Callable[[str, float], None]] = None,
-                 locked: Callable[[], bool] = lambda: False) -> None:
+                 locked: Callable[[], bool] = lambda: False, kept: Optional[Callable[..., None]] = None) -> None:
         self.policy = policy
         self.bounds = Bounds.of(needs, arm)
         gate = gate_of(arm.write, self.bounds.limits)
@@ -178,6 +177,7 @@ class Drive:
         self.goal: Optional[np.ndarray] = None
         self._needs, self._arm, self._cameras, self._task = needs, arm, cameras, task
         self._pressed, self._locked, self._tell = pressed, locked, tell or (lambda phase, seconds: None)
+        self._kept = kept or (lambda at, joints, pictures, goal: None)
         self._order = [needs.action.names.index(name) for name in arm.names]
         self._body = np.array(["gripper" not in name for name in arm.names])
         self._asking = Daemons(1, "sequence-run-ask")
@@ -443,6 +443,7 @@ class Drive:
                 share = min(1.0, (now - began) / _EASE_S)
                 self._chase(rows[row], gentle + share * (self.bounds.max_step - gentle),
                             (_GENTLE + share * (_FAST - _GENTLE)) * step_s)
+                self._kept(now, joints, pictures, self.goal)
                 row, played = row + 1, played + 1
             self._tell("work", 0.0 if began is None else now - began)
             self._pause(step_s)
@@ -516,6 +517,14 @@ def _joint(name: str) -> str:
 def _eased(share: Any) -> Any:
     """`share` of a way, 0 to 1 at an even pace, begun and ended gently."""
     return share * share * (3 - 2 * share)
+
+
+def points_of(degrees: np.ndarray) -> np.ndarray:
+    """Where an arm's elbow, wrist and fingertip are, in meters from its base, with its _BENDS at `degrees`."""
+    at = np.radians(degrees)
+    pan, bent = at[..., :1], np.cumsum(at[..., 1:], axis=-1)
+    out = _SHOULDER + np.cumsum(_BONES * np.exp(-1j * bent), axis=-1)
+    return np.stack([out.real * np.cos(pan), -out.real * np.sin(pan), out.imag], axis=-1)
 
 
 def _bends(needs: Needs, arm: Arm) -> np.ndarray:

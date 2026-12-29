@@ -156,6 +156,7 @@ if TYPE_CHECKING:
         from seq import infer as infer
         from seq import lora as lora
         from seq import loss as loss
+        from seq import merged as merged
         from seq import observe as observe
         from seq import on_episode as on_episode
         from seq import optimizer as optimizer
@@ -242,7 +243,7 @@ _CLOUD_NAMES = frozenset((
 _SEQ_NAMES = frozenset((
     "PolicyDefinitionError", "SeqAuthoringError", "Camera", "Episode", "policy", "container_policy",
     "concurrent", "infer", "observe", "on_episode", "sample", "shutdown", "plan", "reset", "loss", "optimizer", "step",
-    "lora", "stats", "trained", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume",
+    "lora", "stats", "trained", "merged", "train", "data_show", "data_label", "arm", "robot_description", "Image", "Volume",
     "Weights", "Secret", "config", "Range", "OneOf", "DeploymentRequest", "DeploymentAccepted", "DeploymentState",
     "DeploymentStatusResponse", "registration", "PolicyRegistration", "PolicySpec", "SeqFlags",
 ))
@@ -713,7 +714,7 @@ def _pinged(url: str, token: str | None, timeout_s: float | None, fingerprint: s
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     verify: Any = build_pinned_ssl_context(fingerprint) if fingerprint else True
     try:
-        return ask(url.rstrip("/"), headers, verify=verify, timeout_s=min(_ASK_S, timeout_s or _ASK_S))
+        return ask(url.rstrip("/"), headers, verify=verify, timeout_s=min(_ASK_S, timeout_s or _ASK_S), initial=True)
     except httpx.HTTPError:
         return None
     except CertPinError as refused:

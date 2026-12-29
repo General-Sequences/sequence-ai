@@ -71,6 +71,9 @@ _SAY_AFTER_S, _SAY_EVERY_S = 3.0, 15.0
 TLS_ALONE = True
 
 
+
+
+_FIRST_LOOK_S = 1.5
 _LOOK_S = 1.0
 
 _SEEN_S = 5.0
@@ -165,13 +168,13 @@ def unreached_why(url: str) -> str:
             "machine; with --host 127.0.0.1, on that machine alone")
 
 
-def ask(url: str, headers: dict, *, verify: Any, timeout_s: float) -> httpx.Response:
+def ask(url: str, headers: dict, *, verify: Any, timeout_s: float, initial: bool = False) -> httpx.Response:
     """The server at `url` asked its GET /ping, within `timeout_s`: a rented GPU's where its port is outside (_look),
     and where that is no way to it, as any server's, at its address - through the proxy that address has, as the robot's
     stream to it goes (proxy.client). Raises what its address met."""
     gpu, until = _gpu(url), time.monotonic() + timeout_s
     if gpu is not None:
-        _, answer = _look(url, gpu, headers, verify, timeout_s)
+        _, answer = _look(url, gpu, headers, verify, timeout_s, initial=initial)
         if answer is not None:
             return answer
         timeout_s = max(0.05, until - time.monotonic())
@@ -217,11 +220,12 @@ def _gpu(url: str) -> Optional[Tuple[str, int]]:
 
 
 def _look(url: str, gpu: Tuple[str, int], headers: dict, verify: Any,
-          timeout_s: float) -> Tuple[Optional[Tuple[str, int]], Optional[httpx.Response]]:
+          timeout_s: float, *, initial: bool = False) -> Tuple[Optional[Tuple[str, int]], Optional[httpx.Response]]:
     """Where a rented GPU's port is outside, and its server's answer there to GET /ping: where it just answered, else
     where DNS says now. (None, None) where there is no such place, or the server there is not it. Which it was is kept
     (_found)."""
-    until = time.monotonic() + min(_LOOK_S, timeout_s / 3)
+    within_s = min(_FIRST_LOOK_S, timeout_s / 2) if initial else min(_LOOK_S, timeout_s / 3)
+    until = time.monotonic() + within_s
     at, seen, opened = _found.get(gpu, _NOT_YET)
     if time.monotonic() - seen > _SEEN_S:
         at, opened = None if _proxied(url) else srv.direct(*gpu, until - time.monotonic()), False

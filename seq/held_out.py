@@ -7,11 +7,15 @@ What a trained policy answers in the episodes held out of its training, beside w
 In one sentence: the frames of those episodes that a robot would ask at, ASKS of them at the most (asked_at) -> the
 policy built as `sequence serve` builds it, once with what it learned over it and once as it was before the training,
 and asked at each (_answers) -> how far each number of its answers is from what was done there, on average: as the
-robot is sent them, where its arm is given (_off) -> a line for each number, and the last line of the run's log (tell).
+robot is sent them, where its arm is given (_off) -> a line for each number, and the last line of the run's log, with how
+far each number went there (_went), by which one who knows nothing of its unit reads how far off it is, and, of an arm
+whose size is known (_hand_of), how far beside where it was its hand is as it grasps (_grasps) (tell).
 
 WHY built again, and not asked where it was trained: it is the policy a robot will run that is tested, in the precision
 it is served in, and one that answers in JAX has nothing to answer with where it is built to be trained.
 WHY once what it learned is written: an answer that fails takes nothing of the training with it.
+WHY the hand as it grasps, and asked before that: of 15 trainings of one job, those whose hand was nearer then did it more
+often on the robot, and more surely so than by all of its joints' numbers.
 """
 from __future__ import annotations
 
@@ -33,6 +37,7 @@ from sequence_ai.errors import InvalidRequest
 __all__ = ["ASKS", "asked_at", "tell"]
 
 ASKS = 100
+_LEADS = (1.5, 1.0, 0.5)
 
 
 def tell(built: Callable[[Any], Any], data: Any, episodes: Sequence[int], out: str | os.PathLike, *, steps: int,
@@ -44,22 +49,36 @@ def tell(built: Callable[[Any], Any], data: Any, episodes: Sequence[int], out: s
     `built(over)`: the policy's adapter, loaded as it is served, with what the training in the folder `over` changed
     laid over it. `begin`: that of the training this one began from; None for the policy's own weights. `plays`: how
     many steps of an answer a robot plays before the next. `skip_idle`: asked from where its robot moves."""
+    from sequence_ai.engine.lerobot import digests
     from sequence_ai.engine.train import LOG
 
     asks = asked_at(data, episodes, plays, skip_idle)
     say(f"testing it on the {_many(len(episodes), 'episode')} held out: {_many(len(asks), 'answer')}, after the "
         "training and as it was before")
-    now, why = _told(built, out, asks, plays)
+    done: dict = {}
+    hands: dict = {"trained": [], "before": []}
+    grasps = _grasps(data, episodes)
+    known = digests(data) if grasps else ()
+    now, why = _told(built, out, asks, plays, done, grasps, hands["trained"])
     if now is None:
         return say(f"not tested: {why}. What it learned is written")
-    before, why = _told(built, begin, asks, plays)
+    before, why = _told(built, begin, asks, plays, {}, grasps, hands["before"])
     for line in _table(before or {}, now):
         say(line)
+
+    hand = {which: float(np.mean([m for _, m in far])) for which, far in hands.items() if far and np.isfinite([m for _, m in far]).all()}
+    if "trained" in hand:
+        was = f" (before the training {100 * hand['before']:.1f} cm)" if before and "before" in hand else ""
+        say(f"as it grasps, its hand is {100 * hand['trained']:.1f} cm from where yours was, on average{was}")
     if before is None:
         say(f"as it was before the training it was not tested: {why}")
     if begin is not None and _learned_from(begin, out):
         say(f"{begin} may have learned from them: its own training did not hold them out")
-    held = {"answers": len(asks), "before": before and _numbers(before), "trained": _numbers(now)}
+    held = {"answers": len(asks), "before": before and _numbers(before), "trained": _numbers(now),
+            "range": {name: _went(each) for name, each in done.items()},
+            **({"hand_m": {"before": hand.get("before") if before else None, "trained": hand["trained"],
+                           "each": {known[e]: float(np.mean([m for its, m in hands["trained"] if its == e]))
+                                    for e, _ in hands["trained"]}}} if "trained" in hand else {})}
     with open(Path(out) / LOG, "a") as log:
         log.write(json.dumps({"step": steps, "of": steps, "at": round(time.time(), 1), "held_out": held}) + "\n")
 
@@ -87,14 +106,76 @@ def asked_at(data: Any, episodes: Sequence[int], plays: int, skip_idle: bool = F
     return [out[i] for i in np.unique(np.linspace(0, len(out) - 1, min(ASKS, len(out))).round().astype(int))]
 
 
+def _hand_of(part: Any) -> Callable[[Mapping[str, float]], np.ndarray] | None:
+    """Where the hand is with the joints of an SO-100 or an SO-101 at a step of `part`'s, {a joint's name: its number}, in
+    meters from its base: by the size and the units that `sequence run` moves one by. None for the recordings of any other
+    robot, whose size nothing here knows, and for those that do not show that they hold places in degrees or in parts of its
+    range."""
+    from seq.run.loop import _BENDS, _TURNS, points_of
+    from seq.recorded_units import units_of
+    from seq.run.needs import DEGREES, Needs
+    from seq.run.robot import Halt
+    from sequence_ai.engine import robot_io
+
+    if not isinstance(part, robot_io.RobotEpisodes):
+        return None
+    try:
+        needs = Needs.of("", robot_io.statistics(part, part._profile, None))
+    except Halt:
+        return None
+    names = [f"{joint}.pos" for joint in _BENDS]
+    units = units_of(needs)
+    if needs.robot not in robot_io.SO_ARMS or not {*names} <= {*needs.action.names} or needs.strange() or units is None:
+        return None
+    a_unit = 1.0 if units == DEGREES else _TURNS / 100
+    return lambda step: points_of(np.array([step.get(name, math.nan) for name in names]) * a_unit)[-1]
+
+
+def _beside(hand: Callable, did: Mapping[str, float], does: Mapping[str, float]) -> float:
+    """How far to the side of where it was the hand is, in meters: what lies on a table is missed beside it."""
+    return float(np.hypot(*(hand(does) - hand(did))[:2]))
+
+
+def _grasps(data: Any, episodes: Sequence[int]) -> list:
+    """[(a dataset of `data`'s, the frame it is asked at, how many steps later the hand closes, _hand_of that dataset, which
+    of `episodes` it is)]: _LEADS before the first grasp of each of them - of as many, evenly spaced, as that is ASKS of at
+    the most -, of an arm whose size is known. None of an episode that grasps nothing, nor of a moment before it begins."""
+    out, first, most = [], 0, ASKS // len(_LEADS)
+    episodes = [episodes[i] for i in np.unique(np.linspace(0, len(episodes) - 1, min(most, len(episodes))).round().astype(int))]
+    for part in getattr(data, "parts", [data]):
+        its, before = [e - first for e in episodes if first <= e < first + part.episodes], first
+        first += part.episodes
+        hand = _hand_of(part) if its else None
+        names = part._profile["action"]["names"] if hand else ()
+        if "gripper.pos" not in names:
+            continue
+        told = part.action[:, list(names).index("gripper.pos")]
+        for e in its:
+            begin, end = int(part.start[e]), int(part.end[e])
+            closes = _closes(told[begin:end:part.stride])
+            for lead in _LEADS:
+                later = round(lead * part._profile["fps"] / part.stride)
+                if closes is not None and 0 < later <= closes:
+                    out.append((part, begin + (closes - later) * part.stride, later, hand, int(before + e)))
+    return out
+
+
+def _closes(gripper: np.ndarray) -> int | None:
+    """The step at which a gripper, told a number of 0, shut, to 100, begins to close on something: it is told 8 less than it
+    was open to, and it was open to 22 at the least. None for one that never is."""
+    open_to = np.maximum.accumulate(gripper)
+    at = np.flatnonzero((open_to >= 22) & (open_to - gripper >= 8))
+    return int(at[0]) if len(at) else None
+
+
 class _OtherNumbers(Exception):
     """An answer that cannot be held against what was done, in words of its own."""
 
 
-def _told(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int) -> tuple:
+def _told(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int, done: dict, grasps: Sequence, hands: list) -> tuple:
     """(_off's, None), or (None, why it cannot be told). `over` None: of the policy before any training."""
     try:
-        return _off(built, over, asks, plays), None
+        return _off(built, over, asks, plays, done, grasps, hands), None
     except KeyboardInterrupt:
         return None, "stopped"
     except _OtherNumbers as exc:
@@ -105,9 +186,10 @@ def _told(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int) ->
         return None, f"{type(exc).__name__}: {getattr(exc, 'message', None) or exc}"
 
 
-def _off(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int) -> dict:
+def _off(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int, done: dict, grasps: Sequence, hands: list) -> dict:
     """{each number of a step by its name: how far the policy's is from what was done, on average over the steps a robot
-    would play of its answers at `asks`}."""
+    would play of its answers at `asks`}. What was done in those is put in `done`, by the same names, and in `hands` how far
+    beside where it was the hand is at each of `grasps` (_grasps), in meters, with the episode it is of."""
     import torch
 
     from sequence_ai.engine.adapter import _drawing_the_same
@@ -125,6 +207,11 @@ def _off(built: Callable[[Any], Any], over: Any, asks: Sequence, plays: int) -> 
                 for did, does in list(zip(*_steps(part, i, example, answer)))[:int(example["mask"][:plays].sum())]:
                     for name, value in did.items():
                         far.setdefault(name, []).append(abs(does.get(name, math.nan) - value))
+                        done.setdefault(name, []).append(value)
+            for (part, i, example, answer), (_, _, later, hand, episode) in zip(_answers(adapter, [its[:2] for its in grasps]), grasps):
+                did, does = _steps(part, i, example, answer)
+                if later < min(len(did), len(does)):
+                    hands.append((episode, _beside(hand, did[later], does[later])))
         finally:
             adapter.shutdown()
     return {name: float(np.mean(each)) for name, each in far.items()}
@@ -192,6 +279,14 @@ def _steps(part: Any, i: int, example: Mapping, answer: Any) -> tuple:
         raise _OtherNumbers(f"the policy answers {rows.shape[1]} numbers a step, and the dataset's actions have "
                             f"{done.shape[1]}")
     return tuple([named(step) for step in one] for one in (done, rows))
+
+
+def _went(done: Sequence[float]) -> float | None:
+    """How far a number went in what was done, from its 1st percentile to its 99th; None where it stood still: under a
+    degree or a percent of one that is said in those, by how large it gets, and a hundredth of one in radians, metres or
+    0 to 1."""
+    low, high = np.percentile(done, (1, 99))
+    return float(high - low) if high - low >= (1 if np.abs(done).max() > 2 * math.pi else 0.01) else None
 
 
 def _table(before: Mapping, now: Mapping) -> list:

@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import socket
 import subprocess
 import sys
 
@@ -23,15 +22,10 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from sequence_ai.engine import cfg_parallel  # noqa: E402
+from tests.network._listener import free_port  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = HERE / "_cfg_parallel_rank.py"
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def test_a_call_is_cut_along_the_even_batch_its_tensors_lead_with_and_one_with_none_runs_whole():
@@ -47,7 +41,7 @@ def test_a_call_is_cut_along_the_even_batch_its_tensors_lead_with_and_one_with_n
 def _ranks(out: pathlib.Path) -> list:
     """tests/engine/_cfg_parallel_rank.py as two processes, as torchrun starts each, both exiting 0 as their script
     ends: what each wrote to `out`."""
-    port = _free_port()
+    port = free_port()
     base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
     procs = [subprocess.Popen([sys.executable, str(RANK), str(out)],
                               env={**base, "WORLD_SIZE": "2", "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",
@@ -222,7 +216,7 @@ class _Servers:
     its own."""
 
     def __init__(self, tmp: pathlib.Path, world: int, *flags: str, server: pathlib.Path = SERVER) -> None:
-        self.port, master, rankport = _free_port(), _free_port(), _free_port()
+        self.port, master, rankport = free_port(), free_port(), free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.logs, self.procs = [], []
         base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT",

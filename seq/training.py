@@ -37,6 +37,10 @@ and LoRA.
             for name, change in changed.items():
                 self.params[name] = change(self.params[name])
 
+        @seq.merged                                     # for one trained on the platform to start as soon as before it
+        def merged(self, folder):
+            np.savez(f"{folder}/params.npz", **self.params)
+
 `sequence train <folder> --dataset <dataset>` trains it. The recipe is the policy's code; the data and the GPU are the
 command's. A constructor with a parameter `training` - def __init__(self, weights_dir, *, training=False) - is handed
 True there: gradient checkpointing, weights kept in float32, or, for a policy that answers with no torch module, the
@@ -56,10 +60,11 @@ from typing import Any, Callable
 from seq.errors import PolicyDefinitionError
 from sequence_ai.base.by_name import takes_by_name
 
-__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "optimizer", "recipe", "stats", "step", "trained"]
+__all__ = ["HOW_LOSS", "Lora", "Recipe", "lora", "loss", "merged", "optimizer", "recipe", "stats", "step",
+           "trained"]
 
 _LOSS, _OPTIMIZER, _LORA, _STATS = "__seq_loss__", "__seq_optimizer__", "__seq_lora__", "__seq_stats__"
-_TRAINED, _STEP = "__seq_trained__", "__seq_step__"
+_TRAINED, _STEP, _MERGED = "__seq_trained__", "__seq_step__", "__seq_merged__"
 
 HOW_LOSS = "@loss(steps=20_000, batch_size=64) on the method that returns the loss"
 _HOW = {_LOSS: HOW_LOSS,
@@ -67,13 +72,15 @@ _HOW = {_LOSS: HOW_LOSS,
         _STEP: "@step on the method that takes a training step: def step(self, batches, optimizers)",
         _LORA: "@lora(rank=16) on the @loss method",
         _STATS: "@stats on a method that takes the statistics: def stats(self, stats)",
-        _TRAINED: "@trained on a method that takes what training changed: def trained(self, changed)"}
+        _TRAINED: "@trained on a method that takes what training changed: def trained(self, changed)",
+        _MERGED: "@merged on a method that writes the policy's weights in a folder: def merged(self, folder)"}
 
 _CALLED = {_LOSS: ("the observations", ("actions", "mask", "success", "intervention"), "(self, obs, actions)"),
            _OPTIMIZER: ("the weights to train", ("steps",), "(self, params)"),
            _STEP: ("the batches", ("optimizers", "n"), "(self, batches, optimizers)"),
            _STATS: ("the statistics", (), "(self, stats)"),
-           _TRAINED: ("what training changed", (), "(self, changed)")}
+           _TRAINED: ("what training changed", (), "(self, changed)"),
+           _MERGED: ("the folder to write in", (), "(self, folder)")}
 
 
 @dataclass(frozen=True)
@@ -98,10 +105,12 @@ class Recipe:
     optimizer: str
     clip_norm: float | None
     lora: Lora | None
-    skip_idle_start: bool = False
+    skip_idle_start: bool | None = None
     step: str | None = None
     observation_chunk_len: int | None = None
     action_column: str | None = None
+    observation_offsets: tuple[int, ...] | None = None
+    action_chunk_start: int = 0
 
 
 def _written_as(attr: str) -> Callable[[Any], Any]:
@@ -124,31 +133,49 @@ def _written_as(attr: str) -> Callable[[Any], Any]:
 
 @_written_as(_LOSS)
 def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
-         action_chunk_len: Any = None, skip_idle_start: Any = False,
-         observation_chunk_len: Any = None, action_column: str | None = None) -> Callable[[Any], Any]:
+         action_chunk_len: Any = None, skip_idle_start: Any = None,
+         observation_chunk_len: Any = None, action_column: str | None = None,
+         observation_offsets: tuple[int, ...] | list[int] | None = None,
+         action_chunk_start: int = 0) -> Callable[[Any], Any]:
     """`@sequence_ai.loss(steps=20_000, batch_size=64)` on the method that returns a batch's loss, def loss(self, obs,
     actions).
 
     `obs` is a batch of observations as infer is handed them - each array with a first axis of batch_size, text a list -
-    and `actions` the actions that followed each, (batch_size, steps, numbers a step), a torch tensor on the policy's
+    and `actions` their chunks of demonstrated actions, (batch_size, steps, numbers a step), a torch tensor on the policy's
     device: as many steps as an answer is played, action_chunk_valid_len, or `action_chunk_len` for a model that
     answers more than are. It returns one number, a torch tensor, or (that, {name: number}) with more to log. By name
-    it may also take `mask`, (batch_size, steps), False past an episode's end, where the episode's last action is
-    repeated; `success`, (batch_size,), whether each comes from an episode labelled a success; and `intervention`,
+    it may also take `mask`, (batch_size, steps), True for actions inside the episode: outside it the nearest action is
+    repeated; `success`, (batch_size,), whether the example is from a successful episode; and `intervention`,
     (batch_size, steps), whether a person drove each step. A loss that takes either of these two is handed every step
     there is; any other, none of a failure, and of an episode a person took over the chunks they drove whole. Any other
     argument is a column of the dataset, by its name - `advantage`, or `reward` for next.reward -, at each of those
     steps: (batch_size, steps), and one more axis for a column of several numbers. One with a default keeps it.
-    `observation_chunk_len` gives `obs` a time axis after the batch axis, starting at the first step of `actions` and
+    `action_chunk_start=-10` begins each chunk 10 steps before the example's frame, of which it always holds the action
+    (default: 0, the chunk begins with it).
+    `observation_chunk_len` gives `obs` a time axis after the batch axis, starting at the example's frame and
     sampled at the policy's rate. Text is one list of strings per example, in frame order. The loss is given
-    only complete observation windows within one episode. Without it, the loss sees one observation per example.
+    only complete observation windows within one episode. `observation_offsets=(-10, -5, 0)` gives `obs` that axis for
+    the frames 10 and 5 steps before the example's and its own, and leaves no example out: outside the episode its
+    nearest frame is repeated, and a loss may take `observation_mask`, (batch_size, number of offsets), True for those
+    inside it. With neither, the loss sees one observation per example.
     `action_column` gives the exact field containing the demonstrated actions where the dataset uses its own name.
     `skip_idle_start=True`: no step of an episode before its robot moves, for a policy that learned to stand still from
-    the seconds a person took to begin."""
+    the seconds a person took to begin. False: every step, which it learns without it too, and whoever trains it is then
+    not told how many episodes begin so."""
     if fn is not None or steps is None or batch_size is None:
         raise PolicyDefinitionError(f"@loss needs its steps and batch size: write {HOW_LOSS}")
     if action_column is not None and (not isinstance(action_column, str) or not action_column.strip()):
         raise PolicyDefinitionError("@loss(action_column=...) needs the name of a column of demonstrated actions")
+    if isinstance(action_chunk_start, bool) or not isinstance(action_chunk_start, int):
+        raise PolicyDefinitionError("@loss(action_chunk_start=...) is a whole number of the policy's steps, such as "
+                                    f"-10, got {action_chunk_start!r}")
+    if observation_offsets is not None:
+        if observation_chunk_len is not None:
+            raise PolicyDefinitionError("@loss takes either observation_chunk_len or observation_offsets")
+        if not isinstance(observation_offsets, (list, tuple)) or not observation_offsets or any(
+                isinstance(offset, bool) or not isinstance(offset, int) for offset in observation_offsets):
+            raise PolicyDefinitionError("@loss(observation_offsets=...) is a tuple of whole numbers of the policy's "
+                                        f"steps, such as (-10, -5, 0), got {observation_offsets!r}")
     said = {"steps": _whole("@loss(steps=...)", steps),
             "batch_size": _whole("@loss(batch_size=...)", batch_size),
             "action_chunk_len": None if action_chunk_len is None else
@@ -156,7 +183,11 @@ def loss(fn: Any = None, *, steps: Any = None, batch_size: Any = None,
             "observation_chunk_len": None if observation_chunk_len is None else
             _whole("@loss(observation_chunk_len=...)", observation_chunk_len), "skip_idle_start": skip_idle_start,
             "action_column": action_column}
-    if not isinstance(skip_idle_start, bool):
+    if observation_offsets is not None:
+        said["observation_offsets"] = tuple(observation_offsets)
+    if action_chunk_start:
+        said["action_chunk_start"] = action_chunk_start
+    if skip_idle_start is not None and not isinstance(skip_idle_start, bool):
         raise PolicyDefinitionError(f"@loss(skip_idle_start=...) is True or False, got {skip_idle_start!r}")
     return _mark(_LOSS, said)
 
@@ -243,15 +274,34 @@ def trained(fn: Any) -> Any:
     return _mark(_TRAINED, {})(fn)
 
 
+@_written_as(_MERGED)
+def merged(fn: Any) -> Any:
+    """`@sequence_ai.merged` on the method that writes the weights the policy answers with, every file its constructor
+    reads: `def merged(self, folder)`, `folder` an empty one. Where the platform keeps those files of a policy trained
+    there, each of its starts is from them alone, as soon as it was before it was trained: without them, from the
+    weights it was trained from, with what training changed laid over them.
+
+    It is called once, as a training there ends, on the policy built to serve with all it learned. The policy is then
+    built again from what was written, and where one weight is not the same, what was written is let go of and the policy
+    starts as it does without this. A start from those files alone does not call `@sequence_ai.trained`: what that
+    method does beside taking the weights, the constructor has to do."""
+    return _mark(_MERGED, {})(fn)
+
+
 def trains(cls: type) -> bool:
     """Whether `cls` says a loss to train it by."""
     return _marked(cls, _LOSS) is not None
 
 
+def merges(cls: type) -> bool:
+    """Whether `cls` says how the weights it answers with are written."""
+    return _marked(cls, _MERGED) is not None
+
+
 def recipe(cls: type) -> Recipe | None:
     """How `cls` trains, from its marks - its own methods' and those it inherits, the nearest first - or None for a
     policy with no @seq.loss. PolicyDefinitionError, saying what to write, for marks that do not make a recipe."""
-    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _STEP, _LORA, _STATS, _TRAINED)}
+    found = {attr: _marked(cls, attr) for attr in (_LOSS, _OPTIMIZER, _STEP, _LORA, _STATS, _TRAINED, _MERGED)}
     if found[_LOSS] is None:
         for attr, marked in found.items():
             if marked is not None:
@@ -304,6 +354,8 @@ def _callable_as(fn: Any, attr: str) -> None:
     what, how = fn.__qualname__.rpartition("<locals>.")[2], f"write def {fn.__name__}{written}"
     params = list(inspect.signature(fn).parameters.values())[1:]
     if attr == _LOSS:
+        if getattr(fn, _LOSS, {}).get("observation_offsets") is not None:
+            by_name = (*by_name, "observation_mask")
         if not any(p.name == "actions" or p.kind is p.VAR_KEYWORD for p in params):
             raise PolicyDefinitionError(f"{what} takes no actions: {how} - the actions that followed each observation")
         if takes_by_name(params, frozenset(by_name)):

@@ -229,6 +229,8 @@ def _whose(lerobot: LeRobot, kept: Dict[str, _Kept]) -> Tuple[Optional[str], Opt
 class _Arm:
     """robot.py's Arm: six motors on one port."""
 
+    lies_down = turns_off = has_gripper = True
+
     def __init__(self, lerobot: LeRobot, kind: Kind, found: Found, units: str) -> None:
         kept = {m: _Kept(*found.marks[3 * n:3 * n + 3]) for n, m in enumerate(_MOTORS)}
         self._lerobot, self._port, self.names = lerobot, found.port, kind.joints

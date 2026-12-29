@@ -74,6 +74,9 @@ RESUME_FORMAT = "x-seq-resume/1"
 SWITCHED_HEADER = "X-Seq-Switched"
 
 
+ACTED_HEADER = "X-Seq-Acted"
+
+
 
 LATEST_FORMAT = "x-seq-latest/1"
 
@@ -352,6 +355,7 @@ class ObserveStream:
                  streaming: Optional[Callable[[], bool]] = None, opens: Optional[Callable[[], Any]] = None,
                  carried_handed: Optional[dict[str, dict[int, float]]] = None,
                  carried_from: Optional[dict[str, dict[int, int]]] = None,
+                 carried_got: Optional[dict[str, set[int]]] = None,
                  takes_diffs: Optional[Callable[[], bool]] = None,
                  takes_texts: Optional[Callable[[], bool]] = None,
                  stays: Optional[Callable[[], bool]] = None, by_lines: bool = False,
@@ -498,14 +502,19 @@ class ObserveStream:
         for episode, kept in (carried or {}).items():
             infos, sizes = (carried_blocks or {}).get(episode, {}), (carried_sizes or {}).get(episode, {})
             handed = (carried_handed or {}).get(episode, {})
+            got = (carried_got or {}).get(episode, set()) & kept.keys()
             if (carried_from or {}).get(episode):
                 self._from[episode] = dict(carried_from[episode])
             for seq, packed_frame in sorted(kept.items()):
                 self._queue(episode, seq, packed_frame, infos.get(seq), sizes.get(seq))
                 if seq in handed:
                     self._handed[episode][seq] = handed[seq]
+                    if seq not in got:
 
-                    self._landed_at = min(self._landed_at, handed[seq])
+                        self._landed_at = min(self._landed_at, handed[seq])
+            if got:
+                self._got[episode] = got
+                self._pending[episode] = [(s, f) for s, f in self._pending[episode] if s not in got]
             self._as_one(episode)
         self._threads = [threading.Thread(target=self._run, name="seq-observe", daemon=True)
                          for _ in range(max(1, in_flight))]
@@ -941,6 +950,11 @@ class ObserveStream:
         episode, carried with carry()."""
         with self._cv:
             return {e: dict(first) for e, first in self._from.items() if first}
+
+    def carry_got(self) -> dict[str, set[int]]:
+        """The numbers kept that its worker said it has, by episode, for a stream to that worker (carried_got)."""
+        with self._cv:
+            return {e: set(got) for e, got in self._got.items() if got}
 
     def carry_blocks(self) -> dict[str, dict[int, tuple]]:
         """What each kept frame's references name, by episode and number, carried with carry()."""
@@ -1490,16 +1504,19 @@ class ObserveStream:
             fits = len(here) < KEPT_FRAMES and size + weights[here[-1][0]] <= KEPT_BYTES
             return None if fits else (len(here), size, now - handed if lands else silent_s, lands)
 
-    def picked(self, episode: Optional[str], timeout_s: float) -> bool:
+    def picked(self, episode: Optional[str], timeout_s: float, begins: bool = False) -> bool:
         """Wait until every observation of `episode` handed over is queued on the robot's stream - behind what came
         before it, in the order handed over - `timeout_s` at most, so an act goes behind them on the same connection
         (worker_transport.post_act). Not while posts are held back after one did not land: the act goes, and meets what
-        is wrong. True once none waits."""
+        is wrong. True once none waits. `begins`: no act of it was answered yet - those handed over by now alone.
+        WHY not for those made meanwhile then: a camera on a thread of its own goes on, and on a line slower than it a
+        newer one waits here at any time. On one of 5 MB/s and more each first act went 5 s late, its picture too old."""
         end = time.monotonic() + timeout_s
         with self._cv:
+            newest = max((s for s, _ in self._pending.get(episode, ())), default=-1) if begins else math.inf
             while not self._closed and not self.goes_nowhere(episode):
                 flying = self._flying.get(episode, set())
-                waiting = any(s not in flying for s, _ in self._pending.get(episode, ()))
+                waiting = any(s <= newest and s not in flying for s, _ in self._pending.get(episode, ()))
                 if not waiting and self._turn == self._tickets:
                     return True
                 left = end - time.monotonic()

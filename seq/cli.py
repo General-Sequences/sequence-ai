@@ -348,7 +348,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "run":
         from seq.run.command import run
 
-        return run(args.name, args.task, args.base_url)
+        return run(args.name, args.task, args.base_url, args.record)
     if args.cmd == "train":
         from seq import train_local
         from sequence_ai.engine.train import Stopped
@@ -396,7 +396,12 @@ def _serves(args: argparse.Namespace, out: Any) -> str:
 
 
 def _cmd_data(args: argparse.Namespace) -> int:
-    """`sequence data show|label|export`: a dataset looked through, its episodes labelled, or one made of recordings."""
+    """`sequence data show|label|convert|export`: a dataset looked through, its episodes labelled, or one made of
+    recordings."""
+    if args.data_cmd == "convert":
+        from seq import data_convert
+
+        return data_convert.command(args)
     if args.data_cmd == "export":
         from sequence_ai._core import dataset
 

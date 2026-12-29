@@ -168,6 +168,9 @@ def test_a_task_that_is_untold_goes_to_a_loss_that_has_an_argument_for_it(tmp_pa
      "key of the observation (observation.state, observation.images.top, task): write the column into the dataset, or "
      "give the argument a default"),
     ("(self, obs, actions, weight, height)", "and takes weight and height, which are no columns of ./demos (it has "),
+    ("(self, obs, actions, observation_mask)",
+     "write the column into the dataset, or give the argument a default; an observation_mask comes with "
+     "@loss(observation_offsets=(-10, -5, 0))"),
     ("(self, obs, actions, state)", "takes state, which is no column of ./demos"),
     ("(self, advantage, obs, actions)", "is handed the observation as advantage, and takes obs, which is no column of"),
     ("(self, actions, obs, advantage)",

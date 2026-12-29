@@ -1,13 +1,15 @@
 """Read and describe the raw training frames of a policy that declares use_robot_io()."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -19,12 +21,13 @@ from sequence_ai.errors import InvalidRequest
 from .lerobot import Episodes
 from .lerobot_check import read_info, says_nothing
 
+SO_ARMS = ("so_follower", "so100_follower", "so101_follower")   # LeRobot 0.4.3 and newer: the first, for either
 _PROFILE_ENV = "SEQ_TRAINING_ROBOT_IO"
 SAMPLES_FILE = "robot-samples.json"
 _SAMPLES_MAX = 1 << 20
 _VECTOR_FIELDS = {
-    "state": ("key", "feature", "shape", "names", "units"),
-    "action": ("key", "feature", "shape", "names", "units", "mode", "grippers"),
+    "state": ("key", "feature", "shape", "names", "names_source", "units", "wraps"),
+    "action": ("key", "feature", "shape", "names", "names_source", "units", "wraps", "mode", "grippers"),
 }
 
 
@@ -42,19 +45,71 @@ def platform_profile() -> dict | None:
     return profile
 
 
+def line_up_numbered_axes(profiles: list[dict]) -> list[dict]:
+    """Build the local training contract from the recordings' shared axis order."""
+    if len(profiles) < 2:
+        return profiles
+    lined = [{**profile, **{lane: dict(profile[lane]) for lane in _VECTOR_FIELDS}} for profile in profiles]
+    anonymous = False
+    for lane in _VECTOR_FIELDS:
+        axes = [profile[lane] for profile in lined]
+        numbered = [axis for axis in axes if axis.get("names_source") == "numbered"]
+        if not numbered or any(axis["shape"] != axes[0]["shape"] for axis in axes):
+            continue
+        named = {tuple(axis["names"]) for axis in axes if axis.get("names_source") != "numbered"}
+        if len(named) > 1:
+            continue
+        names = list(next(iter(named))) if named else numbered[0]["names"]
+        for axis in axes:
+            axis.update(names=names, names_source="numbered")
+        if lane == "action":
+            grippers = {tuple(axis["grippers"]) for axis in axes if "grippers" in axis}
+            if len(grippers) == 1:
+                for axis in numbered:
+                    axis.setdefault("grippers", list(next(iter(grippers))))
+        anonymous = True
+    if anonymous:
+        known = {profile["robot_type"] for profile in lined if profile.get("robot_type")}
+        hide_type = len(known) <= 1 and any(not profile.get("robot_type") for profile in lined)
+        for profile in lined:
+            # A match by position leaves the physical arm mapping to its owner.
+            profile["arms"] = None
+            if hide_type:
+                profile["robot_type"] = None
+    return lined
+
+
+def one_robot(one: Mapping, other: Mapping) -> bool:
+    """Whether two recordings' contracts are of one robot, recorded the same way, by whichever name LeRobot had for
+    it then. Its new one is of two arms, whose old names are not each other's. Units that one of an SO arm's alone
+    says are held against the other's own numbers (seq/recorded_units.one_unit), not here."""
+    if one.get("robot_type") in SO_ARMS:
+        one, other = ({**its, **{lane: {k: v for k, v in its[lane].items() if k != "units" or "units" in beside[lane]}
+                                 for lane in _VECTOR_FIELDS}} for its, beside in ((one, other), (other, one)))
+    return all(_same(key, one.get(key), other.get(key)) for key in {*one, *other})
+
+
+def _same(key: str, one: Any, other: Any) -> bool:
+    return one == other or (key == "robot_type" and one in SO_ARMS and other in SO_ARMS and SO_ARMS[0] in (one, other))
+
+
 def said_of(policy: type) -> Mapping:
     """What `policy`'s module says of it in TRAINING_ROBOT_IO, which the platform reads too; {} where it says nothing.
-    "task": False, it is told no instruction; "cameras_any_order": True, it tells none of its cameras from another."""
+    "task": False, it is told no instruction; "cameras_any_order": True, it tells none of its cameras from another;
+    "most_pixels": 307_200, a picture of more is read as its own shrunk(picture) makes it, here as it is trained
+    (shrinking) and by itself as it answers."""
     says = getattr(sys.modules.get(policy.__module__), "TRAINING_ROBOT_IO", None)
     return says if isinstance(says, Mapping) else {}
 
 
 def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, supplied: dict | None = None,
-                says: Mapping | None = None) -> dict:
+                says: Mapping | None = None, keep_robot_type: bool = False) -> dict:
     """Resolve the contract from local metadata. A platform selection must still fit that metadata. `says`: said_of the
-    policy it is for."""
+    policy it is for. `keep_robot_type` keeps the recording's identity for local compatibility checks."""
     says = says or {}
     info = read_info(folder)
+    metadata = folder / "meta" / "capture.json"
+    capture = metadata.read_bytes() if metadata.is_file() else None
     overrides = {}
     chosen = {}
     pinned = None
@@ -63,7 +118,7 @@ def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, suppl
     for role, name in (cameras or {}).items():
         full = f"observation.images.{name}"
         chosen[role] = full if name not in info["features"] and full in info["features"] else name
-    profile, unresolved = infer_robot_io(info, cameras=chosen, overrides=overrides)
+    profile, unresolved = infer_robot_io(info, cameras=chosen, overrides=overrides, capture=capture)
     if says.get("task") is False:
         del profile["task"]
     if pinned is not None:
@@ -78,10 +133,24 @@ def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, suppl
             f' Choose from {", ".join(one["choices"])}.' if one.get("choices") else "") for one in unresolved)
         raise InvalidRequest(f"{folder}: {issues}")
     if supplied is not None:
-        _check_profile(folder, supplied, profile)
+        if supplied.get("robot_type") is None:
+            profile = checkpoint_profile(profile)
+        _check_profile(folder, supplied, profile, info)
+    elif not keep_robot_type:
+        profile = checkpoint_profile(profile)
     # of the policy, and not of the recording, which was checked above: as the platform read it, where it did
-    if (says if supplied is None else supplied).get("cameras_any_order") is True:
+    said = says if supplied is None else supplied
+    if said.get("cameras_any_order") is True:
         profile["cameras_any_order"] = True
+    if said.get("most_pixels"):
+        profile["most_pixels"] = said["most_pixels"]
+    return profile
+
+
+def checkpoint_profile(profile: dict) -> dict:
+    """Numbered axes lack the physical mapping older `sequence run` clients assumed from the robot type."""
+    if any(profile[lane].get("names_source") == "numbered" for lane in _VECTOR_FIELDS):
+        return {**profile, "robot_type": None}
     return profile
 
 
@@ -109,7 +178,7 @@ def _selection(supplied: dict, folder: Path) -> tuple[dict, dict[str, str], dict
     return overrides, chosen, pinned
 
 
-def _check_profile(folder: Path, supplied: dict, profile: dict) -> None:
+def _check_profile(folder: Path, supplied: dict, profile: dict, info: dict) -> None:
     seen = {key: supplied.get(key) for key in profile}
     if "task" not in supplied:
         seen["task"] = profile.get("task")
@@ -117,21 +186,54 @@ def _check_profile(folder: Path, supplied: dict, profile: dict) -> None:
         seen[lane] = {key: value for key, value in supplied[lane].items() if key in fields}
     seen["cameras"] = [{key: camera.get(key) for key in ("key", "feature", "role", "shape")}
                        for camera in supplied["cameras"]]
-    different = [key for key, value in profile.items() if seen[key] != value]
+    if seen["cameras"] != profile["cameras"]:
+        # A job selected before capture dimensions were read still carries the sizes of the encoded video.
+        encoded, _ = infer_robot_io(info)
+        padded = {camera["feature"]: camera["shape"] for camera in encoded["cameras"]}
+        logical = {camera["feature"]: camera["shape"] for camera in profile["cameras"]}
+        for camera in seen["cameras"]:
+            feature = camera["feature"]
+            if feature in logical and camera["shape"] == padded.get(feature):
+                camera["shape"] = logical[feature]
+    different = [key for key, value in profile.items() if not _same(key, seen[key], value)]
     if different:
         raise InvalidRequest(f"{folder}: the local recording disagrees with its platform robot I/O contract in "
                              f"{', '.join(different)}. Re-select the recording before training.")
 
 
+@contextlib.contextmanager
+def shrinking(policy: Any, data: Any, profile: Mapping | None) -> Iterator[None]:
+    """While a run goes on, its data's pictures of more pixels than `policy` reads (most_pixels), each as its own
+    shrunk makes it: they are kept so, of 1080p nearly seven in the room of two. Whole again after it, as a robot
+    sends them."""
+    most, parts = (profile or {}).get("most_pixels"), getattr(data, "parts", (data,))
+    large = [one["feature"] for one in profile["cameras"]                       # the fewest are its colors
+             if math.prod(one["shape"]) // min(one["shape"]) > most] if most else []
+
+    def of(part: RobotEpisodes, camera: str) -> Callable:
+        size = part._sent.get(camera, {}).get("shape")      # a video's of an odd size has a line more than was sent
+        return policy.shrunk if not size else lambda picture: policy.shrunk(picture[:size[0], :size[1]])
+
+    if large:
+        for part in parts:
+            part.shrinks = {camera: of(part, camera) for camera in large}
+    try:
+        yield
+    finally:
+        if large:
+            for part in parts:
+                del part.shrinks
+
+
 class RobotEpisodes(Episodes):
     """LeRobot's raw units, under the observation keys the trained policy will declare."""
 
-    def __init__(self, folder: Path, *, profile: dict, horizon: int) -> None:
+    def __init__(self, folder: Path, *, profile: dict, horizon: int, videos: bool = True) -> None:
         state, action = profile["state"], profile["action"]
         names = {camera["key"]: camera["feature"] for camera in profile["cameras"]}
         super().__init__(folder, hz=profile["fps"], horizon=horizon,
                          state_column=state["feature"], action_column=action["feature"],
-                         camera_columns=set(names.values()))
+                         camera_columns=set(names.values()), videos=videos)
         example = self.numbers.get(state["feature"])
         if example is None:
             raise InvalidRequest(f"{folder}: its state column {state['feature']} did not yield numeric frames.")
@@ -140,17 +242,18 @@ class RobotEpisodes(Episodes):
         if missing := set(names.values()) - set(self.cameras):
             raise InvalidRequest(f"{folder}: these cameras did not yield images: {', '.join(sorted(missing))}.")
         self._state = example.reshape(len(self), *state["shape"])
-        self._images = names
+        self._images = {camera["key"]: (camera["feature"], camera["shape"]) for camera in profile["cameras"]}
         self._task_key = profile["task"]["key"] if "task" in profile else None
         self._profile = profile
 
     def _observation(self, i: int) -> dict:
         episode = int(self.episode[i])
         seen = {"state": self._state[i].copy(), "task": self.asked(i)}
-        for key, source in self._images.items():
+        for key, (source, shape) in self._images.items():
             image = self._picture(source, episode, i)
-            shape = self._sent.get(source, {}).get("shape")
-            seen[key] = image[:shape[0], :shape[1]] if shape else image
+            if shape and shape == self._sent.get(source, {}).get("shape"):
+                image = image[:shape[0], :shape[1]]
+            seen[key] = image
         return seen
 
     def for_serving(self, observation: dict) -> dict:
@@ -171,11 +274,12 @@ class RobotEpisodes(Episodes):
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
 
 
-def statistics(data: Any, profile: dict, among: np.ndarray | None) -> dict:
+def statistics(data: Any, profile: dict, among: np.ndarray | None, *, action_chunk_start: int = 0) -> dict:
     """Fill ranges and task frequencies from the exact examples offered to the loss."""
     columns = data.columns()
     frames = np.arange(len(data)) if among is None else among
-    acted = frames if among is None else data.acted(frames)
+    shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+    acted = frames if among is None else data.acted(frames, **shift)
     episodes = data.episode
     first = np.flatnonzero(np.r_[True, episodes[1:] != episodes[:-1]])
     start = columns[("state",)][first[np.unique(episodes[frames])]]

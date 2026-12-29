@@ -18,6 +18,8 @@ import time
 
 import pytest
 
+from tests.network._listener import free_port
+
 EXAMPLES = pathlib.Path(__file__).resolve().parents[2] / "examples"
 NEEDS = {"frames": "PIL", "one_write": "uvicorn", "ping": "websockets", "msgpack_io": "numpy"}
 
@@ -42,12 +44,6 @@ def test_each_components_own_example_runs(name):
     assert done.stdout.strip()
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _needs(*names: str) -> None:
     """Skip where one of them is not installed: what serving a policy here takes."""
     for need in names:
@@ -61,7 +57,7 @@ def _served_and_asked(tmp_path, served: str, policy: str, robot: str) -> str:
     printed where it says "..." -: what it printed."""
     (tmp_path / served).mkdir()
     (tmp_path / served / "policy.py").write_text(policy)
-    port = _free_port()
+    port = free_port()
     assert 'token="..."' in robot
     # what it keeps for its next start (sequence_ai.engine.kept) goes in the test's own folder
     server = subprocess.Popen([sys.executable, "-m", "seq", "serve", served, "--port", str(port), "--host",
@@ -181,7 +177,7 @@ def _quickstart_served(tmp_path):
     yields a function that runs a robot's program against it, its address and token as the reader gives them, and
     returns how it ran."""
     _needs("uvicorn", "httpx", "numpy", "pydantic", "av")
-    port, token = _free_port(), "quickstart-user"
+    port, token = free_port(), "quickstart-user"
     server = subprocess.Popen([sys.executable, "-m", "seq", "serve", str(EXAMPLES / "quickstart_policy"), "--port",
                                str(port), "--host", "127.0.0.1", "--token", token], cwd=tmp_path,
                               env={**ENV, "HOME": str(tmp_path)}, stdout=subprocess.DEVNULL,
@@ -241,6 +237,8 @@ _PRESSED = textwrap.dedent("""
     # Ctrl+C as at a terminal: a suite run in a shell's background hands SIGINT down ignored
     signal.signal(signal.SIGINT, signal.default_int_handler)
     path, when = sys.argv[1], sys.argv[2]
+    if when == "taken":                          # by the thread that presses it: every other holds it back
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
 
     def inside(function):
         def called(frame):
@@ -261,7 +259,7 @@ _PRESSED = textwrap.dedent("""
     os._exit = ends
 
     def press():
-        # "connecting": the server warming up, its first robot's connect() waiting; "driving": its robots acting
+        # "connecting": the server warming up, its first robot's connect() waiting; the others: its robots acting
         deadline = time.monotonic() + 60
         while not inside("serve" if when == "connecting" else "drive"):
             if time.monotonic() > deadline:
@@ -270,6 +268,7 @@ _PRESSED = textwrap.dedent("""
             time.sleep(0.01)
         time.sleep(0.3 if when == "connecting" else 1.0)
         print("pressed at", time.monotonic(), flush=True)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
         os.kill(os.getpid(), signal.SIGINT)
 
     threading.Thread(target=press, daemon=True).start()
@@ -282,10 +281,12 @@ _PRESSED = textwrap.dedent("""
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
-@pytest.mark.parametrize("when", ["connecting", "driving"])
+@pytest.mark.parametrize("when", ["connecting", "driving", "taken"])
 def test_ctrl_c_stops_the_fleets_robots_first_and_ends_it_with_no_traceback(when):
     """Ctrl+C in examples/fleet_on_serve.py stops each robot first, closes its connection, and ends the program at once
-    as `sequence` ends on Ctrl+C: exit status 130 and one line, no traceback."""
+    as `sequence` ends on Ctrl+C: exit status 130 and one line, no traceback. "taken": the system hands it to a thread
+    of the program that is not its main one, as it may on a crowded machine while threads start - which wakes no wait of
+    the main one, whose robots drove on for the rest of their 30 s."""
     _needs("uvicorn", "httpx", "numpy", "pydantic")
     program = subprocess.Popen([sys.executable, "-c", _PRESSED, str(EXAMPLES / "fleet_on_serve.py"), when],
                                cwd=EXAMPLES.parent, env=ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -313,7 +314,7 @@ def test_the_fleets_proxy_closes_a_robots_connection_its_gone_server_refuses_and
     spec = importlib.util.spec_from_file_location("fleet_on_serve", EXAMPLES / "fleet_on_serve.py")
     fleet = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fleet)
-    delay = fleet.Delay(_free_port(), 20.0)            # its server's port, where nothing listens any longer
+    delay = fleet.Delay(free_port(), 20.0)            # its server's port, where nothing listens any longer
     said = []
     delay._loop.set_exception_handler(lambda loop, context: said.append(context))
     try:

@@ -3,6 +3,29 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.84.0 — 2026-12-28
+
+Where your robot misses, `sequence run` says what to do next: show it the job there or record more, press Train again,
+and the same line offers the newer policy.
+
+### Added
+
+- After each try, `sequence run` asks whether your policy did its job, and where it missed, you show it there with the
+  arm you recorded with.
+- `sequence deploy my_act --weights hf://org/act_my_task --gpu auto` deploys an ACT that `lerobot-train` trained, from Hugging Face or its folder ([the steps](https://generalsequences.com/docs/lerobot/)).
+
+### Fixed
+
+- A robot is back at work sooner when its network stops for seconds or its machine goes away.
+
+### Upgrading
+
+Upgrade your server and your robots in any order, one at a time: 0.83 and 0.84 work with each other.
+
+`sequence run` keeps what its cameras saw on that computer, to train on with your recordings. `--no-record` keeps none.
+Once your policy was trained again, it asks which one to run, and one key goes back to the one before.
+As it takes the arm back, the gripper stays closed on what it holds. Once there, it says which key opens it.
+
 ## 0.83.0 — 2026-12-27
 
 One command drives your SO-101 with the policy you trained, and a robot is back at work sooner after its network or server went down.

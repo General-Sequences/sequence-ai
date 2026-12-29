@@ -26,6 +26,7 @@ import time
 import pytest
 
 from sequence_ai.engine import ranks
+from tests.network._listener import free_port
 
 HERE = pathlib.Path(__file__).resolve().parent
 SERVER = HERE / "_ranks_server.py"
@@ -36,12 +37,6 @@ def _open_to_its_ranks(monkeypatch):
     """Rank 0 listens on every address of its machine for the others, which may be on another machine; its robots' port
     is this machine's alone."""
     monkeypatch.setenv("SEQ_TESTS_EVERY_ADDRESS", "1")
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 # ── the group a launcher names ────────────────────────────────────────────────────────────────────────────────────────
@@ -60,7 +55,7 @@ def test_a_process_alone_is_no_group_and_a_launchers_names_its_rank_and_rank_0()
 # ── a group in this process, its ranks on threads ─────────────────────────────────────────────────────────────────────
 def _pair(run_one):
     """Rank 0 of two, its rank 1 following on a thread with `run_one`: (rank 0, rank 1's thread)."""
-    port = _free_port()
+    port = free_port()
     leader, follower = ranks.Group(0, 2, "127.0.0.1", port, join_s=10), ranks.Group(1, 2, "127.0.0.1", port, join_s=10)
     leader.listen()
     thread = threading.Thread(target=follower.follow, args=(run_one,), daemon=True)
@@ -143,7 +138,7 @@ def test_acts_that_fail_on_every_rank_are_their_own_and_ones_that_fail_on_one_ra
 
 
 def test_a_rank_that_left_halts_the_group_saying_which():
-    port = _free_port()
+    port = free_port()
     leader = ranks.Group(0, 2, "127.0.0.1", port, join_s=10)
     leader.listen()
     gone = socket.create_connection(("127.0.0.1", port))
@@ -155,7 +150,7 @@ def test_a_rank_that_left_halts_the_group_saying_which():
 
 
 def test_a_rank_that_never_joined_is_said_once_the_wait_is_over():
-    leader = ranks.Group(0, 3, "127.0.0.1", _free_port(), join_s=0.3)
+    leader = ranks.Group(0, 3, "127.0.0.1", free_port(), join_s=0.3)
     leader.listen()
     with pytest.raises(ranks.GroupHalted, match="ranks 1, 2 of 3 did not join rank 0"):
         leader.wait_joined()
@@ -218,7 +213,7 @@ class _Servers:
     """The processes of one server, each one's output to a file of its own (never a pipe no one reads)."""
 
     def __init__(self, tmp: pathlib.Path, mode: str, world: int, *, started: "int | None" = None, **env) -> None:
-        self.port, master, rankport = _free_port(), _free_port(), _free_port()
+        self.port, master, rankport = free_port(), free_port(), free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.logs, self.procs = [], []
         base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT",

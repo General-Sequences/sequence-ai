@@ -9,17 +9,20 @@ then follows the policy no faster and no further than they went.
 
 WHY what comes from the recordings goes in as literals of Python, or stripped to plain words (_plain): they may be
 somebody else's, off the internet, and whoever runs this program runs all that is in it.
+WHY a joint that the robot starts over after a turn is put in the recordings' turn as it is read, and back as it is sent
+(_through): read() and move() are filled in with what the robot's own library has, and nobody has to know of it.
 """
 from __future__ import annotations
 
 import json
 import re
+import textwrap
 from pathlib import Path
-from typing import Any, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from seq.run.needs import Joints, Needs
+from seq.run.needs import Joints, Needs, Turn, _and
 
 _PROGRAM = '''\
 """
@@ -55,7 +58,7 @@ def move(goal):
 
 # ---- Nothing below is left to fill in. ----
 <columns>
-eyes = {}
+<through>eyes = {}
 
 
 def look(name):
@@ -74,7 +77,7 @@ def observe():
 now = np.array(read(), float)
 if len(now) != len(<reads>):
     raise SystemExit(f"read() gave {len(now)} numbers, and <reads> has {len(<reads>)}.")
-for name, at, low, high in zip(<reads>, now, <low>, <high>):
+<joined>for name, at, low, high in zip(<reads>, now, <low>, <high>):
     print(f"{name:><wide>} is at {at:9.3f}, and was between {low:.3f} and {high:.3f} in your recordings")
 far = np.maximum(<high> - <low>, np.median(<high> - <low>)) / 2
 if not ((<low> - far <= now) & (now <= <high> + far)).all():
@@ -93,7 +96,7 @@ for name in CAMERAS:
 print("Starting its GPU, <price>. The robot does not move yet.")
 limits = {"unit": "as recorded", "low": LOW, "high": HIGH, "max_step": STEP}
 try:
-    with sequence_ai.connect(<name>, observe=observe, move=move, limits=limits, pictures="auto") as policy:
+    with sequence_ai.connect(<name>, observe=observe, move=<send>, limits=limits, pictures="auto") as policy:
         try:
 <begin>
             policy.reset(goal)
@@ -118,24 +121,24 @@ _PLACES = {
 # Its joints, <units>.
 # No goal is below low or above high, or further than step from the one before: as far and as fast as the robot went in
 # your recordings. They begin at start.
-JOINTS = {
+<over>JOINTS = {
 <joints>
 }''',
-    "read": "Return where the joints are now: <count> numbers, in the order and the units of JOINTS.",
+    "read": "Return where the joints are now: <count> numbers, in the order and the units of JOINTS.<read_over>",
     "move": '''\
 goal is where each joint is to be: <count> numbers, in the order and the units of JOINTS. Send them there and return
     at once: the next goal comes 1/<hz> of a second later. After Ctrl-C, or once the internet is gone, none comes any
-    more, and nothing else tells the robot to stop: it has to stop by itself, in here.''',
+    more, and nothing else tells the robot to stop: it has to stop by itself, in here.<move_over>''',
     "columns": "LOW, HIGH, STEP, START = np.array(list(JOINTS.values()), float).T",
     "reads": "JOINTS", "low": "LOW", "high": "HIGH",
     "begin": '''\
             while input("The robot goes slowly to where your recordings begin, then works by itself until Ctrl-C.\\n"
                         "Stand clear, with its stop button in reach. Type go and press Enter: ").strip() != "go":
                 pass
-            now = np.array(read(), float)
+            now = <now>
             count = int(max(10 * HZ, 2 * (np.abs(START - now) / STEP).max()))  # in 10 s, or half as fast as recorded
             for n in range(1, count + 1):
-                move(now + (START - now) * n / count)
+                <send>(now + (START - now) * n / count)
                 time.sleep(1 / HZ)
             goal = START''',
 }
@@ -145,19 +148,20 @@ goal is where each joint is to be: <count> numbers, in the order and the units o
 _OTHER = {
     "tables": '''\
 # What read() gives, in the order and the units of your recordings: between which numbers each was in them.
-STATE = {
+<over>STATE = {
 <states>
 }
 # What move() is given, in the order and the units of your recordings. No number is below low or above high, or changes
 # by more than step from one goal to the next: as in your recordings.
-ACTION = {
+<goal_over>ACTION = {
 <joints>
 }''',
-    "read": "Return what your recordings have as the robot's state, now: <reading> numbers, as STATE has them.",
+    "read": '''\
+Return what your recordings have as the robot's state, now: <reading> numbers, as STATE has them.<read_over>''',
     "move": '''\
 goal is what your recordings have as the robot's action: <count> numbers, as ACTION has them. Do what they mean and
     return at once: the next goal comes 1/<hz> of a second later. After Ctrl-C, or once the internet is gone, none comes
-    any more, and nothing else tells the robot to stop: it has to stop by itself, in here.''',
+    any more, and nothing else tells the robot to stop: it has to stop by itself, in here.<move_over>''',
     "columns": '''\
 LOW, HIGH, STEP = np.array(list(ACTION.values()), float).T
 LEAST, MOST = np.array(list(STATE.values()), float).T''',
@@ -206,10 +210,13 @@ def program(needs: Needs, price: str = "") -> str:
     rows = [action.low, action.high, np.where(most > 0, most, most[most > 0].min())]
     if order is not None:
         rows.append(np.clip(start.mean[order], action.low, action.high))
-    numbers = "np.array(read(), np.float32)"
+    names = action.names if order is not None else state.names
+
+    read = [state.turns[i] for i in order] if order is not None and state.turns else state.turns
+    reads, moves = _alike(names, read), _alike(action.names, action.turns)
+    numbers = f"np.array({'joined(read())' if reads else 'read()'}, np.float32)"
     if order is not None and order != sorted(order):
         numbers += f"[{[order.index(i) for i in range(len(order))]}]"
-    names = action.names if order is not None else state.names
     said = {
         "policy": _plain(needs.policy), "name": _quoted(needs.policy), "robot": _plain(needs.robot) or "robot",
         "file": f"{_file(needs)}.py", "hz": f"{needs.hz:g}", "action": _quoted(action.key), "units": _units(action),
@@ -221,6 +228,10 @@ def program(needs: Needs, price: str = "") -> str:
         "cameras": "\n".join(f"    {_quoted(c.key)}: ({i}, {c.width}, {c.height}),"
                              for i, c in enumerate(needs.cameras)),
         "prompt": f", {_quoted(needs.task_key)}: TASK" if needs.task_key else "", "task": _task(needs),
+        "over": _over(reads or moves, [f"{what}()" for what, there in (("read", reads), ("move", moves)) if there]),
+        "goal_over": _over(moves, ["move()"]), "read_over": _own(reads), "move_over": _own(moves, goes=True),
+        "through": _through(names, read, action), "joined": "now = joined(now)\n" if reads else "",
+        "now": "joined(read())" if reads else "np.array(read(), float)", "send": "send" if moves else "move",
     }
     text = _PROGRAM
     for here in (_PLACES if order is not None else _OTHER, said):
@@ -235,6 +246,8 @@ def _places(needs: Needs) -> Optional[List[int]]:
 
     Where the training did not say, the recordings have to show it, of every joint: it was told to go where it went. A
     step from where it is lies around 0, whatever the joint. The same names, or else the same place in line."""
+    if needs.numbered:
+        return None
     state, action = needs.state, needs.action
     said = str(needs.mode or "").strip().lower()
     if said and not said.startswith(("absolute", "position")) or len(state.names) != len(action.names):
@@ -248,6 +261,87 @@ def _places(needs: Needs) -> Optional[List[int]]:
     near = np.maximum(wide / 3, np.median(wide) / 20)
     there = (np.abs(low - action.low) <= near) & (np.abs(high - action.high) <= near)
     return order if there.all() else None
+
+
+def _alike(names: Sequence[str], turns: Sequence[Optional[Turn]]) -> List[Tuple[List[str], Turn]]:
+    """The joints that start over, by their names, those together that do so alike."""
+    alike: Dict[Turn, List[str]] = {}
+    for name, turn in zip(names, turns):
+        if turn:
+            alike.setdefault(turn, []).append(_plain(name))
+    return [(its, turn) for turn, its in alike.items()]
+
+
+def _over(alike: Sequence[Tuple[List[str], Turn]], whose: Sequence[str]) -> str:
+    """Above a table: which of its joints start over in the robot, a number of each kind as the robot has it and as the
+    table does, and that `whose`, the functions to fill in, have it as the robot does."""
+    lines = []
+    for its, turn in alike:
+        many = len(its) > 1
+        ends = [turn.robot + share * turn.turn for share in (35 / 36, 1 / 36)]
+        n = max(ends, key=lambda end: abs(_put(end, turn.turn, turn.here) - end))
+        lines.append(textwrap.fill(
+            f"{_and(its)} {'start' if many else 'starts'} over at {turn.robot + turn.turn:.4g} in your robot and "
+            f"{'go' if many else 'goes'} on here: {n:.4g} is {_put(n, turn.turn, turn.here):.4g}. {_and(whose)} "
+            f"{'have' if len(whose) > 1 else 'has'} {'them' if many else 'it'} as your robot does.",
+            120, initial_indent="# ", subsequent_indent="# ") + "\n")
+    return "".join(lines)
+
+
+def _own(alike: Sequence[Tuple[List[str], Turn]], goes: bool = False) -> str:
+    """In what read() and move() say of themselves: between which numbers the robot has the joints that start over.
+    `goes`: and that one is not to go back all the way where it does."""
+    lines = []
+    for its, turn in alike:
+        many, top, by = len(its) > 1, turn.robot + turn.turn, turn.turn / 360
+        way = (f". From {top - by:.3g} to {turn.robot + by:.3g} {'they go' if many else 'it goes'} on by {2 * by:.3g}, "
+               f"never back by {turn.turn - 2 * by:.3g}" if goes else "")
+        lines.append("\n" + textwrap.fill(
+            f"{_and(its)} as your robot has {'them' if many else 'it'}, {turn.robot:.4g} to {top:.4g}{way}.",
+            120, initial_indent="    ", subsequent_indent="    "))
+    return "".join(lines)
+
+
+def _put(number: float, turn: float, least: float) -> float:
+    return (number - least) % turn + least
+
+
+def _through(names: Sequence[str], read: Sequence[Optional[Turn]], action: Joints) -> str:
+    """The functions between the program and the two to fill in, each only where a joint starts over in it."""
+    def lines(what: str, its: Sequence[str], turns: Sequence[Optional[Turn]], whose: str) -> str:
+        each = [(f"{what}[{i}]", turn, _plain(name)) for i, (name, turn) in enumerate(zip(its, turns)) if turn]
+        return "\n".join(f"    {one} = {_within(one, turn.turn, getattr(turn, whose))}  # {name}"
+                         for one, turn, name in each)
+
+    text = ""
+    if any(read):
+        text += f'''
+
+def joined(at):
+    """Where read() says the joints are, as your recordings have it."""
+    at = np.array(at, float)
+{lines("at", names, read, "here")}
+    return at
+'''
+    if any(action.turns):
+        text += f'''
+
+def send(goal):
+    """move() to a goal of these numbers, as your robot has them."""
+    goal = np.array(goal, float)
+{lines("goal", action.names, action.turns, "robot")}
+    move(goal)
+'''
+    return text and text + "\n\n"
+
+
+def _within(what: str, turn: float, least: float) -> str:
+    """`what`, as Python puts it in the turn that begins at `least`: with % twice, as once makes 360 of a hair under 0,
+    which a robot that has 0 to 360 may not take."""
+    by, long = (repr(abs(number)).removesuffix(".0") for number in (least, turn))
+    if not least:
+        return f"{what} % {long} % {long}"
+    return f"({what} {'+' if least < 0 else '-'} {by}) % {long} % {long} {'-' if least < 0 else '+'} {by}"
 
 
 def _units(joints: Joints) -> str:

@@ -530,6 +530,9 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
         self._stream_to: Optional[_WorkerTransport] = None
 
 
+        self._has: tuple[Optional[_WorkerTransport], dict[str, set[int]]] = (None, {})
+
+
         self._plays: dict = {}
         self._runs: Any = None
         self._standby_runs: Any = None
@@ -725,7 +728,7 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
                 elif stuck_s is None and not own_server and (worker.reopens() or self._dialed_back):
                     stuck_s = _REOPEN_S
                 worker.chunk_s = self._chunk_s()
-                send = _act_wait.unless_stuck(worker, stuck_s, functools.partial(self._leaves, worker, seen))
+                send = _act_wait.unless_stuck(worker, stuck_s, functools.partial(self._leaves, worker, seen), self._spare)
                 tried = time.monotonic()
 
 
@@ -842,6 +845,11 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
                     raise self._spent(self._given_up(
                         self._worker_unreached(exc, tries, worker, reached or spent is not None, stopped=stopped),
                         waits_until, waits_named), spent) from None
+                refused = self._refused_since(worker, tried)
+                if (refused is not None or self._too_old(seen)) and self._none_answers(worker):
+
+                    raise (refused if refused is not None else
+                           self._stale(asked, held_s + time.monotonic() - tried, seen, "answer", exc)) from None
                 self._reconnect(worker, backoff_attempt=attempts, standby=_UNREACHED, dials=True)
 
                 lost_on = worker if stopped and not (worker.gone and self.reaches == "443") else None
@@ -1026,14 +1034,16 @@ class DirectConnection(_ObservationStream, _Episodes, _SameWorker, _seat._KeptSe
 
     def _leaves(self, worker: _WorkerTransport, seen: Optional[float], stood_s: float) -> bool:
         """Whether an act on what its robot saw at `seen`, that its `worker` answers nothing about, nothing saying that
-        it is there for `stood_s`, goes on elsewhere by now: on the standby at hand, or where the platform has its
-        robot. That is asked for here while the act stays, as often as once it left (_dial_again), and a refusal taken.
+        it is there for `stood_s`, goes on elsewhere by now: on the standby, where that is there (at_hand), or where the
+        platform has its robot. That is asked for here while the act stays, as often as once it left (_dial_again), and a
+        refusal taken.
         It stays through DIAL_FOR_S of nothing at most, as long as its worker is dialed for then - and once an answer is
         of no use to it, for no longer than one beside its line may take to come again (StreamLink._act_beside).
         WHY it stays: its worker is dialed beside its line all along (StreamLink.beside), as it would be then, and its
         line may only have paused, or slowed down."""
         standby, own, stays, now = self._failover(), getattr(self._gateway, "own", False), self._stays, time.monotonic()
-        if (self._worker is not worker or self._moved is not None or standby is not None and not standby.gone
+        if (self._worker is not worker or self._moved is not None
+                or standby is not None and not standby.gone and standby.at_hand(stood_s)
                 or stood_s >= (SILENT_S + GONE_S if self._too_old(seen) else DIAL_FOR_S) or self._renew_first
                 or self._closing()):
             worker.stayed_s = now - stays[1] if stays is not None else 0.0
@@ -1703,7 +1713,8 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         if kept and self._resumed is not None and self._resumed[1] is old:
 
 
-            new_worker.switched, self._resumed = old.switched, (self._resumed[0], new_worker)
+            new_worker.switched, new_worker.switched_acted = old.switched, old.switched_acted
+            self._resumed = (self._resumed[0], new_worker)
         self._epoch = epoch
         self._set_lease(ttl_s)
         if not kept:
@@ -1828,9 +1839,9 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         to the standby copy at once, its connection already open: no connect between, the platform told after it, in
         the background (_report_switch). The robot's episode goes on there under its id when the standby reads its state
         back (_resumes_on, plan 99 U8), else in a new one, as after a reconnect to another worker: a copy that reads
-        nothing back holds none of this one's state. False when there is no standby to go to: the act's reconnect
-        goes through the platform, as before. True too when another thread already moved on from `stale`: the act goes
-        again on what it moved to. A standby that has not said it reads an episode back is asked once first (/ping,
+        nothing back holds none of this one's state. False when there is no standby to go to, or none that is there
+        (_failover): the act's reconnect goes through the platform, as before. True too when another thread already moved
+        on from `stale`: the act goes again on what it moved to. A standby that has not said it reads an episode back is asked once first (/ping,
         _SWITCH_ASK_S at most): it says so on each answer, and the keepalive asks it only each _STANDBY_PING_S, so one
         whose worker took its deployment's standby setting after the robot took it (a deploy's first worker, with
         buffer_workers raised live) had the episode go on as a new one.
@@ -2613,12 +2624,13 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
         certificate was seen at any. An opening still under way is judged so once it was waited for `waited_s` past
         _TCP_UNANSWERED_S, or one before it failed. A worker gone before the robot ever reached it reads the same, and
         its reconnect seats the robot on another."""
+        opening = worker._stream_opening
+
+        ended = opening is None or opening.is_set() or worker._warm_failed is not None
         port, stopped = self._port_of(worker), worker._stopped_in()
         if (port is None or _addresses.lets_out(port, self._ports_reached) or getattr(self._gateway, "own", False)
                 or worker.streaming):
             return False
-        opening = worker._stream_opening
-        ended = opening is None or opening.is_set() or worker._warm_failed is not None
         if stopped == "tls" and len(worker._addresses) > 1:
             return ended
         return stopped == "tcp" and (ended or waited_s >= _TCP_UNANSWERED_S)
@@ -2748,6 +2760,18 @@ When the answer asks it (`keepalive`), the place is kept alive while the Policy
                 return None
             _say_its_start(self._lost_last, self._model)
             return self._lost_last.with_traceback(None)
+
+    def _refused_since(self, worker: _WorkerTransport, since: float) -> Optional[BaseException]:
+        """What the platform answered from `since` on, asked by an act that stayed with a `worker` that answers nothing
+        (_leaves), where it has no place for the robot and a wait brings none: its account is out of credit, its deployment
+        stopped. None where it said no such thing: it has the robot in line, or could not say."""
+        with self._lock:
+            last = self._no_worker
+            if (last is None or last.lost is not worker or last.until < since
+                    or isinstance(last.met, (Unavailable, InternalError))):
+                return None
+            _say_its_start(last.met, self._model)
+            return last.met.with_traceback(None)
 
     def _current_worker(self) -> _WorkerTransport:
         with self._lock:

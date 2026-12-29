@@ -31,23 +31,46 @@ ACK_S = 0.2
 HAD_S, COMES_S = 0.05, 3.0
 
 
+OLD_S, IN_TIME_S = 5.0, 4.5
+
+
+
+LATE_S, PAST_S = 1.0, 0.5
+
+
 class Climb:
     """An act on its way up `stream`, from when it was to go: behind the observations of its episode, those not queued
     here yet among them (WorkerStream.expects_act). `pending`: its request, once queued."""
 
-    __slots__ = ("stream", "pending", "_since", "_looked", "_passed", "_reached", "_moved", "_before", "_stood",
-                 "_trip", "_there", "_given")
+    alone = True
+    __slots__ = ("stream", "pending", "timed", "_since", "_looked", "_passed", "_reached", "_moved", "_before", "_stood",
+                 "_full", "_goes", "_went", "_trip", "_there", "_given")
 
     def __init__(self, stream: "WorkerStream") -> None:
         self.stream, self.pending = stream, None
+        self.timed = False
         self._since = self._looked = time.monotonic()
         self._passed, self._reached = stream.passed_on(), stream.delivered()
         self._moved: Optional[float] = None
         self._before = self._since
         self._stood: Optional[float] = None
+        self._full = self._since
+        self._goes: Optional[float] = self._since
+        self._went = 0.0
         self._trip = stream.least_trip_s()
         self._there: Optional[float] = None
         self._given = 0.0
+
+    def pace(self) -> float:
+        """The bytes a second its worker is heard to get of what goes up with it, but for where that stopped (WorkerStream.
+        pace): a stop says nothing of how fast its line goes on. 0 where nothing says so."""
+        goes = self._goes
+        return max(self._went, self.stream.pace(goes) if goes is not None else 0.0) or self.stream.pace(self._since)
+
+    def most(self) -> float:
+        """The bytes a second that it goes at, at most, as far as its worker was heard to get it (WorkerStream.most)."""
+        goes = self._goes
+        return max(self._went, self.stream.most(self._since if goes is None else goes))
 
     def moved(self) -> Optional[float]:
         """When its line was last seen to have passed some of it on, or of what goes before it, at this look or one
@@ -69,6 +92,14 @@ class Climb:
             self._stood = None
         if holds and self._stood is None:
             self._stood = now if went else self._looked
+        if self._stood is not None and now - self._stood >= STILL_S and self.stream.full():
+            self._full = now
+        goes = self._goes
+        if self._stood is not None and now - max(self._stood, self._full) >= STILL_S or self.stream.silent_s() >= STILL_S:
+            if goes is not None:
+                self._went, self._goes = max(self._went, self.stream.went(goes)), None
+        elif goes is None:
+            self._goes = now
         self._looked = now
         return self._moved
 
@@ -124,7 +155,7 @@ class Climb:
         """Whether its line stands still with some of it: with none, its worker may have no room for what goes before it, or
         its robot is not done making it."""
         moved, due = self.moved() or self._since, max(STILL_S, min(1.5 * self.stream.pauses_s(), GONE_S), 2 * self._trip)
-        return (self._stood is not None and time.monotonic() - max(self._stood, moved) >= (
+        return (self._stood is not None and time.monotonic() - max(self._stood, self._full, moved) >= (
             SPARED_S if self.stream.spared() else due) and not self.taken())
 
     def taken(self) -> bool:
@@ -139,11 +170,35 @@ class Climb:
         return (self.taken() and time.monotonic() >= self._given
                 and (self.stream.silent_s() >= STILL_S if self.stream.pinged else since))
 
+    def late(self) -> bool:
+        """Of an act that a proxy on the way has, all of it (brought), and brings on: whether too slowly (slow), once it goes
+        on for LATE_S. Pings go among it on a line that takes a while over a picture anyway, and each comes in its time,
+        however slow a proxy became: nothing is lost there (lost), and another connection may be quicker
+        (StreamLink.beside)."""
+        goes = self._goes
+        if goes is None or time.monotonic() - (self._since if self._went else goes) < LATE_S or not self.brought():
+            return False
+        return self.stream.to_come(self.pending.upto) > 0 and self.slow()
+
+    def slow(self) -> bool:
+        """Whether its worker has all of an act that was written here only once its picture was too old for PAST_S (OLD_S), as
+        fast as the pings among it say that it goes (pace)."""
+        act = self.pending
+        if act is None or not act.sent.is_set():
+            return False
+        left, pace, came_at = self.stream.to_come(act.upto), self.pace(), max(self._since, self.stream.came_at())
+        return pace > 0.0 and came_at + left / pace > self._since + OLD_S + PAST_S
+
     def gives(self, bps: float, at_most_s: float) -> bool:
         """Whether the proxy that has all of it, or all it has room for, may bring it yet on a line that carries `bps`, as
-        another connection found: it has till then, `at_most_s` from now, and is not lost before. Nothing but this act is
-        judged by that: a line that is unsteady for a moment looks slow by as little."""
-        now, comes = time.monotonic(), self.stream.comes_at(bps) + STILL_S
+        another connection found: it has till then, `at_most_s` from now, and is not lost before - and no longer than the
+        other connection needs to have all of it there in time (IN_TIME_S), once it had three quarters of its own time:
+        behind a proxy the one line may be slower than the other. Nothing but this act is judged by that: a line that is
+        unsteady for a moment looks slow by as little."""
+        now, comes, takes_s = time.monotonic(), self.stream.comes_at(bps) + STILL_S, self.stream.to_come() / bps
+        in_time = self._since + IN_TIME_S - takes_s
+        if comes > in_time >= comes - STILL_S - takes_s / 4:
+            comes = in_time
         self._given = min(comes, now + at_most_s) if comes > now else 0.0
         return comes > now
 

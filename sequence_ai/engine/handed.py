@@ -46,6 +46,7 @@ from .lerobot_check import _COUNTS, _VISUAL, _WIDE, _and, columns_named
 __all__ = ["OURS", "Handed", "asked", "by_key", "columns_said", "gaps", "hand", "kept_said"]
 
 OURS = ("actions", "mask", "success", "intervention")       # what a batch has for a loss beside its observations
+WITH_HISTORY = (*OURS, "observation_mask")
 
 
 class Handed(NamedTuple):
@@ -55,17 +56,17 @@ class Handed(NamedTuple):
     by_name: Optional[ByName]           # how it takes an observation key by key; None: whole
 
 
-def asked(parameters: Iterable[inspect.Parameter]) -> list:
+def asked(parameters: Iterable[inspect.Parameter], batch_fields: Sequence[str] = OURS) -> list:
     """The names of a loss's arguments that may be columns of its data: neither its first, nor what a batch has, nor one
     with a default."""
-    return [p.name for p in _own(parameters) if p.default is p.empty]
+    return [p.name for p in _own(parameters, batch_fields) if p.default is p.empty]
 
 
-def _own(parameters: Iterable[inspect.Parameter]) -> list:
+def _own(parameters: Iterable[inspect.Parameter], own: Sequence[str]) -> list:
     """A loss's arguments but its first, *args and **kwargs, and what a batch has."""
     params = list(parameters)
     first = _first(params)
-    return [p for p in params if p is not first and p.name not in OURS
+    return [p for p in params if p is not first and p.name not in own
             and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)]
 
 
@@ -73,13 +74,14 @@ def _first(params: Sequence[inspect.Parameter]) -> Optional[inspect.Parameter]:
     return next((p for p in params if p.kind not in (p.KEYWORD_ONLY, p.VAR_KEYWORD)), None)
 
 
-def hand(parameters: Iterable[inspect.Parameter], what: str, data: Any, named: Optional[Sequence] = None) -> Handed:
+def hand(parameters: Iterable[inspect.Parameter], what: str, data: Any, named: Optional[Sequence] = None, *,
+         batch_fields: Sequence[str] = OURS) -> Handed:
     """What a loss of these `parameters` (self left out), called `what` in an error, is handed of `data`
     (engine.lerobot's Episodes, or Together), whose examples hold its columns from now on. `named`: what its user calls
     each dataset (default: its folder). InvalidRequest, naming the dataset, for an argument that it has nothing for, or
     a column that is no numbers."""
     params, parts = list(parameters), list(getattr(data, "parts", [data]))
-    first, names = _first(params), asked(params)
+    first, names = _first(params), asked(params, batch_fields)
     if not names:                       # an argument for the observation and no other: nothing here is to be told apart
         for part in parts:
             part.handed = {}
@@ -91,16 +93,16 @@ def hand(parameters: Iterable[inspect.Parameter], what: str, data: Any, named: O
             for name in names if name not in keys}
     columns = {name: tuple(found) for name, found in each.items() if any(found)}
     left = [name for name in names if name not in columns]
-    written = ", ".join(["obs", *(p.name for p in params if p.name in OURS or p.name in columns)])
+    written = ", ".join(["obs", *(p.name for p in params if p.name in batch_fields or p.name in columns)])
     how = f"write def {what.rpartition('.')[2]}(self, {written})"
-    if (first is None or first.name in OURS) and len(left) < 2:
+    if (first is None or first.name in batch_fields) and len(left) < 2:
         raise InvalidRequest(f"{what} is handed the observation first, whole: {how}")
     for i, (part, dataset) in enumerate(zip(parts, named)):
         lacks = [name for name, found in each.items() if found[i] is None]
         if lacks:
-            raise _none(what, lacks, part, dataset, keys, first)
-    by_name = takes_by_name([p for p in params if p.name not in columns], frozenset(OURS))
-    if left and (by_name is None or _whole(first, keys)):
+            raise _none(what, lacks, part, dataset, keys, first, batch_fields)
+    by_name = takes_by_name([p for p in params if p.name not in columns], frozenset(batch_fields))
+    if left and (by_name is None or _whole(first, keys, batch_fields)):
         raise InvalidRequest(f"{what} takes {_and(left)}, {'a key' if len(left) == 1 else 'keys'} of the observation, "
                              f"beside {first.name}, which is none: read {'it' if len(left) == 1 else 'them'} from the "
                              f"observation, {first.name}[{left[0]!r}], or take each of its keys by name "
@@ -140,9 +142,9 @@ def _own_name(name: str, parts: Sequence, named: Sequence) -> str:
                                        f"own is told by the name next.{name}")
 
 
-def _whole(first: Optional[inspect.Parameter], keys: Collection[str]) -> bool:
+def _whole(first: Optional[inspect.Parameter], keys: Collection[str], own: Sequence[str]) -> bool:
     """Whether a loss's first argument can be nothing but the observation, whole."""
-    return first is not None and first.name not in (*OURS, *keys) and first.default is first.empty \
+    return first is not None and first.name not in (*own, *keys) and first.default is first.empty \
         and first.kind is not first.VAR_POSITIONAL
 
 
@@ -155,11 +157,11 @@ def columns_said(takes: Handed, named: Sequence) -> str:
     return f"its loss is handed columns of the data: {'; '.join(each)}"
 
 
-def kept_said(parameters: Iterable[inspect.Parameter], data: Any) -> Iterator[str]:
+def kept_said(parameters: Iterable[inspect.Parameter], data: Any, batch_fields: Sequence[str] = OURS) -> Iterator[str]:
     """A line for each argument of a loss that keeps its default where the data has a column by its name."""
     parts = getattr(data, "parts", [data])
     held = {p.name: next((column for part in parts for column in columns_named(part.info["features"], p.name)), None)
-            for p in _own(parameters) if p.default is not p.empty}
+            for p in _own(parameters, batch_fields) if p.default is not p.empty}
     if not any(held.values()):
         return
     observation = data[0]["observation"]
@@ -168,10 +170,11 @@ def kept_said(parameters: Iterable[inspect.Parameter], data: Any) -> Iterator[st
             yield f"{name} keeps its default: to hand the loss your column {column}, write the argument without one"
 
 
-def gaps(data: Any, among: Optional[np.ndarray], named: Sequence) -> Iterator[str]:
+def gaps(data: Any, among: Optional[np.ndarray], named: Sequence, *, action_chunk_start: int = 0) -> Iterator[str]:
     """A line for each column a loss is handed that is no number at some of the steps of the examples `among` (None:
     all). What it makes of them is its own to say; where it does not, its run ends on a loss that is nan."""
-    frames, first = data.acted(np.arange(len(data)) if among is None else among), 0
+    shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+    frames, first = data.acted(np.arange(len(data)) if among is None else among, **shift), 0
     for part, dataset in zip(getattr(data, "parts", [data]), named):
         own = frames[(frames >= first) & (frames < first + len(part))] - first
         for name, values in part.handed.items():
@@ -224,17 +227,18 @@ def _feature(file: Any, column: str) -> str:
 
 
 def _none(what: str, lacks: Sequence[str], part: Any, dataset: Any, keys: Collection[str],
-          first: Optional[inspect.Parameter]) -> InvalidRequest:
+          first: Optional[inspect.Parameter], own: Sequence[str]) -> InvalidRequest:
     """What is said of the arguments `lacks`, which `dataset` has no column for."""
     seen = [name for name in part.info["features"] if name not in (*_COUNTS, *keys)
             and not name.startswith("observation.")]
     more, s = [f"{len(seen) - 10:,} more"] if len(seen) > 10 else [], "" if len(lacks) == 1 else "s"
-    whole = f" is handed the observation as {first.name}, and" if _whole(first, keys) else ""
+    whole = f" is handed the observation as {first.name}, and" if _whole(first, keys, own) else ""
     return InvalidRequest(
         f"{what}{whole} takes {_and(lacks)}, which {'are' if s else 'is'} no column{s} of {dataset} (it has "
         f"{_and([*seen[:10], *more])}) and no key{s} of the observation"
         + f" ({', '.join(map(str, keys))})" * bool(keys)
-        + f": write the column{s} into the dataset, or give the argument{s} a default")
+        + f": write the column{s} into the dataset, or give the argument{s} a default"
+        + "; an observation_mask comes with @loss(observation_offsets=(-10, -5, 0))" * ("observation_mask" in lacks))
 
 
 def _kind(values: np.ndarray) -> str:

@@ -12,12 +12,12 @@ A JAX policy's counterparts of optimize()'s switches, for a policy whose model j
     torch_compile, fused_kernels    XLA compiles each jitted function whole and fuses its kernels already
     tensorrt         none: TensorRT builds torch modules
 
-In one sentence: walk what the policy reaches (find) → the functions jax.jit made, in an attribute or a closure; the
-typed random keys it holds in attributes, which optimize() sets from each run's seed so that two runs draw alike; the
-parameter trees its jitted functions close over → a command-buffer switch puts in each jitted function's place one that
-compiles it, for each new input signature, with XLA's command-buffer options added to its defaults (Buffered) →
-precision puts in each
-parameter tree's place its floating-point arrays cast → optimize() judges each as it judges a torch switch.
+In one sentence: walk what the policy reaches (find) → the functions jax.jit made, in an attribute, a closure, a class
+or at the top of a file of the policy's own; the typed random keys it holds in attributes, which optimize() sets from
+each run's seed so that two runs draw alike; the parameter trees its jitted functions close over → a command-buffer
+switch puts in each jitted function's place one that compiles it, for each new input signature, with XLA's
+command-buffer options added to its existing settings (Buffered) → precision puts in each parameter tree's place its
+floating-point arrays cast → optimize() judges each as it judges a torch switch.
 
 WHY each jitted function recompiled with options of its own, never a flag set for the process: XLA reads its flags once,
 when its backend starts, which is before any policy is loaded; options given to one compilation take effect there
@@ -37,17 +37,28 @@ jax is imported where it is used: importing this costs nothing.
 """
 from __future__ import annotations
 
+import dis
+import functools
+import inspect
+import sys
+import sysconfig
+import types
 from typing import Any, Callable, NamedTuple
 
 from . import in_front
 
-__all__ = ["find", "Found", "Place", "Buffered", "GRAPHS", "whole", "gpu", "cast"]
+__all__ = ["find", "Found", "Place", "Buffered", "GRAPHS", "JIT_NOT_FOUND", "JIT_WHERE", "names_of", "whole", "gpu",
+           "cast"]
 
 # cuda_graphs' options, added to XLA's defaults: straight-line work in command buffers down to one operation
 GRAPHS = {"xla_gpu_graph_min_graph_size": 1}
 LOOPS = ("WHILE", "6")   # loops' kind of command-buffer work: by name, and by number for an XLA that reads only numbers
 MIN_TREE = 1024          # a parameter tree holds at least this many floating-point numbers
+JIT_NOT_FOUND = ("no function made by jax.jit was found in the policy's attributes, closures, methods, or module-level "
+                 "calls it makes by name")
+JIT_WHERE = "Keep the jitted function on the policy or call it by name at module level."   # to one who asked for graphs
 _WHOLE: list = []        # whole()'s answer, once asked
+_LIBRARY = ("<frozen ", sysconfig.get_paths()["stdlib"])   # how the files of Python's own library begin
 
 
 def whole() -> dict | None:
@@ -74,32 +85,38 @@ def _buffers_loops(options: dict) -> bool:
         lowered = jax.jit(loop, compiler_options=options).lower(jnp.ones((256, 256)), jnp.ones((1, 256)))
         text = lowered.compile().as_text()
     except Exception as exc:  # noqa: BLE001 (XLA says which option it refuses in its message alone)
-        if "is not a valid enum value" in str(exc):
+        if "is not a valid enum value" in str(exc) or "argument 'compiler_options'" in str(exc):    # an older jax.jit's
             return False
         raise
     return any(" while(" in part for part in re.split(r"\n(?=\S)", text) if "command_buffer" in part.split("\n", 1)[0])
 
 
 class Place(NamedTuple):
-    """Where a value is held, so it can be put back: an object's attribute ("attr"), a closure's cell ("cell") or a
-    dict's item ("item"); `value` what was there."""
+    """Where a value is held, so it can be put back: an object's or a class's attribute ("attr"), a closure's cell
+    ("cell"), or a dict's item, a file's names among them ("item"); `value` what was there."""
     holder: Any
     kind: str
     key: Any
     value: Any
+    descriptor: staticmethod | classmethod | None = None
 
     def get(self) -> Any:
         """What is there now."""
         if self.kind == "attr":
-            return getattr(self.holder, self.key)
+            held = vars(self.holder)[self.key]
+            return held if self.descriptor is None else held.__func__
         if self.kind == "cell":
             return self.holder.cell_contents
         return self.holder[self.key]
 
     def set(self, value: Any) -> None:
         """Put `value` there."""
-        if self.kind == "attr":
+        if self.kind == "attr" and isinstance(self.holder, type):
+            if self.descriptor is not None:
+                value = self.descriptor if value is self.value else type(self.descriptor)(value)
             setattr(self.holder, self.key, value)
+        elif self.kind == "attr":
+            vars(self.holder)[self.key] = value         # never its setattr: a frozen object's, as equinox's are, raises
         elif self.kind == "cell":
             self.holder.cell_contents = value
         else:
@@ -141,7 +158,51 @@ def gpu() -> bool:
 
 
 def _jitted(value: Any) -> bool:
-    return callable(value) and hasattr(value, "lower") and hasattr(value, "eval_shape")
+    """Whether jax.jit itself returned this, or a switch put it there (Buffered).
+
+    WHY by its type: a wrapper of a jitted function has a lower() too, and does more than what it jitted - it may keep
+    the actions within limits -, so it stays, and what it holds is looked into; and an object of the policy's may raise
+    whatever it is asked (a web request outside of one), which would stop a server that asks for no switch."""
+    return callable(value) and (type(value) is Buffered or _of_jax(type(value)) and hasattr(value, "lower")
+                                and hasattr(value, "eval_shape"))
+
+
+def _of_jax(value: Any) -> bool:
+    """Whether a module, a function, a class or an object of one is JAX's own."""
+    home = value.__name__ if isinstance(value, types.ModuleType) else getattr(value, "__module__", None)
+    return str(home).partition(".")[0] in ("jax", "jaxlib")
+
+
+def _installed(value: Any) -> bool:
+    """Whether a function or a class is written in an installed package or in Python's library, not in a file of the
+    policy's."""
+    path = (value.__code__.co_filename if isinstance(value, types.FunctionType)
+            else getattr(sys.modules.get(value.__module__), "__file__", None) or "")
+    return "site-packages" in path or "dist-packages" in path or path.startswith(_LIBRARY)
+
+
+def _references(code: types.CodeType) -> set[tuple[str, ...]]:
+    """The global reads in this code, including qualified reads such as `other.run`."""
+    found = set()
+    path: tuple[str, ...] = ()
+    for op in dis.get_instructions(code):
+        if op.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
+            path = (op.argval,)
+        elif path and op.opname in ("LOAD_ATTR", "LOAD_METHOD"):
+            path = (*path, op.argval)
+        else:
+            path = ()
+        if path:
+            found.add(path)
+    for const in code.co_consts:
+        if isinstance(const, types.CodeType):
+            found.update(_references(const))
+    return found
+
+
+def names_of(code: types.CodeType) -> set[str]:
+    """The global names the function reads, including in a comprehension or a lambda inside it."""
+    return {path[0] for path in _references(code)}
 
 
 def _key(value: Any) -> bool:
@@ -166,22 +227,34 @@ def _floats(value: Any) -> int:
                if isinstance(leaf, jax.Array) and not _key(leaf) and jnp.issubdtype(leaf.dtype, jnp.floating))
 
 
-def find(names: dict, *, depth: int = 3) -> Found:
+def find(names: dict, policy: Any = None, *, depth: int = 3) -> Found:
     """The jitted functions, typed random keys and parameter trees reachable from `names` (what the policy reaches, by
-    name): through objects' attributes, dicts' items and functions' closures, `depth` levels down. A parameter tree is
-    a closure's value beside a jitted function in that closure - jax.jit's function of a model's state - holding at
-    least MIN_TREE floating-point numbers."""
-    import types
+    name) and from `policy` itself: through objects' attributes, dicts' items and functions' closures, `depth` levels
+    down; then the jitted functions among the methods of those objects' classes, and those the policy's own code names
+    at the top of a file - its functions' and methods', and what they name there in turn, `depth` levels down again.
+    A parameter tree is a closure's value beside a jitted function in that closure - jax.jit's function of a model's
+    state - holding at least MIN_TREE floating-point numbers.
 
+    WHY only what the policy's own code names, and none of JAX's own: a file's other functions, and those an installed
+    package keeps to itself, are not the policy's act; and one function a switch cannot run turns it off for all.
+    WHY the code is read once everything is walked: what an object holds is found as deep as it was, whoever else
+    names the object."""
     jitted, keys, trees = [], [], []
     seen: set = set()
+    code: list = []          # the functions and classes met, with the levels left below each
 
     def walk(value: Any, left: int) -> None:
         if id(value) in seen or left < 0 or value is None or isinstance(value, (str, bytes, int, float, bool, type,
                                                                                  types.ModuleType)):
             return
         seen.add(id(value))
+        if isinstance(value, functools.partial):
+            for held in (value.func, *value.args, *value.keywords.values()):
+                if not _jitted(held):
+                    walk(held, left)
+            return
         if isinstance(value, types.FunctionType):
+            code.append((value, left))
             cells = list(zip(value.__code__.co_freevars, value.__closure__ or ()))
             held = []
             for _, cell in cells:
@@ -214,6 +287,7 @@ def find(names: dict, *, depth: int = 3) -> Found:
                 else:
                     walk(item, left - 1)
             return
+        code.append((type(value), left))
         attrs = getattr(value, "__dict__", None)
         if not isinstance(attrs, dict):
             return
@@ -227,17 +301,94 @@ def find(names: dict, *, depth: int = 3) -> Found:
             else:
                 walk(item, left - 1)
 
-    for value in names.values():
-        if _jitted(value) or _key(value):
-            continue                                   # held by the policy's code module: not its to replace here
-        walk(value, depth)
+    placed: set = set()
+
+    def place(holder: Any, kind: str, name: str, value: Any, descriptor=None) -> None:
+        """A jitted function a class or a file holds by name: once, whoever names it."""
+        if not _of_jax(value) and (id(holder), name) not in placed:
+            placed.add((id(holder), name))
+            jitted.append(Place(holder, kind, name, value, descriptor))
+
+    def methods(cls: type, left: int) -> None:
+        for held_by in cls.__mro__:
+            for name, item in list(vars(held_by).items()):
+                descriptor = item if isinstance(item, (staticmethod, classmethod)) else None
+                item = descriptor.__func__ if descriptor is not None else item
+                if _jitted(item):
+                    place(held_by, "attr", name, item, descriptor)
+                if isinstance(item, property):
+                    item = item.fget
+                if isinstance(item, types.FunctionType) and not _installed(held_by):
+                    walk(item, left)
+
+    def named(fn: types.FunctionType, left: int) -> None:
+        for *modules, name in sorted(_references(fn.__code__)):
+            file = fn.__globals__
+            for parent in modules:
+                module = file.get(parent)
+                if not isinstance(module, types.ModuleType) or _of_jax(module):
+                    break
+                file = vars(module)
+            else:
+                item = file.get(name)
+                if _of_jax(item):
+                    continue
+                if _jitted(item):
+                    place(file, "item", name, item)
+                elif isinstance(item, type):
+                    code.append((item, left - 1))
+                else:
+                    walk(item, left - 1)
+
+    for value in (*names.values(), policy):
+        if not _jitted(value) and not _key(value):      # one itself is held by the policy's code: found there, below
+            walk(value, depth)
+    code[:] = [(one, depth) for one, _ in code]
+    read: set = set()
+    for one, left in code:                              # grows with what that code names
+        if left < 0 or id(one) in read or _of_jax(one):
+            continue
+        read.add(id(one))
+        if isinstance(one, type):
+            methods(one, left)
+        elif not _installed(one):
+            named(one, left)
     return Found(jitted, keys, trees)
 
 
+class JitConfigurationUnavailable(RuntimeError):
+    """A jitted function that cannot be compiled again with options added to its own, and why."""
+
+
+def _compile_like(fn: Callable, options: dict) -> Callable:
+    """Add compiler options to the existing JIT configuration, preserving how the policy calls and places it."""
+    import jax
+
+    why = f"JAX {jax.__version__} gives no way to compile a jitted function again with more options"
+    try:
+        from jax._src import pjit
+    except ImportError as exc:
+        raise JitConfigurationUnavailable(why) from exc
+
+    config = getattr(fn, "_jit_info", None)
+    build = getattr(pjit, "_make_jit_wrapper", None) or getattr(pjit, "_cpp_pjit", None)
+    if config is None:
+        # Older JAX keeps the same configuration in the trace closure.
+        trace = inspect.unwrap(getattr(fn, "trace", fn))
+        if inspect.isfunction(trace):
+            config = inspect.getclosurevars(trace).nonlocals.get("jit_info")
+    original = getattr(fn, "_fun", None)
+    if (not callable(original) or not callable(build) or not isinstance(config, getattr(pjit, "PjitInfo", ()))
+            or not hasattr(config, "compiler_options_kvs")):
+        raise JitConfigurationUnavailable(why)
+    compiled_with = {**options, **dict(config.compiler_options_kvs)}
+    return build(original, config._replace(compiler_options_kvs=tuple(compiled_with.items())))
+
+
 class Buffered:
-    """A jitted function compiled with XLA `options` added to its defaults (GRAPHS, whole()), called in its place: the
-    function jax.jit was given, jitted again with those compiler options, so each new input signature is traced and
-    compiled the way the original's is.
+    """A jitted function compiled with XLA `options` added to its defaults (GRAPHS, whole()), called in its place, as a
+    class's method too: the function jax.jit was given, jitted again with its configuration and the added compiler
+    options, so it still honors each argument, device and sharding the original was given.
 
     WHY jitted again, not lowered and compiled by hand: a lowering unflattens the arguments' tree outside jax's own
     tree functions, where a model's typed dataclass checks what it is given and refuses the placeholders it gets;
@@ -245,15 +396,14 @@ class Buffered:
     lowered and compiled for each signature, with jaxtyping's checks off while it is."""
 
     def __init__(self, fn: Callable, options: dict) -> None:
-        in_front.add(self)
         self.fn, self.options = fn, dict(options)
         self.compiled: dict = {}
         original = getattr(fn, "__wrapped__", None)
-        self.jitted = None
-        if callable(original):
-            import jax
+        self.jitted = _compile_like(fn, self.options) if callable(original) else None
+        in_front.add(self)
 
-            self.jitted = jax.jit(original, compiler_options=self.options)
+    def __get__(self, instance: Any, owner: Any = None) -> Any:
+        return self if instance is None else types.MethodType(self, instance)
 
     def __call__(self, *args, **kwargs):
         if self.jitted is not None:

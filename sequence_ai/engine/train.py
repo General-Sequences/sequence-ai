@@ -52,7 +52,7 @@ from ..errors import InvalidRequest, MissingPackage
 from . import convert, lerobot, stack, trained
 from .beside import Beside
 from .cuda_graphs import modules_of
-from .handed import OURS, Handed, by_key, columns_said, gaps, hand, kept_said
+from .handed import OURS, WITH_HISTORY, Handed, by_key, columns_said, gaps, hand, kept_said
 from .lerobot_check import IDLE_HOW, _and, idle_said, idle_start, with_numpy
 
 __all__ = ["Batches", "Stopped", "interval", "needs", "not_finished", "run"]
@@ -87,17 +87,22 @@ class Batches:
 
     def __init__(self, data: Any, batch_size: int, *, steps: Optional[int], seed: int = 0, start: int = 0,
                  threads: int = 0, listed: bool = False, among: Any = None, driven: bool = False,
-                 columns: Iterable[str] = (), observation_chunk_len: Optional[int] = None) -> None:
+                 columns: Iterable[str] = (), observation_chunk_len: Optional[int] = None,
+                 observation_offsets: Optional[Sequence[int]] = None, action_chunk_start: int = 0) -> None:
         """`data`: what gives an example by its number (engine.lerobot's Episodes). `steps`: how many batches there are
         (None: no end of them). `threads`: how many read it ahead (0: each batch as it is asked for). `listed`: the
         observations as a list and not stacked. `among`: the numbers of the examples to draw from (None: all). `driven`:
-        a batch holds its examples' intervention too, as a fifth, and after that each of the `columns` they hold.
-        `observation_chunk_len`: a complete observation window per example, where the loss asked for one."""
+        a batch holds its examples' intervention too, as a fifth. A padded `observation_offsets` window adds its
+        mask after that and before the `columns`. `observation_chunk_len` requests a complete observation window."""
         self.data, self.batch_size, self.steps, self.seed = data, batch_size, steps, seed
         self.start, self.threads, self.listed, self.among, self.driven = start, threads, listed, among, driven
-        self.columns = tuple(columns)
-        self.example = data.__getitem__ if observation_chunk_len is None else \
-            partial(data.example, observation_chunk_len=observation_chunk_len)
+        self.columns, self.history = tuple(columns), observation_offsets is not None
+        window = {
+            **({"observation_chunk_len": observation_chunk_len} if observation_chunk_len is not None else {}),
+            **({"observation_offsets": observation_offsets} if self.history else {}),
+            **({"action_chunk_start": action_chunk_start} if action_chunk_start else {}),
+        }
+        self.example = partial(data.example, **window) if window else data.__getitem__
 
     def frames(self, step: int) -> list:
         """The examples of step `step`'s batch, by their numbers."""
@@ -145,6 +150,7 @@ class Batches:
                 np.stack([e["actions"] for e in examples]).astype(np.float32),
                 np.stack([e["mask"] for e in examples]), np.array([e["success"] for e in examples]),
                 *([np.stack([e["intervention"] for e in examples])] if self.driven else []),
+                *([np.stack([e["observation_mask"] for e in examples])] if self.history else []),
                 *(np.stack([e["columns"][name] for e in examples]) for name in self.columns))
 
 
@@ -350,13 +356,21 @@ def not_finished(out: str | os.PathLike) -> None:
             raise _not_ours(log)
 
 
+def held_out_in(out: str | os.PathLike) -> Optional[list]:
+    """The episodes that the run in the folder `out` holds out, to be gone on with, as each of its datasets numbers them
+    (lerobot.numbered); None where there is no such run, or it holds none out."""
+    out = Path(out)
+    return _checkpoint(out)["recipe"].get("held_out") if _begins(out) else None
+
+
 def _not_ours(path: Path) -> InvalidRequest:
     return InvalidRequest(f"{path} is no file of a run's: {_ANOTHER}")
 
 
 def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str] = None, steps: int, batch_size: int,
-        lora: Optional[Mapping] = None, clip_norm: Optional[float] = None, skip_idle: bool = False,
-        observation_chunk_len: Optional[int] = None,
+        lora: Optional[Mapping] = None, clip_norm: Optional[float] = None, skip_idle: Optional[bool] = None,
+        observation_chunk_len: Optional[int] = None, observation_offsets: Optional[Sequence[int]] = None,
+        action_chunk_start: int = 0,
         hold_out: Sequence[int] = (), out: str | os.PathLike, begin: Optional[str | os.PathLike] = None, seed: int = 0,
         threads: Optional[int] = None, about: Optional[Mapping] = None, say: Callable[[str], Any] = print) -> Path:
     """
@@ -372,7 +386,8 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     each optimizer once. `lora`: {"rank", "alpha", "on", "whole"} (engine.trained). `clip_norm`: the most the gradients'
     norm may be (None: any), which a step of the policy's own sees to itself. `begin`: the folder an earlier run wrote,
     to train on from there, with the statistics that one had. `skip_idle`: nothing is learned of an episode before its
-    robot moves. `hold_out`: the episodes nothing is learned of, by their places in `data` (lerobot.held_out).
+    robot moves; None: all of it is, and it is said how many begin so. `hold_out`: the episodes nothing is learned of,
+    by their places in `data` (lerobot.held_out).
     `threads`: how many read the data (None: one a processor).
 
     A run that was stopped goes on where its last checkpoint in `out` was written. InvalidRequest for one of another
@@ -392,9 +407,11 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     not_finished(out)
     out.mkdir(parents=True, exist_ok=True)
     parameters, named = inspect.signature(getattr(policy, loss)).parameters, _named(data, about)
-    takes = hand(parameters.values(), f"{type(policy).__name__}.{loss}", data, named)
+    fields = {} if observation_offsets is None else {"batch_fields": WITH_HISTORY}
+    takes = hand(parameters.values(), f"{type(policy).__name__}.{loss}", data, named, **fields)
     asks = _WEIGHS & set(parameters)
-    learned, waited = None if asks else data.learned(skip_idle), int(data.idle.sum()) if skip_idle else 0
+    shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+    learned, waited = None if asks else data.learned(bool(skip_idle), **shift), int(data.idle.sum()) if skip_idle else 0
     frames = (~data.idle).nonzero()[0] if asks and skip_idle else None if learned is None else learned.frames
     kept = {}                                       # said of the run only where any are: another run's is as it was
     if len(hold_out):
@@ -403,9 +420,9 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
         kept = {"held_out": lerobot.numbered(data, hold_out)}
     among = None if frames is None or len(frames) == len(data) else frames
     if among is not None and not len(among):
+        stands = skip_idle and (asks or len(data.learned(**shift).frames))
         raise InvalidRequest("the robot moves in no episode that is learned: there is nothing to learn from with "
-                             "@loss(skip_idle_start=True)" if skip_idle and (asks or len(data.learned().frames)) else
-                             _nothing(learned, data.horizon))
+                             "@loss(skip_idle_start=True)" if stands else _nothing(learned, data.horizon))
     if observation_chunk_len is not None:
         candidates = np.arange(len(data)) if among is None else among
         among = candidates[data.observations_fit(candidates, observation_chunk_len)]
@@ -416,27 +433,32 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     _seed(seed)
     profile = (about or {}).get("robot_io")
     new_contract = profile is not None and callable(getattr(policy, "use_robot_io", None))
-    if new_contract:
-        from . import robot_io
+    from . import robot_io
 
-        profile = robot_io.statistics(data, profile, among)
+    if new_contract:
+        profile = robot_io.statistics(data, profile, among, **shift)
         trained.hand_robot_io(policy, profile)
     stats = None
     if trained.takes_stats(policy):
         stats = (trained.stats_of(begin) if begin is not None and profile is None else None) or \
-            lerobot.stats(data, among)
+            lerobot.stats(data, among, **shift)
         trained.hand_stats(policy, stats)
     weights = trained.trainable(policy, lora)
     if begin is not None:
         trained.begin(begin, policy, weights)
     optimizers, schedules = _optimizers(policy, optimizer, weights, steps)
+    window = {
+        **({"observation_chunk_len": observation_chunk_len} if observation_chunk_len is not None else {}),
+        **({"observation_offsets": tuple(observation_offsets)} if observation_offsets is not None else {}),
+        **shift,
+    }
     recipe = {**{k: v for k, v in (about or {}).items() if k != "datasets"},    # a dataset is told by what is in it
               "steps": steps, "batch_size": batch_size, "seed": seed, "lora": dict(lora) if lora else None,
               "clip_norm": clip_norm, "dataset": data.fingerprint(),
               "episodes": "all" if every else "successes" if not learned.taken else
               "successes, and where a person took over what they drove",
               **({"skip_idle_start": True} if skip_idle else {}), **kept,
-              **({"observation_chunk_len": observation_chunk_len} if observation_chunk_len is not None else {}),
+              **window,
               "model": {n: list(t.shape) for n, t in weights.items()},
               "begin": None if begin is None else trained.prints(weights),
               "loss": _source(policy, loss),
@@ -458,22 +480,22 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     _cut(out / LOG, start)
     if start:
         say(f"going on from step {start:,} of {steps:,}")
-    call, listed, near, card = _loss_of(policy, loss, takes)
+    call, listed, near, card = _loss_of(policy, loss, takes, **fields)
     count, pairs = sum(t.numel() for t in weights.values()), sum(n.endswith(".lora_A") for n in weights)
     say(f"training {_many(count)} numbers in {len(weights)} weights"
         + (f" (LoRA of rank {lora['rank']} on {pairs} layers)" if lora else "")
         + f" on {len(data) if among is None else len(among):,} frames, {steps:,} steps of {batch_size}")
     if takes.columns:
-        for line in (columns_said(takes, named), *gaps(data, among, named)):
+        for line in (columns_said(takes, named), *gaps(data, among, named, **shift)):
             say(line)
-    for line in kept_said(parameters.values(), data):
+    for line in kept_said(parameters.values(), data, **fields):
         say(line)
     if not every:
         say(_what(learned, data.horizon))
     if waited:
         say(f"left out: {_many_of(waited, 'step')} before the robot moves, at the start of "
             f"{int((data.waits_s > 0).sum()):,} of {_many_of(len(data.waits_s), 'episode')}")
-    elif not skip_idle and (stand := idle_said(idle_start(data.waits_s), len(data.waits_s))):
+    elif skip_idle is None and (stand := idle_said(idle_start(data.waits_s), len(data.waits_s))):
         say(f"{stand}: {IDLE_HOW}")
     if kept:
         say(_held_out(kept["held_out"], named, data.episodes))
@@ -540,14 +562,14 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
 
     with _told(bool(pipes)) as (told, asked, goes), open(out / LOG, "a") as log, \
             lerobot._keeping(lerobot._room(checkpoint) if again else 0), \
+            robot_io.shrinking(policy, data, profile if new_contract else None), \
             _own_step(policy, step, loss, optimizers, weights, computing, look, start + 1, say) if step else \
             contextlib.nullcontext(one_batch) as take, left_where_it_breaks():
         lines = _Lines(log, steps, start, say)
         taken = own.get("batches", start)
         how = {"steps": None if step else steps, "seed": seed, "start": taken, "listed": listed, "among": among,
                "driven": "intervention" in asks, "columns": takes.columns,
-               "observation_chunk_len": observation_chunk_len,
-               "threads": _processors() if threads is None else threads}
+               "threads": _processors() if threads is None else threads, **window}
         batches = _waited(Batches(data, batch_size, **how), lines) if card is None else \
             _ahead(_Near(near, data, batch_size, **how), _Card(card), lines)
         taking = _Taken(batches, call.named, taken) if step else batches
@@ -707,7 +729,7 @@ def _listed(policy: Any) -> bool:
                for klass in type(policy).__mro__ for f in vars(klass).values())
 
 
-def _loss_of(policy: Any, name: str, how: Optional[Handed] = None) -> tuple:
+def _loss_of(policy: Any, name: str, how: Optional[Handed] = None, *, batch_fields: Sequence[str] = OURS) -> tuple:
     """(a batch -> (its loss, what else to log), whether it takes the batch's observations as a list, a batch -> what
     the loss is handed of it but on the CPU, the GPU that is to be copied to: None where it takes no tensors on one), by
     the policy's method `name`: the observations whole to its first argument, or by name to a method that takes two or
@@ -719,11 +741,11 @@ def _loss_of(policy: Any, name: str, how: Optional[Handed] = None) -> tuple:
 
     method, what = getattr(policy, name), f"{type(policy).__name__}.{name}"
     params = inspect.signature(method).parameters
-    columns, by_name = how or ((), takes_by_name(params.values(), frozenset(OURS)))
+    columns, by_name = how or ((), takes_by_name(params.values(), frozenset(batch_fields)))
     every = any(p.kind is p.VAR_KEYWORD for p in params.values())
     # in a batch's own order (Batches._together); one of **kwargs may hand on what it is handed, to what knows the first
     # three alone
-    given = (*(k for k in OURS if k in params or k != "intervention"), *columns)
+    given = (*(k for k in batch_fields if k in params or k != "intervention"), *columns)
     takes = {k for k in given if k in params or every}
     own = _listed(policy)
     tensors = convert.Conversions(tensors=True, batch=False) if convert.wants_tensors(method) else None
@@ -1165,9 +1187,10 @@ def _changed(there: Mapping, here: Mapping, was: Optional[Mapping], now: Mapping
         both("action_chunk_len=", was["action_chunk_len"], now["action_chunk_len"])
     elif was["horizon"] != now["horizon"]:
         both("action_chunk_valid_len=", was["horizon"], now["horizon"])
-    for name in ("steps", "batch_size", "clip_norm", "seed", "skip_idle_start"):
-        if name in other:
-            both(f"{name}=", there.get(name), here.get(name))
+    for name in ("steps", "batch_size", "clip_norm", "seed", "skip_idle_start", "observation_chunk_len",
+                 "observation_offsets", "action_chunk_start"):
+        if name in other:                               # a tuple as it is written
+            both(f"{name}=", *(str(v) if isinstance(v, tuple) else v for v in (there.get(name), here.get(name))))
     kept, keeps = (sum(map(len, recipe.get("held_out") or ())) or None for recipe in (there, here))
     if kept != keeps:
         both("--hold-out", kept, keeps)

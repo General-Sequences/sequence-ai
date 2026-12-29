@@ -39,12 +39,13 @@ def _moving_words(notice: dict, *, moved: bool = False) -> str:
            "port": "its worker cannot be reached on port 443, which another robot of its deployment may need",
            "lost": "its worker's machine no longer answers the platform",
 
-           "credit": "its account has nothing left to spend"}.get(reason, "its worker is leaving")
+           "credit": "its account has nothing left to spend",
+           "budget": "its policy's monthly budget is reached"}.get(reason, "its worker is leaving")
     if moved:
         return why.replace("is being replaced", "was replaced") + ", and the robot had not reached an episode boundary"
     by = notice.get("by")
     latest = f", by {_clock_face(by)} at the latest" if by and _soon(by) else ""
-    if reason == "credit":
+    if reason in ("credit", "budget"):
         return f"{why}; the robot stops at the end of its episode{latest}"
     to = "to it" if reason in ("version", "nearer") else "to a new worker"
     return f"{why}; the robot moves {to} at an episode boundary{latest}"

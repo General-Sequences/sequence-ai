@@ -1,6 +1,7 @@
 """Describe the robot I/O a LeRobot recording declares, without opening any frames."""
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -18,6 +19,8 @@ _UNKNOWN = {"", "none", "unknown", "unspecified"}
 _STATE_COLUMNS = ("observation.state", "state")
 _FRAME_COLUMNS = {"episode_index", "frame_index", "index", "task_index", "timestamp"}
 _NUMERIC = re.compile(r"(?:(?:u?int|b?float)\d+|bool)")
+_MAX_NUMBERED_AXES = 4096
+_WRAP = {"turn", "from", "robot_from"}
 
 
 def is_depth_video(feature: Mapping) -> bool:
@@ -31,13 +34,14 @@ def is_depth_video(feature: Mapping) -> bool:
 
 
 def infer_robot_io(info: Mapping, *, cameras: Mapping[str, str] | None = None,
-                   overrides: Mapping | None = None) -> tuple[dict, list[dict]]:
+                   overrides: Mapping | None = None, capture: bytes | None = None) -> tuple[dict, list[dict]]:
     """Return the versioned contract and all unresolved inputs in a parsed meta/info.json.
 
     `cameras` maps explicit roles to source columns. `overrides` can give nested fields for `state` or
-    `action` (feature, names, units, action mode or grippers), or explicit `arms`. Unresolved entries have
-    field, message and optional choices keys. A partial contract retains declared shapes and leaves missing names
-    empty. Optional physical interpretation stays unset where the recording gives no evidence.
+    `action` (feature, names, units, action mode or grippers), or explicit `arms`. The optional `capture`, the
+    recording's meta/capture.json, gives the camera sizes before video padding. Unresolved entries have
+    field, message and optional choices keys. Unnamed numeric vectors have positional names and `names_source` set to
+    `numbered`. Optional physical interpretation stays unset where the recording gives no evidence.
     """
     if not isinstance(info, Mapping):
         raise ValueError("LeRobot meta/info.json must be a JSON object")
@@ -61,7 +65,7 @@ def infer_robot_io(info: Mapping, *, cameras: Mapping[str, str] | None = None,
         "task": {"key": "prompt"},
         "state": state,
         "action": action,
-        "cameras": _cameras(features, cameras or {}, unresolved),
+        "cameras": _cameras(features, cameras or {}, unresolved, _sent_as(capture)),
         "arms": arms,
     }, unresolved
 
@@ -150,6 +154,28 @@ def _frame_shape(feature: Mapping) -> list[int]:
     return [shape[at] for at in order]
 
 
+def _sent_as(capture: bytes | None) -> Mapping:
+    if not capture:
+        return {}
+    try:
+        metadata = json.loads(capture)
+    except (ValueError, RecursionError):
+        return {}
+    sent = metadata.get("sent_as") if isinstance(metadata, Mapping) else None
+    return sent if isinstance(sent, Mapping) else {}
+
+
+def _camera_shape(feature: Mapping, sent: object) -> list[int]:
+    encoded = _frame_shape(feature)
+    if feature.get("dtype") == "video" and isinstance(sent, Mapping):
+        raw = _shape(sent)
+        if len(raw) == 3 and raw[2] == 3:
+            height, width, channels = raw
+            if encoded == [height + height % 2, width + width % 2, channels]:
+                return raw
+    return encoded
+
+
 def _word_list(raw, width: int) -> list[str]:
     if not isinstance(raw, (list, tuple)) or len(raw) != width:
         return []
@@ -174,12 +200,16 @@ def _number_column(feature) -> bool:
     return isinstance(feature, Mapping) and bool(_NUMERIC.fullmatch(str(feature.get("dtype"))))
 
 
+def _absent(raw) -> bool:
+    return raw is None or isinstance(raw, (list, tuple, Mapping)) and not raw
+
+
 def _vector(kind: str, features: Mapping, given: Mapping, unresolved: list[dict]) -> dict:
     key = "actions" if kind == "action" else "state"
+    aliases = ACTION_COLUMNS if kind == "action" else _STATE_COLUMNS
     source = given.get("feature")
     eligible = _vector_features(kind, features)
     if source is None:
-        aliases = ACTION_COLUMNS if kind == "action" else _STATE_COLUMNS
         defaults = [name for name in aliases if name in eligible]
         if len(defaults) == 1:
             source = defaults[0]
@@ -190,18 +220,34 @@ def _vector(kind: str, features: Mapping, given: Mapping, unresolved: list[dict]
         return {"key": key, "feature": None, "shape": [], "names": []}
     feature = eligible[source]
     shape = _shape(feature)
-    declared = _axes(feature.get("names"), shape)
-    names = _axes(given.get("names"), shape) if "names" in given else declared
+    width = shape[0] if len(shape) == 1 else 0
+    raw_names = feature.get("names")
+    unnamed = _absent(raw_names) or (width > 1 and isinstance(raw_names, (list, tuple)) and len(raw_names) == 1
+                                    and _label(raw_names[0]) in (*aliases, source))
+    declared = [] if unnamed else _axes(raw_names, shape)
+    numbered = given.get("names_source") == "numbered"
+    names = declared
+    if "names" in given and (not numbered or unnamed or declared):
+        names = _axes(given["names"], shape)
     if declared and names != declared:
         _ask(unresolved, f"{kind}.names", f"The axis order of {source} is {', '.join(declared)}.")
         names = declared
-    out = {"key": key, "feature": source, "shape": shape, "names": names}
-    if len(shape) != 1:
+    if not width:
         _ask(unresolved, f"{kind}.shape", f"What is the vector shape of {source}?")
+    elif unnamed and "names" not in given:
+        if width > _MAX_NUMBERED_AXES:
+            _ask(unresolved, f"{kind}.shape", f"{source} has more than {_MAX_NUMBERED_AXES} axes. "
+                 "Give their names in the recording before training.")
+        else:
+            names = [f"axis_{index}" for index in range(1, width + 1)]
+            numbered = True
     elif not names:
-        _ask(unresolved, f"{kind}.names", f"What are the {shape[0]} axis names of {source}, in order?")
-    width = shape[0] if len(shape) == 1 else 0
-    known_units = _word_list(feature.get("units"), width)
+        _ask(unresolved, f"{kind}.names", f"What are the {width} axis names of {source}, in order?")
+    out = {"key": key, "feature": source, "shape": shape, "names": names}
+    if names and numbered:
+        out["names_source"] = "numbered"
+    raw_units = feature.get("units")
+    known_units = _word_list([raw_units] * width if isinstance(raw_units, str) else raw_units, width)
     units = _word_list(given.get("units"), width) if "units" in given else known_units
     if known_units and known_units != units:
         _ask(unresolved, f"{kind}.units", f"The supplied units differ from {source}'s metadata.")
@@ -210,6 +256,12 @@ def _vector(kind: str, features: Mapping, given: Mapping, unresolved: list[dict]
         out["units"] = units
     elif given.get("units") is not None:
         _ask(unresolved, f"{kind}.units", f"Give one unit per axis of {source}, in order.")
+    wraps = feature.get("wraps")
+    if wraps is not None and not _wraps(wraps, width):
+        _ask(unresolved, f"{kind}.wraps", f"Give the wraps of {source} in meta/info.json as null or "
+                                          "{turn, from, robot_from} for each axis, in order.")
+    elif wraps is not None and any(wraps):
+        out["wraps"] = [dict(axis) if axis else None for axis in wraps]
     if kind == "action":
         declared_mode = _label(feature.get("mode"))
         mode = _label(given.get("mode", declared_mode))
@@ -259,7 +311,7 @@ def _camera_role(name: str, feature: Mapping) -> str | None:
     return None
 
 
-def _cameras(features: Mapping, chosen: Mapping[str, str], unresolved: list[dict]) -> list[dict]:
+def _cameras(features: Mapping, chosen: Mapping[str, str], unresolved: list[dict], sent: Mapping) -> list[dict]:
     visual = {name: feature for name, feature in _observations(features).items()
               if isinstance(feature, Mapping) and feature.get("dtype") in _IMAGE_DTYPES
               and not is_depth_video(feature)}
@@ -275,7 +327,7 @@ def _cameras(features: Mapping, chosen: Mapping[str, str], unresolved: list[dict
     counts = Counter(by_role.values())
     out = []
     for name, feature in visual.items():
-        role, shape = by_role[name], _frame_shape(feature)
+        role, shape = by_role[name], _camera_shape(feature, sent.get(name))
         if not shape:
             _ask(unresolved, f"cameras.{name}.shape", f"What is the frame shape of {name}?")
 
@@ -284,6 +336,18 @@ def _cameras(features: Mapping, chosen: Mapping[str, str], unresolved: list[dict
         out.append({"key": name.removeprefix(_CAMERA_PREFIX), "feature": name, "role": assigned.get(name, role),
                     "shape": shape})
     return out
+
+
+def _wraps(raw, width: int) -> bool:
+    """Whether `raw` says of each axis null, or of one that its robot counts within one turn and starts over: how long
+    the turn is, and the least number of the one it is counted in, by the recording (from) and by the robot
+    (robot_from). What is read of the robot is to be put in the recording's turn, and what it is sent in the robot's."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != width:
+        return False
+    said = [axis for axis in raw if axis is not None]
+    return all(isinstance(axis, Mapping) and axis.keys() == _WRAP
+               and all(type(n) in (int, float) and abs(n) < 1e300 for n in axis.values()) and axis["turn"] > 0
+               for axis in said)
 
 
 def _indices(raw, width: int) -> bool:
@@ -334,6 +398,8 @@ def _arms(state: dict, action: dict, given, unresolved: list[dict]) -> list[dict
             _ask(unresolved, "arms", "Provide distinct arm names and valid, non-overlapping axis groups.")
         return arms
 
+    if any(vector.get("names_source") == "numbered" for vector in (state, action)):
+        return None
     states, actions = _axis_groups(state["names"]), _axis_groups(action["names"])
     if not actions or states.keys() != actions.keys() or ("arm" in actions and len(actions) != 1):
         return None

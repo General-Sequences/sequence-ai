@@ -170,8 +170,8 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
            said: Optional[str] = None, stopped: Union[str, Unavailable, None] = None,
            up: Optional[tuple] = None) -> Unavailable:
     """What an act raises where a wait for its worker left the newest observation it would go on older than FRESH_S: how
-    long it waited, that neither that observation nor the act was sent, that the worker is up now - and, in its hint, how
-    to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
+    long it waited, that neither that observation nor the act was sent, that it has a place on a worker now - one that came
+    up, or one that robots before it in line left - and, in its hint, how to go on in a loop and in a script. Unavailable, details.reason "waited": a loop that holds its arm and goes on at an
     Unavailable, as the docs' does, observes again and is answered.
     `held_by`: what held the act where it was no worker coming up (DirectConnection.post) - "answer", no answer to it
     came, or one came late: its worker may have stopped answering or the network between them dropped, which read the
@@ -221,12 +221,12 @@ def waited(waited_s: float, age_s: float, number: int, *, held_by: Optional[str]
             hint=_AGAIN_HINT)
     if held_by is None:
         return Unavailable(
-            f"waited {waited_s:.0f} s for its worker to come up, and the newest observation was made {age_s:.0f} s "
+            f"waited {waited_s:.0f} s for a place on a worker, and the newest observation was made {age_s:.0f} s "
             "ago, before that wait: neither it nor this act was sent, so the robot is not moved by a scene that is "
-            "gone - the worker is up now",
+            "gone - it has a place now",
             retryable=True,
-            details={**details, "words": "its worker came up after the picture its act would go on had grown too "
-                                         "old to move by, so the act was not sent"},
+            details={**details, "words": "it got a place on a worker after the picture its act would go on had grown "
+                                         "too old to move by, so the act was not sent"},
             hint="in a loop, catch it, observe again and act(); in a script, call policy.wait_until_ready() before its "
                  "first observe(), or run it again now" + _OBSERVE_HINT)
     if held_by == "robot":

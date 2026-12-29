@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import gc
 import inspect
+import sys
 from collections import deque
 
 import numpy as np
@@ -392,6 +393,57 @@ def test_a_call_answers_the_same_while_it_is_looked_at_and_raises_what_it_raises
             model.act(torch.ones(3))
         assert torch.equal(model.act(x), plain)                         # and is looked at again after it
     assert "act" not in vars(model) and look.moved() == set()
+
+
+def test_an_operator_in_calls_watched_one_inside_another_is_looked_at_once():
+    """A policy's whole run is watched with the calls in it, and the calls in those: each watch at each operator again
+    made an act of a real model take eight times as long."""
+    model = _Model()
+
+    def operators(paths, call):
+        looked = []
+
+        def count(frame, event, arg):
+            if event == "call" and frame.f_code.co_name == "__torch_dispatch__":
+                looked.append(str(frame.f_locals["func"]))
+
+        look = Look({"model": model}, paths)
+        with look.on(), look.episode(), look.act(), torch.no_grad():
+            sys.setprofile(count)
+            try:
+                call()
+            finally:
+                sys.setprofile(None)
+        return looked
+
+    alone = operators(["model.net"], lambda: model.net(torch.ones(16)))
+    assert alone
+    # and what each call in another returned is copied for its caller
+    assert operators(["model.net", "model.answer", "model.act"], lambda: model.act(torch.ones(8))) == [
+        "aten.cat.default", *alone, "aten.clone.default", "aten.clone.default"]
+
+
+def test_a_call_in_a_mode_of_the_policys_own_is_told_by_what_it_runs_itself():
+    """The mode runs another operator in place of the one that reads what is kept: the call in it is told all the same,
+    and the one around both, in which nothing reads it, is not."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class Instead(TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            return torch.zeros(4) if func is torch.ops.aten.sub.Tensor else func(*args, **(kwargs or {}))
+
+    class Its(_Model):
+        def begins(self) -> None:
+            self.kept = torch.ones(4) * 2
+
+        def without(self, answer):
+            return answer - self.kept
+
+        def act(self, x):
+            with Instead():
+                return self.without(self.answer(x, x))
+
+    assert _looked_at(Its, torch.no_grad, ["model.act", "model.without"]) == {"model.without"}
 
 
 def test_one_that_calls_itself_is_looked_at_as_the_one_call_that_it_is():

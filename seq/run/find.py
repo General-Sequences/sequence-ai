@@ -54,6 +54,8 @@ class Here:
 
     arm: Arm
     which: str
+    units: str = ""
+    found: Any = None
 
 
 def arm_of(lerobot: Any, kind: Any, needs: Needs, answers: Answers, ask: Ask, say: Say) -> Here:
@@ -79,7 +81,8 @@ def arm_of(lerobot: Any, kind: Any, needs: Needs, answers: Answers, ask: Ask, sa
                    "would go to the wrong places. Paste this, and do what it says:", "",
                    "    lerobot-calibrate --robot.type="
                    f"{'so100_follower' if needs.robot == 'so100_follower' else 'so101_follower'} "
-                   f"--robot.port={found.port} --robot.id={found.name or 'my_arm'}")
+                   f"--robot.port={found.port} --robot.id={found.name or 'my_arm'}", "",
+                   "Once that is done, turn the arm's own power off and on again.")
     units = _units(needs, answers, ask)
     body = [not name.endswith("gripper.pos") for name in needs.state.names]
     counts = [found.counts[kind.joints.index(name)] for name in needs.state.names]
@@ -88,7 +91,15 @@ def arm_of(lerobot: Any, kind: Any, needs: Needs, answers: Answers, ask: Ask, sa
     arm = arms.open_arm(lerobot, kind, found, units)
     say(f"       {'arm':<15} {_name(found)}, all {len(counts)} motors answer"
         + ("" if arm.loose() else ". It is holding itself up since last time"))
-    return Here(arm, f"{units} {_marks(found)}")
+    return Here(arm, f"{units} {_marks(found)}", units, found)
+
+
+def leader_of(lerobot: Any, kind: Any, found: Any) -> Optional[Any]:
+    """The arm moved by hand that `found` was recorded with, plugged in as well: arms.Found. None: no other arm is."""
+    from seq.run import arms
+
+    there = [p.arm for p in arms.look(lerobot, kind) if p.arm is not None and p.arm.port != found.port]
+    return next((arm for role in ("leader", None) for arm in there if arm.role == role), None)
 
 
 def _chosen(found: List[Any], answers: Answers, ask: Ask) -> Optional[Any]:
@@ -157,10 +168,21 @@ def _units(needs: Needs, answers: Answers, ask: Ask) -> str:
     known = needs.state.units or needs.action.units
     for joints in (needs.state, needs.action):
         known = known or units_of(joints, [not name.endswith("gripper.pos") for name in joints.names])
-    known = known or answers.said.get("units")
+    if known is None and needs.robot in ("so100_follower", "so101_follower"):
+        known = PERCENT
+    was = answers.said.get("units")
+    if known is None and answers.did()[0]:
+        known = was
     if known not in (DEGREES, PERCENT):
-        known = (PERCENT, DEGREES)[ask(["Which LeRobot did you record with?"],
-                                       ["older than 0.4.4 (before March 2026)", "0.4.4 or newer"])]
+        here = lerobot_here.here()
+        newer = here is not None and here.release >= (0, 4, 4)
+        days = ["before March 2026 (LeRobot older than 0.4.4", "in March 2026 or later (LeRobot 0.4.4 or newer"]
+        wrong = (f"You picked {1 + (was == DEGREES)} last time. If the arm reached a centimeter or two beside "
+                 "everything, pick the other one.") if was else (
+                 "If you pick the wrong one, the arm reaches a centimeter or two beside everything. Then run this "
+                 "again, and pick the other one.")
+        known = (PERCENT, DEGREES)[ask(["When did you record?", wrong], [
+            f"{day}{', as on this computer' * (here is not None and at == newer)})" for at, day in enumerate(days)])]
         answers.keep(units=known)
     return known
 
@@ -288,7 +310,7 @@ def _asked(policy: str, camera: Any, samples: Sequence[np.ndarray], seen: Sequen
 
     at = Path.cwd() / f"{policy}-{camera.name}.png"
     eyes.sheet(camera, samples, seen).save(at)
-    opened = _open(at)
+    opened = shown(at)
     which = ask([f'Which of these shows the same as "{camera.name}" in your recordings?' if samples else
                  f'Which of these is "{camera.name}"?',
                  f"The pictures are in {'a window that just opened, and in ' if opened else ''}{at}"],
@@ -296,7 +318,7 @@ def _asked(policy: str, camera: Any, samples: Sequence[np.ndarray], seen: Sequen
     return seen[which] if which < min(len(seen), 8) else None
 
 
-def _open(path: Path) -> bool:
+def shown(path: Path) -> bool:
     """Shown by whatever shows pictures here. False over ssh and on a computer with no screen."""
     if sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return False

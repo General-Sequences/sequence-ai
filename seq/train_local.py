@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import shlex
 import traceback
 import unicodedata
@@ -27,6 +28,7 @@ from typing import Any
 
 from seq import hub
 from seq.errors import MissingPackage, PolicyDefinitionError
+from seq.recorded_units import one_unit, throughout
 from seq.torch_fits import unfit
 from seq.training import HOW_LOSS, Recipe, recipe
 from sequence_ai.base.constants.limits import MAX_TRAINING_TASK_CHARS
@@ -65,6 +67,23 @@ def _counts(hold_out: int | None) -> None:
     if hold_out is not None and (isinstance(hold_out, bool) or not isinstance(hold_out, int) or hold_out < 1):
         raise InvalidRequest(f"--hold-out is how many episodes to keep out of the training: a whole number from 1, got "
                              f"{hold_out!r}")
+
+
+def _these() -> tuple[str, ...]:
+    """The episodes that the platform would have held out before any other, by their digests (lerobot.digests): those that the
+    policy's training before this one was tested on, for the two to be told apart by the same. () where it says none."""
+    said = os.environ.get("SEQ_HOLD_OUT_THESE", "")
+    return tuple(said.split(",")) if re.fullmatch(r"[0-9a-f]{12}(,[0-9a-f]{12}){0,999}", said) else ()
+
+
+def _begun_with(out: Path, data: Any, hold_out: int) -> list[int] | None:
+    """The episodes that the run to be gone on with in `out` holds out: those again, as it has learned from every other, whoever
+    names which now (_these). None where there is no such run, or it holds out another number, which its engine refuses."""
+    from sequence_ai.engine import lerobot, train
+
+    held = train.held_out_in(out)
+    kept = lerobot.places(data, held) if held else None
+    return kept if kept and len(kept) == hold_out else None
 
 
 def _asked(task: Any) -> str | None:
@@ -119,6 +138,10 @@ def how_it_trains(cls: type) -> tuple[Recipe, int]:
     if horizon is None:
         raise PolicyDefinitionError(f"{spec.name} does not say how many steps of actions an answer holds, which its "
                                     "loss is handed: write @policy(action_chunk_valid_len=50)")
+    if not -horizon < how.action_chunk_start <= 0:
+        raise PolicyDefinitionError(f"{spec.name}: @loss(action_chunk_start=...) is from {1 - horizon} to 0, for its "
+                                    f"{horizon} actions to hold the one of the example's own frame, got "
+                                    f"{how.action_chunk_start}")
     return how, horizon
 
 
@@ -163,7 +186,10 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                             hold_out=hold_out, out=out, api_key=api_key, base_url=base_url, say=say)
     from types import SimpleNamespace
 
-    from seq.data_local import column_lines, left_out_lines
+    import numpy as np
+
+    from seq import lerobot_checkpoint
+    from seq.data_local import column_lines, left_out_lines, still_lines
     from seq.registry import registration
     from seq.serve_local import _declared, built_from, goes_over, secrets_said, weights_dirs, weights_given
     from sequence_ai.arms import recorded
@@ -171,7 +197,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     from sequence_ai.engine import train as engine_train
     from sequence_ai.engine import trained
     from sequence_ai.engine.adapter import RegisteredAdapter
-    from sequence_ai.engine.handed import asked, hand
+    from sequence_ai.engine.handed import WITH_HISTORY, asked, hand
     from sequence_ai.engine.kept import compiled_dir, leave_out_cpu_programs
     from sequence_ai.engine.lerobot import Episodes, Together, held_out
     from sequence_ai.engine.lerobot_check import _and
@@ -179,11 +205,15 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     leave_out_cpu_programs()
     cls, reg = policy, registration(policy)
     spec, (how, horizon) = reg.spec, how_it_trains(cls)
+    fields = {} if how.observation_offsets is None else {"batch_fields": WITH_HISTORY}
+    shift = {"action_chunk_start": how.action_chunk_start} if how.action_chunk_start else {}
+    history = {"observation_offsets": how.observation_offsets} if how.observation_offsets is not None else {}
     out = Path(out) if out is not None else Path(f"{spec.name}-trained")
     named = _each(dataset)
 
     _needs(named)
     engine_train.not_finished(out)
+    lerobot_checkpoint.deployed_alone(weights, cls)
     own, before = weights_given(spec, weights)
     _needs([uri for part, uri in _declared(spec).items() if part not in own])
     if (refused := unfit()) is not None:
@@ -217,17 +247,36 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     profile = None
     read, takes = [], list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
     if raw_io:
-        from sequence_ai.engine.robot_io import RobotEpisodes, platform_profile, profile_for, said_of
+        from sequence_ai.engine.robot_io import (
+            RobotEpisodes,
+            checkpoint_profile,
+            line_up_numbered_axes,
+            one_robot,
+            platform_profile,
+            profile_for,
+            said_of,
+        )
 
         pinned = platform_profile()
+        declared = []
         for d, folder in zip(named, folders):
             with called(d, folder):
-                own_profile = profile_for(folder, cameras=cameras, supplied=pinned, says=said_of(cls))
-                if profile is not None and own_profile != profile:
-                    raise InvalidRequest(f"{folder}: its robot I/O differs from {named[0]}. Train together on "
+                declared.append(profile_for(folder, cameras=cameras, supplied=pinned, says=said_of(cls),
+                                            keep_robot_type=True))
+        profiles = line_up_numbered_axes(declared) if pinned is None else declared
+        for i, (d, folder, own_profile) in enumerate(zip(named, folders, declared)):
+            with called(d, folder):
+
+                aligned = profiles[i]
+                unlike = next((before for before, one in zip(named, profiles[:i]) if not one_robot(aligned, one)), None)
+                if unlike is not None:
+                    raise InvalidRequest(f"{folder}: its robot I/O differs from {unlike}. Train together on "
                                          "recordings with the same observation and action layout.")
-                profile = own_profile
-                read.append(RobotEpisodes(folder, profile=profile, horizon=horizon))
+                read.append(RobotEpisodes(folder, profile=own_profile, horizon=horizon))
+                throughout(d, read[-1], pinned=pinned)
+        profile = profiles[0]
+        if pinned is None:
+            profile = checkpoint_profile(one_unit(named, read, profile, say))
     else:
         for d, folder in zip(named, folders):
             with called(d, folder):
@@ -241,7 +290,9 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         if task is not None:
             with called(d, one.folder):
                 one.ask(task)
-        for line in (*column_lines(d, one, arm=robot is not None, handed=asked(takes)), *left_out_lines(d, one)):
+        for line in (*column_lines(d, one, arm=robot is not None, handed=asked(takes, **fields)),
+                     *left_out_lines(d, one),
+                     *still_lines(d, one)):
             say(line)
     if cameras and not raw_io:
         say(f"reading its camera {_and([f'{own} as {name}' for name, own in cameras.items()])}")
@@ -273,10 +324,11 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         say(f"{untold.dataset} says nothing of what its robot was asked to do: {spec.name} learns from all of them "
             "with no task, and stops if its loss reads one")
     try:
-        hand(takes, f"{cls.__name__}.{how.loss}", data, named)
+        hand(takes, f"{cls.__name__}.{how.loss}", data, named, **fields)
     except InvalidRequest as exc:
         raise PolicyDefinitionError(exc.message) from None
-    kept = () if hold_out is None else held_out(data, hold_out, how.skip_idle_start)
+    kept = () if hold_out is None else _begun_with(out, data, hold_out) or held_out(
+        data, hold_out, bool(how.skip_idle_start), _these(), **shift)
     if spec.secrets:
         say(secrets_said(spec, "sequence train", "trains"))
     dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)
@@ -294,7 +346,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                                 **({} if task is None else {"task": task}),
                                 "datasets": [str(d) for d in named], **({"arm": robot.said} if robot else {}),
                                 **({"cameras": dict(cameras)} if cameras else {}),
-                                **({"robot_io": profile} if profile is not None else {})}, say=say)
+                                **({"robot_io": profile} if profile is not None else {})}, say=say, **history, **shift)
     except engine_train.Stopped as stopped:
         stopped.out = out
         raise
@@ -305,11 +357,16 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         name, line = where
         said = f"looked up {exc}, which was not there" if isinstance(exc, KeyError) else \
             f"raised {type(exc).__name__}: {exc}"
-        takes = [p.name for p in list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
-                 if p.kind is not p.VAR_KEYWORD]
-        raise PolicyDefinitionError(f"{cls.__name__}.{name} {said} ({line}). " + (
-            f"It is handed {how.batch_size} at a time of: {_held(data[0]['observation'])}" if name == how.loss else
-            f"A batch holds what {how.loss} takes: {', '.join(takes)}")) from exc
+        if name == how.loss:
+            n = how.observation_chunk_len
+            first = int(data.observations_fit(np.arange(len(data)), n).argmax()) if n else 0
+            one = data.example(first, n, **history)["observation"]
+            handed = f"It is handed {how.batch_size} at a time of: {_held(one)}"
+        else:
+            takes = [p.name for p in list(inspect.signature(getattr(cls, how.loss)).parameters.values())[1:]
+                     if p.kind is not p.VAR_KEYWORD]
+            handed = f"A batch holds what {how.loss} takes: {', '.join(takes)}"
+        raise PolicyDefinitionError(f"{cls.__name__}.{name} {said} ({line}). {handed}") from exc
     finally:
         adapter.shutdown()
     if hold_out is not None:
@@ -326,7 +383,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
             return serves
 
         plays = min(spec.action_chunk_replan_at or spec.action_chunk_valid_len or horizon, horizon)
-        tell(built, data, kept, out, steps=how.steps, plays=plays, begin=before, skip_idle=how.skip_idle_start, say=say)
+        tell(built, data, kept, out, steps=how.steps, plays=plays, begin=before, skip_idle=bool(how.skip_idle_start), say=say)
     return out
 
 

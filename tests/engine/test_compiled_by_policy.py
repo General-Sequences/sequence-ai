@@ -253,7 +253,7 @@ def test_a_policy_whose_acts_run_nothing_compiled_has_the_graphs_of_one_that_com
     report = optimize(policy, _examples(), capture=_Replay, say=lambda line: None).report
     graphs, whole = report["switches"]["cuda_graphs"], report["switches"]["whole_graph"]
     assert report["on"] == ["cuda_graphs"] and graphs["modules"][0].endswith(".vision"), graphs
-    assert "sample_actions: no faster with it" in whole["why"] and not backend.ops, whole          # tried, on top of it
+    assert ": no faster with it" in whole["why"] and not backend.ops, whole          # one graph tried, on top of it
 
 
 @pytest.mark.parametrize("how, file", [("its head", ("_inductor", "cudagraph_trees.py")),

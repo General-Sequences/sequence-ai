@@ -52,11 +52,12 @@ _METHODS = {"observation": ("raw",), "action": ("native", "state")}
 @dataclass(frozen=True)
 class ArmDeclaration:
     """What @seq.arm(...) said of an arm: its `name`, its URDF's path in its folder (`hardware`, None where it said
-    none), and the folder of the file that said it."""
+    none), and the folder of the file that said it. A push check can also describe the layouts of its recorded input."""
 
     name: str
     hardware: Optional[str]
     folder: pathlib.Path
+    recording_layouts: Optional[list[dict]] = None
 
 
 def _hardware(hardware: Any) -> Optional[str]:

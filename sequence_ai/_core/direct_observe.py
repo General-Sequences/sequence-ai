@@ -717,9 +717,11 @@ class _ObservationStream:
     def _stream_for(self, worker: "_WorkerTransport") -> "_observe.ObserveStream":
         """The stream posting to `worker` - made the first time it is asked for, and anew for another worker, or for one
         the robot left and is sent back to (_over_there), posting again what the one before kept since each episode's
-        last served act. Called under self._lock."""
+        last served act - but, back on its worker as the robot's own line is, what that said it has (_go_back). Called
+        under self._lock."""
         if self._stream is None or (not self._closed and (self._stream_to is not worker or self._stream.closed)):
             carried, carried_from, carried_blocks, carried_sizes, carried_handed = {}, {}, {}, {}, {}
+            (back, has), self._has = self._has, (None, {})
             if self._stream is not None:
                 self._note_refusals()
                 carried, carried_from = self._stream.carry(), self._stream.carry_from()
@@ -743,7 +745,7 @@ class _ObservationStream:
                 keep=self._keep, on_posted=posted, content=squeeze.content,
 
                 carried_blocks=carried_blocks, carried_sizes=carried_sizes, carried_handed=carried_handed,
-                carried_from=carried_from,
+                carried_from=carried_from, carried_got=has if back is worker else None,
 
 
 
@@ -1206,11 +1208,13 @@ def _frames_first(ref: "weakref.ref", picked: Any) -> Any:
     sent, then each of them queued on the robot's stream (ObserveStream.picked). Whether it still goes: not where its
     episode ended meanwhile. The connection held weakly: its worker holds this."""
     def first(episode: Optional[str], timeout_s: float) -> bool:
-        conn = ref()
+        conn, begins = ref(), False
         if conn is not None:
             conn._kept_first(episode)
+            with conn._lock:
+                begins = conn._still_begins(conn._caller_of(episode))
         del conn
-        picked(episode, timeout_s)
+        picked(episode, timeout_s, begins)
         conn = ref()
         if conn is None:
             return True

@@ -43,18 +43,19 @@ def shade(i):
     return 20 + i * 9 % 230
 
 
-def video(path, frames):
+def video(path, frames, fps=FPS):
     path.parent.mkdir(parents=True, exist_ok=True)
     with av.open(str(path), "w") as out:
-        stream = out.add_stream("mpeg4", rate=FPS)
+        stream = out.add_stream("mpeg4", rate=fps)
         codec = stream.codec_context
         codec.width, codec.height, codec.pix_fmt, codec.gop_size = 64, 48, "yuv420p", 4
+        codec.bit_rate = 4_000_000        # at its own, a long one's shades drift by half of what tells two frames apart
         for i in frames:
             out.mux(stream.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), shade(i), np.uint8), format="rgb24")))
         out.mux(stream.encode())
 
 
-def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENGTHS, action_column="action"):
+def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENGTHS, action_column="action", fps=FPS):
     """Two episodes as LeRobot lays them out: v3.0 with both in one video and one parquet, v2.1 with files of their own.
     Frame i's state is i, its action [i, -i]. `labels`: each episode's in meta/episodes; `won`: the episodes whose last
     frame says next.success; `lengths`: each episode's, of v2.1's."""
@@ -80,12 +81,13 @@ def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENG
     meta.mkdir(parents=True)
     if version == "v3.0":
         where = "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
-        video(folder / where.format(video_key="observation.images.top", chunk_index=0, file_index=0), range(TOTAL))
+        video(folder / where.format(video_key="observation.images.top", chunk_index=0, file_index=0),
+              range(starts[-1]), fps)
         (folder / "data/chunk-000").mkdir(parents=True)
-        pq.write_table(rows(0, TOTAL), folder / "data/chunk-000/file-000.parquet")
+        pq.write_table(rows(0, starts[-1]), folder / "data/chunk-000/file-000.parquet")
         key = "videos/observation.images.top"
         for e, start in zip(said, starts):
-            e.update({f"{key}/chunk_index": 0, f"{key}/file_index": 0, f"{key}/from_timestamp": start / FPS})
+            e.update({f"{key}/chunk_index": 0, f"{key}/file_index": 0, f"{key}/from_timestamp": start / fps})
         (meta / "episodes/chunk-000").mkdir(parents=True)
         pq.write_table(pa.Table.from_pylist(said), meta / "episodes/chunk-000/file-000.parquet")
         pq.write_table(pa.table({"task_index": [0, 1], "task": ["fold", "stack"]}), meta / "tasks.parquet")
@@ -94,11 +96,11 @@ def lerobot(folder, version, labels=None, action_width=2, won=None, lengths=LENG
         (folder / "data/chunk-000").mkdir(parents=True)
         for e, (first, last) in enumerate(zip(starts, starts[1:])):
             video(folder / where.format(episode_chunk=0, video_key="observation.images.top", episode_index=e),
-                  range(first, last))
+                  range(first, last), fps)
             pq.write_table(rows(first, last), folder / f"data/chunk-000/episode_{e:06d}.parquet")
         (meta / "episodes.jsonl").write_text("\n".join(json.dumps(e) for e in said))
         (meta / "tasks.jsonl").write_text('{"task_index": 0, "task": "fold"}\n{"task_index": 1, "task": "stack"}\n')
-    (meta / "info.json").write_text(json.dumps({"codebase_version": version, "fps": FPS, "features": features,
+    (meta / "info.json").write_text(json.dumps({"codebase_version": version, "fps": fps, "features": features,
                                                 "video_path": where, "chunks_size": 1000}))
     return folder
 
@@ -172,6 +174,261 @@ def test_sequence_train_reads_complete_windows_and_replays_held_out_episodes_one
     seq.train(Watches, dataset=folders, hold_out=1, out=tmp_path / "trained")
     assert trained_on == [(2, 3, 1)] * 3
     assert replayed and set(replayed) == {(1,)}
+
+
+@pytest.mark.parametrize("version", ["v3.0", "v2.1"])
+def test_padded_history_and_shifted_actions_stay_in_each_episode_at_the_policy_rate(tmp_path, version):
+    folder = lerobot(tmp_path / "data", version, lengths=(64, 64), fps=60)
+    data = Episodes(folder, hz=30, horizon=20)
+    for center, first, last in [(0, 0, 63), (29, 0, 63), (30, 0, 63), (63, 0, 63),
+                                (64, 64, 127), (127, 64, 127)]:
+        seen = data.example(center, observation_offsets=(-15, -10, -5, 0), action_chunk_start=-10)
+        history = center + np.array([-30, -20, -10, 0])
+        steps = center + 2 * np.arange(-10, 10)
+        inside = seen["observation"]
+        np.testing.assert_array_equal(seen["observation_mask"], (history >= first) & (history <= last))
+        np.testing.assert_array_equal(seen["mask"], (steps >= first) & (steps <= last))
+        history_inside = np.clip(history, first, last)
+        np.testing.assert_array_equal(inside["observation.state"][:, 0], history_inside)
+        np.testing.assert_array_equal(seen["actions"][:, 0], np.clip(steps, first, last))
+        np.testing.assert_allclose(inside["observation.images.top"].mean(axis=(1, 2, 3)),
+                                   [shade(frame) for frame in history_inside], atol=4.5)
+        assert inside["task"] == ["fold" if first == 0 else "stack"] * 4
+        if center == last:
+            assert not seen["mask"][-5:].any()
+
+
+def test_sequence_train_hands_padded_history_to_the_loss_without_losing_early_examples(tmp_path):
+    import seq
+
+    torch = pytest.importorskip("torch")
+    trained_on = []
+
+    @seq.policy(name="test-padded-observation-history", hz=20)
+    class Watches:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.infer
+        def infer(self, obs):
+            return {"actions": self.model(torch.as_tensor(obs["observation.state"]))}
+
+        @seq.loss(steps=1, batch_size=2 * TOTAL, observation_offsets=(-15, -10, -5, 0),
+                  action_chunk_len=20, action_chunk_start=-10)
+        def loss(self, obs, actions, mask, observation_mask, intervention, reward):
+            state = torch.as_tensor(obs["observation.state"], device=actions.device)
+            assert obs["observation.images.top"].shape == (2 * TOTAL, 4, 48, 64, 3)
+            assert actions.shape == (2 * TOTAL, 20, 2)
+            assert observation_mask.dtype == mask.dtype == torch.bool
+            assert observation_mask.device == actions.device == mask.device
+            assert intervention.shape == mask.shape and not intervention.any()
+            torch.testing.assert_close(reward, actions[..., 0] / TOTAL)
+            center = state[:, -1, 0]
+            first = (center >= LENGTHS[0]).int() * LENGTHS[0]
+            last = torch.where(first == 0, LENGTHS[0] - 1, TOTAL - 1)
+            history = center[:, None] + state.new_tensor([-15, -10, -5, 0])
+            steps = center[:, None] + torch.arange(-10, 10, device=center.device)
+            torch.testing.assert_close(observation_mask, (history >= first[:, None]) & (history <= last[:, None]))
+            torch.testing.assert_close(mask, (steps >= first[:, None]) & (steps <= last[:, None]))
+            torch.testing.assert_close(state[..., 0], history.clamp(min=first[:, None], max=last[:, None]))
+            trained_on.extend(center.tolist())
+            return ((self.model(state[:, -1:]) - actions) / TOTAL).square()[mask].mean()
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-4)
+
+    values = {"next.reward": np.arange(TOTAL, dtype=np.float32) / TOTAL}
+    folders = [add(lerobot(tmp_path / "first", "v3.0"), values),
+               add(lerobot(tmp_path / "second", "v3.0"), values)]
+    seq.train(Watches, dataset=folders, out=tmp_path / "trained")
+    assert sorted(trained_on) == sorted(list(range(TOTAL)) * 2)
+
+
+def test_a_run_with_history_goes_on_where_it_stopped_and_with_no_other_window(tmp_path):
+    import signal
+
+    import seq
+    from sequence_ai.engine import train
+
+    torch = pytest.importorskip("torch")
+    folder = lerobot(tmp_path / "d", "v3.0")
+    ora = {"observation_offsets": (-15, -10, -5, 0), "action_chunk_start": -10}
+
+    def run(out, stop_at=None, **window):
+        steps, said = [], []
+
+        @seq.policy(name="test-goes-on-with-history", hz=20)
+        class Watches:
+            def __init__(self):
+                self.model = torch.nn.Linear(1, 2)
+
+            @seq.infer
+            def infer(self, obs):
+                return {"actions": self.model(torch.as_tensor(obs["observation.state"]))}
+
+            @seq.loss(steps=6, batch_size=4, action_chunk_len=20, **window)
+            def loss(self, obs, actions, mask, **more):
+                steps.append(more)
+                if len(steps) == stop_at:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                state = torch.as_tensor(obs["observation.state"]).reshape(4, -1).mean(1, keepdim=True)
+                return ((self.model(state)[:, None] - actions) / TOTAL).square()[mask].mean()
+
+            @seq.optimizer
+            def optimizer(self, params):
+                return torch.optim.SGD(params, lr=1e-3)
+
+        seq.train(Watches, dataset=folder, out=tmp_path / out, say=said.append)
+        return said
+
+    def learned(out):
+        from safetensors.torch import load_file
+
+        return load_file(tmp_path / out / "trained.safetensors")
+
+    run("whole", **ora)
+    for out, window in (("taken", ora), ("plain", {})):
+        with pytest.raises(train.Stopped):
+            run(out, stop_at=3, **window)
+    for out, window, says in (
+        ("taken", {**ora, "observation_offsets": (-5, 0)},
+         "observation_offsets= ((-15, -10, -5, 0) there, (-5, 0) here)"),
+        ("taken", {**ora, "action_chunk_start": -9}, "action_chunk_start= (-10 there, -9 here)"),
+        ("taken", {"observation_chunk_len": 2},
+         "observation_chunk_len= (none there, 2 here), observation_offsets= ((-15, -10, -5, 0) there, none here) and "
+         "action_chunk_start= (-10 there, none here)"),
+        ("plain", ora,
+         "observation_offsets= (none there, (-15, -10, -5, 0) here) and action_chunk_start= (none there, -10 here)"),
+    ):
+        with pytest.raises(InvalidRequest) as refused:
+            run(out, **window)
+        assert f"holds a run that differs in {says}" in str(refused.value)
+    assert "going on from step 3 of 6" in run("taken", **ora)
+    whole, taken = learned("whole"), learned("taken")
+    assert whole.keys() == taken.keys() and all(torch.equal(whole[name], taken[name]) for name in whole)
+
+
+@pytest.mark.parametrize("window", [{"observation_offsets": (-1, 0)}, {"observation_chunk_len": 2}])
+def test_a_loss_that_raises_is_told_the_shapes_it_was_handed(tmp_path, window):
+    import seq
+    from seq.errors import PolicyDefinitionError
+
+    torch = pytest.importorskip("torch")
+
+    @seq.policy(name="test-shapes-of-a-window", hz=20, action_chunk_valid_len=1)
+    class Raises:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.infer
+        def infer(self, obs):
+            return {"actions": self.model(torch.as_tensor(obs["observation.state"]))}
+
+        @seq.loss(steps=1, batch_size=4, **window)
+        def loss(self, obs, actions):
+            assert obs["observation.state"].shape == (4, 2, 1)
+            raise ValueError("two frames")
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-3)
+
+    with pytest.raises(PolicyDefinitionError, match=r"4 at a time of: .*\['observation.state'\] \(2, 1\) float32"):
+        seq.train(Raises, dataset=lerobot(tmp_path / "d", "v2.1", lengths=(1, 9)), out=tmp_path / "out")
+
+
+def test_a_window_that_looks_ahead_ends_with_its_episode(tmp_path):
+    seen = Episodes(lerobot(tmp_path / "d", "v3.0"), hz=10, horizon=1).example(LENGTHS[0] - 2,
+                                                                               observation_offsets=(-4, 0, 1))
+    assert seen["observation"]["observation.state"][:, 0].tolist() == [0, LENGTHS[0] - 2, LENGTHS[0] - 1]
+    assert seen["observation_mask"].tolist() == [False, True, False]
+
+
+def test_a_run_whose_actions_begin_earlier_goes_by_those_it_is_handed(tmp_path):
+    """A person drove one episode from where its robot began to move: chunks that reach back past there are not theirs,
+    so none is learned, and that episode is none of those learned from end to end, which alone are held out."""
+    import seq
+
+    torch = pytest.importorskip("torch")
+    trained_on, taught, said = [], [], []
+
+    @seq.policy(name="test-actions-from-earlier", hz=20)
+    class Watches:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.stats
+        def stats(self, stats):
+            taught.append(stats)
+
+        @seq.infer
+        def infer(self, obs):
+            return {"actions": self.model(torch.as_tensor(obs["observation.state"]))[None]}
+
+        @seq.loss(steps=13, batch_size=10, skip_idle_start=True, action_chunk_len=3, action_chunk_start=-2)
+        def loss(self, obs, actions, where, weight):
+            trained_on.extend(where[:, -1].tolist())
+            state = torch.as_tensor(obs["observation.state"], device=actions.device)
+            return (self.model(state)[:, None] - actions).square().mean() + 0 * torch.nan_to_num(weight).sum()
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-4)
+
+    first, second = standing(tmp_path / "first", (0, 12, 14)), standing(tmp_path / "second", (3, 5))
+    weight, hand = np.ones(120, np.float32), np.zeros((120, 1), bool)
+    weight[52], hand[52:80] = np.nan, True
+    add(first, {"where": np.arange(120), "weight": weight, "intervention": hand})
+    add(second, {"where": 1000 + np.arange(80), "weight": weight[:52].repeat(2)[:80]})
+    seq.train(Watches, dataset=[first, second], hold_out=1, out=tmp_path / "trained", say=said.append)
+    learned = [*range(40), *range(54, 80), *range(94, 120)]
+    assert sorted(set(trained_on)) == [*learned, *range(1045, 1080)]
+    assert f"holding out 1 of 5 episodes, which it does not learn from: 0 of {second}" in said
+    assert (f"weight of {first} is nan or infinite at 1 of the 96 frames a loss is handed, the first of them frame 12 "
+            "of episode 1") in said
+    both = Together([Episodes(folder, hz=20, horizon=3) for folder in (first, second)])
+    acted = both.columns()[("actions",)][[*range(40), *range(52, 80), *range(92, 120), *range(163, 200)]]
+    assert np.allclose(taught[0]["actions"]["mean"], acted.mean(0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("default", [(), (None,)])
+def test_the_observation_mask_of_a_window_is_ours_whatever_the_dataset_has_by_that_name(tmp_path, default):
+    import seq
+
+    torch = pytest.importorskip("torch")
+    folder, handed, said = lerobot(tmp_path / "d", "v2.1", lengths=(1, 1, 1, 1)), [], []
+    add(folder, {"observation_mask": np.full(4, 7), "state": np.zeros((4, 1), np.float32)})
+    info = json.loads((folder / "meta/info.json").read_text())
+    info["features"] = {k: v for k, v in info["features"].items() if not k.startswith("observation.")}
+    (folder / "meta/info.json").write_text(json.dumps(info))
+
+    def loss(self, obs, actions, observation_mask):
+        handed.append(observation_mask)
+        return self.model(torch.as_tensor(obs["state"])).square().mean()
+
+    loss.__defaults__ = default
+
+    @seq.policy(name="test-a-mask-of-ours", hz=20, action_chunk_valid_len=1)
+    class Masked:
+        def __init__(self):
+            self.model = torch.nn.Linear(1, 2)
+
+        @seq.infer
+        def infer(self, obs):
+            return {"actions": self.model(torch.as_tensor(obs["state"]))}
+
+        learns = seq.loss(steps=1, batch_size=4, observation_offsets=(-1, 0))(loss)
+
+        @seq.optimizer
+        def optimizer(self, params):
+            return torch.optim.SGD(params, lr=1e-3)
+
+    seq.train(Masked, dataset=folder, out=tmp_path / "out", say=said.append)
+    assert handed[0].tolist() == [[False, True]] * 4
+    said = [line.removeprefix(str(folder)) for line in said]
+    assert [line for line in said if "observation_mask" in line] == [
+        ": observation_mask is not read: numbers of int64, which count or mark its frames, and not what its robot saw"]
 
 
 def test_a_policy_can_name_the_datasets_commanded_pose_column(tmp_path):
@@ -389,6 +646,14 @@ def test_what_is_learned_is_whole_episodes_and_the_chunks_a_person_drove(tmp_pat
     assert learned.short == (2 if hz == 20 else 3)
 
 
+def test_shifted_action_windows_keep_only_the_valid_steps_a_person_drove(tmp_path):
+    data = Episodes(driven(tmp_path / "d", of=[(4, (0, 1), True), (4, (2, 3), True)]), hz=20, horizon=3)
+    np.testing.assert_array_equal(data.learned().frames, [6, 7])
+    shifted = data.learned(action_chunk_start=-1).frames
+    np.testing.assert_array_equal(shifted, [0, 7])
+    np.testing.assert_array_equal(data.acted(shifted, action_chunk_start=-1), [0, 1, 6, 7])
+
+
 @pytest.mark.parametrize("name", ["complementary_info.is_intervention", "is_intervention", "info.is_intervention"])
 def test_what_others_call_the_frames_a_person_drove_is_read_as_that(tmp_path, name):
     """In one of four of the public datasets that say it: learned whole, what the policy got wrong was learned too."""
@@ -563,7 +828,8 @@ def test_the_statistics_are_of_what_is_learned(tmp_path):
 
 @pytest.mark.parametrize("hz", [20, 10])
 @pytest.mark.parametrize("folders", ["d", "de"], ids=["one dataset", "two"])
-def test_how_far_each_step_goes_is_from_the_frame_its_answer_began_at(tmp_path, hz, folders):
+@pytest.mark.parametrize("action_chunk_start", [0, -2])
+def test_how_far_each_step_goes_is_from_the_frame_its_answer_began_at(tmp_path, hz, folders, action_chunk_start):
     """Of every step together as a loss is handed them, past an episode's end its last action again; of each step apart,
     over the examples that have all of theirs in their episode."""
     pose = np.stack([np.arange(TOTAL) * 3.0, np.arange(TOTAL)[::-1] ** 2], 1).astype(np.float32)
@@ -574,12 +840,15 @@ def test_how_far_each_step_goes_is_from_the_frame_its_answer_began_at(tmp_path, 
     data = parts[0] if len(parts) == 1 else Together(parts)
     for among in (None, np.arange(1, len(data), 3), np.array([len(data) - 1, 4, 0])):
         frames = np.arange(len(data)) if among is None else among
-        taught = [data[int(i)] for i in frames]
+        taught = [data.example(int(i), action_chunk_start=action_chunk_start) for i in frames]
         went = np.stack([x["actions"].astype(float) - x["observation"]["observation.pose"] for x in taught])
+        starts = np.where(frames % TOTAL < LENGTHS[0], 0, LENGTHS[0])
         ends = np.where(frames % TOTAL < LENGTHS[0], LENGTHS[0], TOTAL)
-        whole = frames % TOTAL + 3 * FPS // hz < ends
+        stride = FPS // hz
+        whole = ((frames % TOTAL + action_chunk_start * stride >= starts) &
+                 (frames % TOTAL + (action_chunk_start + 3) * stride < ends))
         assert 0 < whole.sum() < len(frames)
-        held = stats(data, among)
+        held = stats(data, among, action_chunk_start=action_chunk_start)
         for name, steps in (("relative_actions", went.reshape(-1, 2)), ("relative_actions_by_step", went[whole])):
             assert held[name].keys() == {"observation.pose"}            # its state is one number, an action two
             got, (q01, q99) = held[name]["observation.pose"], np.quantile(steps, [0.01, 0.99], axis=0)
@@ -589,7 +858,7 @@ def test_how_far_each_step_goes_is_from_the_frame_its_answer_began_at(tmp_path, 
             for k, value in wanted.items():
                 assert (got[k].shape, got[k].dtype) == (steps.shape[1:], np.float32), (name, k)
                 assert got[k] == pytest.approx(value, rel=1e-5, abs=1e-5), (name, k)
-    held = stats(data, np.array([len(data) - 1]))                       # it has none of its steps after the first
+    held = stats(data, np.array([len(data) - 1]), action_chunk_start=action_chunk_start)
     assert "relative_actions" in held and "relative_actions_by_step" not in held
 
 
@@ -1234,6 +1503,33 @@ def test_a_run_keeps_what_there_is_room_for_and_lets_it_go(tmp_path):
         kept = weakref.ref(reader._files().kept)
         assert [held.nbytes for held, *_ in kept().held.values()] == [size] * 5 and kept().room == 100
     assert kept() is None
+
+
+def test_a_run_keeps_the_pictures_a_policy_shrinks_as_it_shrank_them(tmp_path, monkeypatch):
+    """Each once, those a later one is decoded from too: they are the most of what a run may keep. None is shrunk to be
+    let go."""
+    folder = lerobot(tmp_path / "d", "v3.0")
+    moving(folder / VIDEO, frames=TOTAL, x264_params="keyint=1000:scenecut=0:bframes=0")
+    data, camera, shrunk = Episodes(folder, hz=FPS, horizon=1), "observation.images.top", []
+    whole = pictures(data, range(TOTAL))
+    small = {i: {camera: one[camera][::2, ::2]} for i, one in whole.items()}
+    data.shrinks = {camera: lambda picture: shrunk.append(1) or picture[::2, ::2]}
+    size = small[0][camera].nbytes
+    with reader._keeping(1 << 30):
+        for _ in range(3):
+            seen = pictures(data, np.random.default_rng(0).permutation(TOTAL).tolist())
+            assert alike(seen, small)
+            for one in seen.values():
+                one[camera][:] = 0
+        assert {held.nbytes for held, *_ in reader._files().kept.held.values()} == {size}
+        assert TOTAL <= len(shrunk) <= 2 * TOTAL                # two threads may be at one at once
+    monkeypatch.setattr(reader, "_FILES", reader._Files())      # a video one of those threads left goes on where it is
+    with reader._keeping(2 * size + 100):
+        assert alike(pictures(data, range(4), 1), {i: small[i] for i in range(4)})
+        shrunk.clear()
+        assert alike(pictures(data, [LENGTHS[0] - 1], 1), {LENGTHS[0] - 1: small[LENGTHS[0] - 1]}) and len(shrunk) == 1
+    data.shrinks = {}
+    assert alike(pictures(data, range(TOTAL)), whole)
 
 
 def test_a_run_goes_on_where_the_system_gives_it_no_memory_to_keep_pictures_in(tmp_path, monkeypatch):

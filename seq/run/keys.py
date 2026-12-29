@@ -1,19 +1,27 @@
 """
 The keyboard and the screen of the terminal `sequence run` is typed in.
 
-In one sentence: the terminal hands over each key as it is pressed and shows none of them → ask() drops what was typed
-before its question and waits for one of its answers → pressed() says at once whether any key came, which is what stops
-an arm → settle() waits out a hand that hits the keyboard more than once.
+In one sentence: the terminal hands over each key as it is pressed and shows none of them → fresh() drops what was typed
+before a question and ask() waits for one of its answers → pressed() says at once whether any key came, which is what
+stops an arm → settle() waits out a hand that hits the keyboard more than once.
+
+WHY a line is no answer (ask): it was meant for a shell, by whoever takes this window for one, and an Enter ends it:
+that Enter set off the arm.
 
 WHY every key is only a key while an arm is up (no_signals): Ctrl-C would end the program there and then, and leave an
 arm in the air with nobody told how to bring it down; Ctrl-S would freeze the screen, and Ctrl-Z the program itself.
 
 WHY the screen is kept from locking, and watched for it (stay): a locked one takes every key for itself, and nobody
 touches the keyboard of an arm that works by itself. A Mac locks after 2 to 10 minutes of that, Ubuntu after 5.
+
+WHY this program asks to go first (ahead): on a Mac that exported a video beside it, whatever moved the arm waited 0.3 s
+at a time, and stopped it. Once it had asked, 4 ms.
 """
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import io
 import os
 import plistlib
 import re
@@ -22,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from pathlib import Path
@@ -31,7 +40,27 @@ from seq.run.robot import Halt
 
 ENTER = "\n"
 CTRL_C = "\x03"
+LINE = "a line"
 _NO_LETTER = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z])?")
+_INTERACTIVE = 0x21
+_WIDEST = 120
+_PASTED = re.compile(r"(?: {4}){1,2}(?! )")
+_BESIDE = re.compile(r" *(?:[^ :](?:[^:]{0,14}?[^ :])? {2,})?")
+
+
+def ahead() -> None:
+    """The threads of this program before all else that runs on a Mac: this one, and each that is begun from now on, as
+    one that waits for its turn may hold what the arm's needs next. Elsewhere it takes a right that nobody has."""
+    if sys.platform != "darwin":
+        return
+    asks = ctypes.CDLL(None).pthread_set_qos_class_self_np
+
+    def first(*_: object) -> None:
+        sys.setprofile(None)
+        asks(_INTERACTIVE, 0)
+
+    threading.setprofile(first)
+    asks(_INTERACTIVE, 0)
 
 
 class Keys:
@@ -47,6 +76,7 @@ class Keys:
         self._handlers: List[Tuple[int, Any]] = []
         self._stays: Optional[List[str]] = None
         self._locked, self._over = False, threading.Event()
+        self._line = ""
 
     def __enter__(self) -> "Keys":
         import termios
@@ -84,7 +114,7 @@ class Keys:
 
     def _stay(self) -> List[str]:
         if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"):
-            return ["You are on another computer. If the connection to this one drops, no key reaches the arm: have",
+            return ["You are on another computer. If the connection to this one drops, no key reaches the arm: have "
                     "somebody stay at the arm's plug."]
         if sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             return []
@@ -94,7 +124,7 @@ class Keys:
             threading.Thread(target=self._watch, daemon=True, name="seq-run-lock").start()
         if _keep_on() and known is not None:
             return []
-        return ["This screen may lock by itself, and then no key reaches the arm. Turn that off in this computer's",
+        return ["This screen may lock by itself, and then no key reaches the arm. Turn that off in this computer's "
                 "settings first, and stay within reach of the arm's plug."]
 
     def _watch(self) -> None:
@@ -133,10 +163,15 @@ class Keys:
             if self._waits(left) and self._read():
                 until = time.monotonic() + seconds
 
-    def ask(self, wanted: str, seconds: Optional[float] = None) -> Optional[str]:
-        """The first key of `wanted` pressed from now on, a key that is none of them passed over; None after `seconds`
-        with no key at all."""
+    def fresh(self) -> None:
+        """Before a question: what was typed until now answers nothing."""
         self.pressed()
+        self._line = ""
+
+    def ask(self, wanted: str, seconds: Optional[float] = None) -> Optional[str]:
+        """The first key of `wanted` pressed since it was last fresh(), a key that is none of them passed over; None
+        after `seconds` with no key at all. LINE for a line, whatever is in it: one that was pasted, as no hand presses
+        two keys at once, or typed, and this Enter ends it - however long after the rest of it."""
         since = time.monotonic()
         while True:
             left = None if seconds is None else since + seconds - time.monotonic()
@@ -144,15 +179,14 @@ class Keys:
                 return None
             if not self._waits(left):
                 continue
-            came = self._read()
+            line, came = self._line.strip(), self._read()
             if not came:
                 raise SystemExit(129)
             since = time.monotonic()
-            if came.startswith("\x1b"):
-                continue
-            for key in came.replace("\r", ENTER):
-                if key in wanted:
-                    return key
+            if line and came[0] == ENTER or len(set(came)) > 1 and _NO_LETTER.sub("", came):
+                return LINE
+            if came[0] in wanted:
+                return came[0]
 
     def line(self) -> str:
         """A line typed or pasted, shown nowhere: a key."""
@@ -163,7 +197,7 @@ class Keys:
             came = self._read()
             if not came:
                 raise SystemExit(129)
-            for key in _NO_LETTER.sub("", came).replace("\r", ENTER):
+            for key in _NO_LETTER.sub("", came):
                 if key == ENTER:
                     return line
                 line = line[:-1] if key in "\x7f\b" else "" if key == "\x15" else line + key
@@ -173,9 +207,11 @@ class Keys:
 
     def _read(self) -> str:
         try:
-            return os.read(self._fd, 1024).decode("utf-8", "replace")
+            came = os.read(self._fd, 1024).decode("utf-8", "replace").replace("\r", ENTER)
         except OSError:
             return ""
+        self._line = (self._line + came).rpartition(ENTER)[2]
+        return came
 
 
 def _keep_on() -> bool:
@@ -228,10 +264,12 @@ class Screen:
         self._gone = False
 
     def say(self, *lines: str) -> None:
-        self._write(self._clear() + "".join(f"{line}\n" for line in lines))
+        """Each of `lines` in as many rows as this window needs (fold)."""
+        width = max(40, min(_width() - 1, _WIDEST))
+        self._write(self._clear() + "".join(f"{row}\n" for line in lines for row in fold(line, width)))
 
     def live(self, line: str) -> None:
-        """`line` in place of the changing line there was."""
+        """`line` in place of the changing line there was: one row, and what does not fit in it is not seen."""
         line = line[:max(20, _width() - 1)]
         self._write(self._clear() + line)
         self._live = len(line)
@@ -257,13 +295,39 @@ class Screen:
         sys.stderr.flush()
         kept, there = os.dup(2), os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.dup2(there, 2)
+        said, sys.stderr = sys.stderr, _Log()
         try:
             yield
         finally:
-            sys.stderr.flush()
+            sys.stderr = said
             os.dup2(kept, 2)
             os.close(kept)
             os.close(there)
+
+
+class _Log(io.TextIOBase):
+    """sys.stderr while it is on a file. What a full disk does not take is lost, and never an error: what is said there is
+    said of an arm in the air, and an error would end the program over it."""
+
+    def write(self, text: str) -> int:
+        with contextlib.suppress(OSError):
+            os.write(2, text.encode("utf-8", "replace"))
+        return len(text)
+
+    def fileno(self) -> int:
+        return 2
+
+
+def fold(line: str, width: int) -> List[str]:
+    """`line` in rows broken between two words, the next ones under its first. What is there to be pasted stays in one:
+    a line four spaces in or eight, and what follows a colon and two spaces."""
+    if len(line) <= width or _PASTED.match(line):
+        return [line]
+    words, colon, pasted = line.partition(":  ")
+    beside = _BESIDE.match(line)
+    rows = textwrap.wrap(words + colon + pasted.replace(" ", "\u00a0"), width, break_long_words=False,
+                         break_on_hyphens=False, subsequent_indent=" " * (beside.end() if beside else 0))
+    return [row.replace("\u00a0", " ") for row in rows]
 
 
 def _width() -> int:

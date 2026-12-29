@@ -4,6 +4,7 @@ recorded, what its GPU costs. All of it is read with no GPU started; connect() a
 """
 from __future__ import annotations
 
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -29,8 +30,9 @@ class Price:
     idle_s: float
 
     def said(self) -> str:
-        if self.card:
-            return f"{amount(self.card)} an hour + CPU and memory"
+        rest = round(self.hour, 2) - round(self.card, 2) if self.card and self.hour else 0
+        if rest > 0:
+            return f"{amount(self.card)} an hour + {amount(rest)} for its CPU and memory"
         if self.hour:
             return f"{amount(self.hour)} an hour" + ("" if self.idle_s else ", only while your arm is connected")
         return "billed by the second"
@@ -82,6 +84,9 @@ class Platform:
     def __init__(self, key: str, base_url: Optional[str] = None) -> None:
         self._key, self._base_url = key, base_url
         self._t = Transport(key, base_url)
+        self.newer: Any = None
+        self.tested: Any = None
+        self.update: Optional[str] = None
 
     def close(self) -> None:
         self._t.close()
@@ -90,6 +95,9 @@ class Platform:
         """What `name` reads and answers - None for a policy that was not trained from recordings, which says neither -
         and what its GPU costs."""
         said = self._robot_io(name)
+        self.newer, self.tested = said.get("newer"), said.get("tested")
+        newest = said.get("update_to")
+        self.update = newest if isinstance(newest, str) and re.fullmatch(r"\d+\.\d+\.\d+", newest) else None
         price, robot_io, idle = said.get("price") or {}, said.get("robot_io"), said.get("idle_timeout")
         return Needs.of(name, robot_io) if robot_io else None, Price(
             card=_number(price.get("gpu_usd_per_hour")), hour=_number(price.get("usd_per_hour")),

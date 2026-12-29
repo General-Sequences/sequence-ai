@@ -15,16 +15,12 @@ import time
 
 import pytest
 
+from tests.network._listener import free_port
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 # the scripts import the checkout under test, whatever is installed
 ENV = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")]))}
 SMALL = ["--size", "2000", "--pause", "0.05", "--samples", "3"]
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 def _listening(port: int, within_s: float = 20.0) -> None:
@@ -38,7 +34,7 @@ def _listening(port: int, within_s: float = 20.0) -> None:
 
 
 def _measure(script: str, server_args: list, client_args: list) -> dict:
-    port = _free_port()
+    port = free_port()
     path = str(ROOT / "bench" / script)
     server = subprocess.Popen([sys.executable, path, "server", str(port), "--host", "127.0.0.1", *server_args],
                               cwd=ROOT, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

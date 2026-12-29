@@ -33,6 +33,8 @@ import time
 
 import pytest
 
+from tests.network._listener import free_port
+
 pytest.importorskip("uvicorn")
 pytest.importorskip("httpx")
 pytest.importorskip("av")
@@ -242,12 +244,6 @@ print(json.dumps(said_user), flush=True)
 '''
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _serve(folder: pathlib.Path, policy: str, port: int, **env: str) -> subprocess.Popen:
     """sequence serve of `policy` (a folder of `folder`) on `port`, in a process group of its own, once its port is
     open."""
@@ -289,7 +285,7 @@ def test_a_server_killed_and_started_again_20_times_never_stops_a_robot_that_obs
     and the loop's next meet in one encoder is a matter of the machine's timing; the two threads below meet there
     every time."""
     _policy(tmp_path, "newest_policy_user", NEWEST)
-    acted, port = tmp_path / "acted.txt", _free_port()
+    acted, port = tmp_path / "acted.txt", free_port()
     (tmp_path / "robot.py").write_text(textwrap.dedent(ROBOT_ONE))
     server = _serve(tmp_path, "newest_policy_user", port, ACTED=str(acted), SERVE_N="0")
     robot = subprocess.Popen([sys.executable, str(tmp_path / "robot.py"), f"http://127.0.0.1:{port}", TOKEN],
@@ -327,7 +323,7 @@ def test_two_threads_handing_over_observations_of_one_episode_each_reach_its_pol
     """A policy that keeps every observation, so neither thread's is kept back for a newer: each is encoded in its turn,
     and every picture its policy is handed is the one its thread made - the robot never told its encoder failed."""
     _policy(tmp_path, "keeps_policy_user", KEEPS)
-    seen, port = tmp_path / "seen.txt", _free_port()
+    seen, port = tmp_path / "seen.txt", free_port()
     (tmp_path / "robot.py").write_text(textwrap.dedent(ROBOT_TWO))
     server = _serve(tmp_path, "keeps_policy_user", port, SEEN=str(seen))
     try:

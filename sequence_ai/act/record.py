@@ -37,6 +37,7 @@ from typing import Any, Callable, Deque, Dict, Iterator, List, NamedTuple, Optio
 import numpy as np
 
 from .._core import marked_observe as _marked
+from .._core import names as _names
 from .._core import seat as _seat
 from .._core import which as _which
 from ..errors import InvalidRequest, MissingPackage, SequencesError
@@ -55,6 +56,7 @@ _END_S = 30.0
 _SOON_S = 2.0
 
 _READ_S = 0.5
+_ASKED_S = 1.0
 _TELLS = 5
 
 
@@ -137,8 +139,10 @@ class Recording:
     """What one connect(record=) records. read(), moved() and end() are the robot's, and wait for no disk; what they
     queue, a thread of its own writes. stats() and close() are the Policy's."""
 
-    def __init__(self, folder: Path, observe: Callable[[], Any]) -> None:
-        self.folder, self._observe = folder, observe
+    def __init__(self, folder: Path, observe: Optional[Callable[[], Any]] = None, *, labelled: bool = False) -> None:
+        """`observe`: what read() reads the robot with; None for a loop that makes its _Steps itself. `labelled`: an
+        episode nobody said the end of is not kept, as training refuses a dataset labelled in part."""
+        self.folder, self._observe, self._labelled = folder, observe, labelled
 
 
         self._reading = threading.RLock()
@@ -157,6 +161,9 @@ class Recording:
         self._over = threading.Event()
         self._ending = False
         self._kept = {"episodes": 0, "frames": 0, "lost": 0}
+        self.why = ""
+        self._robot_io: Optional[Mapping] = None
+        self._asking: Optional[threading.Thread] = None
 
 
         self._writer: Any = None
@@ -166,9 +173,26 @@ class Recording:
         self._left: Set[Tuple[Any, ...]] = set()
         self._tells = _TELLS
 
-    def begin(self, hz: Optional[float], policy: str, arm: Any) -> None:
+    def ask(self, policy: Any) -> None:
+        """What the recordings `policy` learned from call the robot, its joints and its columns (Writer's robot_io),
+        asked of the platform as connect() begins, on a thread of its own: training learns from two datasets together
+        where they call them the same, and no observation says it. A server of its own, and a policy that learned from
+        no recordings, say none."""
+        def ask() -> None:
+            with contextlib.suppress(Exception):
+                self._robot_io = policy._t.get(
+                    f"/v1/deployments/{_names.segment(policy._model)}/robot-io").get("robot_io")
+
+        if self._asking is None:
+            self._asking = threading.Thread(target=ask, name="seq-record-ask", daemon=True)
+            self._asking.start()
+
+    def begin(self, hz: Optional[float], policy: str, arm: Any, robot_io: Optional[Mapping] = None) -> None:
         """Open the folder, for steps at `hz`, of the policy of this name and of `arm`, the RobotArm this robot runs, or
-        None. InvalidRequest for a policy that declares no rate, or a folder that holds something else."""
+        None. `robot_io`: what ask() asks for, where it is known. InvalidRequest for a policy that declares no rate, or
+        a folder that holds something else."""
+        if self._asking is not None:
+            self._asking.join(_ASKED_S)
         with self._wake:
             if self.begun:
                 return
@@ -179,6 +203,8 @@ class Recording:
                 raise InvalidRequest(f"this program records into {self.folder} already: close() the policy that does, "
                                      "or name another folder")
             self._hz, self._policy, self._arm = hz, policy, arm
+
+            self._robot_io = (robot_io or self._robot_io) if arm is None else None
             self._writer = self._open()
             self._thread = threading.Thread(target=self._run, name="seq-record", daemon=True)
             self._thread.start()
@@ -230,6 +256,7 @@ class Recording:
     def _read(self) -> None:
         """Under _reading, as the robot is never read by two threads at once; with arrays of its own, as a function that
         fills one picture again and again would fill it while the last one is still written."""
+        assert self._observe is not None
         began = time.monotonic()
         seen = _copied(_marked.as_arrays(self._observe()))
         self._last = began, time.monotonic(), seen
@@ -245,6 +272,7 @@ class Recording:
 
             if step is None or not self._within(step.intervention):
                 return
+            self._given = True
             if self._episode is None:
                 self._episode = _Episode()
             if self._episode.lost:
@@ -288,6 +316,9 @@ class Recording:
             episode, self._episode, self._acted = self._episode, None, False
             answered, self.answered = self.answered, _Answered()
             if episode is None or episode.lost:
+                return
+            if success is None and self._labelled:
+                self._forget(episode)
                 return
             if not (success is None or isinstance(success, (bool, np.bool_))):
                 _log.warning("end_episode(success=%.40r): an episode's label is True or False, and this one is kept "
@@ -336,12 +367,16 @@ class Recording:
 
     def _lose(self, episode: _Episode) -> None:
         """Under _wake: nothing more of `episode` is written, and what waits of it is let go."""
-        episode.lost = True
         self._kept["lost"] += 1
+        self._forget(episode)
+
+    def _forget(self, episode: _Episode) -> None:
+        episode.lost = True
         self._queue = deque(waits for waits in self._queue if waits[0] is not episode)
         self._waiting = sum(waits[1].size for waits in self._queue)
 
     def _say(self, why: str) -> None:
+        self.why = why
         _log.warning("the recording in %s does not keep this episode: %s. The robot goes on, and recording begins "
                      "again with its next episode", self.folder, why)
 
@@ -413,7 +448,8 @@ class Recording:
             raise InvalidRequest(f"{self.folder} was recorded with {theirs} and this robot runs {ours}, which is in "
                                  "other units: name another folder")
         self._keys = [tuple(keys) for keys in capture.get("action", ())]
-        writer = Writer(self.folder, fps=self._hz, about=None if self._arm is None else {"arm": name})
+        writer = Writer(self.folder, fps=self._hz, about=None if self._arm is None else {"arm": name},
+                        robot_io=self._robot_io)
         self._says = [each for each in _which.FIELDS if writer.takes(each)]
         if len(self._says) < len(_which.FIELDS) and not self._told:
             _log.warning("%s was begun without the version of the policy that answers an episode, and goes on without "
@@ -463,7 +499,8 @@ class Recording:
         if not isinstance(action, Mapping):
             return list(numbers.values())
         if not self._keys:
-            self._keys = self._writer.about["action"] = list(numbers)
+            its = [(name,) for name in ((self._robot_io or {}).get("action") or {}).get("names") or ()]
+            self._keys = self._writer.about["action"] = its if set(its) == set(numbers) else list(numbers)
         if set(self._keys) != set(numbers):
             now, before = (", ".join(map(_name, keys)) for keys in (numbers, self._keys))
             raise InvalidRequest(f"the step has {now}, and those before it {before}: every step of a dataset holds the "

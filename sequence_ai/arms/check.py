@@ -442,7 +442,7 @@ def _run(cls: type, root: Path) -> Tuple[List[str], str]:
     return [], RAN
 
 
-def _run_back(cls: type, root: Path) -> Tuple[List[str], str]:
+def _run_back(cls: type, root: Path, recording_reads: bool) -> Tuple[List[str], str, Optional[list[dict]], List[str]]:
     """(problems, what the report says of it) of recorded(row): run once on the frame sample_recorded() returns, what
     it made of it through observation(raw) and action(native, raw), and the command that gave beside the one the
     sample says the robot was sent - how far apart, said and never judged: an arm may close a gripper part way, or
@@ -451,7 +451,7 @@ def _run_back(cls: type, root: Path) -> Tuple[List[str], str]:
     from .recorded import Row, Unfit, apart, one_step
 
     if not callable(getattr(cls, "sample_recorded", None)):
-        return [], NOT_BACK
+        return [], NOT_BACK, None, []
     arm, doing = cls(), "sample_recorded()"
     try:
         got = arm.sample_recorded()
@@ -465,18 +465,28 @@ def _run_back(cls: type, root: Path) -> Tuple[List[str], str]:
         doing = "action(native, raw) on what recorded(row) made"
         off, where = apart(arm.action(native, raw), command)
     except Unfit as exc:
-        return [str(exc)], NOT_BACK
+        return [str(exc)], NOT_BACK, None, []
     except Exception as exc:  # noqa: BLE001 - whatever the arm's own code raises is said, with its line
-        return [f"{doing} raised {_raised(exc, root)}"], NOT_BACK
+        return [f"{doing} raised {_raised(exc, root)}"], NOT_BACK, None, []
     # under a billionth is a double's rounding, there and back
-    return [], f"{BACK} {'exactly' if off < 1e-9 else f'{off:.3g} off at {where}'}"
+    back = f"{BACK} {'exactly' if off < 1e-9 else f'{off:.3g} off at {where}'}"
+    if not recording_reads:
+        return [], back, None, []
+    from .recording_layouts import layouts
+
+    try:
+        return [], back, layouts(cls, row), []
+    except Exception as exc:  # noqa: BLE001 - the real sample passed, but its synthetic layouts cannot be inferred
+        return [], back, None, [f"could not list the training columns recorded(row) reads: {_raised(exc, root)}"]
 
 
-def checked(folder: PathLike, name: Optional[str] = None) -> Tuple[ArmDeclaration, List[str], str]:
+def checked(folder: PathLike, name: Optional[str] = None, *,
+            recording_reads: bool = False) -> Tuple[ArmDeclaration, List[str], str]:
     """check(folder, name), with what the report says beside it: (the declaration, its notes - each module a method
     imports that is not installed here -, and what running it came to: RAN, or NOT_RUN without a sample(), and after
-    it, where it has a recorded, BACK or NOT_BACK)."""
-    return _checked(folder, name)
+    it, where it has a recorded, BACK or NOT_BACK). With `recording_reads`, also describe the input columns of the
+    reported recording layouts, where its `sample_recorded()` allows that."""
+    return _checked(folder, name, recording_reads=recording_reads)
 
 
 def check(folder: PathLike, name: Optional[str] = None) -> ArmDeclaration:
@@ -491,7 +501,8 @@ def check(folder: PathLike, name: Optional[str] = None) -> ArmDeclaration:
     return _checked(folder, name)[0]
 
 
-def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> Tuple[ArmDeclaration, List[str], str]:
+def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push", *,
+             recording_reads: bool = False) -> Tuple[ArmDeclaration, List[str], str]:
     """check()'s work, and its notes and what running it came to (checked); `to`, what the folder is checked to be - an
     arm to push, or to run (robot._local: a folder of the robot's connected to as it is)."""
     from seq.arm import ARM_ATTR, reads_rows
@@ -511,14 +522,15 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
             problems.append(f"{cls.__name__} has no {method} method")
     found, notes = _read(cls, root)
     problems += found
-    ran = NOT_RUN
+    ran, recording_layouts = NOT_RUN, None
     if not problems:
         # run once on its sample, where it has one: what static reading cannot see raises here
         found, ran = _run(cls, root)
         problems += found
         if not problems and reads_rows(cls):
-            found, back = _run_back(cls, root)
+            found, back, recording_layouts, recording_notes = _run_back(cls, root, recording_reads)
             problems, ran = found, f"{ran}; {back}"
+            notes += recording_notes
     try:
         # its files as pack takes them: two that are one file on macOS or Windows said here, before a push
         _one_file_each(files_of(root))
@@ -532,4 +544,4 @@ def _checked(folder: PathLike, name: Optional[str] = None, to: str = "push") -> 
             problems += check_urdf(urdf, folder=root)
     if problems:
         raise SeqAuthoringError(f"{root} is not an arm to {to} yet:\n" + "\n".join(f"- {p}" for p in problems))
-    return replace(decl, folder=root.resolve()), notes, ran
+    return replace(decl, folder=root.resolve(), recording_layouts=recording_layouts), notes, ran

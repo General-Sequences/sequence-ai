@@ -203,6 +203,7 @@ class WorkerChange(BaseModel):
     digest: str | None = None
     state: Literal["starting", "applying", "ready", "failed", "behind"]
     how: Literal["hot", "restart"] | None = None
+
     why: str | None = None
     seconds: float | None = Field(default=None, ge=0)
     error: str | None = None

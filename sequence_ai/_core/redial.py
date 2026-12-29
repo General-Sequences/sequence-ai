@@ -28,6 +28,8 @@ EVERY_S, OFTEN_S, LATER_S = 0.2, 3.0, 1.0
 
 DIAL_S = 10.0
 
+_THROUGH = object()
+
 
 def turned_away(why: Optional[BaseException]) -> bool:
     """Whether `why`, what stopped a dial, says that the worker the robot was on is not there to dial again: refused
@@ -63,6 +65,9 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
     the worker is not there (turned_away). `ended()`: nobody waits for them any more. `every(s)`: how long after a dial
     made `s` seconds in the next one goes, as it says till then, once `hold()` is over."""
     over, deciding, came = threading.Event(), threading.Lock(), queue.SimpleQueue()
+
+
+    over.through = lambda: came.put(_THROUGH)
     won: list = []
     last: list = []
     began, went = time.monotonic(), -math.inf
@@ -99,9 +104,12 @@ def first_dial(dial: Callable[[float, threading.Event], Any], close: Callable[[A
                              name="seq-stream-dial").start()
             continue
         try:
-            last[:] = [came.get(timeout=min(max(0.05, due - now), timeout_s - now, 0.25))]
+            met = came.get(timeout=min(max(0.05, due - now), timeout_s - now, 0.25))
         except queue.Empty:
             continue
+        if met is _THROUGH:
+            continue
+        last[:], met = [met], None
         if last[0] is None:
             return won[0]
         if stops(last[0]):

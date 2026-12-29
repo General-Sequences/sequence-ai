@@ -22,12 +22,14 @@ import time
 import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+from urllib.parse import quote
 
 import numpy as np
 
-from seq.run import find, kept
-from seq.run.keys import CTRL_C, ENTER, Keys, Screen
+from seq.run import find, kept, lerobot_here, more
+from seq.run.keys import CTRL_C, ENTER, LINE, Keys, Screen, ahead, fold
 from seq.run.needs import Needs
+from seq.run.newer import Newer, tested
 from seq.run.platform import Bill, Platform
 from seq.run.robot import Arm, Halt, Lost
 
@@ -37,12 +39,16 @@ ALONE_S = 300.0
 HOLD = "       Hold the arm with your hand, then press 9 again: "
 
 
-def run(name: str, task: Optional[str] = None, base_url: Optional[str] = None) -> int:
-    """The command, and its exit code."""
+_HELD = 0.9
+
+
+def run(name: str, task: Optional[str] = None, base_url: Optional[str] = None, record: bool = True) -> int:
+    """The command, and its exit code. `record`: whether each try is kept on this computer (tries.py)."""
     screen = Screen()
+    ahead()
     try:
         with Keys() as keys:
-            here = _Run(name, task, base_url, screen, keys)
+            here = _Run(name, task, base_url, screen, keys, record)
             with screen.aside(here.answers.log):
                 return here.through()
     except Halt as halt:
@@ -51,17 +57,29 @@ def run(name: str, task: Optional[str] = None, base_url: Optional[str] = None) -
 
 
 class _Run:
-    def __init__(self, name: str, task: Optional[str], base_url: Optional[str], screen: Screen, keys: Keys) -> None:
+    def __init__(self, name: str, task: Optional[str], base_url: Optional[str], screen: Screen, keys: Keys,
+                 record: bool) -> None:
         self.name, self.task, self.base_url, self.screen, self.keys = name, task, base_url, screen, keys
+        self.record = record
         self.again = f"sequence run {shlex.quote(name)}"
         self.answers = kept.Answers(name)
+        self.newer = Newer(name, self.answers)
         self.platform: Optional[Platform] = None
         self.needs: Needs = None
         self.samples: Dict[str, List[np.ndarray]] = {}
+        self.lerobot: Any = None
+        self.kind: Any = None
         self.here: Any = None
         self.arm: Optional[Arm] = None
         self.cameras: Optional[find.Eyes] = None
         self.drive: Any = None
+        self.tries: Any = None
+        self._did: Optional[bool] = None
+        self._well = False
+        self.shown = 0
+        self.touched = False
+        self.went_back = False
+        self.no_leader = False
         self.price: Any = None
         self.bill: Optional[Bill] = None
         self.up: Optional[bool] = False
@@ -76,8 +94,11 @@ class _Run:
             self._find()
             if not self.up or self._taken_over():
                 self._start()
-                self.screen.say("", "     Now set the table up as it was when you recorded, and take your hands away.")
+                self.screen.say("", "     Now set the table up as it was when you recorded, nothing else on it, and take your "
+                                "hands away.")
                 self._until_down(self._begin())
+                self._last_one()
+                self._which_next()
             code = 0
         except (Halt, Lost) as end:
             again = f"When it is done:  {self.again}" if self.again and not self.up else ""
@@ -115,12 +136,12 @@ class _Run:
         keys = [a.lower() if lettered and len(a) == 1 else "n" if lettered else str(i + 1)
                 for i, a in enumerate(answers)]
         self.screen.say("", *(f"     {line}" for line in lines), "")
+        prompt = "     "
         if lettered:
-            self.screen.live(f"     {', '.join(a for a in answers if len(a) == 1)}, or N for none of them: ")
+            prompt += f"{', '.join(a for a in answers if len(a) == 1)}, or N for none of them: "
         else:
             self.screen.say(*(f"       {key}   {answer}" for key, answer in zip(keys, answers)), "")
-            self.screen.live("     ")
-        came = self.keys.ask("".join(keys) + "".join(keys).upper())
+        came = self._heard(prompt, "".join(keys) + "".join(keys).upper())
         assert came is not None
         self.screen.say(f"     {came.upper()}", "")
         return keys.index(came.lower())
@@ -128,18 +149,37 @@ class _Run:
     def _press(self, prompt: str, wanted: str) -> Optional[str]:
         """The key pressed at `prompt`. After ALONE_S with none its GPU is given back, once, and the wait goes on: an
         arm that holds itself up is not moved by anybody's absence."""
-        self.screen.live(prompt)
-        came = self.keys.ask(wanted, ALONE_S if self.drive.policy is not None else None)
+        came = self._heard(prompt, wanted, ALONE_S if self.drive.policy is not None else None)
         if came is None:
-            self._give_back()
-            on = self.price.idle_s
-            self.screen.say(prompt, "", "     Nobody pressed a key for 5 minutes, so its GPU was given back" + (
-                            f". It turns itself off in {_about(on)}, and waiting costs nothing after that." if on else
-                            ", and waiting costs nothing now."), *self._warm())
-            self.screen.live(prompt)
-            came = self.keys.ask(wanted)
+            self._alone(prompt)
+            came = self._heard(prompt, wanted)
         self.screen.say(prompt + ("" if came in (ENTER, CTRL_C) else str(came)))
         return came
+
+    def _heard(self, prompt: str, wanted: str, seconds: Optional[float] = None) -> Optional[str]:
+        """The key of `wanted` pressed at `prompt`, and never a line; None after `seconds` with none at all."""
+        self.keys.fresh()
+        self.screen.live(prompt)
+        while (came := self.keys.ask(wanted, seconds)) == LINE:
+            self._no_shell(prompt)
+        return came
+
+    def _no_shell(self, prompt: str) -> None:
+        """A line was pasted or typed at `prompt`, or a key was brushed before the Enter: that hand is told what counts."""
+        there = prompt[:len(prompt) - len(prompt.lstrip())]
+        self.screen.say(*([prompt, ""] if prompt.strip() else []), f"{there}That did nothing: this window runs the arm, "
+                        "one key at a time. To paste or type a command, finish here first or use another window.", "")
+        self.keys.settle()
+        self.screen.live(prompt)
+
+    def _alone(self, prompt: str) -> None:
+        """Nobody pressed a key at `prompt` for ALONE_S."""
+        self._give_back()
+        on = self.price.idle_s
+        self.screen.say(prompt, "", "     Nobody pressed a key for 5 minutes, so its GPU was given back" + (
+                        f". It turns itself off in {_about(on)}, and waiting costs nothing after that." if on else
+                        ", and waiting costs nothing now."), *self._warm())
+        self.screen.live(prompt)
 
     def _warm(self) -> List[str]:
         """What an arm that holds itself up for long does to its motors. Said only: nothing here moves it."""
@@ -147,13 +187,14 @@ class _Run:
         if heat is None:
             return []
         name, now, most = heat
-        return [f"     Holding still, its motors get warm: {name} is at {now} C now. Near {most} C they can let go,",
-                "     and the arm drops. " + (f"Press {self._down()} before you leave it." if self._down() else
-                                             "Do not leave it like this.")]
+        return [f"     Holding still, its motors get warm: {name} is at {now} C now. Near {most} C they can let go, "
+                "and the arm drops. " + (f"Press {self._down()} before you leave it." if self._down() else
+                                         "Do not leave it like this.")]
 
     def _down(self) -> Optional[str]:
         """The key of the menu that brings the arm down slowly, where one does."""
-        return "3" if self.rest is not None or self._at_start() is not None else None
+        lies = self.arm is not None and self.arm.lies_down
+        return "3" if lies and (self.rest is not None or self._at_start() is not None) else None
 
 
 
@@ -168,10 +209,13 @@ class _Run:
             key = keys.pop(0) if keys else self._key(said)
             try:
                 self.platform = Platform(key, self.base_url)
-                needs, self.price = self.platform.of(self.name)
+                needs, self.price = self.platform.of(self.newer.runs)
                 break
             except AuthError:
                 said = "The platform does not know this key."
+            except (PermissionDenied, NotFound) if self.newer.runs != self.name else ():
+                self.screen.say("", self.newer.gone())
+                keys.insert(0, key)
             except PermissionDenied as exc:
                 only = [str(name) for name in exc.details.get("policies") or ()]
                 if not only:
@@ -184,11 +228,51 @@ class _Run:
             except SequencesError as exc:
                 raise Halt(*self._words(exc)) from None
         kept.keep_key(key, self.name, self.base_url)
+        if self.platform.update:
+            self.screen.say("", f"The platform is on sequence-ai {self.platform.update}, and this computer on an older one. To look "
+                            "for the update, press Ctrl-C and paste this, then type your line again:", "",
+                            f"    {lerobot_here.updates_this()}")
+        needs = self._newest(needs)
         if needs is None:
-            raise Halt(f"{self.name} does not say yet what robot it is for. If it is still being made ready, its page "
-                       f"says so: {CONSOLE}/", "One that was not trained from recordings never says it, and sequence "
-                       "run cannot run it.")
+            raise self._halt(f"{self.newer.runs} does not say yet what robot it is for. If it is still being made ready, "
+                             f"its page says so: {CONSOLE}/", "One that was not trained from recordings never says it, "
+                             "and sequence run cannot run it.")
         self.needs = needs
+
+    def _halt(self, *words: str) -> Halt:
+        """Why the one that runs here does not. Where that is one trained again since, the one before is a key away: with
+        a newer one that its owner stopped, this line would run nothing any more."""
+        if self.newer.runs == self.name or self.up or self._ask(
+                words, [f"stay with {self.newer.runs}", f"go back to {self.newer.before}"]) == 0:
+            return Halt(*words)
+        self.newer.back()
+        return Halt(f"From the next time on, {self.again} runs {self.newer.runs}.")
+
+    def _newest(self, needs: Optional[Needs]) -> Optional[Needs]:
+        """One trained again since, where the platform says of one: taken or left, before the arm is looked for. What the
+        one that runs then reads."""
+        from sequence_ai.errors import SequencesError
+
+        assert self.platform is not None
+        name = self.newer.offered(self.platform.newer)
+        if name is None:
+            if self.newer.runs != self.name:
+                self.screen.say("", f"This runs {self.newer.runs}, {self.name} trained again.")
+            return needs
+        if self._ask(self.newer.says(self.platform.newer),
+                     ["run it from now on. When you finish, you can go back", f"stay with {self.newer.runs}"]) == 1:
+            self.newer.leave(name)
+            return needs
+        try:
+            its, price = self.platform.of(name)
+        except SequencesError as exc:
+            self.screen.say(*self._words(exc), f"This runs {self.newer.runs}, and asks again the next time.")
+            return needs
+        if its is None:
+            return needs
+        self.price = price
+        self.newer.take(name)
+        return its
 
     def _key(self, said: str) -> str:
         self.screen.say(*([said] if said else []), f"Copy your key from {CONSOLE}/keys/ and paste it here. "
@@ -218,15 +302,16 @@ class _Run:
     def _find(self) -> None:
         from seq.run import arms, program
         from seq.run.loop import Drive
+        from seq.run.tries import Tries
 
         kind = arms.kind_of(self.needs.robot, self.needs.action.names)
         its = f": {self.needs.robot}" if self.needs.robot else ""
-        why = self.needs.strange() if kind else f"sequence run cannot drive this robot yet{its}."
+        why = self.needs.strange() if kind or self.needs.numbered else f"sequence run cannot drive this robot yet{its}."
         if why:
             self.again = ""
             raise Halt(*program.write(self.needs, Path.cwd(), why, self.platform.samples(self.needs),
                                       self.price.said()))
-        lerobot = find.lerobot_of(self.again)
+        self.lerobot, self.kind = lerobot, kind = find.lerobot_of(self.again), kind
         self.task = self._words_for()
         self.samples = self.platform.samples(self.needs)
         self.here = find.arm_of(lerobot, kind, self.needs, self.answers, self._ask, self.screen.say)
@@ -235,8 +320,9 @@ class _Run:
         self.rest = kept.rest(self.here.which) if self.up else None
         self.cameras = find.cameras_of(self.needs, self.samples, self.answers, self._ask, self.screen.say)
 
+        self.tries = Tries(self.needs, self.here.units, self.arm.names, self.answers, self.task, self.record)
         self.drive = Drive(self.needs, self.arm, self.cameras, None, self.task, self.keys.pressed, self._moving,
-                           self.keys.locked)
+                           self.keys.locked, self.tries.step)
 
     def _words_for(self) -> Optional[str]:
         """What it is told to do: --task's words, else the recordings'."""
@@ -255,7 +341,7 @@ class _Run:
 
     def _start(self) -> None:
         """Its GPU, waited for, and one answer of the policy to what its cameras see now. Halt for whatever keeps it."""
-        from sequence_ai.errors import SequencesError
+        from sequence_ai.errors import OutOfCredit, SequencesError, Unavailable
 
         assert self.platform is not None
         began, ahead = time.time(), [None]
@@ -264,14 +350,15 @@ class _Run:
             self.screen.say("", ("     " if self.up else "2/4  ")
                             + f"Starting its GPU, {bill.price.said()}. Nothing moves.", "")
             self.drive.policy = policy = self.platform.connect(
-                self.name, lambda position: ahead.__setitem__(0, position))
+                self.newer.runs, lambda position: ahead.__setitem__(0, position))
             try:
                 self._wait(policy, began, ahead)
             finally:
                 self._billed(began)
         except SequencesError as exc:
             self._give_back()
-            raise Halt(*self._words(exc)) from None
+            either = isinstance(exc, (OutOfCredit, Unavailable))
+            raise (Halt if either else self._halt)(*self._words(exc)) from None
         except Lost as lost:
             self._give_back()
             raise Halt(str(lost)[:1].upper() + str(lost)[1:]) from None
@@ -286,7 +373,7 @@ class _Run:
         from sequence_ai.errors import SequencesError
 
         with contextlib.suppress(SequencesError):
-            on = self.platform.on_since(self.name, began)
+            on = self.platform.on_since(self.newer.runs, began)
             if on is not None and self.bill is not None:
                 self.bill.on(on)
 
@@ -296,6 +383,7 @@ class _Run:
 
         def wait() -> None:
             try:
+                self.tries.ready()
                 policy.wait_until_ready()
                 self.drive.ask()
             except BaseException as exc:
@@ -369,21 +457,22 @@ class _Run:
                      f"       It takes about {_about(self.drive.seconds_to(start))}. Space stops it, or any other key: "
                      "it holds still and does not drop."]
         stays = self.keys.stay()
-        self.screen.say("", *first, "       (Pulling its plug makes it drop. Keys pressed in another window do not "
-                                    "stop it.)", *([""] if stays else []), *(f"       {line}" for line in stays), "")
+        drops = "Pulling its plug makes it drop. " if self.arm.turns_off else ""
+        self.screen.say("", *first, f"       ({drops}Keys pressed in another window do not stop it.)",
+                        *([""] if stays else []), *(f"       {line}" for line in stays), "")
         if self._press("       Press Enter: ", ENTER + (CTRL_C + NUMBERS if self.up else "")) != ENTER:
             return _Stop(None)
-        arm = self.arm
+        arm, loose = self.arm, not self.up
         assert arm is not None
         self.keys.no_signals()
-        if not self.up:
+        if loose:
             self.rest = arm.read()
             kept.keep_rest(self.here.which, self.rest)
             try:
                 arm.hold()
             finally:
                 self.up = self._holds()
-        return self._go(start)
+        return self._go(start, at_once=loose)
 
     def _at_start(self) -> Optional[np.ndarray]:
         """Where the recordings began, in the arm's own order."""
@@ -398,16 +487,97 @@ class _Run:
             if stopped is None:
                 self.screen.say("       It is there, holding still.")
                 stopped = self._cameras_there()
+            if stopped is None and self._did is False:
+                stopped = self._show()
             if stopped is None:
-                self.screen.say("", "4/4  Press Enter, and the arm works by itself" + (
-                                    f': "{self.task}".' if self.task else "."), "",
-                                "       It moves no faster than you moved it in your recordings, and about as far.",
-                                "       It goes on until you press a key, also when the job is done.", "")
+                self.screen.say("", *self._next(), "")
                 if self._press("       Press Enter: ", ENTER + CTRL_C + NUMBERS) == ENTER:
                     stopped = self._work()
             stopped, done = self._does(self._menu(stopped))
             if done:
                 return
+
+    def _show(self) -> Any:
+        """The job shown by hand where the arm just missed it: what stopped the arm away from its start, or None."""
+        from seq.run.show import show
+
+        shown, stopped = show(self)
+        self._did = shown > 0
+        self.shown += shown
+        with contextlib.suppress(OSError):
+            self.answers.keep(shown=int(self.answers.said.get("shown") or 0) + shown)
+        return stopped
+
+    def _last_one(self) -> None:
+        """The arm lies, and nobody said yet how its last try went. Nothing is billed while they think."""
+        self._well = True
+        if not self.tries.now:
+            return
+        self._give_back()
+        came = self._press("       And this last one: did it do it? Y or N, or Enter to leave it out: ",
+                           "yYnN" + ENTER + CTRL_C)
+        if came not in (ENTER, CTRL_C):
+            self.tries.over(came in ("y", "Y"))
+            self.newer.counted()
+            self.screen.say(f"       {self.tries.said()}")
+
+    def _which_next(self) -> None:
+        """The arm lies, and one trained again worked it: how often that did its job here beside the one before, and which
+        of the two runs the next time. Nothing is billed while they think."""
+        lines = self.newer.compared()
+        if not lines:
+            return
+        self._give_back()
+        if self._ask(lines, [f"keep {self.newer.runs}", f"go back to {self.newer.before}"]) == 0:
+            self.newer.stays()
+            return
+        self.newer.back()
+        self.went_back = True
+        self.screen.say(f"     From the next time on, {self.again} runs {self.newer.runs}.")
+
+    def _next(self) -> List[str]:
+        """What the arm at its start waits for: the first time, all that Enter does; after a try, the next one."""
+        did, self._did = self._did, None
+        if did is None:
+            close = tested(self.platform.tested)
+            return ["4/4  Press Enter, and the arm works by itself" + (f': "{self.task}".' if self.task else "."), "",
+                    "       It moves no faster than you did in your recordings, and at most a tenth further than you did.",
+                    *([f"       {close}"] if close else []),
+                    "       It goes on until you press a key. Press Space once it has done one, or missed it.",
+                    *self._keeps()]
+        why = self.tries.not_kept()
+        kept = [f"       That one is not kept: {why}.", ""] if why else []
+        return [*kept, *([] if did else self._missed()), "       Set the table for the next one, and take your hands away.",
+                "       At Enter the arm works by itself again."]
+
+    def _missed(self) -> List[str]:
+        """What to do about a job it missed: the arm went back slowly, and holds itself up at its start."""
+        one, many = self._more()
+        worth = (f"{self._said_shown()}: enough to train it again." if many <= 0 else
+                 f"{'Some more of those' if one is None else f'About {many} more'}, and it is worth training again.")
+        return ["       " + ("Where it missed is on a picture" if self.tries.picture() else "Mark where it missed")
+                + ": a good place for one more recording.",
+                f"       {worth} When you finish, with 3, this says how.", ""]
+
+    def _more(self, ask: bool = False) -> Tuple[Any, int]:
+        """The folder here that it learned from (_recorded), and how many more recordings make it worth training again,
+        less the times they showed it the job since it last was."""
+        home = lerobot_here.home()
+        one = self._recorded(home, ask)
+        return one, more.most(one, self.needs, home) - self.answers.shown()
+
+    def _said_shown(self) -> str:
+        shown = self.answers.shown()
+        return f"You have shown it the job {'once' if shown == 1 else f'{shown} times'}"
+
+    def _keeps(self) -> List[str]:
+        """Where what its cameras see is kept, said before any of it is."""
+        self.tries.go(self.drive.policy)
+        why = self.tries.not_kept()
+        if why or not self.record:
+            return ["       What its cameras see is not kept" + (f": {why}." if why else ".")]
+        return [f"       What its cameras see is kept on this computer alone, in {_folder(self.tries.at)}.",
+                f"       ({self.again} --no-record keeps none.)"]
 
     def _cameras_there(self) -> Any:
         """Each camera against what it saw as the recordings began, now that the arm stands there as well: a stop where
@@ -422,6 +592,8 @@ class _Run:
         while not self._as_they_are:
             now, moved = eyes.latest(), []
             for camera in self.needs.cameras:
+                if camera.on_the_arm and self._did is not None:
+                    continue
                 known = self.samples.get(camera.key, ())
                 shift = shifted(now[camera.key].image, known, 0) if camera.key in now else None
                 if shift is not None and shift.said:
@@ -435,46 +607,72 @@ class _Run:
     def _does(self, key: str) -> Tuple[Any, bool]:
         """What a key of the menu asks for, done: what stopped it, None where the arm stands at its start, and whether
         the arm is down and all is over."""
+        arm = self.arm
+        assert arm is not None
         if key == "1":
             return self._work(), False
         if key == "2":
+            self.tries.over(None)
             return self._go(self._at_start()), False
         if key == "4":
             return self._open_gripper(), False
-        stopped = self._lie_down() if key == "3" else None
-        if stopped is None:
+        if key in "yn":
+            self._did = key == "y"
+            self.tries.over(self._did)
+            self.newer.counted()
+            self.screen.say(f"       {self.tries.said()}")
+            return self._go(self._at_start()), False
+        stopped = self._lie_down() if key == "3" and arm.lies_down else None
+        if stopped is None and arm.turns_off:
             try:
-                self.arm.release()
+                arm.release()
             finally:
                 self.up = self._holds()
             self.screen.say("       " + ("Lying down ... done, its" if key == "3" else "Its") + " motors are off.")
         return stopped, stopped is None
 
     def _menu(self, stopped: Any, first: bool = False) -> str:
-        """What next, once the arm holds still. A key pressed a moment ago to stop it answers nothing here. `first`: the
-        arm was found so, with no GPU on."""
+        """What next, once the arm holds still: what this arm can do of it. A key pressed a moment ago to stop it
+        answers nothing here. `first`: the arm was found so, with no GPU on."""
+        arm = self.arm
+        assert arm is not None
         if stopped is not None and stopped.lost:
             self.up = self._holds()
-            raise Halt(f"Stopped: {stopped.why}" if stopped.why else "The arm no longer answers.",
-                       "It holds still as long as its motors have power, and drops without it.")
+            if not self.up:
+                raise Halt(f"Stopped: {stopped.why}" if stopped.why else "The arm no longer answers.",
+                           *(["It holds still as long as its motors have power, and drops without it."]
+                             if arm.turns_off else []))
         self.keys.settle()
         why = self._why(stopped) if stopped is not None else []
-        if not why and not first:
-            why = ["       Stopped. The arm holds still and does not move until you say so."]
+        stays = "The arm holds still and does not move until you say so."
+        why = [*why, f"       {stays}"] if why else [] if first else [f"       Stopped. {stays}"]
+        on = self.bill is not None and self.bill.is_on() and self.price.idle_s
+        after = f". Billing stops by itself {_about(on)} later" if on else ""
         begins = self._at_start() is not None
-        lines = ["       1   " + ("go on: its GPU is started first" if first else "go on")]
+        lines = ["       1   " + ("go on: its GPU is started first" if first else
+                                  "go on by itself, from where it is now" if self.touched else "go on")]
+        if self.tries.now:
+            back = ": go back slowly, " if begins else ", "
+            lines = [f"       Y   it did this one{back}for the next one",
+                     f"       N   it missed this one{back}and see how to make it better", *lines]
         if begins and not first:
-            lines.append("       2   go back slowly to where it began, and wait there")
-        if self.rest is not None:
-            lines.append("       3   lie down slowly, the way it lay at first, and finish")
+            lines.append("       2   go back slowly" + (", and leave this one out of the count" if self.tries.now else
+                                                        " to where it began, and wait there"))
+        if not arm.lies_down:
+            lines.append(f"       3   finish: it stays where it is{after}")
+        elif self.rest is not None:
+            lines.append(f"       3   lie down slowly, the way it lay at first, and finish{after}")
         elif begins:
             lines.append("       3   go slowly to where your recordings begin, and turn its motors off there. Hold it "
                          "then.")
-        lines += ["       4   open the gripper", "",
-                  "       9   turn its motors off now. The arm drops: hold it first."]
+        if arm.has_gripper:
+            lines.append("       4   open the gripper")
+        if arm.turns_off:
+            lines += ["", "       9   turn its motors off now. The arm drops: hold it first."]
         while True:
             self.screen.say("", *why, *([""] if why else []), *lines, "")
-            key = str(self._press("       ", "".join(line.strip()[0] for line in lines if line)))
+            wanted = "".join(line.strip()[0] for line in lines if line)
+            key = str(self._press("       ", wanted + wanted.lower())).lower()
             if key != "9" or self._press(HOLD, ENTER + NUMBERS) == "9":
                 return key
             why = []
@@ -501,6 +699,8 @@ class _Run:
                         f"       If it happens again, send us that file: {CONSOLE}/support/"]
         if stopped.what == "camera" and self._down():
             said.append(f"       Press {self._down()} before you touch its cable.")
+        if stopped.what == "asleep":
+            said.append(f"       Close what else is running on it{'' if self.touched else ', then press 1'}.")
         return [f"       Stopped: {said[0]}", *said[1:]] if said else []
 
     def _work(self) -> Any:
@@ -508,27 +708,83 @@ class _Run:
             while self.drive.policy is None:
                 self._start()
 
-                self.screen.say("", "     Set the table up as it was when you recorded, and take your hands away.", "")
+                self.screen.say("", "     Set the table up as it was when you recorded, nothing else on it, and take your "
+                                "hands away.", "",
+                                *self._keeps(), "")
                 if self._press("       Press Enter: ", ENTER + CTRL_C + NUMBERS) != ENTER:
                     return _Stop(None)
             self.screen.live("       Working.")
+            self.touched = False
+            self.tries.go(self.drive.policy)
             return self.drive.work()
         except Halt as halt:
             return _Stop(" ".join(halt.lines))
         except KeyboardInterrupt:
             return _Stop(None)
 
-    def _go(self, pose: Optional[np.ndarray], doing: str = "Moving slowly") -> Any:
-        """The arm slowly to `pose`: None once it is there, else what stopped it."""
+    def _go(self, pose: Optional[np.ndarray], doing: str = "Moving slowly", at_once: bool = False,
+            keeps: bool = False) -> Any:
+        """The arm slowly to `pose`: None once it is there, else what stopped it. On the way its gripper shuts at most,
+        whatever was read of it: cloth, or the rim of a cup, is too thin to be told from nothing, and would fall from up
+        there. It opens at the end, and lets go of what it is seen to hold only once told to. `at_once`: it opens with
+        the rest. `keeps`: it does not open at all."""
+        from seq.run.loop import ARM, Stopped
+
         self._doing = doing
-        return None if pose is None else self.drive.go(pose)
+        if pose is None:
+            return None
+        gripper, line = self._gripper(), getattr(self.arm, "HELD", _HELD)
+        if at_once or not gripper.any():
+            return self.drive.go(pose)
+        try:
+            held, now = self._held(line)
+            shut = np.where(held, self._goal(), np.minimum(self._goal(), pose))
+            stopped = self.drive.go(np.where(gripper, shut, pose))
+            if stopped is not None or keeps or not (held | gripper & (now < pose - line)).any():
+                return stopped
+            held, now = self._held(line)
+        except Lost as lost:
+            return Stopped(str(lost), ARM)
+        lies = doing == "Lying down"
+        if held.any():
+            if not (held & (pose > now)).any():
+                if not lies:
+                    self.screen.say("", "       It still holds something. Take hold of it, then press 4 twice: its "
+                                    "gripper opens.", "")
+                return None
+            self.screen.say("", "       It is there, still holding something. Take hold of it, then press 4: its "
+                            f"gripper opens.{' 3 again, and it lies down with it.' if lies else ''}", "")
+            key = self._press("       ", CTRL_C + NUMBERS)
+            if key != "4":
+                return None if lies and key == "3" else _Stop(None)
+        self._doing = "Opening its gripper"
+        return self.drive.go(pose)
+
+    def _gripper(self) -> np.ndarray:
+        return np.array(["gripper" in name for name in self.arm.names])
+
+    def _goal(self) -> np.ndarray:
+        return np.array(self.drive.goal if self.drive.goal is not None else self.arm.goal())
+
+    def _held(self, line: float) -> Tuple[np.ndarray, np.ndarray]:
+        """Which joints are a gripper with something between its fingers, and where each joint is. Looked at three
+        times: read wrong once, or not at all, it drops nothing."""
+        seen: List[np.ndarray] = []
+        for last in (False, False, True):
+            try:
+                seen.append(self.arm.read())
+            except Lost:
+                if last and not seen:
+                    raise
+        now = np.max(seen, axis=0)
+        return self._gripper() & (now - self._goal() > line), now
 
     def _lie_down(self) -> Any:
         """Back over the start, the way it came up, then down to how it lay; where that is not known, held by a hand.
         What stopped it, or None: its motors may go off."""
         stopped = self._go(self._at_start(), "Lying down")
         if stopped is None and self.rest is not None:
-            stopped = self._go(self.rest, "Lying down")
+            stopped = self._go(self.rest, "Lying down", keeps=True)
         elif stopped is None:
             wanted = "       It is there. Hold the arm with your hand, then press 3 again: "
             if self._press(wanted, ENTER + NUMBERS) != "3":
@@ -536,11 +792,8 @@ class _Run:
         return stopped
 
     def _open_gripper(self) -> Any:
-        arm = self.arm
-        assert arm is not None
-        pose = np.array(self.drive.goal if self.drive.goal is not None else arm.goal())
-        gripper = [name.endswith("gripper.pos") for name in arm.names]
-        return self._go(np.where(gripper, self.drive.bounds.high, pose), "Opening") or _Stop(None)
+        opened = np.where(self._gripper(), self.drive.bounds.high, self._goal())
+        return self._go(opened, "Opening its gripper", at_once=True) or _Stop(None)
 
     def _moving(self, what: str, seconds: float) -> None:
         """The line that changes while the arm moves, twice a second."""
@@ -557,20 +810,143 @@ class _Run:
     def _close(self) -> None:
         """Everything given back, the motors as they are, then what it cost."""
         self._give_back()
-        for part in (self.cameras, self.arm, self.platform):
+        for part in (self.cameras, self.arm, self.platform, self.tries):
             if part is not None:
                 with contextlib.suppress(Exception):
                     part.close()
         if self.up:
             self.screen.say("", "The arm holds itself up, its motors on. To take it over:  " + self.again)
-        if self.bill is None or not self.bill.billed:
+        if self.tries is not None and self.tries.worked and self.tries.held()[0]:
+            count, size = self.tries.held()
+            what = "try" if count == 1 else "tries, its own and yours," if self.answers.shown() else "tries"
+            self.screen.say("", f"{count} {what} {'are' if count > 1 else 'is'} kept on this computer alone, in "
+                                f"{_folder(self.tries.at)}: {_size(size)}.")
+        worked = self.tries is not None and self.tries.worked and self.answers.did()[1] and not self.went_back
+        ends = [self.tries.said()] if worked else []
+        if self.bill is not None and self.bill.billed:
+            cost, idle = self.bill.so_far(), self.bill.price.idle_s
+            after = self.bill.price.of(idle)
+            ends += [f"This run cost {cost}."] if cost else []
+            ends += [f"Its GPU stays on {_about(idle)} more in case you run it again{f', {after}' if after else ''}, "
+                     "then turns itself off."] if self.bill.is_on() else []
+        if ends:
+            self.screen.say("", " ".join(ends))
+        if self._well and not self.went_back and (self.tries.missed or self.shown):
+            self._better()
+
+    def _better(self) -> None:
+        """What they do next, so last of all, and with the lines above it on one screen of 24 rows: where it missed and
+        nobody showed it the job, and what records more of it."""
+        missed, at = len(self.tries.missed), self.tries.picture() if self.tries.missed else None
+        if missed:
+            said = (f"It missed {'once' if missed == 1 else f'{missed} times'}." if not self.shown else
+                    f"{'1 place is' if missed == 1 else f'{missed} places are'} left where it missed and you did not "
+                    "show it the job.")
+            if at is not None:
+                said += (f" How the table stood {'then' if missed == 1 else 'each time'} is on one picture, {missed} "
+                         f"numbered place{'s' * (missed > 1)}:")
+            self.screen.say("", said, *([f"    {at}"] if at else []))
+        if at is not None:
+            find.shown(at)
+        eyes, tries = self.answers.said.get("cameras") or {}, self.tries.at
+        ours = self.here.found is not None and all(camera.key in eyes for camera in self.needs.cameras)
+
+        shown = self.answers.shown()
+        into = f"whole, into {CONSOLE}/training/new/?more={quote(self.name, safe='')} and press Train again"
+        one, many = self._more(ask=ours and shown < more.MORE)
+        if many <= 0:
+            enough, there = f"{self._said_shown()}: enough to train it again.", more.shown(tries)
+            self.screen.say("", f"{enough} The folder {tries.name} is in the window that just opened: drop it, {into}."
+                            if there else f"{enough} Drop this folder, {into}:", *([] if there else [f"    {tries}"]))
             return
-        cost, idle = self.bill.so_far(), self.bill.price.idle_s
-        after = self.bill.price.of(idle)
-        self.screen.say("", *([f"This run cost {cost}."] if cost else []),
-                        *([f"Its GPU stays on {_about(idle)} more in case you run it again"
-                           + (f", {after}," if after else ",") + " then turns itself off."]
-                          if self.bill.is_on() else []))
+        leader = self._leader() if ours and one is not None else None
+        place = (f"Set the table as {'in place 1' if at else 'it stood then' if missed else 'when you recorded'} and "
+                 "record the job there, " + ("then place 2, and so on, round and round." if at and missed > 1 else
+                                             "then a little differently each time."))
+        self.screen.say("", f"{self._said_shown()}. With about {many} more it is worth training again: go on showing "
+                        "it where it misses, or record them all now." if shown else
+                        f"About {many} more recordings, and it is worth training again.")
+        both = shown > 0 and tries.exists()
+        if one is None or not ours:
+            there = both and more.shown(tries)
+            self.screen.say(place, "", "Record them as you did before, into the same folder: LeRobot's --resume=true "
+                            f"does that. Then drop {'two folders' if both else 'that folder'}, {into}" + (
+                                "." if not both else f": that one, and {tries.name}, in the window that just opened."
+                                if there else ": that one, and this one:"),
+                            *([f"    {tries}"] if both and not there else []))
+            return
+        folder, goes_on = more.into(one, self.needs, lerobot_here.home(), self.lerobot.release)
+        folders = [folder, tries] if both else [folder]
+        lines = more.line(one, folder, goes_on, many, self.needs, self.task, self.here.units, eyes, self.here.found,
+                          leader, self.lerobot.release)
+        if more.shows(folder):
+            drop = [f"Drop both folders, {folder.name} and {tries.name}, {into}. They are in the windows that just "
+                    "opened." if both else
+                    f"Drop the folder {folder.name}, {into}. It is in the window that just opened."]
+        else:
+            drop = [f"Drop {'both of these folders' if both else 'this folder'}, {into}:",
+                    *(f"    {each}" for each in folders)]
+        self.screen.say(f"{place} {self._ends(one)}", "",
+                        "Take the arm you move by hand first, then paste this here and press Enter: it records from "
+                        "its first moment on, and says at the end how to train with them."
+                        + ("" if leader else " Put that arm's port in place of PORT: lerobot-find-port finds it."),
+                        "", *self._pasted(lines, more.script(lines, folders, [row for each in drop
+                                                                              for row in fold(each, 79)]), leader))
+
+    def _pasted(self, lines: List[str], script: str, leader: Any) -> List[str]:
+        """One short line that runs `script`, in a file of its own: `lines`, which it is made of, fill the screen by
+        themselves. They are what is pasted where this disk takes no file."""
+        at = (self.tries.at if self.tries.at.is_dir() else self.answers.log.parent) / "record-more"
+        try:
+            kept._write(at, script.encode())
+        except OSError:
+            return lines
+        typed = shlex.quote(str(at))
+        with contextlib.suppress(ValueError):
+            typed = f"~/{shlex.quote(str(at.relative_to(Path.home())))}"
+        return [f"    sh {typed}{'' if leader else ' PORT'}"]
+
+    def _ends(self, one: Any) -> str:
+        """What ends each recording that LeRobot makes, and the seconds to set the table after it."""
+        release = self.lerobot.release
+        if not more.hears(release):
+            return ("No key reaches this LeRobot here: each recording ends by itself after "
+                    f"{more.longest(one, release)} seconds, and then you have {more.RESET_S} seconds to set the table.")
+        return (f"The right arrow ends a recording, and then the {more.RESET_S} seconds to set the table. Esc in those "
+                "seconds ends it all.")
+
+    def _recorded(self, home: Path, ask: bool = False) -> Any:
+        """The folder here that it learned from (more.Recorded). None: they have none here, or it is not plain which it
+        is and this does not `ask`."""
+        known = self.answers.said.get("recordings")
+        one = more.folder(Path(known), self.needs, home) if known else None
+        there = [one] if one is not None else more.recorded(self.needs, self.task, home)
+        if not ask:
+            return there[0] if len(there) == 1 else None
+        if len(there) > 1:
+            there = [there[self._ask(["Which of these did it learn from?"],
+                                     [f"{each.name}, {each.count} recordings" for each in there[:9]])]]
+        while not there:
+            self.screen.say("", "Which folder did you record into? Drag it into this window and press Enter, or press "
+                            "Enter alone to leave it.")
+            words = self.keys.line().strip()
+            if not words:
+                return None
+            with contextlib.suppress(ValueError):
+                words = shlex.split(words)[0]
+            at = Path(words).expanduser()
+            there = [one for one in [more.folder(at, self.needs, home)] if one is not None]
+            self.screen.say(f"     {at}", *([] if there else ["     No recordings of this robot are in it."]))
+        self.answers.keep(recordings=str(there[0].at))
+        return there[0]
+
+    def _leader(self) -> Any:
+        """The arm they move by hand (arms.Found), plugged in while this waits. None: they go on without it."""
+        while (arm := find.leader_of(self.lerobot, self.kind, self.here.found)) is None:
+            self.screen.say("", "To record, plug in the arm you move by hand as well, and turn it on.")
+            if self._press("Press Enter once it is, or N to do that later: ", ENTER + "nN" + CTRL_C) != ENTER:
+                return None
+        return arm
 
 
 class _Stop:
@@ -580,6 +956,14 @@ class _Stop:
 
     def __init__(self, why: Optional[str]) -> None:
         self.why = why
+
+
+def _folder(at: Path) -> str:
+    return f"the folder {at.name} of your home folder"
+
+
+def _size(count: int) -> str:
+    return f"{count / 1e9:.1f} GB" if count >= 1e9 else f"{max(1, round(count / 1e6))} MB"
 
 
 def _clock(seconds: float) -> str:

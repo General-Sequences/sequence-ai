@@ -103,7 +103,16 @@ chunk_user = policy_user.act()                              # (16, 2): 16 steps,
 
 ## An official template
 
-Six have their loss and their optimizer on their class, and an arm that reads the dataset of a robot like theirs:
+[act](https://generalsequences.com/templates/act/) learns one task on any robot arm, from your recordings alone. It reads
+their cameras and joints as your dataset has them:
+
+```bash
+sequence init act my_act_user
+sequence train my_act_user --dataset ./demos
+sequence serve my_act_user --weights my_act_user-trained
+```
+
+Six larger ones, trained on many robots before yours, come with an arm that reads the dataset of a robot like theirs:
 
 - [molmoact2-so101](https://generalsequences.com/templates/molmoact2-so101/): Ai2's MolmoAct2, for an SO-100 or SO-101
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
@@ -136,6 +145,10 @@ README says which cameras and numbers it reads.
   `action_chunk_valid_len` steps. For a model that answers more than are played, say how many:
   `@sequence_ai.loss(steps=..., batch_size=..., action_chunk_len=50)`.
 - **`mask`**, where it has it: `(batch_size, steps)`, False past an episode's end, where the last action is repeated.
+- **Earlier frames**, for a policy that reads several: with `observation_offsets=(-10, -5, 0)` in the same line, the
+  observations have one more axis after the batch's, of the frames 10 and 5 steps before each one and its own. Before an
+  episode begins its first frame is repeated: a loss may take `observation_mask`, `(batch_size, 3)`, False there. For
+  actions that begin before the observation too, `action_chunk_start=-10`: `mask` is False there as well.
 - **`success`**, where it has it: `(batch_size,)`, whether each comes from [a success](#failures).
 - **`intervention`**, where it has it: `(batch_size, steps)`, whether a person drove each step.
 - **A column of your dataset**, by its name: [one you added](#a-column-you-added), `advantage` say, at the same steps.
@@ -454,9 +467,9 @@ video or one of words, is named here and as a training begins, with why.
 
 Under `worth a look` it lists what a training does learn from: an episode in which a joint's reading never changes while
 the action of the same name does, from an encoder that stopped or a gripper that held one thing all along, and those
-that do not say what the robot was asked to do. A policy that reads its task is given none for those, and a training
-through an arm says so as it begins. To leave an episode out, label it a failure and the others a success, with
-`sequence data label`.
+that do not say what the robot was asked to do. A training names the former as it begins. A policy that reads its task
+is given none for the latter, and a training through an arm says so. To leave episodes out, label them a failure with
+[`sequence data label`](#failures); in a dataset with no labels, label all of it a success first.
 
 `sequence volume put demos ./demos` keeps a dataset on [General Sequences](https://generalsequences.com/docs/datasets/),
 where its episodes are listed and played.
@@ -506,6 +519,10 @@ Where a dataset has a camera under another name than the arm reads it by, say bo
 ```bash
 sequence train towels --dataset ./demos --arm ./arm --camera top=front
 ```
+
+For cloud training with your own arm, give it a `sample_recorded()` that returns `(row, command)` and then run
+`sequence arm push ./arm`. The push includes the column names your arm reads in that sample, so the training plan can
+check camera names before starting a machine. Push again after changing the names your arm reads.
 
 What `sequence data export` wrote is in the policy's units already and is read as it is, so both train together. An
 SO-101 dataset must hold degrees (`use_degrees=True`).
@@ -588,8 +605,9 @@ robot is connected, `policy_user.version` reads the same:
 ## Before the robot moves
 
 A person often takes a second or two to begin, and the dataset holds them: a policy can learn from those steps to stand
-still, and then never sets off on your robot. `sequence data show` and a training say how many episodes begin with the
-robot standing for half a second or more, and for how long. This leaves out the steps before each episode's robot moves:
+still, and then never sets off on your robot. `sequence data show` says how many episodes begin with the robot standing
+for half a second or more, and for how long, and so does a training whose `@loss` does not say whether to learn from
+them. This leaves out the steps before each episode's robot moves:
 
 ```python
 import sequence_ai
@@ -603,6 +621,7 @@ class Towels_user:
 
 It moves once a number of its action or of its `observation.state`, or any number read of a dataset openpi's scripts
 wrote, is 3% as far from where it began as it goes in that episode. A robot that goes as slowly all along is not standing.
+`skip_idle_start=False` learns from those steps too, and the training says no more of them.
 
 ## Failures
 
@@ -681,6 +700,9 @@ Each line is a number of an action: how far the policy's is from what was done t
 plays of each answer. Untrained, this one has the hand stay about where it is. With `--arm` they are the numbers your
 robot is sent, by its own names and in its own units.
 
+Of an SO-100 or an SO-101 it says one thing more: `as it grasps, its hand is 1.2 cm from where yours was, on average`. It
+is asked 1.5, 1 and 0.5 seconds before the first grasp of each episode, and measured to the side.
+
 This shows a training that went wrong: a number no nearer than before, or one far behind the others. It does not say how
 often your robot will finish the task. It takes a few minutes more, on a GPU that is billed too. Without `--hold-out`
 the policy learns from every episode, and nothing is tested.
@@ -705,7 +727,9 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
   and `data_share` once it took as many more, and so is the time its checkpoints take. A run of 2,000 steps or more
   writes one line more, marked `first`, as it takes its first step and each time it goes on; the next line counts that
   step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked
-  for, and how far each number was `before` and once `trained`.
+  for, how far each number was `before` and once `trained`, in `range` how far it went in what was done there, its 1st
+  percentile to its 99th, `null` where it stood still, and in `hand_m`, of an SO-100 or an SO-101, how many meters its hand
+  is beside where yours was as it grasps, on average and in `each` episode held out.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 
@@ -747,14 +771,15 @@ sequence deploy towels --weights towels-v1 --gpu L4
 ```
 
 For an official template as it is, or with only its steps changed, `--gpu auto` picks the card for you: of the cards that
-can be had now, the fastest of those that cost at most a fifth more than the cheapest. As it begins, the command says
-which card that is, about how long the whole training takes and what it costs.
+can be had now, the fastest of those that cost at most a fifth, or $0.25, more than the cheapest. As it begins, the
+command says which card that is, about how long the whole training takes and what it costs.
 
 There, `--method` and `--steps` take the place of what its code says: `--method lora`, or `full` for all of its weights,
 and `--steps 30000`. `auto`, for either, leaves it to the platform: an official template trains for the steps it is
 published with, or for more where your datasets hold more frames than those see once, five times as many at most, and any
-other policy as its code says. `--budget 20`, in place of `--steps`, trains for as many steps as $20 pays for,
-its machine's start and end counted in.
+other policy as its code says. `--budget 20`, in place of `--steps`, is about the most that all of it may cost, its
+machine's start and end counted in: an official template trains for no more steps than it needs, and any other policy
+for as many as $20 pays for.
 
 With `--online`, what it learned is deployed by itself once it is trained, for a robot to connect to: as `towels`, or as
 `towels-v1` where you have a `towels` deployed. No machine of it is on, or billed, until a robot connects.
@@ -775,5 +800,5 @@ than `--max-usd`; waiting for a card is not billed.
 
 - **A model with no torch module of it.** What is trained is one the policy holds, `self.model_user = ...`; one with
   none is refused. [A policy that answers in JAX](#a-policy-that-answers-in-jax) holds one to be trained.
-- **What `@sequence_ai.observe` keeps.** A policy with it trains on single frames: its loss is handed observations as
-  the robot sends them, without the ones before.
+- **What `@sequence_ai.observe` keeps.** The loss of a policy with it is handed observations as the robot sends them:
+  single frames, and [the earlier ones you name](#the-loss) beside them.

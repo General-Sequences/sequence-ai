@@ -7,9 +7,11 @@ from __future__ import annotations
 import secrets
 import string
 import threading
+import time
 import uuid
 from typing import Any
 
+from .._core import direct_episode as _direct_episode
 from .._core import told_to_stop as _stop
 from ..errors import InvalidRequest
 
@@ -102,6 +104,8 @@ class _Episodes:
         "episode_ended"), so a loop that asks again on one goes on with the next episode; one its worker has is answered
         all the same, and waited for here, a few seconds at most. That thread is out of act() as this returns, so the
         next episode may begin on this one.
+        Where the robot's network is out it returns in a few seconds all the same, that act perhaps waiting still: its
+        worker is told once the network is back, before the next episode begins there.
         Returns the id it ended - its name first, where the robot gave it one; after a reset (its copy stopped, the
         robot moved) the new one it went on under - which its policy's episode.id begins with; None when none was open.
         With connect(record=), the steps moved since its first act() or observe(), or since the first a person drove,
@@ -118,6 +122,7 @@ class _Episodes:
 
         WHY: a loop of act() calls has no other way to end its episode, and a policy of one copy would hold it until the
         worker's idle time runs out: the next episode's first act would wait for it."""
+        until = time.monotonic() + _direct_episode._EPISODE_END_S
         recording = getattr(self, "_recording", None)
         with self._episode_lock:
             episode = ((self._open_as(episode_id) or episode_id) if episode_id
@@ -160,8 +165,8 @@ class _Episodes:
             return None
         self._cost.ended(episode)
         driver = getattr(self, "_driver", None)
-        ended = end(episode) or episode
+        ended = end(episode, until=until) or episode
         if driver is not None and driver[0] != threading.get_ident():
 
-            driver[1].wait(_ACT_ENDS_S)
+            driver[1].wait(min(_ACT_ENDS_S, max(0.0, until - time.monotonic())))
         return ended

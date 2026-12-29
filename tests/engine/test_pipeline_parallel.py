@@ -28,8 +28,9 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("torch.distributed.pipelining")
 
 from sequence_ai.engine import pipeline_parallel  # noqa: E402
+from tests.network._listener import free_port  # noqa: E402
 
-from .test_cfg_parallel import _answers, _free_port, _Servers  # noqa: E402
+from .test_cfg_parallel import _answers, _Servers  # noqa: E402
 
 HERE = pathlib.Path(__file__).resolve().parent
 RANK = HERE / "_pipeline_parallel_rank.py"
@@ -203,7 +204,7 @@ def test_the_values_go_through_the_device_torchs_own_object_collectives_choose(m
 def _ranks(out: pathlib.Path, script: pathlib.Path = RANK, size: int = 2) -> list:
     """`script` as `size` processes, as torchrun starts each, all exiting 0 as their script ends: what each wrote to
     `out`."""
-    port = _free_port()
+    port = free_port()
     base = {k: v for k, v in os.environ.items() if k not in ("WORLD_SIZE", "RANK", "MASTER_ADDR", "MASTER_PORT")}
     procs = [subprocess.Popen([sys.executable, str(script), str(out)],
                               env={**base, "WORLD_SIZE": str(size), "RANK": str(rank), "MASTER_ADDR": "127.0.0.1",

@@ -679,8 +679,9 @@ async def _busy(store, n: int) -> StreamError:
     return busy.value
 
 
-@pytest.mark.parametrize("first", [0, 1, 57], ids=["new", "its first left out", "moved here part way"])
-def test_an_act_whose_episode_no_copy_has_yet_is_told_that_and_of_no_earlier_call(first):
+@pytest.mark.parametrize("first, begun", [(0, None), (1, None), (57, None), (0, -1)],
+                         ids=["new", "its first left out", "moved here part way", "moved here with none of it saved"])
+def test_an_act_whose_episode_no_copy_has_yet_is_told_that_and_of_no_earlier_call(first, begun):
     """The server is still finding the episode a copy: its observe has neither returned nor raised, and none of the
     observations is in a copy's queue. No copy is in a call of it, and more GPUs would not make it sooner."""
     async def main():
@@ -691,6 +692,8 @@ def test_an_act_whose_episode_no_copy_has_yet_is_told_that_and_of_no_earlier_cal
             return [{"ok": True} for _ in frames]
 
         n = first + 2
+        if begun is not None:
+            store.resume("e1", begun)
         if first == 1:
             store.put("e1", [], [0], 0)                          # its number alone in a post: nothing for a copy
             await store.forward("e1", observe)

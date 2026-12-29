@@ -55,7 +55,7 @@ from seq.params import OneOf, Range
 from seq.registry import registration
 from seq.secret import Secret
 from seq.train_local import train
-from seq.training import lora, loss, optimizer, stats, step, trained
+from seq.training import lora, loss, merged, optimizer, stats, step, trained
 from sequence_ai.base.construct import config
 from sequence_ai.base.episode import Episode
 from seq.volume import Volume
@@ -95,6 +95,7 @@ __all__ = [
     "lora",
     "stats",
     "trained",
+    "merged",
     "train",
     "data_show",
     "data_label",

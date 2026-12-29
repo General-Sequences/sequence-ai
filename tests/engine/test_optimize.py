@@ -7,6 +7,11 @@ one guarantee, with the CUDA graph replaced by a stand-in (`capture`), so they r
   the model calls again and again (cuda_graphs), and the run's whole call, its noise drawn in it (whole_graph);
   a switch whose outputs differ on an observation it was not captured on, or that is no faster, is taken out again, the
   report saying why, and the model is as it was;
+  a switch no act of which is that much faster is timed three turns, not twelve; a sample of unlike acts first has each
+  of its acts timed with the switch and without;
+  a call within one whose graph was no faster is not tried as a whole graph, nor one that takes less of the act than a
+  graph has to save; one beside it is, one within a call whose graphs answered some of its shapes alone, and one that
+  takes little of a short act of the sample alone; four are tried at the most, those passed over none of them;
   a whole call whose replay does not draw the random numbers eager mode drew is never kept;
   a switch that changes the outputs is timed with cuda_graphs on in both turns where cuda_graphs is tried - as it will
   run - and eager mode's time is still its own; where those graphs do not stay on, the act is timed again as it runs;
@@ -98,10 +103,11 @@ class _Captured(_Replay):
 class _Denoiser(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
-        self.lin = torch.nn.Linear(8, 8)
+        self.lin, self.launches = torch.nn.Linear(8, 8), 1
 
     def forward(self, x):
-        _slow()
+        for _ in range(self.launches):
+            _slow()
         return x + 0.1 * torch.tanh(self.lin(x))
 
 
@@ -272,6 +278,287 @@ def test_a_switch_that_is_no_faster_is_taken_out():
     assert "forward" not in vars(model.dit)
 
 
+def test_a_switch_no_act_of_which_is_that_much_faster_is_timed_three_turns_and_not_twelve():
+    """Of its 8 acts counted, 2 its calls are found on, 8 in eager mode, 4 looked at and 8 checked, a switch that saves
+    nothing has 6 more timed, and one that is kept its 24."""
+    acts = {}
+    for capture in (_Slowly, _Replay):
+        fast = optimize(_policy_of(_Flow().eval()), _examples(2), capture=capture, whole_graph=False,
+                        say=lambda line: None)
+        acts[capture] = fast.on, fast.report["acts"]
+    assert acts == {_Slowly: ([], 30 + 6), _Replay: (["cuda_graphs"], 30 + 24)}
+
+
+def test_a_switch_is_given_up_only_once_an_act_of_each_of_the_samples_shapes_was_timed():
+    """Twelve observations, the first three of a shape whose graph cannot be captured. A switch that saves of the other
+    nine stays on, told apart by an array or by a prompt's words alone; one that saves nothing is given up after the
+    fourth, where twelve of one shape take three, unlike as their frames and joints are."""
+    def tried(rows, graph, prompted=False):
+        model = _Flow().eval()
+
+        def policy(observation):
+            words = len(observation["prompt"].split())
+            with torch.no_grad():
+                return {"actions": model.sample(torch.as_tensor(observation["state"][:words]))[0]}
+
+        def capture(inner, args, kwargs, pool):
+            if len(args[0]) > 1:
+                raise RuntimeError("no memory for this one")
+            return graph(inner, args, kwargs, pool)
+
+        examples = [{"state": np.full((2 if prompted else n, 4), i / 10, dtype=np.float32), "joint": i / 10,
+                     "frame": b"x" * i, "prompt": "fold it" if n > 1 or not prompted else "fold"}
+                    for i, n in enumerate(rows)]
+        return optimize(policy, examples, capture=capture, whole_graph=False, say=lambda line: None)
+
+    unlike = [2] * 3 + [1] * 9
+    assert tried(unlike, _Replay).on == tried(unlike, _Replay, prompted=True).on == ["cuda_graphs"]
+    assert tried(unlike, _Slowly).report["acts"] - tried([1] * 12, _Slowly).report["acts"] == 2
+
+
+@pytest.mark.parametrize("unlike", [False, True])
+def test_a_switch_timed_in_episodes_is_given_up_once_each_act_was_timed_with_it_and_without(unlike):
+    """An episode's acts take a switch by turns, so its first round says nothing of a sample whose every other act is
+    heavy: here the light ones go without the switch and the heavy ones with it, slower. A switch that saves nothing is
+    given up after two rounds of its 6 acts, and one that saves of the `unlike` ones is timed the four, and kept."""
+    model = _Flow().eval()
+    policy = _policy_of(model)
+
+    def by_turns(observation):
+        heavy = unlike and observation["state"][0] % 2 > 0
+        model.dit.launches = 6 if heavy else 1
+        for _ in range(25 * heavy):
+            _slow()
+        return policy(observation)
+
+    by_turns.around_pass = contextlib.nullcontext
+    examples = [{"state": np.full(4, i, dtype=np.float32)} for i in range(6)]
+    fast = optimize(by_turns, examples, capture=_Replay if unlike else _Slowly, whole_graph=False,
+                    say=lambda line: None)
+    timed = fast.report["acts"] - (8 + 2 + 8 + 4 + 8)
+    assert (fast.on, timed) == ((["cuda_graphs"], 24) if unlike else ([], 12)), fast.report["switches"]["cuda_graphs"]
+
+
+class _Steps(torch.nn.Module):
+    """An action head whose run is get_action: `beside` launches of its own, then 8 steps, each a method that calls the
+    denoiser."""
+
+    def __init__(self, beside: int) -> None:
+        super().__init__()
+        self.dit, self.beside = _Denoiser(), beside
+
+    def velocity(self, x):
+        return self.dit(x)
+
+    def get_action(self, features, words):
+        for _ in range(self.beside):
+            _slow()
+        x = torch.randn(features.shape[0], 8)
+        for _ in range(8):
+            x = self.velocity(x + features)
+        return x
+
+
+def _tried(sees: int, beside: int, saves: list, lengths: tuple = (1, 1, 1, 1), **graphs):
+    """The report of a model that sees, a backbone of `sees` launches, then acts (_Steps), by a capture whose graphs
+    save the launches of the calls in `saves` and nothing of any other, but for its head's whole run, whose graph is
+    `get_action` where it is given; and the calls captured, in their order. `lengths`: its observations' prompts'."""
+    model, made = torch.nn.Module(), []
+    torch.manual_seed(0)
+    model.backbone, model.head = _Backbone(sees), _Steps(beside)
+    model.eval()
+
+    def policy(observation):
+        with torch.no_grad():
+            seen = model.backbone(torch.as_tensor(observation["state"])[None])
+            return {"actions": model.head.get_action(seen, torch.zeros(observation["words"]))[0]}
+
+    def capture(inner, args, kwargs, pool):
+        path = next(name for name, module in model.named_modules() if module is inner.__self__)
+        name = path if inner.__name__ == "forward" else f"{path}.{inner.__name__}"
+        made.extend(() if name in made else (name,))
+        graph = graphs.get(inner.__name__, _Replay if name in saves else _Slowly)
+        return graph(inner, args, kwargs, pool)
+
+    examples = [{**one, "words": n} for one, n in zip(_examples(len(lengths)), lengths)]
+    return optimize(policy, examples, capture=capture, say=lambda line: None).report, made
+
+
+def test_a_call_within_one_whose_graph_was_no_faster_is_not_tried_and_one_beside_it_is():
+    """What a graph of the denoiser's step saves, that of the head's whole run around it saved too."""
+    report, made = _tried(sees=5, beside=2, saves=["backbone"])
+    assert report["on"] == ["whole_graph"] and report["switches"]["whole_graph"]["call"] == "model.backbone"
+    assert made == ["head.dit", "head.get_action", "backbone"]
+
+
+def _no_graph(inner, args, kwargs, pool):
+    raise RuntimeError("not of this one")
+
+
+class _Parts(_Replay):
+    """A graph that answers as its call does five times, and then otherwise."""
+
+    left = 5
+
+    def replay(self, args, kwargs):
+        self.left -= 1
+        return super().replay(args, kwargs) + (self.left < 0)
+
+
+@pytest.mark.parametrize("get_action", [_no_graph, _Parts])
+def test_a_call_within_one_whose_graph_could_not_be_captured_or_answers_otherwise_is_tried(get_action):
+    """How much a graph of the head's whole run saves was never seen."""
+    report, made = _tried(sees=5, beside=2, saves=["head.velocity"], get_action=get_action)
+    assert report["on"] == ["whole_graph"], report["switches"]["whole_graph"]["why"]
+    assert report["switches"]["whole_graph"]["call"] == "model.head.velocity"
+    assert made == ["head.dit", "head.get_action", "backbone", "head.velocity"]
+
+
+def _of_one_word(inner, args, kwargs, pool):
+    if len(args[1]) > 1:
+        raise RuntimeError("no memory for this one")
+    return _Replay(inner, args, kwargs, pool)
+
+
+def test_a_call_within_one_whose_graphs_answer_some_of_its_shapes_alone_is_tried():
+    """Prompts of three lengths, and a graph of the head's whole run for one of them: most acts take what they took, and
+    a graph of the step in it, whose shape is one for them all, saves of each."""
+    report, made = _tried(sees=1, beside=1, saves=["head.velocity"], lengths=(1, 2, 3, 1, 2, 3),
+                          get_action=_of_one_word)
+    assert report["on"] == ["whole_graph"], report["switches"]["whole_graph"]["why"]
+    assert report["switches"]["whole_graph"]["call"] == "model.head.velocity"
+    assert made == ["head.dit", "head.get_action", "backbone", "head.velocity"]
+
+
+class _Part(torch.nn.Module):
+    """A part of a model: `launches` of its own, then the parts in it."""
+
+    def __init__(self, launches: int, **parts) -> None:
+        super().__init__()
+        self.launches, self.parts = launches, torch.nn.ModuleDict(parts)
+
+    def forward(self, x):
+        for _ in range(self.launches):
+            _slow()
+        for part in self.parts.values():
+            x = part(x)
+        return x + 1
+
+
+@pytest.mark.parametrize("model, tried", [
+    ({f"p{i}": _Part(9 - i) for i in range(6)}, ["p0", "p1", "p2", "p3"]),
+    ({"slow": _Part(0, a=_Part(6), b=_Part(6), c=_Part(6)), "none": _Part(0, d=_Part(5), e=_Part(5), f=_Part(5))},
+     ["slow", "none", "none.parts.d", "none.parts.e"])], ids=["beside", "within"])
+def test_four_calls_are_tried_as_a_whole_graph_at_the_most_and_one_passed_over_is_none_of_them(model, tried):
+    """Six calls beside each other, and no graph that saves anything: four are waited for. Of two that call others, one
+    whose graph saves nothing and one that can have none, those in the first are passed over, those in the other not."""
+    model, made = torch.nn.ModuleDict(model), []
+
+    def policy(observation):
+        x = torch.as_tensor(observation["state"])
+        for part in model.values():
+            x = part(x)
+        return {"actions": x}
+
+    def capture(inner, args, kwargs, pool):
+        name = next(name for name, module in model.named_modules() if module is inner.__self__)
+        made.extend(() if name in made else (name,))
+        return (_no_graph if name == "none" else _Slowly)(inner, args, kwargs, pool)
+
+    assert optimize(policy, _examples(), capture=capture, say=lambda line: None).on == [] and made == tried
+
+
+def test_a_call_that_takes_less_of_the_act_than_its_graph_has_to_save_is_not_tried():
+    """A backbone of one launch, 4 of the act's 64 ms: with none at all, the act would be 1.07 times as fast."""
+    report, made = _tried(sees=1, beside=15, saves=["head.dit"])
+    assert report["on"] == ["cuda_graphs"] and made == ["head.dit", "head.get_action"]
+    assert report["switches"]["whole_graph"]["why"] == (
+        "model.head.get_action: no faster with it (act 64.0 \u2192 64.0 ms)")
+
+
+class _Memory(_Backbone):
+    """A backbone that looks at each frame it is given, a launch each."""
+
+    def forward(self, frames):
+        for _ in frames:
+            _slow()
+        return self.lin(frames).sum(0, keepdim=True)
+
+
+@pytest.mark.parametrize("frames", [[1] + [16] * 3, [16, 1] + [16] * 4, [1] * 3 + [16] * 9],
+                         ids=["a short act first", "a long act first", "three short acts first"])
+def test_a_call_that_takes_little_of_some_of_the_samples_acts_alone_is_tried(frames):
+    """A memory of one frame at first and of 16 after: 4 ms of a short act, 64 of a long one's 80."""
+    model = torch.nn.Module()
+    torch.manual_seed(0)
+    model.memory, model.head = _Memory(0), _Steps(4)
+    model.eval()
+
+    def policy(observation):
+        with torch.no_grad():
+            return {"actions": model.head.get_action(model.memory(torch.as_tensor(observation["frames"])),
+                                                     torch.zeros(1))[0]}
+
+    examples = [{"frames": np.full((n, 4), i / 10, dtype=np.float32)} for i, n in enumerate(frames)]
+    report = optimize(policy, examples, capture=_Replay, say=lambda line: None).report
+    assert report["switches"]["whole_graph"].get("call") == "model.memory", report["switches"]["whole_graph"]
+
+
+class _Frames(torch.nn.Module):
+    """A memory that looks at each frame it keeps with a module of its own."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.look = _Backbone(1)
+
+    def forward(self, frames):
+        return sum(self.look(frame[None]) for frame in frames)
+
+
+@pytest.mark.parametrize("keeps, tried", [(1, False), (4, True)])
+def test_a_memory_that_grows_over_an_episode_is_tried_and_one_that_does_not_is_passed_over(keeps, tried):
+    """An episode's acts as `sequence serve` hands them, each with every call before it: a memory of its last frame, 4
+    of each act's 64 ms, and one of its last four, which takes that of the first act alone."""
+    model, made = torch.nn.Module(), []
+    torch.manual_seed(0)
+    model.memory, model.head = _Frames(), _Steps(15)
+    model.eval()
+
+    def policy(example):
+        frames = [call[1]["state"] for call in example["calls"] if call[0] == "observe"][-keeps:]
+        with torch.no_grad():
+            seen = model.memory(torch.as_tensor(np.stack(frames)))
+            return {"actions": model.head.get_action(seen, torch.zeros(1))[0]}
+
+    def capture(inner, args, kwargs, pool):
+        made.append(inner.__self__)
+        return (_Slowly if inner.__self__ is model.head else _Replay)(inner, args, kwargs, pool)
+
+    policy.around_pass = contextlib.nullcontext
+    calls = [call for seen in _examples(4) for call in (("observe", seen), ("act",))]
+    examples = [{"calls": calls[:2 * i + 1]} for i in range(4)]
+    fast = optimize(policy, examples, capture=capture, say=lambda line: None)
+    whole = fast.report["switches"]["whole_graph"]
+    assert (model.memory in made) == tried and whole.get("call") == ("model.memory" if tried else None), whole
+
+
+def test_a_model_no_call_of_which_takes_that_much_of_the_act_says_so():
+    """Its one call beside the denoiser: 4 ms, in an act that spends 100 outside its model."""
+    model = _Flow().eval()
+
+    def policy(observation):
+        with torch.no_grad():
+            x = model.encoder(torch.as_tensor(observation["state"])[None])
+            for _ in range(8):
+                x = model.dit(x)
+            _clock.CLOCK.wait(0.1)
+            return {"actions": x[0]}
+
+    fast = optimize(policy, _examples(), capture=_Replay, say=lambda line: None)
+    assert fast.on == ["cuda_graphs"] and fast.report["switches"]["whole_graph"]["why"] == (
+        "no call left to try takes the 9.5 of the act's 104.0 ms that its graph would have to save")
+
+
 def test_a_whole_call_whose_replay_does_not_draw_the_noise_eager_mode_drew_is_never_kept():
     model = _Flow().eval()
     fast = optimize(_policy_of(model), _examples(), capture=_Captured, cuda_graphs=False, say=lambda line: None)
@@ -359,7 +646,7 @@ def test_nothing_is_turned_on_with_no_torch_module_no_observation_or_every_switc
 
     said = []
     assert optimize(numpy_policy, _examples(), say=said.append).report["switches"]["cuda_graphs"]["why"] \
-        .startswith("the policy holds no torch module")          # ", and no function jax.jit made" where jax is in
+        .startswith("the policy holds no torch module")          # ", and no function made by jax.jit" where jax is in
     policy = _policy_of(_Flow().eval())
     assert optimize(policy, None, capture=_Replay, say=said.append).report["switches"]["whole_graph"]["why"] \
         .startswith("no observation to check the outputs on")

@@ -684,6 +684,9 @@ def test_what_comes_before_the_robot_moves_is_learned_unless_it_is_asked_not_to_
     assert "left out: 10 steps before the robot moves, at the start of 50 of 50 episodes" in said
     assert not any("standing still" in s for s in said)
     assert any("labelled a failure" in s for s in said) is (loss == "loss")
+    drawn.clear()
+    _, said = run(Weighs(), tmp_path / "says no", Seen(), loss=loss, skip_idle=False)       # its author has chosen
+    assert set(drawn) == set(learns) and not any("stand" in s for s in said)
 
 
 def test_a_few_robots_that_stand_are_not_worth_a_word(tmp_path):

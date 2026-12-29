@@ -806,7 +806,8 @@ class StreamStore:
         `through` went to its policy on the copy it left, and the state it was read back with holds them - so here it
         begins at through + 1: what was observed and taken is `through` - the next forward and act wait on the frames
         after it alone; and a frame at or before it, sent again by its robot from its last answered act, is answered and
-        not kept. Called once its state is read back, before its first call here."""
+        not kept. -1 where nothing of it was saved: it begins at its first, whichever comes first here, and no copy has
+        any of it yet. Called once its state is read back, before its first call here."""
         self._expire()
         ep = self._eps.get(episode_id)
         if ep is None:
@@ -816,8 +817,9 @@ class StreamStore:
         # whole and observed through it - and on over the frames after it already here
         ep.through = max(ep.through, through)
         ep.began = through if ep.began is None else ep.began
-        ep.forwarded = through if ep.forwarded is None else max(ep.forwarded, through)
-        ep.handed = through if ep.handed is None else max(ep.handed, through)
+        if through >= 0:
+            ep.forwarded = through if ep.forwarded is None else max(ep.forwarded, through)
+            ep.handed = through if ep.handed is None else max(ep.handed, through)
         # what this copy kept at or before it (frames sent before the state was read back): its policy has them
         for s in [s for s in ep.frames if s <= through]:
             kept = ep.frames.pop(s)

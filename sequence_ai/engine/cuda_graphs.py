@@ -1629,7 +1629,7 @@ class Calls:
         counted and returning something computed on the GPU, the outermost first (those no other counted call made),
         then the calls they made, the slowest first within each; at most `most` (None: all of them). Each as {"path":
         the module's path, or its method's (`model.sample_actions`), "calls": per run, "ms": its time in the first run,
-        "within": the paths of the calls it was made in, there}."""
+        all its calls', "within": the paths of the calls that each of them was made in, there}."""
         if not self.acts:
             return []
         counts = [defaultdict(int) for _ in self.acts]
@@ -1647,14 +1647,23 @@ class Calls:
             made_in = None if call["parent"] is None else first[call["parent"]]
             return [] if made_in is None else [named(made_in), *within(made_in)]
 
+        took: dict = defaultdict(float)
+        made_in: dict = {}
+        for call in first:
+            key = (call["path"], call["method"])
+            if key in steady:
+                took[key] += call["ms"]
+                around = within(call)
+                made_in[key] = [path for path in made_in.get(key, around) if path in around]
+
         for depth_of in _depths(first):
             level = sorted(((i, c) for i, c in enumerate(first) if depth_of(i)), key=lambda ic: -ic[1]["ms"])
             for _, call in level:
                 key = (call["path"], call["method"])
                 if key in steady and key not in seen:
                     seen.add(key)
-                    rows.append({"path": named(call), "calls": counts[0][key], "ms": round(call["ms"], 2),
-                                 "within": within(call)})
+                    rows.append({"path": named(call), "calls": counts[0][key], "ms": round(took[key], 2),
+                                 "within": made_in[key]})
         return rows[:most]
 
     def replays(self, path: str) -> bool:

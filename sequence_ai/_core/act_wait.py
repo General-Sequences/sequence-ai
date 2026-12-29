@@ -8,7 +8,8 @@ passes on some of it, or of the pictures before it, it is waited for (climb.Clim
 the worker dialed beside it, and the act goes up both (worker_link.beside) → an act that is all there, or that its line
 passed nothing of, unanswered for longer than its robot's acts take, is asked about on another connection
 (worker_transport.stuck_probe) → a worker that answers nothing is gone: _WorkerGone, which the act's loop takes to the
-standby at once where there is one, else through the gateway (direct.DirectConnection.post).
+standby at once where there is one, else through the gateway (direct.DirectConnection.post) - but not where that standby,
+asked meanwhile, says nothing either: the robot's own line is out then, and the act stays.
 
 Its line is looked at from a connection's first act to the answer: with too few answered to say what is long, and while
 its worker runs it, a question would say nothing, and the line may die all the same.
@@ -40,8 +41,8 @@ LOOK_S, STAYS_LOOK_S = 0.05, 0.01
 AGAIN_S = 1.0
 
 
-def unless_stuck(worker: Any, stuck_s: Optional[float],
-                 leaves: Callable[[float], bool] = lambda stood_s: True) -> Callable[..., dict]:
+def unless_stuck(worker: Any, stuck_s: Optional[float], leaves: Callable[[float], bool] = lambda stood_s: True,
+                 standby: Callable[[], Any] = lambda: None) -> Callable[..., dict]:
     """worker.post_act, its answer waited for `stuck_s` (_WorkerTransport.stuck_after; None: for as long as any act may)
     on a thread of its own. Past that its worker is asked on another connection whether it runs the act (stuck_probe):
     - no answer in time: the worker is gone, _WorkerGone - but not while the act's line passes some of it on, nor within
@@ -49,7 +50,9 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
       again then. And with much of it on its way (WorkerStream.loaded), not before `leaves()` says that its robot goes
       on elsewhere by now, asked at each look with how long nothing says that its worker is there: neither that line,
       nor another connection dialed beside it (StreamLink.there_at). Going on, or slower than it was, the line brings
-      the rest, where another connection to the same worker has all of it to bring, from its first byte;
+      the rest, where another connection to the same worker has all of it to bring, from its first byte. Nor, however
+      little is, while the robot's `standby`, up the same line, says nothing either (StreamLink.at_hand): it is asked
+      once the question to the worker went a round trip unanswered, so that a worker that is gone is left as soon as ever;
     - it runs it: the act waits on for its answer, as long as any act may, on whatever connection - and once that is
       silent for SILENT_S, no other opened beside it, its worker is asked again: its machine may be gone;
     - it does not run it - the act's request, or its answer, still on its way or lost with its connection: the worker is
@@ -58,9 +61,9 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
       once more, when the next question finds it answered still. At most _RESENDS times, the first answer taken.
     It is asked too once that connection is silent for SILENT_S, however long its robot's acts take - only then, with too
     few of them answered there to say what is long, and a server of the robot's own later (_not_its_policy).
-    And where the line stands still, or a proxy on the way that had all of the act lost it (Climb.lost), or its answer was,
-    or nothing comes down any more while its worker runs it (Climb.silent), up another connection too, dialed beside this
-    one (StreamLink.beside).
+    And where the line stands still, or a proxy on the way that had all of the act lost it (Climb.lost) or brings it on too
+    slowly (Climb.late), or its answer was lost, or nothing comes down any more while its worker runs it (Climb.silent), up
+    another connection too, dialed beside this one (StreamLink.beside).
     A try given up on is left to end by itself, never cut: its connection closes once it does (_WorkerTransport.close),
     and what it answers then is dropped, as what it filled in of its metrics is. Its thread is a daemon: a robot's program
     that ends is not held for that answer."""
@@ -100,8 +103,10 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
         put: Optional[float] = None
         says: Optional[str] = None
         mute = False
-        stays = False
+        stays, stood = False, None
+
         climb: Any = None
+        sounded, spare = None, None
 
         def gone() -> _WorkerGone:
             return _WorkerGone(f"its worker answered nothing in {(put - began) * 1000:.0f} ms, nor a question on "
@@ -116,6 +121,7 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
                     left = LOOK_S if question is not None else min(LOOK_S, max(0.0, due - time.monotonic()))
                     concurrent.futures.wait(pending if question is None else [*pending, question], timeout=left,
                                             return_when=concurrent.futures.FIRST_COMPLETED)
+                over = all(f.done() for f, _ in tries)
                 for k, (fut, fills) in enumerate(tries):
 
 
@@ -126,7 +132,7 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
 
                             metrics.net_s += went[k] - went[0]
                         return fut.result()
-                if all(f.done() for f, _ in tries):
+                if over:
                     fut, fills = tries[0]
                     fills()
                     return fut.result()
@@ -139,6 +145,10 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
                 moved = climb.moved() if climb is not None else None
 
                 late = question is not None and time.monotonic() - put >= worker.network_probe_budget()
+                if question is not None and sounded != put and time.monotonic() - put >= worker.network_probe_budget() / 3:
+                    sounded, spare = put, standby()
+                    if spare is not None:
+                        spare.ask_if_there()
                 in_vain = question is None and put is not None and says in (None, "missing")
 
                 first = moved is None and says is None and stuck_s < AGAIN_S and not stays
@@ -147,8 +157,10 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
                 if climb is not None and (climb.still() and not first or says == "running" and climb.silent(GONE_S)
                                           or in_vain and climb.lost(moved is None or put >= moved)):
                     worker.beside(climb, rid)
+                elif climb is not None and climb.alone and says in (None, "missing") and climb.late():
+                    worker.beside(climb, rid, late=True)
 
-                stays = stays and (moved is None or moved <= put) and (question is None or not question.done())
+                stays = stays and moved == stood and (question is None or not question.done())
                 worker.act_stays = stays
                 if stays:
                     if leaves(stood_s()):
@@ -177,8 +189,10 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
                     if says is None and climb is not None and climb.heard(put) and not mute:
                         says = "idle"
                 if says is None:
-                    if mute or moved is None or time.monotonic() >= _gone_at(worker, climb, moved):
-                        stays = not mute and climb is not None and climb.loaded()
+                    if mute or time.monotonic() >= _gone_at(worker, climb, moved):
+                        spare, stood = standby(), moved
+                        stays = not mute and climb is not None and (
+                            climb.loaded() or spare is not None and not spare.at_hand() and climb.alone)
                         if not stays or leaves(stood_s()):
                             raise gone()
                     due = time.monotonic() + (STAYS_LOOK_S if stays else LOOK_S)
@@ -191,7 +205,7 @@ def unless_stuck(worker: Any, stuck_s: Optional[float],
             worker.act_stays = False
 
             tries.clear()
-            pending = fut = fills = climb = before = question = None
+            pending = fut = fills = climb = before = question = spare = None
     return send
 
 
@@ -208,10 +222,12 @@ def _asks(worker: Any, waited_s: float, rid: Optional[str]) -> concurrent.future
     return said
 
 
-def _gone_at(worker: Any, climb: Any, moved: float) -> float:
+def _gone_at(worker: Any, climb: Any, moved: Optional[float]) -> float:
     """When the worker of an act whose line last passed some of it on at `moved` is gone, answering nothing: not while a
-    dial beside it that reached its machine may say more (StreamLink.given_beside)."""
-    return max(moved + climb.gone_s(), worker.given_beside())
+    dial beside it that reached its machine may say more (StreamLink.given_beside), nor within GONE_S of what it said on
+    one: the act has just gone on there, and the next question comes behind it. At once where none was passed on."""
+    spoke = worker.there_at + GONE_S
+    return spoke if moved is None else max(moved + climb.gone_s(), worker.given_beside(), spoke)
 
 
 def _due(worker: Any, climb: Any, moved: Optional[float], says: Optional[str], on: float, asked: float,

@@ -40,8 +40,8 @@ import numpy as np
 from ..errors import InvalidRequest, MissingPackage, SequencesError
 from .mp4 import shown
 
-__all__ = ["Found", "action_of", "check", "columns_named", "data_files", "listed", "names_of", "no_action", "observed",
-           "one_number", "passed_by", "read_info", "says_nothing", "unasked_said"]
+__all__ = ["Found", "LeRobotStateGuard", "action_of", "check", "columns_named", "data_files", "listed", "names_of",
+           "no_action", "observed", "one_number", "passed_by", "read_info", "says_nothing", "unasked_said"]
 
 _VISUAL = ("video", "image")
 _ACTION = ("action", "actions")                     # the column of what a robot was sent: LeRobot's, openpi's scripts'
@@ -70,6 +70,75 @@ UNASKED = "unspecified"         # the task that is recorded of a robot that sent
 _THREADS = 8
 
 
+class LeRobotStateGuard:
+    """Refuse a first joint reading clearly outside the observation range saved by a LeRobot checkpoint."""
+
+    def __init__(self, preprocessor: Any) -> None:
+        self.center: np.ndarray | None = None
+        self._range: tuple[np.ndarray, np.ndarray] | None = None
+        for step in preprocessor.steps:
+            recorded = (getattr(step, "stats", None) or {}).get("observation.state")
+            if recorded and (bounds := _joint_range(recorded)) is not None:
+                low, high = self._range = bounds
+                self.center = ((low + high) / 2).astype(np.float32)
+                break
+
+    def check(self, state: Any, episode: Any) -> None:
+        """Raise ConversionError where `state`, the first of `episode` (a seq.Episode), is not in the units or the order
+        of the recordings; an episode is checked once."""
+        # the contract's, which a robot that only records does without
+        from .convert import ConversionError
+        checked = "lerobot.state_checked"
+        if self._range is None or state is None or episode.local.get(checked):
+            return
+        low, high = self._range
+        shape_error = f"observation.state must contain {low.size} finite joint values in the checkpoint's order."
+        try:
+            given = np.asarray(state, dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError, OverflowError):
+            raise ConversionError(shape_error) from None
+        if given.shape != low.shape or not np.isfinite(given).all():
+            raise ConversionError(shape_error)
+
+        width = high - low
+        varied = width > 0
+        if np.any(varied):
+            distance = np.maximum(low - given, given - high)
+            scale = np.maximum(width, np.median(width[varied]))
+            far = varied & (distance > scale / 2)
+            # A scale mismatch can affect just a gripper. Numeric ranges overlap, so require a distant reading first.
+            rescaled = any(np.any(far & (low <= given * factor) & (given * factor <= high))
+                           for factor in (0.01, 100.0, np.pi / 180, 180 / np.pi))
+            if (np.any(distance > 2 * scale) or rescaled or 2 * np.count_nonzero(far) > np.count_nonzero(varied)
+                    or _looks_swapped(given, low, high, far)):
+                raise ConversionError("The first joint readings are far from your recordings. Check the units and "
+                                      "joint order of observation.state before moving the robot.")
+        episode.local[checked] = True
+
+
+def _looks_swapped(state: np.ndarray, low: np.ndarray, high: np.ndarray, far: np.ndarray) -> bool:
+    """Two distant readings each fit the other's recorded axis."""
+    given = state[far]
+    if given.size < 2:
+        return False
+    fits = (low[far, None] <= given) & (given <= high[far, None])
+    return bool(np.any(fits & fits.T))
+
+
+def _joint_range(stats: Mapping) -> tuple[np.ndarray, np.ndarray] | None:
+    if "min" in stats and "max" in stats:
+        low, high = (np.asarray(stats[key], dtype=np.float64).ravel() for key in ("min", "max"))
+    elif "mean" in stats and "std" in stats:
+        mean, std = (np.asarray(stats[key], dtype=np.float64).ravel() for key in ("mean", "std"))
+        if mean.shape != std.shape:
+            return None
+        low, high = mean - 3 * std, mean + 3 * std
+    else:
+        return None
+    finite = low.size and low.shape == high.shape and np.isfinite(low).all() and np.isfinite(high).all()
+    return (low, high) if finite and np.all(low <= high) else None
+
+
 @dataclass
 class Found:
     """What check() read of a dataset, each episode by its number."""
@@ -87,6 +156,7 @@ class Found:
     videos: dict = field(default_factory=dict)          # {an episode: {a camera: (file, from second, to or None)}}
     wrong: list = field(default_factory=list)           # [{"episode", "file", "why"}]: what cannot be trained on
     suspicious: list = field(default_factory=list)      # the same of what is worth a look
+    joints: list = field(default_factory=list)          # those of it of a joint whose reading does not change
     unread: dict = field(default_factory=dict)          # {a column of the observations no example holds: why}
     unread_files: set = field(default_factory=set)      # the data files that cannot be read
     between: set = field(default_factory=set)           # the episodes whose videos hold more frames between their own
@@ -114,6 +184,10 @@ class Found:
         """The episodes that say nothing of what their robot was asked to do."""
         said = {t for t, words in self.tasks.items() if not says_nothing(words)}
         return [n for n, own in self.episode_tasks.items() if own and not said.intersection(own)]
+
+    def still(self) -> list:
+        """Its `joints`, but for those of an episode labelled a failure: nothing is learned of one."""
+        return [each for each in self.joints if self.success.get(each["episode"]) is not False]
 
     def idle_start(self) -> dict:
         """How many of its episodes begin with the robot standing still, and for how long (idle_start)."""
@@ -568,7 +642,9 @@ class _Check:
             if alike and self._compared() and self._stills(alike[0]) == self._stills(n):
                 self._odd(n, f"it is episode {alike[0]} again, byte for byte")
             alike.append(n)
+        before = len(self.found.suspicious)
         self._read_still(rows, low, high)
+        self.found.joints = self.found.suspicious[before:]
         unasked = [n for n in self.found.unasked() if n in rows]
         if len(unasked) < len(rows) and unasked:        # where none is asked anything, no policy need read it
             self._odd(None, unasked_said(unasked, len(rows)))

@@ -129,15 +129,15 @@ class _Watched:
         if getattr(self._running, "on", False) or graphs.signature(args, kwargs) is None:
             return self.inner(*args, **kwargs)       # called by itself again, all in the one graph; or never graphed
         given = list(_tensors((args, kwargs)))
-        reads = _reads()({memory._cdata for memory in _memories(given)})
+        reads = _Reads({memory._cdata for memory in _memories(given)})
         held = [_holds(tensor) for tensor in given]
         self._running.on = True
         try:
-            with graphs._live_weights(), reads:          # autocast keeps no copy of a weight, as in a capture
+            with graphs._live_weights(), _told(reads):   # autocast keeps no copy of a weight, as in a capture
                 out = self.inner(*args, **kwargs)
         finally:
             self._running.on = False
-        reads.note(out)                              # handed on as it was: nothing in the call need have read it
+        reads.note(_at(out))                         # handed on as it was: nothing in the call need have read it
         with torch.no_grad():                        # nor is anything held on for a gradient's sake
             copied = graphs._clone(out)
         out = out if copied is None else copied          # no graph is kept of one that returns what cannot be copied
@@ -149,56 +149,90 @@ class _Watched:
         return out
 
 
-def _reads() -> type:
-    """The class of a call's watch, made once torch is there: this module is imported where it may not be."""
-    global _READS
-    if _READS is None:
+class _Reads:
+    """What the operators of one call read that is neither `given` to it nor made by one before (`outside`), and what
+    they made (`made`): each memory by where it is, held weakly."""
+
+    def __init__(self, given: set) -> None:
+        self.given, self.outside, self.made = given, {}, {}
+
+    def note(self, read: list) -> None:
+        for at, memory in read:
+            if at not in self.given and at not in self.made and at not in self.outside:
+                self.outside[at] = _weakly(memory)
+
+    def make(self, made: list) -> None:
+        for at, memory in made:                      # written in place, or seen another way: the memory it was
+            if at not in self.given and at not in self.outside and at not in self.made:
+                self.made[at] = _weakly(memory)
+
+
+@contextmanager
+def _told(reads: _Reads) -> Iterator[None]:
+    """`reads` told of every operator this thread runs meanwhile, by the watch of the call this one is made in, where
+    there is one.
+    WHY one watch for them all: an act is thousands of operators, in calls four deep, and with a watch for each call
+    every operator goes through them all, one after another."""
+    from torch.utils._python_dispatch import _get_current_dispatch_mode
+
+    watch = _get_current_dispatch_mode()             # not one of another's in between, which may change what is run
+    if isinstance(watch, _watch()):
+        watch.calls.append(reads)
+        try:
+            yield
+        finally:
+            watch.calls.pop()
+    else:
+        with _watch()([reads]):
+            yield
+
+
+def _watch() -> type:
+    """The class of a watch, made once torch is there: this module is imported where it may not be."""
+    global _WATCH
+    if _WATCH is None:
         import torch
         from torch.utils._python_dispatch import TorchDispatchMode
 
         lifted = {torch.ops.aten.lift.default, torch.ops.aten.lift_fresh.default}
         into = torch.ops.aten.copy_.default
 
-        class Reads(TorchDispatchMode):
-            """While on, in its thread: the memory the operators read that is neither `given` nor made by one before
-            (`outside`), and what they made (`made`), each by where it is, held weakly."""
+        class Watch(TorchDispatchMode):
+            """While on, in its thread: each operator's memory told to the `calls` it is made in."""
 
-            def __init__(self, given: set) -> None:
+            def __init__(self, calls: list) -> None:
                 super().__init__()
-                self.given, self.outside, self.made = given, {}, {}
+                self.calls = calls
 
             def __torch_dispatch__(self, func, types, args=(), kwargs=None):
                 kwargs = kwargs or {}
-                if func in lifted:                       # a tensor of Python's numbers, made there and then
-                    self.make((args, kwargs))
-                self.note((args, kwargs))
+                read = _at((args, kwargs))
+                for call in self.calls:
+                    # a tensor of Python's numbers is made there and then
+                    call.make(read) if func in lifted else call.note(read)
                 out = func(*args, **kwargs)
-                self.make(out)
+                made, brought = _at(out), []
                 if _goes_on(func, args, kwargs):
                     # brought over from the CPU, and a graph brings it again from there: memory that is gone, where the
                     # call made it for that alone (a copy that is waited for is never captured: cuda_graphs, "syncs")
                     its = args[1] if func is into else args[0]
-                    for memory in _memories(its) if its.device.type == "cpu" != out.device.type else ():
-                        self.outside.setdefault(memory._cdata, _weakly(memory))
+                    brought = _at(its) if its.device.type == "cpu" != out.device.type else []
+                for call in self.calls:
+                    call.make(made)
+                    for at, memory in brought:
+                        call.outside.setdefault(at, _weakly(memory))
                 return out
 
-            def note(self, value: Any) -> None:
-                for memory in _memories(value):
-                    at = memory._cdata
-                    if at not in self.given and at not in self.made and at not in self.outside:
-                        self.outside[at] = _weakly(memory)
-
-            def make(self, value: Any) -> None:
-                for memory in _memories(value):          # written in place, or seen another way: the memory it was
-                    at = memory._cdata
-                    if at not in self.given and at not in self.outside and at not in self.made:
-                        self.made[at] = _weakly(memory)
-
-        _READS = Reads
-    return _READS
+        _WATCH = Watch
+    return _WATCH
 
 
-_READS: Any = None
+_WATCH: Any = None
+
+
+def _at(value: Any) -> list:
+    """The memory of each tensor in nested containers, with where it is."""
+    return [(memory._cdata, memory) for memory in _memories(value)]
 
 
 def _tensors(value: Any) -> Iterator[Any]:
@@ -240,7 +274,7 @@ def _holds(tensor: Any) -> int:
 def _as_written() -> Iterator[None]:
     """Every function torch.compile compiled run as it is written, and as it was compiled after. RuntimeError where that
     cannot be told of torch, before its 2.6, and something is compiled.
-    WHY: one that is called under a watch as `_reads` is, torch 2.7 marks to be skipped for good, never to run compiled
+    WHY: one that is called under a watch as `_watch` is, torch 2.7 marks to be skipped for good, never to run compiled
     again in this process, and torch 2.4 compiles anew at every call."""
     import torch
 

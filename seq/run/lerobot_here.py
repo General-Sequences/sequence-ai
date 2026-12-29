@@ -11,6 +11,7 @@ import importlib.metadata
 import importlib.util
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -80,12 +81,23 @@ def updates(env: Path) -> str:
     return uv if installs(env).startswith("uv") else f"python -m pip install -U sequence-ai || {uv}"
 
 
-def _calibration() -> Path:
-    """The folder of its calibrations, worked out as every release of LeRobot does."""
+def updates_this() -> str:
+    """What puts the newest sequence-ai into the Python that runs this, whichever one this terminal takes for `python`."""
+    python = shlex.quote(sys.executable or "python3")
+    if importlib.util.find_spec("pip") is None:
+        return f"uv pip install --python {python} -P sequence-ai sequence-ai"
+    return f"{python} -m pip install -U sequence-ai"
+
+
+def home() -> Path:
+    """The folder it keeps what it records in, worked out as every release of LeRobot does."""
     hub = os.path.expandvars(os.path.expanduser(
         os.getenv("HF_HOME", os.path.join(os.getenv("XDG_CACHE_HOME", "~/.cache"), "huggingface"))))
-    home = Path(os.getenv("HF_LEROBOT_HOME", os.path.join(hub, "lerobot"))).expanduser()
-    return Path(os.getenv("HF_LEROBOT_CALIBRATION", home / "calibration")).expanduser()
+    return Path(os.getenv("HF_LEROBOT_HOME", os.path.join(hub, "lerobot"))).expanduser()
+
+
+def _calibration() -> Path:
+    return Path(os.getenv("HF_LEROBOT_CALIBRATION", home() / "calibration")).expanduser()
 
 
 def _environments() -> Iterator[Tuple[bool, Path]]:

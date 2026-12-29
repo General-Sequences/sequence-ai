@@ -122,6 +122,11 @@ HELD_SHARE = 0.5
 
 
 
+KNOWN_S = 0.5
+
+
+
+
 
 MEASURES_S = 2.0
 
@@ -757,8 +762,11 @@ class VideoLine:
         WHY: unmeasured for a second or two, it took seconds of them at once, and no act was answered till they were
         up.
         While its worker comes up: by what the line brings, as the robot's kernel has it, and only where that is less
-        than is made (Start) - else what waits does so for its worker, which reads as it comes up -, and while the line
-        has HELD_SHARE of `most_s` to bring yet: the rest of what that worker has not answered for is there."""
+        than is made (Start) - else what waits does so for its worker, which reads as it comes up -, once that is so for
+        KNOWN_S to HELD_SHARE of `most_s` at most, of which the line has that much to bring yet: the rest of what that
+        worker has not answered for is there.
+        WHY half of it already then: the first act goes behind all that waits, and at `most_s` of it its picture is always
+        too old by the trip its answer takes. Not once its robot moves: that goes on answered from such pictures."""
         start, stream = self._start, self._stream
         told = stream.line_has() if start is not None and hasattr(stream, "line_has") else None
         with self._cv:
@@ -775,6 +783,7 @@ class VideoLine:
                     start.told(waits, *told)
 
                 rate = start.brings if told and start.brings < (1 - DRAINS) * makes else 0.0
+                start.less_at = (start.less_at or now) if rate else 0.0
             if not backlog or not rate and (oldest is None or self._coming_up()):
                 return None
             one = makes / hz if hz else 0.0
@@ -788,13 +797,21 @@ class VideoLine:
             if held_to is not None and 0 < rate < (1 - DRAINS) * makes and not (self._adapts and at < last):
                 held_s = HELD_SHARE * max(0.0, held_to[0] - held_to[1])
             most = most_s if held_s is None else min(most_s, held_s)
-            if took <= most or rate and told and (waits + told[0] + one) / rate <= HELD_SHARE * most:
+            brings, first = HELD_SHARE * most, start is not None and rate > 0 and now - start.less_at >= KNOWN_S
+            if first:
+                most = min(most, HELD_SHARE * most_s)
+            if took <= most or rate and told and (waits + told[0] + one) / rate <= brings:
                 return None
             camera = (makes - self._rest * hz) / hz / max(cameras, 1) if hz else 0.0
             sure = start is not None or self._sure(rate)
-        past = f"past {most_s:.0f} s none of its acts would be answered" if held_s is None or most_s <= held_s else (
-            f"each act waits for all of them, and max_observation_age_s lets none be answered from an observation over "
-            f"{held_to[0]:g} s old, so no more than {held_s:.1f} s of them wait")
+        if held_s is not None and held_s <= most:
+            past = (f"each act waits for all of them, and max_observation_age_s lets none be answered from an observation "
+                    f"over {held_to[0]:g} s old, so no more than {held_s:.1f} s of them wait")
+        elif first:
+            past = (f"its first act waits for all of them, and none is answered from an observation over {most_s:g} s old, "
+                    f"so no more than {most:.1f} s of them wait")
+        else:
+            past = f"past {most_s:.0f} s none of its acts would be answered"
         return _backlog_said(took, backlog, rate, sure, cameras, camera, hz, makes, _sent(names[at]), past,
                              names[last] if auto else None, at == last)
 

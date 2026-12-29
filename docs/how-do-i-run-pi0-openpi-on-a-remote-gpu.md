@@ -178,5 +178,4 @@ Any GPU the robot can reach on port 8000. [How do I get a GPU near my robot?](ho
 covers the case where you have none nearby. The robot connects to that GPU's address.
 
 On General Sequences, `sequence deploy` run in your openpi checkout makes the policy's image from the checkout's
-`uv.lock`. lerobot brings `evdev`, which reads a keyboard and has no wheel, so the build stops at it: leave it out with
-`image=sequence_ai.Image.from_project(exclude=["evdev", "pynput"])` in `@sequence_ai.policy`.
+`uv.lock`.

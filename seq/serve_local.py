@@ -202,6 +202,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
 
     from sequence_ai.base.contract import SeqFlags
 
+    from seq import lerobot_checkpoint
     from seq.loading import load_folder
     from seq.registry import models_declared, registration
     from seq.training import trains
@@ -226,6 +227,7 @@ def build(folder: str | os.PathLike, name: str | None = None, *, weights: list[s
     if "torch" in sys.modules and (refused := unfit()) is not None:
         say(f"{refused.message}: {refused.hint}")
 
+    lerobot_checkpoint.deployed_alone(weights, cls)
     own, over = weights_given(spec, weights, say=None if trains(cls) else say)
     dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)
     if over is not None:

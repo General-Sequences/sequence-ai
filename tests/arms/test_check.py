@@ -15,7 +15,7 @@ pytest.importorskip("sequence_ai.base")
 
 from seq.arm import ArmDeclaration  # noqa: E402
 from seq.errors import SeqAuthoringError  # noqa: E402
-from sequence_ai.arms.check import NOT_RUN, arm_class, check, check_urdf  # noqa: E402
+from sequence_ai.arms.check import NOT_RUN, arm_class, check, check_urdf, checked  # noqa: E402
 from tests.arms.robots import ARM_PY, S1, listed_apart, write_arm  # noqa: E402
 
 
@@ -368,6 +368,85 @@ def test_recorded_without_a_sample_of_its_own_is_said_not_to_have_run(tmp_path, 
     ran = _ran(tmp_path, capsys, RECORDED_PY.partition("    def sample_recorded")[0])
     assert ran.endswith("; recorded(row) not run: its class has no sample_recorded() - give it one that returns (row, "
                         "command), a frame as a dataset holds it and what the robot was sent then")
+
+
+def test_push_check_lists_names_read_from_a_recorded_sample(tmp_path):
+    source = RECORDED_PY.replace('seen, sent =', 'wrist = row["observation.images.wrist"]\n        seen, sent =')
+    source = source.replace('"task": "fold the towel"',
+                            '"task": "fold the towel", "observation.images.wrist": [[[0, 0, 0]]]')
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=source)
+
+    found, notes, _ = checked(folder, recording_reads=True)
+
+    assert notes == []
+    assert found.recording_layouts == [{"has": {}, "columns": [
+        "action", "action/gripper.pos", "action/lift.pos", "action/pan.pos", "observation.images.wrist",
+        "observation.state", "observation.state/gripper.pos", "observation.state/lift.pos", "observation.state/pan.pos",
+    ]}]
+    assert check(folder).recording_layouts is None
+
+
+def test_push_check_leaves_dynamic_recording_columns_as_unknown(tmp_path):
+    source = RECORDED_PY.replace('seen, sent =', 'names = list(row)\n        seen, sent =')
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=source)
+
+    found, notes, _ = checked(folder, recording_reads=True)
+
+    assert found.recording_layouts is None
+    assert any("recorded(row)" in note and "column" in note for note in notes)
+
+
+def test_push_check_keeps_an_optional_camera_out_of_the_layout_without_it(tmp_path):
+    camera = "observation.images.wrist"
+    read = f'wrist = row["{camera}"] if "{camera}" in row else None'
+    source = RECORDED_PY.replace('seen, sent =', f'{read}\n        seen, sent =')
+    source = source.replace('"task": "fold the towel"',
+                            f'"task": "fold the towel", "{camera}": [[[0, 0, 0]]]')
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=source)
+
+    found, _, _ = checked(folder, recording_reads=True)
+
+    assert {layout["has"][camera]: camera in layout["columns"] for layout in found.recording_layouts} == {
+        True: True, False: False,
+    }
+
+
+def test_push_check_records_a_required_camera_read_with_get(tmp_path):
+    wrist = "observation.images.wrist"
+    source = RECORDED_PY.replace(
+        "seen, sent =",
+        f'image = row.get("{wrist}")\n'
+        '        if image is None:\n'
+        '            raise ValueError("a wrist picture is required")\n'
+        '        seen, sent =',
+    ).replace('"task": "fold the towel"', f'"task": "fold the towel", "{wrist}": [[[10, 20, 30]]]')
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=source)
+
+    found, notes, _ = checked(folder, recording_reads=True)
+
+    assert notes == []
+    assert wrist in found.recording_layouts[0]["columns"]
+
+
+def test_push_check_keeps_an_alternate_camera_whose_shape_is_checked(tmp_path):
+    wrist, front = "observation.images.wrist", "observation.images.front"
+    source = RECORDED_PY.replace(
+        "seen, sent =",
+        f'image = row.get("{wrist}")\n'
+        '        if image is None:\n'
+        f'            image = row["{front}"]\n'
+        '        if image.ndim != 3 or image.shape[-1] != 3:\n'
+        '            raise ValueError("the camera must supply RGB pictures")\n'
+        '        seen, sent =',
+    ).replace('"task": "fold the towel"', f'"task": "fold the towel", "{wrist}": [[[10, 20, 30]]]')
+    folder = write_arm(tmp_path / "recorded", "recorded-user", arm_py=source)
+
+    found, notes, _ = checked(folder, recording_reads=True)
+
+    assert notes == []
+    assert {layout["has"][wrist]: set(layout["columns"]) & {wrist, front} for layout in found.recording_layouts} == {
+        True: {wrist}, False: {front},
+    }
 
 
 @pytest.mark.parametrize("changed, says", [

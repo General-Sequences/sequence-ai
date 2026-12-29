@@ -91,6 +91,10 @@ and a replay to compare may be what ends the process; what the call reads shows 
 two acts: 4 acts, and a third robot's where a call does go by it.
 WHY at least 10% faster: a speed-up within the noise of the timing is no reason to run anything but the model's own
 kernels.
+WHY a switch no act of which was that much faster than any without it is timed three turns, more where an act of each of
+the sample's shapes takes more, and not twelve, a call within one that saved too little is not tried, nor one that takes
+less of the act than a graph has to save, where the act it was timed in stands for the others: whoever starts the policy
+waits for each of them, and what a graph of a call saves is part of what one around it does, and of its time.
 WHY the random states are put back afterwards: the checks draw from the global generators, and the policy's own draws
 after them should be what they would have been.
 WHY a policy may have something around its act (its call's `around_act`: a context manager that takes a run's item and
@@ -350,9 +354,13 @@ def optimize(policy: Callable[..., Any], examples: Any = None, *, batch: Optiona
     if not roots and "jax" in sys.modules:
         from . import xla
 
-        found = xla.find(names)                    # a JAX policy: the functions jax.jit made, where it holds them
+        found = xla.find(names, policy)            # a JAX policy: the functions jax.jit made, where it holds them
     if not roots and not (found and found.jitted):
-        return off_all("the policy holds no torch module" + (", and no function jax.jit made" if found else ""))
+        # its beginning is what the platform's checks know it by
+        why = "the policy holds no torch module"
+        if found:
+            why += f", and {xla.JIT_NOT_FOUND}" + (f". {xla.JIT_WHERE}" if any(on[name] for name in EXACT) else "")
+        return off_all(why)
     if not examples:
         return off_all("no observation to check the outputs on: give examples=, or the policy a @sample method")
     if not roots:
@@ -494,14 +502,19 @@ def apply(policy: Callable[..., Any], report: dict, *, say: Callable[[str], Any]
     if options is not None:
         from . import xla
 
-        found = xla.find(names)
+        found = xla.find(names, policy)
         if not found.jitted:
             for name in wanted:
-                out["switches"][name] = {"on": False, "why": "no function jax.jit made was found"}
+                out["switches"][name] = {"on": False, "why": xla.JIT_NOT_FOUND}
             return Optimized(policy, out)
-        for place in found.jitted:
-            put.append(xla.Buffered(place.value, options))
-            place.set(put[-1])
+        try:
+            put = [xla.Buffered(place.value, options) for place in found.jitted]
+        except xla.JitConfigurationUnavailable as exc:
+            for name in wanted:
+                out["switches"][name] = {"on": False, "why": str(exc)}
+            return Optimized(policy, out)
+        for place, buffered in zip(found.jitted, put):
+            place.set(buffered)
         for name in wanted:
             out["switches"][name] = {"on": True, "xla_options": dict(switches[name].get("xla_options") or options)}
     else:
@@ -594,7 +607,10 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
     for name in ("tensorrt", "fused_kernels", "torch_compile"):
         report["switches"][name] = off(name, _JAX_NONE[name]) if on[name] else {"on": False, "why": "turned off"}
     for name in EXACT:
-        if on[name] is None:                     # not asked for: left off, and said why (JAX_GRAPHS) and how to
+        if not gpu and on[name] is not False:
+            report["switches"][name] = off(name, "JAX runs on no GPU here")
+            on[name] = False
+        elif on[name] is None:                   # not asked for: left off, and said why (JAX_GRAPHS) and how to
             say(f"optimize: {name} off - {JAX_GRAPHS}; turn it on to try it: {name}=True, "
                 f"sequence serve --{name.replace('_', '-')}")
             report["switches"][name] = {"on": False, "why": JAX_GRAPHS}
@@ -606,11 +622,6 @@ def _jax(policy, found, examples: list, sizes, on: dict, asked: dict, limits, re
     elif not on["precision"]:
         report["switches"]["precision"] = {"on": False, "why": "turned off"}
     graphs = [name for name in EXACT if on[name]]
-    if not gpu:
-        for name in EXACT:
-            report["switches"][name] = off(name, "JAX runs on no GPU here") if on[name] else \
-                {"on": False, "why": "turned off"}
-        graphs = []
     if not cast and not graphs:
         for name in EXACT:
             report["switches"].setdefault(name, {"on": False, "why": "turned off"})
@@ -914,26 +925,37 @@ class _Trial:
         return None, _rounded(worst) if worst else None
 
     def timed(self, toggle: Callable[[bool], Any], exact: bool = False) -> tuple[float, float]:
-        """The act's median milliseconds without the switch and with it, timed in turns on the timed runs - for a switch
-        that keeps the outputs exactly (`exact`), each act's outputs held to what they were checked against
-        (turns' `held`)."""
+        """The act's median milliseconds without the switch and with it, timed in turns on the timed runs until it is
+        seen that the switch is not to be kept (_hopeless) - for a switch that keeps the outputs exactly (`exact`), each
+        act's outputs held to what they were checked against (turns' `held`)."""
         before, after = self.turns([lambda: toggle(False), lambda: toggle(True)],
-                                   held=self._reference if exact else None)
+                                   held=self._reference if exact else None, until=self._hopeless)
         return before, after
 
-    def turns(self, arms: list, held: Optional[list] = None) -> list[float]:
+    def _hopeless(self, times: list) -> bool:
+        """Whether no act timed with a switch (the second of `times`) was min_speedup faster than any without it (the
+        first): their medians will not be."""
+        before, after = times
+        return max(before) < self.min_speedup * min(after)
+
+    def turns(self, arms: list, held: Optional[list] = None,
+              until: Callable[[list], bool] = lambda times: False) -> list[float]:
         """The act's median milliseconds with each of `arms` in place - each a callable that puts its own in place -
         timed in turns on the timed runs, so that a machine that slows or speeds up slows or speeds up each alike: a
         policy that keeps its episodes in rounds (_rounds), any other an act at a time, each arm on the same run.
         `held`: each run's outputs as the switch timed keeps them exactly (its reference), which the rounds hold every
-        act's outputs to; None for one that changes them, or a time with no switch to judge."""
+        act's outputs to; None for one that changes them, or a time with no switch to judge. `until`: whether the times
+        so far, each arm's, are enough - asked once each arm was timed three times, and on an act of each of the
+        sample's shapes (_shape)."""
         runs = [run for run in self.runs if run.timed]
         if self.around_pass is not None and any(run.timed for run in self.runs[:self.episode]):
-            return self._rounds(arms, held)
+            return self._rounds(arms, held, until)
+        shapes = [_shape(run.item) for run in runs]
+        each = 1 + max(map(shapes.index, shapes))              # the turns an act of every shape was timed in
         times: list = [[] for _ in arms]
         started = time.perf_counter()
         for k in range(TIMED):
-            if k >= 3 and time.perf_counter() - started > self.budget_s:
+            if k >= 3 and (time.perf_counter() - started > self.budget_s or k >= each and until(times)):
                 break
             run = runs[k % len(runs)]
             for arm, got in zip(arms, times):
@@ -941,7 +963,7 @@ class _Trial:
                 got.append(self.play(run)[1])
         return [statistics.median(got) for got in times]
 
-    def _rounds(self, arms: list, held: Optional[list]) -> list[float]:
+    def _rounds(self, arms: list, held: Optional[list], until: Callable[[list], bool]) -> list[float]:
         """turns() for a policy that keeps its episodes: rounds, each the sample's acts (the runs of one playing of it,
         each with its own seed) in their order in one episode, each timed act timed where it comes. For a switch that
         keeps the outputs exactly (`held`), the arms take the timed acts in turn, the next arm first each round, so that
@@ -950,8 +972,9 @@ class _Trial:
         (_Apart), as its episode's state would part from what the other arm is timed on. For one that changes them,
         each arm plays the round's episode whole in turn, so that no episode is played part with it and part without.
         The budget is read at a round's end alone: no round begun past it once three are timed and each arm at least
-        three times, and none once each arm is timed TIMED times. An act that is not timed (_model_runs: answered from a
-        queue) is played in its place, untimed, with its own seed, so each act's state is the one it was checked in.
+        three times, and none once each arm is timed TIMED times or, each act timed with each arm, `until` says so. An
+        act that is not timed (_model_runs: answered from a queue) is played in its place, untimed, with its own seed,
+        so each act's state is the one it was checked in.
         WHY the arms in turn within one episode: it times each arm as often as two episodes an arm would at half the
         acts, and a machine that slows or speeds up does so for both arms alike, act by act."""
         lineup = list(enumerate(self.runs[:self.episode]))      # the sample's acts in their order, each its place
@@ -987,6 +1010,8 @@ class _Trial:
             rounds += 1
             least = min(len(got) for got in times)
             if rounds >= 3 and least >= 3 and (least >= TIMED or time.perf_counter() - started > self.budget_s):
+                break
+            if rounds % len(arms) == 0 and least >= 3 and until(times):
                 break
         return [statistics.median(got) for got in times]
 
@@ -1218,7 +1243,10 @@ class _Trial:
         from . import xla
 
         before = [place.get() for place in found.jitted]
-        after = [xla.Buffered(place.value, options) for place in found.jitted]
+        try:
+            after = [xla.Buffered(place.value, options) for place in found.jitted]
+        except xla.JitConfigurationUnavailable as exc:
+            return self._off(name, str(exc))
 
         def toggle(on: bool) -> None:
             for place, old, new in zip(found.jitted, before, after):
@@ -1347,6 +1375,15 @@ class _Trial:
         own = [row for row in rows if self.calls.replays(row["path"]) or self.moved().get(row["path"])]
         return [row for row in rows if row not in own], own
 
+    def _as_the_first(self) -> bool:
+        """Whether no act of the sample takes more calls than its first, whose calls are the ones timed (Calls): none of
+        its modules called more often, on an observation of other shapes (_shape). A memory that is short at first takes
+        little of that act, and may take most of every other."""
+        first, *rest = ({path: row["calls"] for path, row in act.items()} for act in self.census.acts)
+        shapes = {_shape([*map(_answered, run.item)] if self.batched else _answered(run.item))
+                  for run in self.runs if run.timed}
+        return len(shapes) == 1 and all(n <= first.get(path, 0) for act in rest for path, n in act.items())
+
     def _beside_compiled(self, why: str) -> str:
         """`why` nothing is left to try, with what the policy compiled itself, which is left as it is."""
         paths = list(self.compiled)
@@ -1358,22 +1395,30 @@ class _Trial:
     def whole_graph(self, names: dict, graphs, capture, modules: set) -> dict:
         """The outermost calls a run makes into the model, tried one at a time as a whole graph: the first whose
         outputs stay the same and whose act is faster than with the modules alone stays on - or, of calls made beside
-        it, none within the other, the one whose act is the fastest."""
+        it, none within the other, the one whose act is the fastest. Not tried: a call within one that is on, or that
+        was timed with a graph for each of its shapes, which took off the act what one of this call would; and one that
+        takes less of the act than has to be saved, where no act takes more calls than the one timed (_as_the_first)."""
         if self.census.idle:
             return self._off("whole_graph", ON_CPU)
         rows = [row for row in self.calls.outermost(most=None) if row["path"] not in modules]
         own = [row for row in rows if self.calls.replays(row["path"])]
         may = [row for row in rows if row not in own and row["path"] in self.moved()]
         whys = [f"{row['path']} {why}" for row in may if (why := self.moved()[row["path"]])]
-        tried = [row for row in may if not self.moved()[row["path"]]][:WHOLE_TRIES]
-        if not tried:
+        free = [row for row in may if not self.moved()[row["path"]]]
+        if not free:
             return self._off("whole_graph", "; ".join(whys) or (REPLAYS.format(own[0]["path"]) if own else
                              self._beside_compiled("the model's calls were not found")))
+        act_ms, tries, measured = self.now_ms or 0.0, 0, set()       # act_ms: 0 where it was not timed yet
+        # what a graph has to take off it: 0, so that each is tried, where the first act's calls say nothing of the rest
+        saves = act_ms - act_ms / max(1.0, self.min_speedup) if self._as_the_first() else 0.0
         passed, best = [], None                   # best: the fastest of those that `passed`: its graphs and verdict
-        for row in tried:
+        for row in free:
             path = row["path"]
-            if any(outer in row["within"] for outer in passed):
-                continue                              # replayed with it already
+            if row["ms"] < saves or not measured.isdisjoint(row["within"]):
+                continue
+            if tries == WHOLE_TRIES:
+                break
+            tries += 1
             installed = graphs.install(names, [path], say=_quiet, capture=capture, whole=True)
             graphed = installed.get(path)
             if graphed is None:
@@ -1399,6 +1444,9 @@ class _Trial:
                 continue
             result = self.verdict("whole_graph", toggle, {"call": path}, f"{path}, one graph a run",
                                   kept=lambda graphed=graphed: None if graphed.graphs else _why_none(graphed))
+            told = graphed.report()
+            if result["on"] or "speedup" in result and not told["eager"] and not told["unkeyed"]:
+                measured.add(path)                    # a graph answered each act it was timed on
             if result["on"]:
                 passed.append(path)
                 slower = best
@@ -1413,7 +1461,9 @@ class _Trial:
             whys.append(f"{path}: {result['why']}")
             graphs.uninstall(names, [path])
         if best is None:
-            return self._off("whole_graph", "; ".join(whys))
+            return self._off("whole_graph", "; ".join(whys) or (
+                f"no call left to try takes the {saves:.1f} of the act's {act_ms:.1f} ms that its graph would have to "
+                "save"))
         graphed, result = best
         graphed.on, self.now_ms = True, result["act_ms"]["after"]
         if len(passed) > 1:
@@ -1603,18 +1653,13 @@ def _namespace(policy: Any) -> dict[str, Any]:
     the policy's infer, bound to the policy)."""
     import functools
 
+    from .xla import names_of
+
     out: dict[str, Any] = {}
 
     def add(name: str, value: Any) -> None:
         if value is not None and not isinstance(value, (types.ModuleType, type)) and not inspect.isroutine(value):
             out.setdefault(name, value)
-
-    def names_of(code: types.CodeType) -> set[str]:
-        found = set(code.co_names)
-        for const in code.co_consts:
-            if isinstance(const, types.CodeType):
-                found |= names_of(const)                   # a comprehension's or a lambda's, inside it
-        return found
 
     def take(name: str, value: Any, left: int) -> None:
         """One value the policy's code holds: a function walked, a bound method's object added under its name and its
@@ -1699,6 +1744,22 @@ def _after_itself(example: Any) -> Any:
     (seq.serve_local's: {"calls": the calls up to its act}); any other example, as it is."""
     calls = example.get("calls") if isinstance(example, dict) else None
     return {**example, "calls": [*calls, ("act",), *calls]} if isinstance(calls, list) else example
+
+
+def _answered(example: Any) -> Any:
+    """What an act of the example answers: the last of the calls up to it (_after_itself's), or the example itself."""
+    calls = example.get("calls") if isinstance(example, dict) else None
+    return calls[-1:] if isinstance(calls, list) else example
+
+
+def _shape(value: Any) -> str:
+    """What tells one example's shapes from another's: its structure, each array's dtype and shape, and any other value
+    itself, a prompt's words among them, whose number is a shape too - but a joint's float and a frame's bytes."""
+    def of(leaf: Any) -> Any:
+        if hasattr(leaf, "dtype") and hasattr(leaf, "shape"):
+            return str(leaf.dtype), tuple(leaf.shape)
+        return type(leaf) if isinstance(leaf, (float, bytes)) else leaf
+    return repr({path: of(leaf) for path, leaf in _leaves(value).items()})
 
 
 def _digest(value: Any) -> str:

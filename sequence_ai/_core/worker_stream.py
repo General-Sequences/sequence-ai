@@ -61,7 +61,7 @@ from . import compress as _compress
 from . import msgpack_io as _msgpack
 from . import own_server as _own
 from . import proxy as _proxy
-from .climb import PAUSE_KEPT_S, Climb
+from .climb import PAUSE_KEPT_S, STILL_S, Climb
 from .rid import HEADER as _RID_HEADER
 
 PATH = "/stream"
@@ -73,6 +73,8 @@ AFTER = "seq.after"
 AGAIN = "seq.again"
 
 ENDS = "seq.ends"
+
+ENDS_BY = "seq.ends_by"
 
 
 
@@ -500,7 +502,9 @@ class _Told(NamedTuple):
     shut: bool = False
 
 
+
     held: str = ""
+    room: int = 0
 
 
 
@@ -522,7 +526,7 @@ def _tcp_info(sock: socket.socket) -> _Told:
     if mac:
         takes, room, has = at(24), at(28), at(32)
         return _Told(at(44) * 1000, shut=room < at(16),
-                     held="" if has < min(takes, room) else "line" if takes < room else "end")
+                     held="" if has < min(takes, room) / 2 else "line" if takes < room else "end", room=room)
     least = at(148)
     of_time = [at(byte, "Q") for byte in (160, 168, 176)] if len(said) >= 184 else (0, 0, 0)
     return _Told(at(68), least if least < 0xFFFFFFFF else 0, *of_time, at(16), at(24), at(28), at(192))
@@ -563,6 +567,8 @@ class WorkerStream:
 
 
     left = False
+
+    timed_at = -math.inf
 
     def __init__(self, sock: socket.socket, said: dict, rest: bytes = b"", *, quiet_s: Optional[float] = None,
                  on_quiet: Optional[Callable[[], None]] = None, on_push: Optional[Callable[[dict], None]] = None,
@@ -616,7 +622,7 @@ class WorkerStream:
         self._put, self._record, self._count = 0, _record_adds(sock), threading.Lock()
 
 
-        self._held_at, self._held_s = 0.0, (0.0, 0.0)
+        self._held_at, self._held_s, self._widest = 0.0, (0.0, 0.0), 0
         self._before: deque = deque(maxlen=1024)
         self._took_to = 0.0
 
@@ -705,11 +711,14 @@ class WorkerStream:
                 self._bulk = deque(entry for entry in self._bulk if entry[0] is not pending)
                 self._room.notify_all()
 
-    def answer(self, pending: _Pending, *, write_s: float, read_s: Optional[float]) -> tuple[int, list, bytes]:
+    def answer(self, pending: _Pending, *, write_s: float, read_s: Optional[float],
+               ends_by: Optional[float] = None) -> tuple[int, list, bytes]:
         """The answer to `pending`: (status, headers, body). Unwritten when it was not begun within `write_s` - then it
         is never written, but where it is a question, which says something however late (asked_there) - or the stream
         ended before it was; StreamClosed when the stream ended after it was written; TimeoutError when, written, it was
         not answered within `read_s` (None: as long as it takes)."""
+        if ends_by is not None:
+            write_s = min(write_s, ends_by - time.monotonic())
         if not pending.sent.wait(max(0.0, write_s)):
             with self._lock:
                 if not pending.begun:
@@ -717,10 +726,10 @@ class WorkerStream:
                         pending.dropped = True
                         self._waiting.pop(pending.number, None)
                     raise Unwritten("the stream did not write it in time")
-            pending.sent.wait(read_s)
+            pending.sent.wait(read_s if ends_by is None else max(0.0, ends_by - time.monotonic()))
         if pending.error is not None and not pending.begun:
             raise Unwritten(str(pending.error))
-        if not pending.done.wait(read_s):
+        if not pending.done.wait(read_s if ends_by is None else max(0.0, ends_by - time.monotonic())):
             with self._lock:
                 if pending not in self._questions:
                     self._waiting.pop(pending.number, None)
@@ -883,11 +892,43 @@ class WorkerStream:
         with self._count:
             return unwritten + _kernel_holds(self._sock)
 
-    def to_come(self) -> int:
+    def to_come(self, upto: Optional[int] = None) -> int:
         """The bytes handed over here that are not with its worker, as far as that said: what another connection would
-        have to bring from the first."""
+        have to bring from the first. Of the first `upto` written here alone, with that."""
         with self._lock:
-            return self._out_bytes + len(self._buf) + self._wrote - self._came[-1][1]
+            queued = self._out_bytes + len(self._buf) + self._wrote if upto is None else upto
+            return max(0, queued - self._came[-1][1])
+
+    def went(self, since: float) -> float:
+        """The bytes a second that came there `since` then, as far as it was heard to have them. 0 with fewer than PART_BYTES
+        of them: a question's, there at once, say how far its worker is and nothing of how fast a picture goes."""
+        with self._lock:
+            return self._since_then(since)[0]
+
+    def _since_then(self, since: float) -> tuple[float, float, int]:
+        """(went(since), when more last came, and how many bytes had come by `since`). Under self._lock."""
+        (last, came), had = self._came[-1], next(
+            (upto for at, upto in reversed(self._came) if at <= since), self._came[0][1])
+        return (came - had) / (last - since) if came - had >= PART_BYTES else 0.0, last, had
+
+    def pace(self, since: float) -> float:
+        """The bytes a second that came there `since` then (went): it may have been a quick line before. At most what goes
+        before a ping that is STILL_S past its time, by now. 0 where neither says so."""
+        due, now = self.silent_s() >= STILL_S, time.monotonic()
+        with self._lock:
+            went, _, had = self._since_then(since)
+            asked = self._before[0][1] - had if due and self._before else 0
+        return min((bps for bps in (went, asked / max(1e-3, now - since)) if bps > 0.0), default=0.0)
+
+    def most(self, since: float) -> float:
+        """The bytes a second that come there `since` then, at most: as far as it was heard to have them, or what goes
+        before the next ping, by now. What came seconds ago says nothing of what a slow line brought since: the pings of
+        a large post are twice as far apart each time (_asks_behind)."""
+        now = time.monotonic()
+        with self._lock:
+            went, last, had = self._since_then(since)
+            before = self._before[0][1] if self._before else self._wrote + len(self._buf)
+        return went if went and last - since >= now - last else max(went, (before - had) / max(1e-3, now - since))
 
     def loaded(self) -> bool:
         """Whether those are PART_BYTES or more. WHY not how long they take: what the line carried till now says nothing
@@ -912,10 +953,15 @@ class WorkerStream:
         return (self.to_bring(), self.passed_on(), busy_s, shut_s, told.trip_us / 1e6) if busy_s else None
 
     def _holds_now(self) -> tuple:
-        """macOS: the time since the last look, counted as held up by what holds more up now (under self._count)."""
-        now, held, (busy_s, shut_s) = time.monotonic(), _tcp_info(self._sock).held, self._held_s
-        took = now - (self._held_at or now)
-        self._held_at, self._held_s = now, (busy_s + took * bool(held), shut_s + took * (held == "end"))
+        """macOS: the time since the last look, counted as held up by what holds more up now (under self._count) - by
+        the other end only where that has half the room it ever had, or less: it has bytes there that it did not read.
+        WHY not wherever as much is on its way as it has room for: so it is on any line whose own buffers take that
+        much, to an end that reads all of it at once. A line of 7 MB/s, its round trip 30 ms, then 280 under a camera of
+        twice that, was measured never, and a robot's first act waited for half a minute."""
+        now, told, (busy_s, shut_s) = time.monotonic(), _tcp_info(self._sock), self._held_s
+        took, self._widest = now - (self._held_at or now), max(self._widest, told.room)
+        shut = told.held == "end" and told.room <= self._widest / 2
+        self._held_at, self._held_s = now, (busy_s + took * bool(told.held), shut_s + took * shut)
         return self._held_s
 
     def delivered(self) -> int:
@@ -1119,7 +1165,8 @@ class WorkerStream:
         except StreamClosed as exc:
             raise Unwritten(str(exc)) from None
         try:
-            status, said, content = self.answer(pending, write_s=write_s, read_s=read_s)
+            status, said, content = self.answer(pending, write_s=write_s, read_s=read_s,
+                                                ends_by=request.extensions.get(ENDS_BY))
         except StreamClosed as exc:
             raise httpx.ReadError(f"the stream to the worker ended: {exc}", request=request) from None
         except TimeoutError:
@@ -1429,10 +1476,10 @@ class WorkerStream:
                         pending._event("started")
             try:
                 with self._count:
-                    sent = self._sock.send(self._buf[:_WRITE_BYTES])
-                    self._put += sent + self._record * -(-sent // _RECORD_BYTES)
                     if self._held_at:
                         self._holds_now()
+                    sent = self._sock.send(self._buf[:_WRITE_BYTES])
+                    self._put += sent + self._record * -(-sent // _RECORD_BYTES)
             except (ssl.SSLWantWriteError, ssl.SSLWantReadError, BlockingIOError):
                 self._no_room = True
                 return

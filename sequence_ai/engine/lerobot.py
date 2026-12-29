@@ -99,12 +99,14 @@ class Episodes:
 
     def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int,
                  cameras: Optional[Mapping[str, str]] = None, action_column: str | None = None,
-                 state_column: str | None = None, camera_columns: set[str] | None = None) -> None:
+                 state_column: str | None = None, camera_columns: set[str] | None = None,
+                 videos: bool = True) -> None:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
         `cameras`: {the name the policy, or the arm it is read with, has for a camera: the dataset's own for it}, for
         those it is read under another name (default: none). `camera_columns` gives the views that the policy reads,
-        defaulting to all. InvalidRequest, saying why, for a folder that is no
-        dataset, one whose rate `hz` does not divide, one with no episode to train on, or no such camera."""
+        defaulting to all. `videos=False`: of one whose videos are not here, everything but them. InvalidRequest, saying
+        why, for a folder that is no dataset, one whose rate `hz` does not divide, one with no episode to train on, or
+        no such camera."""
         self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
         self.fps, features = float(self.info["fps"]), self.info["features"]
@@ -122,7 +124,7 @@ class Episodes:
             raise InvalidRequest(f"{folder} has {no_action(features)}")
         with _reading(self.folder):
             self._sent = self._sent_as()
-            self._read(features, state_column=state_column, camera_columns=camera_columns)
+            self._read(features, state_column=state_column, camera_columns=camera_columns, videos=videos)
             for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
                 values = self.numbers[column]
                 self.numbers[column] = values.reshape(len(values), *self._sent[column].get("shape", values.shape[1:]))
@@ -170,13 +172,21 @@ class Episodes:
         """Whether each start has `length` observations at the policy's rate before its episode ends."""
         return frames + (length - 1) * self.stride < self.end[self.episode[frames]]
 
-    def example(self, i: int, observation_chunk_len: int | None = None) -> dict:
-        """One example, with the starting observation or the requested complete window."""
+    def example(self, i: int, observation_chunk_len: int | None = None, *,
+                observation_offsets: Sequence[int] | None = None, action_chunk_start: int = 0) -> dict:
+        """One example, with the center observation, a complete window or padded offsets."""
         episode = int(self.episode[i])
-        steps = i + np.arange(self.horizon) * self.stride
-        last = int(self.end[episode]) - 1
-        there = np.minimum(steps, last)
-        if observation_chunk_len is None:
+        first, last = int(self.start[episode]), int(self.end[episode]) - 1
+        steps = i + (action_chunk_start + np.arange(self.horizon)) * self.stride
+        there = np.clip(steps, first, last)
+        extra = {}
+        if observation_offsets is not None:
+            history = i + np.asarray(observation_offsets) * self.stride
+            frames = np.clip(history, first, last).tolist()
+            held = {frame: self._observation(frame) for frame in dict.fromkeys(frames)}
+            observation = stack.stack([held[frame] for frame in frames])
+            extra["observation_mask"] = (history >= first) & (history <= last)
+        elif observation_chunk_len is None:
             observation = self._observation(i)
         else:
             stop = i + observation_chunk_len * self.stride
@@ -184,8 +194,9 @@ class Episodes:
                 raise InvalidRequest(f"{self.folder}: this example needs {observation_chunk_len:,} observations "
                                      "within its episode")
             observation = stack.stack([self._observation(frame) for frame in range(i, stop, self.stride)])
-        return {"observation": observation, "actions": self.action[there], "mask": steps <= last,
+        return {"observation": observation, "actions": self.action[there], "mask": (steps >= first) & (steps <= last),
                 "success": bool(self.success[episode]), "intervention": self.intervention[there],
+                **extra,
                 **({"columns": {name: held[there] for name, held in self.handed.items()}} if self.handed else {})}
 
     def _observation(self, i: int) -> Any:
@@ -230,14 +241,17 @@ class Episodes:
         """The frames of its successes, by their numbers."""
         return np.flatnonzero(self.success[self.episode])
 
-    def learned(self, skip_idle: bool = False) -> Learned:
+    def learned(self, skip_idle: bool = False, *, action_chunk_start: int = 0) -> Learned:
         """What a policy learns of it: of a success, or an episode that has no label, every step; where a person took
         over in it, only those from which they drove the whole chunk, as the policy's own are what they corrected.
         `skip_idle`: none before the episode's robot moves."""
-        hand, last, driven = self.intervention, self.end[self.episode] - 1, np.ones(len(self), bool)
-        for step in range(self.horizon if hand.any() else 0):
-            at = np.arange(len(self)) + step * self.stride
-            driven &= hand[np.minimum(at, last)] | (at > last)      # past the episode's end there is nothing to drive
+        hand, driven = self.intervention, np.ones(len(self), bool)
+        if hand.any():
+            centers = np.arange(len(self))
+            first, end = self.start[self.episode], self.end[self.episode]
+            for step in range(action_chunk_start, action_chunk_start + self.horizon):
+                at = centers + step * self.stride
+                driven &= hand[np.clip(at, first, end - 1)] | (at < first) | (at >= end)
         # one that a person drove from end to end is a demonstration
         took = self.success & np.logical_or.reduceat(hand, self.start) & ~np.logical_and.reduceat(hand, self.start)
         won, taken = self.success[self.episode], took[self.episode]
@@ -249,19 +263,22 @@ class Episodes:
                        int((frames & taken).sum()), int(time[-1]) - len(np.unique(time[frames & hand])),
                        int((~self.success).sum()))
 
-    def acted(self, among: np.ndarray) -> np.ndarray:
+    def acted(self, among: np.ndarray, *, action_chunk_start: int = 0) -> np.ndarray:
         """The frames whose actions the examples `among` hold, by their numbers."""
-        held, last = np.zeros(len(self), bool), self.end[self.episode[among]] - 1
-        for step in range(self.horizon):
+        held, episodes = np.zeros(len(self), bool), self.episode[among]
+        first, end = self.start[episodes], self.end[episodes]
+        for step in range(action_chunk_start, action_chunk_start + self.horizon):
             at = among + step * self.stride
-            held[at[at <= last]] = True
+            held[at[(first <= at) & (at < end)]] = True
         return np.flatnonzero(held)
 
-    def steps(self, among: np.ndarray) -> tuple:
+    def steps(self, among: np.ndarray, *, action_chunk_start: int = 0) -> tuple:
         """(the frame whose action each step of the examples `among` is, by its number, an example a row: past its
-        episode's end, the last; whether each example has all of its steps before that)."""
-        at, last = among[:, None] + np.arange(self.horizon) * self.stride, self.end[self.episode[among]][:, None] - 1
-        return np.minimum(at, last), at[:, -1] <= last[:, 0]
+        episode's edge, its nearest frame; whether each example has all of its steps within the episode)."""
+        at = among[:, None] + (action_chunk_start + np.arange(self.horizon)) * self.stride
+        episodes = self.episode[among]
+        first, last = self.start[episodes], self.end[episodes] - 1
+        return np.clip(at, first[:, None], last[:, None]), (at[:, 0] >= first) & (at[:, -1] <= last)
 
     def columns(self) -> dict:
         """The numbers of every frame but its maps', a frame a row: {where an example has them, its keys in order:
@@ -330,7 +347,7 @@ class Episodes:
 
     # --- the numbers of every frame ---------------------------------------------------------------------------------
     def _read(self, features: dict, *, state_column: str | None = None,
-              camera_columns: set[str] | None = None) -> None:
+              camera_columns: set[str] | None = None, videos: bool = True) -> None:
         with_numpy()
         try:
             import pyarrow as pa
@@ -339,7 +356,7 @@ class Episodes:
             raise MissingPackage("a LeRobot dataset is parquet files, which pyarrow reads",
                                  hint="pip install 'sequence-ai[train]'") from None
 
-        found = check(self.folder, action_column=self.action_column, state_column=state_column,
+        found = check(self.folder, videos=videos, action_column=self.action_column, state_column=state_column,
                       camera_columns=camera_columns)
         self.left_out, self.unread, self._between = found.left_out(), found.unread, found.between
         own = observed(features)
@@ -381,6 +398,7 @@ class Episodes:
         self.episode = np.repeat(np.arange(len(self.start)), self.end - self.start)
         self.tasks, self._episodes = found.tasks, found.said
         self.unasked = [n for n in found.unasked() if n not in self.left_out]      # the episodes that say none
+        self.still = found.still()
         self._own_index = index[self.start]                                 # each episode's number in the dataset
         waits = np.array([found.idle[int(e)] for e in self._own_index])
         self.waits_s = waits / self.fps                                     # how long each one's robot stands at first
@@ -456,17 +474,21 @@ class Episodes:
         return out
 
     # --- its pictures ------------------------------------------------------------------------------------------------
+    shrinks: Mapping[str, Callable] = {}    # {a camera: what makes of its picture the smaller one that is learned from}
+
     def _picture(self, camera: str, episode: int, i: int) -> np.ndarray:
         """Frame i of `camera`, (height, width, 3) uint8; of a depth camera's pictures, (height, width) distances."""
-        kept, name = _files().kept, (self.folder, camera, i)
+        kept, name, shrink = _files().kept, (self.folder, camera, i), self.shrinks.get(camera)
         picture = None if kept is None else kept.get(name)
         if picture is not None:
             return picture
         still = self.info["features"][camera]["dtype"] == "image"
         held = self._still(camera, i) if still else self._frame(camera, episode, i, kept)
+        if shrink is not None:
+            held = shrink(held if still else _rgb(held))
         if kept is not None:
             kept.keep(name, held)
-        return held if still else _rgb(held)
+        return held if isinstance(held, np.ndarray) else _rgb(held)
 
     def _frame(self, camera: str, episode: int, i: int, kept: Optional[_Kept]) -> Any:
         """Frame i of a camera's video, as it is decoded; `kept` is given those before it that it is decoded from."""
@@ -481,7 +503,7 @@ class Episodes:
 
         def passed(frame: Any, before: int) -> None:
             if i - before >= self.start[episode]:
-                kept.keep((self.folder, camera, i - before), frame)
+                kept.keep((self.folder, camera, i - before), frame, self.shrinks.get(camera))
 
         with _reading(path), _files().video(path) as video:
             if own in self._between:
@@ -567,10 +589,16 @@ class Together:
             fit[its] = part.observations_fit(frames[its] - first, length)
         return fit
 
-    def example(self, i: int, observation_chunk_len: int | None = None) -> dict:
+    def example(self, i: int, observation_chunk_len: int | None = None, *,
+                observation_offsets: Sequence[int] | None = None, action_chunk_start: int = 0) -> dict:
         """The example of frame `i` among all of theirs (Episodes.example)."""
         part = int(np.searchsorted(self.ends, i, side="right"))
-        example = self.parts[part].example(i - (int(self.ends[part - 1]) if part else 0), observation_chunk_len)
+        window = {
+            **({"observation_offsets": observation_offsets} if observation_offsets is not None else {}),
+            **({"action_chunk_start": action_chunk_start} if action_chunk_start else {}),
+        }
+        example = self.parts[part].example(i - (int(self.ends[part - 1]) if part else 0), observation_chunk_len,
+                                          **window)
         if self.untold is not None:
             example["observation"]["task"] = self.untold
         return example
@@ -610,23 +638,26 @@ class Together:
         """How long the robot of each episode stands before it moves, in seconds."""
         return np.concatenate([p.waits_s for p in self.parts])
 
-    def learned(self, skip_idle: bool = False) -> Learned:
+    def learned(self, skip_idle: bool = False, *, action_chunk_start: int = 0) -> Learned:
         """What a policy learns of each (Episodes.learned)."""
-        each = [p.learned(skip_idle) for p in self.parts]
+        shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+        each = [p.learned(skip_idle, **shift) for p in self.parts]
         return Learned(np.concatenate([one.frames + first for one, first in zip(each, [0, *self.ends])]),
                        *(sum(counts) for counts in zip(*(one[1:] for one in each))))
 
-    def acted(self, among: np.ndarray) -> np.ndarray:
+    def acted(self, among: np.ndarray, *, action_chunk_start: int = 0) -> np.ndarray:
         """The frames whose actions the examples `among` hold, by their numbers."""
-        return np.concatenate([p.acted(among[(among >= first) & (among < end)] - first) + first
+        shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+        return np.concatenate([p.acted(among[(among >= first) & (among < end)] - first, **shift) + first
                                for p, first, end in zip(self.parts, [0, *self.ends], self.ends)])
 
-    def steps(self, among: np.ndarray) -> tuple:
+    def steps(self, among: np.ndarray, *, action_chunk_start: int = 0) -> tuple:
         """The frame whose action each step of the examples `among` is, and which have them all (Episodes.steps)."""
         out, whole = np.empty((len(among), self.horizon), int), np.empty(len(among), bool)
+        shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
         for p, first, end in zip(self.parts, [0, *self.ends], self.ends):
             its = (among >= first) & (among < end)
-            at, whole[its] = p.steps(among[its] - first)
+            at, whole[its] = p.steps(among[its] - first, **shift)
             out[its] = at + first
         return out, whole
 
@@ -637,35 +668,46 @@ class Together:
                                       ).encode()).hexdigest()[:32]
 
 
-def held_out(data: Any, count: int, skip_idle: bool = False) -> np.ndarray:
+def held_out(data: Any, count: int, skip_idle: bool = False, these: Sequence[str] = (), *,
+             action_chunk_start: int = 0) -> np.ndarray:
     """`count` episodes of `data` (Episodes, or Together) to keep out of a training and test what it learned on, by
     their places among its own: evenly spaced among those that are learned from end to end (`skip_idle`: from where
     their robot moves) and are there once, so that each part of it has its share of them, and the same at every call.
+    `these` of them, by their digests, before any other, where they are such.
     InvalidRequest where that leaves none of those to learn, or for a dataset named twice, which has none there once."""
     parts = getattr(data, "parts", ())
     if len({part.fingerprint() for part in parts}) < len(parts):
         raise InvalidRequest("--hold-out, and one dataset is named twice: an episode held out of the one would be "
                              "learned from the other. Name it once")
     moving = ~data.idle if skip_idle else slice(None)
-    learned, whole = (np.bincount(data.episode[frames], minlength=data.episodes)
-                      for frames in (data.learned(skip_idle).frames, moving))
+    shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
+    learned = data.learned(skip_idle, **shift).frames
+    learned, whole = (np.bincount(data.episode[frames], minlength=data.episodes) for frames in (learned, moving))
     once = _there_once(data)
-    these = np.flatnonzero((learned == whole) & (learned > 0) & once)
-    if count >= len(these):
-        raise InvalidRequest(f"--hold-out {count:,} leaves nothing to learn from: {len(these):,} of its "
+    fit = np.flatnonzero((learned == whole) & (learned > 0) & once)
+    if count >= len(fit):
+        raise InvalidRequest(f"--hold-out {count:,} leaves nothing to learn from: {len(fit):,} of its "
                              f"{data.episodes:,} episodes are learned from end to end"
                              f"{'' if once.all() else ' and there once'}, and it takes from those")
-    return these[(2 * np.arange(count) + 1) * len(these) // (2 * count)]
+    known = digests(data) if these else ()
+    kept = np.array([e for e in fit if these and known[e] in these][:count], fit.dtype)
+    rest, more = np.setdiff1d(fit, kept), count - len(kept)
+    return np.union1d(kept, rest[(2 * np.arange(more) + 1) * len(rest) // (2 * more)] if more else kept)
 
 
 def _there_once(data: Any) -> np.ndarray:
     """Whether each episode of `data` is there once. One whose numbers another has too, every frame the same - a take
     copied, or one of a dataset merged into another that is named beside it - is learned from there."""
-    columns, ends = list(data.columns().values()), np.cumsum(np.bincount(data.episode, minlength=data.episodes))
-    told = [hashlib.sha256(b"".join(c[first:end].tobytes() for c in columns)).hexdigest()
-            for first, end in zip([0, *ends], ends)]
-    _, same, times = np.unique(told, return_inverse=True, return_counts=True)
+    _, same, times = np.unique(digests(data), return_inverse=True, return_counts=True)
     return times[same] == 1
+
+
+def digests(data: Any) -> list[str]:
+    """What tells each episode of `data` from any other, by the numbers recorded in every frame of it: the same wherever
+    it lies, in whichever dataset."""
+    columns, ends = list(data.columns().values()), np.cumsum(np.bincount(data.episode, minlength=data.episodes))
+    return [hashlib.sha256(b"".join(c[first:end].tobytes() for c in columns)).hexdigest()[:12]
+            for first, end in zip([0, *ends], ends)]
 
 
 def numbered(data: Any, episodes: Sequence[int]) -> list:
@@ -677,7 +719,17 @@ def numbered(data: Any, episodes: Sequence[int]) -> list:
     return out
 
 
-def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
+def places(data: Any, held: Sequence[Sequence[int]]) -> Optional[list[int]]:
+    """The episodes of `data` that its datasets number as `held` says (numbered), by their places in it; None where it
+    has other datasets, or not all of those."""
+    parts, out, first = getattr(data, "parts", [data]), [], 0
+    for part, numbers in zip(parts, held):
+        out += [first + int(e) for e in np.flatnonzero(np.isin(part._own_index, numbers))]
+        first += part.episodes
+    return out if len(parts) == len(held) and len(out) == sum(map(len, held)) else None
+
+
+def stats(data: Any, among: Optional[np.ndarray] = None, *, action_chunk_start: int = 0) -> dict:
     """The statistics of `data`'s numbers (Episodes, or Together) over the examples `among` (None: all), nested as an
     example's observation is, with the actions' of every step of their chunks: {"observation.state": {"mean", "std",
     "min", "max", "q01", "q99"}, ..., "actions": {...}}, each an array of a frame's own shape. Nested the same under
@@ -685,6 +737,7 @@ def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
     an example is handed less that number as the example has it. And under "relative_actions_by_step" those of each such
     step apart, a row a step, over the examples whose every step is in their episode: not there where none is."""
     columns, out = data.columns(), {}
+    shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
 
     def put(at: Sequence, held: dict) -> None:
         holder = out
@@ -693,7 +746,7 @@ def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
         holder[at[-1]] = held
 
     for at, values in columns.items():
-        frames = among if among is None or at != ("actions",) else data.acted(among)
+        frames = among if among is None or at != ("actions",) else data.acted(among, **shift)
         put(at, _statistics(values if frames is None else values[frames]))
     actions = columns.pop(("actions",))
     alike = {at: seen for at, seen in columns.items() if seen.shape[1:] == actions.shape[1:]}
@@ -701,7 +754,7 @@ def stats(data: Any, among: Optional[np.ndarray] = None) -> dict:
     ours = {"relative_actions", "relative_actions_by_step"} - out.keys()
     if alike and ours:
         begins = np.arange(len(data)) if among is None else among
-        steps, whole = data.steps(begins)
+        steps, whole = data.steps(begins, **shift)
         for at, seen in alike.items():
             held = {"relative_actions": [], "relative_actions_by_step": []}
             # a number of theirs at a time: every step of every example of a large dataset is many
@@ -854,6 +907,7 @@ class _Kept:
     def __init__(self, room: int) -> None:
         """`room`: how many bytes of them there are at the most."""
         self.room, self.held, self.lock = room, {}, threading.Lock()
+        self.full: set = set()                          # (a dataset, its camera), of which one more found no room
         self.blocks: dict = {}                          # {the bytes of a picture: the block more go in, how many are}
 
     def get(self, name: tuple) -> Optional[np.ndarray]:
@@ -867,11 +921,14 @@ class _Kept:
         frame.colorspace, frame.color_range = colors
         return _rgb(frame)
 
-    def keep(self, name: tuple, held: Any) -> None:
-        """A picture kept as `name`, an array or a frame as it was decoded, where there is room."""
+    def keep(self, name: tuple, held: Any, shrink: Optional[Callable] = None) -> None:
+        """A picture kept as `name`, an array or a frame as it was decoded, where there is room: what `shrink` makes of
+        its shades, where that is what is learned from."""
         how: tuple = (None,)
-        if name in self.held:
+        if name in self.held or name[:2] in self.full:
             return
+        if shrink is not None:
+            held = shrink(_rgb(held))
         if not isinstance(held, np.ndarray):
             if held.width * held.height * 3 // 2 > self.room:
                 return
@@ -881,8 +938,11 @@ class _Kept:
             else:
                 held = _rgb(held)
         with self.lock:
-            place = None if name in self.held else self._place(held.nbytes)
+            if name in self.held:
+                return
+            place = self._place(held.nbytes)
             if place is None:
+                self.full.add(name[:2])
                 return
             self.held[name] = None                      # it is there once it has been copied, by this thread alone
         place = place.view(held.dtype).reshape(held.shape)

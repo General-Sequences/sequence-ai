@@ -99,6 +99,22 @@ def _camera(text: str) -> tuple[str, str]:
     return name, own
 
 
+def convert_args(p: argparse.ArgumentParser) -> None:
+    """What a command that makes a dataset of recordings is told of them, where they do not say it themselves."""
+    names = [lambda text: [name for name in text.split(",") if name], "NAME[,NAME]"]
+    p.add_argument("--task", default=None, metavar="WORDS",
+                   help="what the robot was asked to do, for recordings that do not say: \"open the cabinet\"")
+    p.add_argument("--fps", type=float, default=None,
+                   help="how many frames a second were kept, for recordings that do not say (ALOHA's own recorder: 50)")
+    p.add_argument("--action", type=names[0], default=None, metavar=names[1],
+                   help="the arrays the action is, joined in this order, for files that name them another way")
+    p.add_argument("--state", type=names[0], default=None, metavar=names[1], help="and those the robot's state is")
+    p.add_argument("--camera", action=_Cameras, type=_camera, default=None, metavar="NAME=ITS",
+                   help="a camera by the name it is to have, and its array: top=cam_high (repeat it for each; the others "
+                        "are left out)")
+    p.add_argument("--bgr", action="store_true", help="red and blue of its pictures are the other way round")
+
+
 class _Cameras(argparse.Action):
     """--camera, once for each name: of one said twice, one of the two would be passed by."""
 
@@ -249,6 +265,7 @@ waits until it can answer, observe() and act().
   data show <dataset>       what a LeRobot dataset holds, and which of its episodes cannot be trained on
   data label <dataset> ...  label its episodes, by their numbers, a success or a failure
   data export <recording>   a robot's recordings as a LeRobot v3.0 dataset, or JSON lines
+  data convert <folder>     recordings in HDF5 (ALOHA, robomimic, LIBERO, Isaac Lab) as a LeRobot v3.0 dataset
   arm check [folder]        whether a folder is an arm to push (@arm in arm.py, its URDF), or what keeps it from it
 
 Behind a proxy, every command and a robot's connection read HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY:
@@ -376,6 +393,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name", metavar="policy", help="the policy, by its name on your Inference page")
     p.add_argument("--task", metavar='"..."', help="what the arm should do, in words like the ones you recorded with "
                                                    "(default: the recordings' own)")
+    p.add_argument("--no-record", dest="record", action="store_false",
+                   help="keep nothing of what its cameras see. By default each try is kept on this computer alone, in "
+                        "~/<policy>-tries, to train on with your recordings")
 
     p = sub.add_parser("train", description="Train a folder's @sequence_ai.policy on this machine, by the loss and the "
                                             "optimizer its class has: @sequence_ai.loss(steps=, batch_size=) on the "
@@ -449,6 +469,17 @@ def build_parser() -> argparse.ArgumentParser:
     said = p.add_mutually_exclusive_group(required=True)
     said.add_argument("--success", action="store_true", help="the robot did what it was asked to")
     said.add_argument("--failed", action="store_true", help="it did not")
+    p = dsub.add_parser("convert", help="recordings in HDF5 (ALOHA, robomimic, LIBERO, Isaac Lab) as a dataset",
+                        description="Make a LeRobot v3.0 dataset of a robot's recordings: a folder of HDF5 files, one an "
+                                    "episode as ALOHA's and ACT's recorders write them, or many in a file as robomimic, "
+                                    "MimicGen, LIBERO and Isaac Lab do, or those a recorder of your own policy server "
+                                    "saved. It says what it takes for the action, the state and the cameras before it "
+                                    "begins, and which recordings are left out and why. Numbers and pictures go in as "
+                                    "your robot's program had them. Run again after a stop, or after recording more, it "
+                                    "converts only what is not there. Needs pip install 'sequence-ai[data]'.")
+    p.add_argument("recordings", nargs="+", help="the recordings: files, or folders holding them")
+    p.add_argument("-o", "--out", required=True, help="the folder to write the dataset to")
+    convert_args(p)
     p = dsub.add_parser("export", help="a robot's recordings as a LeRobot v3.0 dataset, or JSON lines",
                         description="Write the recordings named - files that a recorder of your own policy server "
                                     "saved (python -m sequence_ai.network.record), whatever they are called, or "

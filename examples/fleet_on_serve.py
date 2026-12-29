@@ -174,6 +174,10 @@ def run(seconds: float = 30.0, start: int = 7, robots: list = ROBOTS, times: dic
         driving = [pool.submit(drive, links[name], t0 + begins[name], until, counted_from, said[name], stop)
                    for name, _ in robots]
         for robot in driving:
+            # half a second at a time: the system may hand Ctrl+C to another thread, which ends no wait of this one's,
+            # and with no bound the robots would drive on till their time is up
+            while not robot.done():
+                concurrent.futures.wait([robot], timeout=0.5)
             robot.result()                                         # what a robot's loop raised, raised here
         token = os.environ.get("SEQ_SERVE_TOKEN")                  # serve() asks for it where it is set, /ping too
         server = httpx.get(f"http://127.0.0.1:{port}/ping",

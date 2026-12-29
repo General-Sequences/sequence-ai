@@ -103,6 +103,8 @@ class _Climbs:
     """An act on its way up every open line (climb.Climb of each): its worker's to answer once one has brought
     it."""
 
+    alone = False
+
     def __init__(self, stream: "LinesStream", each: list) -> None:
         self.stream, self._each = stream, each
 
@@ -262,7 +264,7 @@ class LinesStream:
             if not self.alive:
                 return
             for line in self._lines:
-                if not line.alive and not line.opening:
+                if not line.opening and not line.alive:
                     if line.stream is not None and line.why is None:
                         line.why = line.stream.why_closed
                     self._open(line, self._timeout_s)
@@ -489,7 +491,7 @@ class LinesStream:
                 first = next((own for own in over if own.exception() is None), None)
                 if first is not None:
                     break
-                left, waits = until - time.monotonic(), not all(own.done() for own in list(asked)[:at_first])
+                left, waits = until - time.monotonic(), any(own not in over for own in list(asked)[:at_first])
                 others = [line for line in self._open_lines() if act and left > 0
                           and all(line.stream is not on for _, on in asked.values())]
                 if any(not line.busy for line in others):
@@ -576,6 +578,10 @@ class LinesStream:
     def silent_s(self) -> float:
         return min((line.stream.silent_s() for line in self._open_lines()), default=0.0)
 
+    def trip_s(self) -> float:
+        """WorkerStream.trip_s, of the quickest line."""
+        return min((line.stream.trip_s() for line in self._open_lines()), default=0.0)
+
     def line_takes(self) -> float:
         """WorkerStream.line_takes, of the line that takes the most: 0 where one of them does not say."""
         each = [line.stream.line_takes() for line in self._open_lines()]
@@ -644,10 +650,11 @@ class LinesStream:
         if not sent:
             raise _stream.StreamClosed(self._closed or "no line is open")
 
-    def close(self, why: str = "the robot's side closed the stream") -> None:
-        self._end(why)
+    def close(self, why: str = "the robot's side closed the stream", *, cut: bool = False) -> None:
+        """WorkerStream.close, of each line."""
+        self._end(why, cut=cut)
 
-    def _end(self, why: str) -> None:
+    def _end(self, why: str, *, cut: bool = False) -> None:
         with self._lock:
             if self._closed is not None:
                 return
@@ -655,7 +662,7 @@ class LinesStream:
             streams = [line.stream for line in self._lines if line.stream is not None]
             self._lacks.notify_all()
         for stream in streams:
-            stream.close(why)
+            stream.close(why, cut=cut)
         self._pool.shutdown()
 
     def stats(self) -> list:

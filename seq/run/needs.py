@@ -13,7 +13,7 @@ count is 360/4095 of a degree, or 200 over the counts of its own range (units_of
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
@@ -23,6 +23,15 @@ from seq.run.robot import Halt, Picture
 DEGREES = "degrees"
 PERCENT = "-100 to 100"
 _COUNT = 360 / 4095
+
+
+@dataclass(frozen=True)
+class Turn:
+    """Of a joint that its robot counts within one turn and starts over, and the recordings count on: 350 is -10."""
+
+    turn: float
+    here: float
+    robot: float
 
 
 @dataclass(frozen=True)
@@ -36,6 +45,8 @@ class Joints:
     units: Optional[str] = None
     words: Tuple[str, ...] = ()
     step: Tuple[Optional[float], ...] = ()
+    turns: Tuple[Optional[Turn], ...] = ()
+    numbered: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,6 +55,10 @@ class Camera:
     name: str
     height: int
     width: int
+
+    @property
+    def on_the_arm(self) -> bool:
+        return any(place in self.name.lower() for place in ("wrist", "gripper", "hand"))
 
 
 @dataclass(frozen=True)
@@ -70,6 +85,7 @@ class Needs:
     tasks: Tuple[str, ...] = ()
     samples: Optional[str] = None
     mode: Optional[str] = None
+    said: Mapping = field(default_factory=dict)
 
     @classmethod
     def of(cls, policy: str, said: Any) -> "Needs":
@@ -98,12 +114,21 @@ class Needs:
             start=None if any(s is None for s in start) else Start(*start),
             task_key=words if isinstance(words, str) and words else None,
             tasks=tuple(t for t in tasks if isinstance(t, str) and t.strip()) if isinstance(tasks, list) else (),
-            mode=str(said["action"].get("mode") or "") or None, samples=said.get("samples_url") or None)
+            mode=str(said["action"].get("mode") or "") or None, samples=said.get("samples_url") or None, said=said)
+
+    @property
+    def numbered(self) -> bool:
+        return self.state.numbered or self.action.numbered
 
     def strange(self) -> Optional[str]:
         """Why its numbers cannot move an arm the way LeRobot does, None where they can: each has to be where a joint
         goes, in degrees or -100 to 100. LeRobot writes no word of either, so the recorded numbers have to show it."""
         state, action = self.state, self.action
+        if self.numbered:
+            return "The recordings have numbered axes. Map them to your robot before moving it."
+        over = [name for joints in (state, action) for name, turn in zip(joints.names, joints.turns) if turn]
+        if over:
+            return f"Your recordings count {over[0]} on past a full turn, and this arm starts it over there."
         if state.low is None or state.high is None or action.low is None or action.high is None:
             return "Your recordings do not say how far each joint of it went."
         body = [not name.endswith("gripper.pos") for name in state.names]
@@ -202,7 +227,21 @@ def _joints(said: Any) -> Optional[Joints]:
         key=said["key"], names=tuple(names), units=_units(units),
         words=tuple(str(w or "") for w in words) if len(words) == len(names) else (),
         low=_numbers(said.get("min"), len(names)), high=_numbers(said.get("max"), len(names)),
-        step=tuple(_positive(s) for s in step) if isinstance(step, list) and len(step) == len(names) else ())
+        step=tuple(_positive(s) for s in step) if isinstance(step, list) and len(step) == len(names) else (),
+        turns=_turns(said.get("wraps"), len(names)),
+        numbered=said.get("names_source") == "numbered")
+
+
+def _turns(said: Any, count: int) -> Tuple[Optional[Turn], ...]:
+    """Halt for what is not read as it was meant: the arm would be sent all the way round."""
+    if said is None:
+        return ()
+    its = [None if one is None else _numbers([_mapping(one).get(key) for key in ("turn", "from", "robot_from")], 3)
+           for one in said] if isinstance(said, list) else []
+    if len(its) != count or any(one is not None and (it is None or it[0] <= 0) for one, it in zip(said, its)):
+        raise Halt("the policy counts a joint on past a full turn, and this sequence cannot read how. Get the newest:  "
+                   "pip install -U sequence-ai")
+    return tuple(None if it is None else Turn(*it.tolist()) for it in its)
 
 
 def _units(said: Any) -> Optional[str]:

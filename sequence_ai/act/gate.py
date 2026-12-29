@@ -437,6 +437,8 @@ class _Moving:
 
     def _move_through(self, gate: Gate, recording: Any = None) -> None:
         self._gate, self._recording = gate, recording
+        if recording is not None:
+            recording.ask(self)
 
     def move(self, step: Any, *, intervention: bool = False) -> Any:
         """

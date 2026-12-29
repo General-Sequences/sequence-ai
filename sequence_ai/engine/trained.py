@@ -515,14 +515,18 @@ def lay(folder: str | os.PathLike, policy: Any, *, on_robot_io: Callable[[Mappin
     statistics of what it was trained on are handed to its @seq.stats method: how many weights changed. One that holds
     none of the module that was trained is handed them by its @seq.trained method (_handed). InvalidRequest, and none
     changed, where it holds one the policy has no place for, or the policy was built from other weights: but for those
-    of a module that the training alone had, and did not change, a teacher."""
-    import torch
-
-    said, held = about(folder), read(folder)
+    of a module that the training alone had, and did not change, a teacher. None for a policy whose own weights have
+    them already (engine.merged), which is handed all but the weights."""
+    said = about(folder)
+    held = {} if said.get("merged") else read(folder)
     if "robot_io" in said and hand_robot_io(policy, said["robot_io"]) and on_robot_io is not None:
         on_robot_io(said["robot_io"])
     if said.get("stats") is not None:
         hand_stats(policy, stats_of(folder))                    # first: a policy may make a module of them
+    if said.get("merged"):
+        return 0
+    import torch
+
     ours, lora, over = tensors_of(policy), said.get("lora"), said.get("over") or {}
     began = said.get("began") or {}
     # {a layer's weight: the LoRA to add to it}; a policy with a weight of such a name of its own has it as any other

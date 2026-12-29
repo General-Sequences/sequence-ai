@@ -263,13 +263,26 @@ class _SameWorker:
         return (self._has_place(worker) and not getattr(self._gateway, "own", False) and bool(worker._opened_at)
                 and not worker.turned_away and self._dialed_back < DIALED_BACK_MOST)
 
+    def _none_answers(self, worker: _WorkerTransport) -> bool:
+        """Whether the robot's own line is out as far as anything says, its standby as silent as its `worker`, which an act
+        waited for: left then for the next act to dial (_dial_again), as an answer is of no use to this one any more."""
+        with self._lock:
+            if (self._worker is not worker or self._spare() is None or self._failover() is not None
+                    or self._moved is not None or not self._may_dial(worker)):
+                return False
+            self._begins_from_here()
+            worker.gone, worker.unanswered, worker.stayed_s, self._dialable = True, True, 0.0, worker
+            if self._stream is not None and self._stream_to is worker:
+                self._has = worker, self._stream.carry_got()
+            return True
+
     def _dial_again(self, stale: _WorkerTransport, tries: Optional[int]) -> Optional[bool]:
         """An act's reconnect while its worker may be there: `stale` dialed again and the platform asked beside it, the
         lock let go meanwhile as a connect's is (_ask_connect). True once the robot has a worker - this one, or the one
-        the platform named; False where the platform named it a standby and this one does not open; None where its place
-        there went meanwhile (_has_place), the platform to be asked for another. Raises what the platform refused; and,
-        once this one was dialed for DIAL_FOR_S or turned the dial away, what the platform could not say, or that this
-        one was not reached though the platform has the robot on it. Under _lock, taken once."""
+        the platform named; False where there is a standby by now - named, or there again - and this one does not open;
+        None where its place there went meanwhile (_has_place), the platform to be asked for another. Raises what the
+        platform refused; and, once this one was dialed for DIAL_FOR_S or turned the dial away, what the platform could
+        not say, or that this one was not reached though the platform has the robot on it. Under _lock, taken once."""
         from ..act.waits import RUN_WAIT_S
 
         trace = self._traced_connect()
@@ -321,14 +334,14 @@ class _SameWorker:
                         return None
                     self._refused_connect(unsaid, trace)
                     raise unsaid
+                over = fresh._stream_opening.is_set()
                 if fresh.streaming:
                     self._go_back(stale, fresh, trace)
                     return True
                 if fresh.turned_away:
                     stale.turned_away = True
                 standby = self._failover() is not None and not self._standby.gone
-                if (not fresh._stream_opening.is_set()
-                        and time.monotonic() < (began + ASK_AGAIN_S if standby else dial_until)):
+                if not over and time.monotonic() < (began + ASK_AGAIN_S if standby else dial_until):
                     continue
                 if standby:
                     trace.dropped()
@@ -370,6 +383,11 @@ class _SameWorker:
         self._trace = None
         fresh.on_open, fresh.ask = self._port_reached(), self._asker(fresh)
         self._worker, self._dialable, self._lost_why = fresh, None, None
+
+
+
+        there = self._has[0] is stale and fresh.says_lost and fresh.switched is None
+        self._has = fresh, self._has[1] if there else {}
         if fresh._resumes is None:
             fresh._resumes = stale._resumes
         for episode, (first, _, last) in self._away_from.items():

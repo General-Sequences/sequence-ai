@@ -20,7 +20,7 @@ from typing import Any
 from seq.train_local import called, dataset_dir
 from sequence_ai.errors import InvalidRequest
 
-__all__ = ["data_label", "data_show", "episodes_named", "left_out_lines", "shown_lines"]
+__all__ = ["data_label", "data_show", "episodes_named", "left_out_lines", "shown_lines", "still_lines"]
 
 _LINES = 10
 
@@ -158,6 +158,18 @@ def left_out_lines(dataset: Any, data: Any) -> list:
         return []
     return [f"{dataset}: left out {len(data.left_out):,} of its {data.episodes + len(data.left_out):,} episodes, which "
             "cannot be trained on:", *_listed(list(data.left_out.items()), f"sequence data show {dataset}")]
+
+
+def still_lines(dataset: Any, data: Any) -> list:
+    """What `sequence train` says of the episodes it learns from of `dataset`, which `data` (engine.lerobot.Episodes)
+    read, though a joint's reading never changes in them while it is told to move."""
+    lines = [f"{dataset}: {each['why']}" for each in data.still if each["episode"] is None]
+    some = sorted((each["episode"], each["why"]) for each in data.still if each["episode"] is not None)
+    if some:
+        lines += [f"{dataset}: a joint's reading never changes in {len(dict(some)):,} of its "
+                  f"{data.episodes + len(data.left_out):,} episodes. To leave one out, label it a failure with "
+                  "`sequence data label`:", *_listed(some, f"sequence data show {dataset}")]
+    return lines
 
 
 def _listed(said: list, more: str) -> list:

@@ -33,7 +33,7 @@ from . import redial as _redial
 from . import which as _which
 from . import worker_addresses as _addresses
 from . import worker_stream as _stream
-from .climb import GONE_S
+from .climb import GONE_S, PAUSE_KEPT_S, STILL_S
 from .transport import Transport
 
 
@@ -60,6 +60,9 @@ SILENT_S = 3.0
 OUT_S, AGAIN_S, LEFT_S = 1.0, 0.5, 60.0
 
 
+_RESENT_S = 0.2
+
+
 
 _DIAL_S, _DIAL_LATER_S, _DIAL_AGAIN_S = 1.0, 5.0, 0.5
 _OTHER = "its robot goes on on another connection"
@@ -69,7 +72,12 @@ _LITTLE_BYTES = 64 * 1024
 _RACE_S = 0.02
 
 
-_ACK_WAITS_S, _PART_MOST = 0.05, 64 * 1024
+
+
+_ACK_WAITS_S, _PART_MOST, _PART_S = 0.05, 64 * 1024, 1.0
+
+
+QUICKER = 1.5
 
 _NO_WEBSOCKET = ("a robot's requests reach its worker on one WebSocket (wss, GET /stream), and the network between this "
                  "machine and its worker did not let it through")
@@ -150,18 +158,20 @@ def _reaches_s(dial: Any, least_s: float = _DIAL_S) -> float:
 
 
 def _says_of(stream: Any, rid: Optional[str], within_s: float, over: Callable[[], bool],
-             behind: int = 0) -> tuple[Optional[str], float]:
+             behind: int = 0, ended: Callable[[], bool] = lambda: False) -> tuple[Optional[str], float]:
     """(What the worker `stream` is open to says there of the act of request id `rid`: "running", "answered", "missing" -
     or "idle", one from before it could say. None with no answer `within_s`, or once `over()`; how much longer it took
-    asked once again with `behind` bytes, as fast as the line is now. 0 where it has the act.)"""
-    def asks(size: int) -> tuple[Any, float]:
+    asked once again with `behind` bytes, as fast as the line is now. 0 where it has the act.)
+    That is waited for though it is `over()` by then, but not once it `ended()`: they are on their way, and a time cut
+    short is that of a quick line."""
+    def asks(size: int, ends: Callable[[], bool]) -> tuple[Any, float]:
         began = time.monotonic()
         asked = stream.submit("GET", "/ping" + (f"?act={quote(rid)}" if rid else ""), [], bytes(size), control=True)
-        while not asked.done.wait(_RACE_S) and stream.alive and time.monotonic() - began < within_s and not over():
+        while not asked.done.wait(_RACE_S) and stream.alive and time.monotonic() - began < within_s and not ends():
             pass
         return asked, time.monotonic() - began
 
-    asked, trip_s = asks(0)
+    asked, trip_s = asks(0, over)
     if over() or not asked.done.is_set() or asked.answer is None:
         return None, 0.0
     try:
@@ -172,7 +182,11 @@ def _says_of(stream: Any, rid: Optional[str], within_s: float, over: Callable[[]
     act = act if isinstance(act, dict) and isinstance(act.get("running"), bool) else None
     if act is not None and (act["running"] or act.get("answered")):
         return "running" if act["running"] else "answered", 0.0
-    return "missing" if act is not None else "idle", asks(behind)[1] - trip_s if behind else 0.0
+    says = "missing" if act is not None else "idle"
+    if not behind:
+        return says, 0.0
+    asked, took_s = asks(behind, ended)
+    return (None, 0.0) if asked.answer is None and took_s < within_s else (says, took_s - trip_s)
 
 
 def _is_local(host: str) -> bool:
@@ -321,11 +335,11 @@ class StreamLink:
             opened_ms, tcp_ms = (time.monotonic() - asked) * 1000.0, trace.ms("connect_tcp")
             self.outside.ping_ms = (max(tcp_ms, opened_ms - tcp_ms - (trace.ms("start_tls") or 0.0)) if tcp_ms
                                     else opened_ms)
-            if not self._closed:
-                self._tell_untold(stream)
+            past = self._tell_untold(stream) if not self._closed else ()
             with self._sends:
                 closed = self._closed
                 if not closed:
+                    self._tell_since(stream, past)
                     self._stream, self._warm_failed, self._stream_error = stream, None, None
             if closed:
                 stream.close()
@@ -498,6 +512,10 @@ class StreamLink:
         its episode may have ended meanwhile, and its worker would wait for the observations that took back
         (_behind_frames)."""
         within = (request.extensions.get("timeout") or {}).get("connect") or self._timeout_s
+        if (ends_by := request.extensions.get(_stream.ENDS_BY)) is not None:
+            within = ends_by - time.monotonic()
+            if within <= 0:
+                raise _stream.NotOpened("no time left to open a stream for the episode's end")
         if _stream.AFTER in request.extensions:
             within = self._opens_within(within)
             if _stream.AGAIN in request.extensions or not self.streaming:
@@ -544,10 +562,11 @@ class StreamLink:
     def _moves(self, old: Any, fresh: Any) -> bool:
         """`fresh` the robot's stream in place of `old`, whose act goes again on it (_sent_again). Not where `old` is its
         stream no more."""
-        self._tell_untold(fresh)
+        past = self._tell_untold(fresh)
         with self._sends:
             if self._closed or self._stream is not old:
                 return False
+            self._tell_since(fresh, past)
             old.left = True
             self._goes_on(fresh)
             return True
@@ -651,6 +670,8 @@ class StreamLink:
         headers = [["content-type", _msgpack.MEDIA_TYPE]]
         if self.switched is not None and episode == self.switched:
             headers.append([_observe.SWITCHED_HEADER, "1"])
+            if self.switched_acted:
+                headers.append([_observe.ACTED_HEADER, "1"])
         if asks:
             headers.append([_observe.ASKS_LOST_HEADER, "1"])
         self._used_at = time.monotonic()
@@ -728,12 +749,16 @@ class StreamLink:
         stream = self._stream
         return stream.climb(rid) if stream is not None and stream.alive else None
 
-    def beside(self, climb: Any, rid: Optional[str]) -> None:
+    def beside(self, climb: Any, rid: Optional[str], late: bool = False) -> None:
         """The worker of an act whose stream shows no sign of it, `climb`, dialed beside that (_act_beside), once at a
         time: where the act goes on two already, and that stream is the newer, one of them is let go first. Not over
-        several lines: an act is on each of them."""
-        if self._stream is not climb.stream or not isinstance(climb.stream, _stream.WorkerStream):
+        several lines: an act is on each of them. For one that is only `late` (Climb.late) once, where it goes on one, and
+        not where its stream was compared with another within PAUSE_KEPT_S: a line that slowed down itself brings no
+        other sooner."""
+        if (self._stream is not climb.stream or not isinstance(climb.stream, _stream.WorkerStream)
+                or late and (self._beside or climb.timed or time.monotonic() - climb.stream.timed_at <= PAUSE_KEPT_S)):
             return
+        climb.timed = climb.timed or late
         if self._raced is climb.stream:
             self._raced = None
         elif not self._beside:
@@ -751,18 +776,33 @@ class StreamLink:
         WHY both: a line that stood still for a moment, or that others fill, may bring the rest of a picture sooner than
         another connection all of it. And one that lost packets waits before it sends them again, for seconds, where
         another goes at once.
+        WHY a sign of the old one does not end it where a proxy on the way has the act on both, or brings it too slowly on
+        the old one: nothing is left here then that says which brings it first, and a slow one, kept for its sign, took 10 s
+        where the other took 3. By what each was heard to bring, it goes on the new one where that is the quicker.
         WHY the new one is timed where a proxy on the way took all of it, or all it has room for: nothing on the old one
         says whether it brings that on, slowly, and its pictures went up twice for that, or five times. A ping among each
         would, and holds up every quick act's answer. Slow, the new one is kept till the old one had the time it takes."""
         old, fresh, went, neither = climb.stream, None, False, False
+
+        bps, slow = 0.0, False
         began = since = time.monotonic()
 
         def back() -> bool:
-            return (climb.moved() or 0.0) > since
+            return (climb.moved() or 0.0) > since and not (
+                climb.brought() and sooner_there() or not went and climb.late())
+
+        def ended() -> bool:
+            return (self._closed or self._given_up or self._stream is not old or not old.alive or climb.done()
+                    or not self.running())
 
         def over() -> bool:
-            return (self._closed or self._given_up or self._stream is not old or not old.alive or climb.done() or back()
-                    or not self.running())
+            return ended() or back()
+
+        def sooner_there() -> bool:
+            return bps > 0.0 and (fresh if went else old).to_come() * climb.pace() < old.to_come() * bps
+
+        def surely() -> bool:
+            return bps > QUICKER * climb.most()
 
         try:
             fresh, dials = self._dialed(over)
@@ -774,27 +814,47 @@ class StreamLink:
             part, takes = _stream.PART_BYTES, math.inf
             while True:
                 part = part if climb.taken() else 0
-                says, took_s = _says_of(fresh, rid, max(map(_reaches_s, dials)), over, part) if _takes(
+                says, took_s = _says_of(fresh, rid, max(map(_reaches_s, dials)), over, part, ended) if _takes(
                     fresh.said) else (None, 0.0)
                 if says is None:
                     return
                 self.there_at = time.monotonic()
+                if not part and says in ("missing", "idle") and climb.late():
+                    part = _stream.PART_BYTES
+                    continue
                 once, takes = takes == math.inf, min(takes, took_s)
+                if says in ("running", "answered") and (climb.moved() or 0.0) > since and old.silent_s() < STILL_S:
+                    return
                 if not part or says not in ("missing", "idle"):
                     break
+
+                bps, more = part / max(takes, 1e-3), min(_PART_MOST, old.to_come() // 16 // 1024 * 1024)
                 if takes <= _ACK_WAITS_S:
 
-                    more = min(_PART_MOST, old.to_come() // 16)
                     if part >= more:
                         break
                     part, takes = more, math.inf
                     continue
-                if once:
+                if once and not slow:
                     continue
-                if not climb.gives(part / takes, SILENT_S):
-                    break
-                while not over() and not climb.lost(True):
-                    self._warm_stop.wait(_RACE_S)
+                slow = True
+                if part == _stream.PART_BYTES < more <= _PART_S * bps:
+                    part, takes = more, math.inf
+                    continue
+                if not climb.late() and climb.gives(bps, SILENT_S):
+                    while not over() and not climb.lost(True) and not climb.late():
+                        self._warm_stop.wait(_RACE_S)
+                    if not climb.late():
+                        if not climb.gives(bps, 0.0):
+                            part = 0
+                        continue
+                if climb.late() and not surely():
+                    heard = old.came_at()
+                    while bps > QUICKER * climb.pace() and old.came_at() == heard and not over() and not surely():
+                        self._warm_stop.wait(_RACE_S)
+                    if not surely():
+                        return
+                break
             past = self._tell_untold(fresh)
             since = time.monotonic()
 
@@ -803,7 +863,7 @@ class StreamLink:
                            climb.pending if says in ("running", "answered") else None, past,
                            ([_observe.ASKS_LOST_HEADER, "1"],) if fresh.takes(_observe.LOST_FORMAT)
                            and self.switched is None else ())
-            went, self._raced = True, fresh
+            went, self._raced, fresh.timed_at = True, fresh, since
             while (climb.episode not in past and fresh.alive and old.alive and not self._closed and not climb.done()
                    and old.climb(rid) is climb and not back() and self._raced is fresh):
                 self._warm_stop.wait(_RACE_S)
@@ -825,6 +885,8 @@ class StreamLink:
             _log.debug("an act's worker dialed beside its stream: %s", why_not_opened(exc))
         finally:
             self._beside_till, self._raced = 0.0, None
+            if slow and not went and climb.slow() and not surely():
+                old.timed_at = time.monotonic()
             if not went and old.alive and back():
                 if self._skipped() is None:
                     old.went_on()
@@ -844,6 +906,37 @@ class StreamLink:
         self._stream = stream
         self._learn_formats(stream.said.get("x-seq-act-formats"))
         self.runs = _which.opened(stream.said)
+
+    def ask_if_there(self) -> None:
+        """This worker, its robot's standby, asked on the stream open to it whether it is there, as the robot's own answers
+        nothing (act_wait): at_hand() says what came of it. With none open nothing is, and it is gone to as ever."""
+        stream, said, self._asked_there = self._stream, [], None
+        if stream is None or not stream.alive:
+            return
+        began, soon_s = time.monotonic(), stream.trip_s() + _RESENT_S
+
+        def answered(asked: Any) -> None:
+            if asked.answer is not None:
+                said.append(time.monotonic())
+                if said[0] - began >= soon_s:
+                    self._back_at = said[0]
+        self._asked_there = stream, began, said
+        try:
+            stream.submit("GET", "/ping", [], b"", on_done=answered)
+        except _stream.StreamClosed:
+            self._asked_there = None
+
+    def at_hand(self, stood_s: float = math.inf) -> bool:
+        """Whether this worker, its robot's standby, may be gone to now, nothing saying for `stood_s` that the robot's own
+        is there: not where it was asked whether it is (ask_if_there) and has not said so - both are behind the robot's one
+        line, which is out then -, nor within GONE_S of an answer that came late, held up by that line: it is back since,
+        and what each connection has goes on one after another. And not where the robot's own said something since it was
+        asked, for SILENT_S."""
+        stream, asked, said = self._asked_there or (None, 0.0, ())
+        if stream is None or not stream.alive:
+            return True
+        now = time.monotonic()
+        return bool(said) and now - self._back_at >= GONE_S and stood_s >= min(now - asked, SILENT_S)
 
     def given_beside(self) -> float:
         """Till when a worker that a dial beside the robot's stream reached, its machine or a proxy, has to say more
@@ -922,11 +1015,23 @@ class StreamLink:
                 if fresh.unheard_s() >= ASK_S and not fresh.silent_s():
                     fresh.ping()
             if not over() and fresh.alive and fresh.silent_s() < SILENT_S and _takes(fresh.said):
-                self._tell_untold(fresh)
+                past = self._tell_untold(fresh)
+                switching = None
                 with self._sends:
-                    went = not self._closed and self._stream is silent
-                    if went:
-                        silent.left, self._stream = True, fresh
+                    if not self._closed and self._stream is silent:
+                        switching = self._stream_opening = threading.Event()
+                        silent.left = True
+                if switching is not None:
+                    try:
+
+                        silent.close(_OTHER, cut=True)
+                        with self._sends:
+                            went = not self._closed and not self._given_up and self._stream is silent
+                            if went:
+                                self._tell_since(fresh, past)
+                                self._stream = fresh
+                    finally:
+                        switching.set()
             if went:
                 if not out:
                     self._left_unseen = left + 1, time.monotonic()
@@ -934,7 +1039,6 @@ class StreamLink:
                 self.runs = _which.opened(fresh.said)
                 _log.debug("nothing came of its worker for %.1f s, and it answered on another connection: the robot "
                            "goes on there", silent.silent_s())
-                silent.close(_OTHER)
                 if self.on_open is not None:
                     self.on_open(self)
         except Exception as exc:
@@ -1012,6 +1116,15 @@ class StreamLink:
         except _stream.StreamClosed:
             return False
         return True
+
+    def _tell_since(self, stream: Any, past: tuple) -> None:
+        """Queue ends handed over while this stream waited for its earlier ends, before making it visible. Under _sends."""
+        try:
+            for episode in tuple(self.untold):
+                if episode not in past:
+                    self._end_on(stream, episode)
+        except _stream.StreamClosed:
+            pass
 
     def end_episodes(self, episode_ids: list, *, on_way: bool = False) -> list:
         """Each episode's end queued on the robot's stream as it is open now, behind what was handed over before it: what

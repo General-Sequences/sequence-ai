@@ -444,7 +444,7 @@ def test_no_act_that_optimize_times_with_its_graphs_on_runs_the_model_itself(cap
         with torch.no_grad():
             return {"actions": model.act(torch.full((1, 4), observation["x"]))}
 
-    def turns(self, arms, held=None, turns=module._Trial.turns):
+    def turns(self, arms, turns=module._Trial.turns, **how):
         """Its own, how often the model's Python ran in each act timed with the switch on kept in `ran`."""
         def on():
             arms[1]()
@@ -455,7 +455,7 @@ def test_no_act_that_optimize_times_with_its_graphs_on_runs_the_model_itself(cap
                 ran.append(model.runs - began.pop())
             arms[0]()
         began: list = []
-        return turns(self, [off, on], held)
+        return turns(self, [off, on], **how)
 
     monkeypatch.setattr(module._Trial, "turns", turns)
     fast = module.optimize(policy, [{"x": float(i)} for i in range(3)], capture=capture, cuda_graphs=False,

@@ -37,6 +37,8 @@ _CLEAR = 5
 _MEASURED = 6
 _STILL = (1.0, 1.0, 1.0, 0.02)
 
+_TOLD = 3.0
+
 
 _WARM_S = 1.0
 _FIRST_S = 5.0
@@ -309,7 +311,7 @@ def _said(right: float, down: float, turned: float, closer: float) -> str:
                                      f". Move it a little {'back' if closer > 1 else 'closer'}",
     }
     most = max(ways)
-    return ways[most] if most > 1 else ""
+    return ways[most] if most > _TOLD else ""
 
 
 def _side(value: float) -> str:

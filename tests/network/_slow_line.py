@@ -7,7 +7,7 @@ import socket
 import threading
 import time
 
-from tests.network._listener import let_go
+from tests.network._listener import free_port, let_go
 
 
 class _SlowLine:
@@ -15,7 +15,8 @@ class _SlowLine:
     behind that, as a modem's or a proxy's: what is read there can be left out no more."""
 
     def __init__(self, url: str, rate: float) -> None:
-        self._to, self.rate, self._server = int(url.rsplit(":", 1)[1]), rate, socket.create_server(("127.0.0.1", 0))
+        self._to, self.rate = int(url.rsplit(":", 1)[1]), rate
+        self._server = socket.create_server(("127.0.0.1", free_port()))              # cut, its robot dials it on
         self.url = f"http://127.0.0.1:{self._server.getsockname()[1]}"
         threading.Thread(target=self._take, daemon=True).start()
 

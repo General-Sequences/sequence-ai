@@ -856,6 +856,20 @@ def test_calls_finds_the_outermost_method_first_then_the_calls_within_it():
     assert calls.outermost()[1]["calls"] == 3
 
 
+def test_a_call_made_in_another_and_beside_it_is_within_none_and_its_time_is_all_its_calls(monkeypatch):
+    """What a graph of the one around it does for it is not for all of it."""
+    model = _Sampler()
+    model.eager = lambda x: model.dit(model.dit(x))          # the policy's own, beside the model's sample
+    clock = iter(range(100))
+    monkeypatch.setattr(cuda_graphs.time, "perf_counter", lambda: next(clock) / 1e3)
+    calls = cuda_graphs.Calls(cuda_graphs.modules_of({"model": model}))
+    with calls.run():
+        model.dit(model.sample(torch.ones(1, 8)))
+    sample, dit = calls.outermost()
+    assert (dit["path"], dit["calls"], dit["within"], dit["ms"]) == ("model.dit", 4, [], 4.0)
+    assert sample["path"] == "model.sample" and sample["ms"] == 7.0
+
+
 def test_the_census_takes_every_candidate_when_asked_for_all():
     heads = torch.nn.ModuleDict({f"h{i}": _Head() for i in range(6)})
     census = cuda_graphs.Census({"heads": heads})

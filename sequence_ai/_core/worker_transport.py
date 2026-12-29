@@ -356,6 +356,10 @@ class _WorkerTransport(StreamLink):
         self._raced: Any = None
         self._left_unseen, self._observed_at = (0, 0.0), 0.0
 
+
+        self._asked_there: Optional[tuple] = None
+        self._back_at = -math.inf
+
         self._fingerprint = fingerprint
         verify = None if self._base.startswith("http://") else build_pinned_ssl_context(fingerprint)
 
@@ -445,6 +449,7 @@ class _WorkerTransport(StreamLink):
 
 
         self.switched: Optional[str] = None
+        self.switched_acted = False
 
 
         wifi_power.check_once()
@@ -461,7 +466,7 @@ class _WorkerTransport(StreamLink):
         fresh._opened_at = dict(self._opened_at)
         fresh._answers_pings, fresh._says_lost = self._answers_pings, self._says_lost
         fresh._go_by(self._at)
-        fresh.outside, fresh.switched = self.outside, self.switched
+        fresh.outside, fresh.switched, fresh.switched_acted = self.outside, self.switched, self.switched_acted
         fresh.chunk_s, fresh._playing_asked = self.chunk_s, self._playing_asked
         with self._sends:
             fresh._trips.extend(self._trips)
@@ -646,6 +651,8 @@ class _WorkerTransport(StreamLink):
         headers = {_RID_HEADER: rid} if rid else {}
         if self.switched is not None and payload.get("episode_id") == self.switched:
             headers[_observe.SWITCHED_HEADER] = "1"
+            if self.switched_acted:
+                headers[_observe.ACTED_HEADER] = "1"
 
 
         said = self.outside.said()
@@ -1032,14 +1039,18 @@ class _WorkerTransport(StreamLink):
         """Tell the worker an episode is over; whether it answered. Best effort: errors are swallowed — a worker that is
         gone took the episode with it, and the worker ends an episode with no act on its own after its TTL. One the
         line was out for is kept (untold); one not written yet, on a line that is only slow, still goes."""
-        try:
-            self._learn(self._sent_again(lambda: self._client.post(
-                "/act/episode_end", json={"episode_id": episode_id}, timeout=within_s,
-                extensions={_stream.ENDS: episode_id})))
-        except (httpx.HTTPError, SequencesError, RuntimeError) as exc:
+        ends_by = time.monotonic() + within_s
+        with self._sends:
             self.untold[episode_id] = None
             for past in list(self.untold)[:-_UNTOLD_MOST]:
                 self.untold.pop(past, None)
+        try:
+            self._learn(self._sent_again(lambda: self._client.post(
+                "/act/episode_end", json={"episode_id": episode_id}, timeout=within_s,
+                extensions={_stream.ENDS: episode_id, _stream.ENDS_BY: ends_by})))
+        except (httpx.HTTPError, SequencesError, RuntimeError) as exc:
+            if episode_id not in self.untold:
+                return True
             if not isinstance(exc, httpx.ReadTimeout):
                 self.end_episodes([episode_id])
             return False
@@ -1171,6 +1182,7 @@ class _ConnectionTrace:
             self._at[(name, edge)] = time.monotonic()
             if event == "connection.connect_tcp.complete":
                 self.port, self._fd = _port_of((info or {}).get("return_value")), (info or {}).get("fd")
+                getattr(self._over, "through", lambda: None)()
 
     def ms(self, phase: str) -> Optional[float]:
         start, end = self._at.get((phase, "started")), self._at.get((phase, "complete"))
