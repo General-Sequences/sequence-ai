@@ -18,17 +18,19 @@ import json
 import os
 import re
 import shlex
+import sys
 import traceback
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from seq import hub
 from seq.errors import MissingPackage, PolicyDefinitionError
-from seq.recorded_units import one_unit, throughout
+from seq.recorded_units import check_checkpoint_units, fixed_degrees, keep_checkpoint_units, one_unit, throughout
 from seq.torch_fits import unfit
 from seq.training import HOW_LOSS, Recipe, recipe
 from sequence_ai.base.constants.limits import MAX_TRAINING_TASK_CHARS
@@ -48,13 +50,14 @@ def train_folder(folder: str | os.PathLike, name: str | None = None, *, dataset:
     """The folder's @seq.policy trained (train), found as `sequence serve` finds it. `prints`: what its loss or its step
     raises is printed on stderr with each call on the way there, for the command, which says one line of an error;
     Python prints that for who calls the function."""
-    from seq.loading import load_folder
+    from seq.loading import its_packages, load_folder
 
     _needs(_each(dataset))
     _, cls = load_folder(folder, name, verb="train")
     try:
-        return train(cls, dataset=dataset, arm=arm, cameras=cameras, task=task, weights=weights, hold_out=hold_out,
-                     out=out, api_key=api_key, base_url=base_url, say=say)
+        with its_packages(folder):
+            return train(cls, dataset=dataset, arm=arm, cameras=cameras, task=task, weights=weights, hold_out=hold_out,
+                         out=out, api_key=api_key, base_url=base_url, say=say)
     except PolicyDefinitionError as exc:
         its = exc.__cause__
         if prints and its is not None and _raised_in(its, cls, recipe(cls)) is not None:
@@ -76,14 +79,25 @@ def _these() -> tuple[str, ...]:
     return tuple(said.split(",")) if re.fullmatch(r"[0-9a-f]{12}(,[0-9a-f]{12}){0,999}", said) else ()
 
 
-def _begun_with(out: Path, data: Any, hold_out: int) -> list[int] | None:
-    """The episodes that the run to be gone on with in `out` holds out: those again, as it has learned from every other, whoever
-    names which now (_these). None where there is no such run, or it holds out another number, which its engine refuses."""
+def _left_by(said: dict, data: Any, named: Sequence) -> tuple[str, ...]:
+    """The previous training's holdout by digest. An old checkpoint names only episode numbers, whose test the end of this
+    training checks against that checkpoint's logged result."""
+    from sequence_ai.engine import lerobot
+
+    if known := said.get("held_out_digests"):
+        return tuple(chain(*known))
+    were = {os.path.normpath(name): held for name, held in zip(said.get("datasets") or (), said.get("held_out") or ())}
+    its = lerobot.places(data, [were.get(os.path.normpath(str(name)), []) for name in named])
+    known = lerobot.digests(data) if its else ()
+    return tuple(known[e] for e in its or ())
+
+
+def _begun_with(out: Path, data: Any) -> list[int] | None:
+    """The episodes a saved run in `out` held out, which must stay out as it learned from every other episode."""
     from sequence_ai.engine import lerobot, train
 
     held = train.held_out_in(out)
-    kept = lerobot.places(data, held) if held else None
-    return kept if kept and len(kept) == hold_out else None
+    return lerobot.places(data, held) if held else None
 
 
 def _asked(task: Any) -> str | None:
@@ -199,7 +213,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     from sequence_ai.engine.adapter import RegisteredAdapter
     from sequence_ai.engine.handed import WITH_HISTORY, asked, hand
     from sequence_ai.engine.kept import compiled_dir, leave_out_cpu_programs
-    from sequence_ai.engine.lerobot import Episodes, Together, held_out
+    from sequence_ai.engine.lerobot import Episodes, Together, digests, held_out
     from sequence_ai.engine.lerobot_check import _and
 
     leave_out_cpu_programs()
@@ -258,11 +272,15 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         )
 
         pinned = platform_profile()
+        previous = trained.about(before).get("robot_io") if pinned is None and before is not None else None
+        checkpoint = (before, previous) if isinstance(previous, Mapping) else None
         declared = []
         for d, folder in zip(named, folders):
             with called(d, folder):
-                declared.append(profile_for(folder, cameras=cameras, supplied=pinned, says=said_of(cls),
-                                            keep_robot_type=True))
+                own_profile = profile_for(folder, cameras=cameras, supplied=pinned, says=said_of(cls), keep_robot_type=True)
+                if isinstance(previous, Mapping):
+                    check_checkpoint_units(d, before, previous, own_profile)
+                declared.append(own_profile)
         profiles = line_up_numbered_axes(declared) if pinned is None else declared
         for i, (d, folder, own_profile) in enumerate(zip(named, folders, declared)):
             with called(d, folder):
@@ -273,15 +291,25 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
                     raise InvalidRequest(f"{folder}: its robot I/O differs from {unlike}. Train together on "
                                          "recordings with the same observation and action layout.")
                 read.append(RobotEpisodes(folder, profile=own_profile, horizon=horizon))
-                throughout(d, read[-1], pinned=pinned)
+                throughout(d, read[-1], pinned=pinned, weights=checkpoint)
         profile = profiles[0]
         if pinned is None:
             profile = checkpoint_profile(one_unit(named, read, profile, say))
+            if checkpoint is not None:
+                profile = keep_checkpoint_units(profile, checkpoint[1])
     else:
+        manifest = getattr(sys.modules.get(cls.__module__), "TRAINING_DATA", None)
+        its = manifest if isinstance(manifest, Mapping) else {}
+        columns, fps = its.get("columns"), its.get("recording_fps")
+        own_columns = isinstance(columns, list) and columns and all(isinstance(column, str) for column in columns)
+        recording_fps = fps if own_columns and type(fps) is int and fps > 0 else None
         for d, folder in zip(named, folders):
             with called(d, folder):
-                read.append(Episodes(folder, hz=spec.hz, horizon=horizon, cameras=cameras,
-                                     action_column=how.action_column))
+                one = Episodes(folder, hz=spec.hz, horizon=horizon, cameras=cameras, action_column=how.action_column,
+                               recording_fps=recording_fps)
+                if robot is None and spec.arm in ("so100", "so101") and isinstance(manifest, Mapping):
+                    fixed_degrees(d, one, manifest)
+                read.append(one)
         for name in cameras or ():
             if all(name in one.passed_by for one in read):
                 with called(named[0], folders[0]):
@@ -327,8 +355,24 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         hand(takes, f"{cls.__name__}.{how.loss}", data, named, **fields)
     except InvalidRequest as exc:
         raise PolicyDefinitionError(exc.message) from None
-    kept = () if hold_out is None else _begun_with(out, data, hold_out) or held_out(
-        data, hold_out, bool(how.skip_idle_start), _these(), **shift)
+    kept = ()
+    if hold_out is not None:
+        begun = _begun_with(out, data)
+        if begun is not None and len(begun) == hold_out:
+            kept = begun
+        else:
+            earlier = trained.about(before) if before is not None else {}
+            left, said = _left_by(earlier, data, named), _these()
+
+            inherited = bool(earlier.get("held_out_digests")) and (bool(said) or hold_out <= len(left))
+            there = set(digests(data)) if said else set()
+            if inherited:
+                there.intersection_update(left)
+            these = tuple(digest for digest in said if digest in there)
+            kept = held_out(data, hold_out, bool(how.skip_idle_start), these if len(these) >= hold_out else left or these,
+                            only_these=inherited, **shift)
+            if begun is not None and len(begun) == len(kept):
+                kept = begun
     if spec.secrets:
         say(secrets_said(spec, "sequence train", "trains"))
     dirs = weights_dirs(spec, own, api_key=api_key, base_url=base_url, say=say)
@@ -369,7 +413,7 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
         raise PolicyDefinitionError(f"{cls.__name__}.{name} {said} ({line}). {handed}") from exc
     finally:
         adapter.shutdown()
-    if hold_out is not None:
+    if len(kept):
         from seq.held_out import tell
 
         del adapter
@@ -384,6 +428,10 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
 
         plays = min(spec.action_chunk_replan_at or spec.action_chunk_valid_len or horizon, horizon)
         tell(built, data, kept, out, steps=how.steps, plays=plays, begin=before, skip_idle=bool(how.skip_idle_start), say=say)
+    elif hold_out is not None:
+        from seq.held_out import tell_none
+
+        tell_none(out, steps=how.steps, say=say)
     return out
 
 

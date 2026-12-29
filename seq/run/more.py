@@ -155,7 +155,7 @@ def _eye(camera: Any, kept: Mapping[str, Any], hz: float) -> str:
 
 
 def most(one: Optional[Recorded], needs: Needs, home: Path) -> int:
-    """How many more of `one` to record, counting those already beside it: the platform's page says the same number."""
+    """How many more of `one` the line records, counting those already beside it: as many as the docs say to record."""
     count = 0
     while one is not None:
         count, one = count + one.count, folder(one.at.with_name(one.at.name + _BESIDE), needs, home)

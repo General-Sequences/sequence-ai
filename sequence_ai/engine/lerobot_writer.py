@@ -38,6 +38,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from fractions import Fraction
 from functools import reduce
+from itertools import zip_longest
 from operator import getitem
 from pathlib import Path
 from typing import Any, Optional
@@ -46,7 +47,7 @@ import numpy as np
 
 from .._core import marked_observe
 from ..errors import InvalidRequest, MissingPackage
-from .lerobot_check import UNASKED, _inside, _reading, with_numpy
+from .lerobot_check import UNASKED, VECTOR_FIELDS, VECTOR_PLACE, _inside, _reading, with_numpy
 
 __all__ = ["VERSION", "Writer", "instruction"]
 
@@ -456,7 +457,9 @@ class _Names:
         return {"dtype": "float32", "shape": [size], **its}
 
     def go_on(self, info: dict, folder: Path) -> None:
-        """With a folder begun before: what it says stays, and what it does not say yet is said from here on."""
+        """With a folder begun before: what it says stays, and what it does not say yet is said from here on, where its
+        axes are these: called the same, in the same units, or not said to be any, as before 0.84. InvalidRequest where
+        its numbers of one are counted from another place: the same pose would be two numbers in it."""
         held = info.get("robot_type")
         held = None if held in (None, "unknown") else held
         if held and self.robot and held != self.robot:
@@ -467,13 +470,36 @@ class _Names:
             size = feature["shape"][0] if len(feature["shape"]) == 1 else 0
             its = self.action(size) if column == "action" else self.state(column) if (
                 size == len(self._state.get("names") or ())) else {}
-            if feature.get("names") is None and its.get("names"):
-                feature.update({key: its[key] for key in ("names", "units") if key in its})
+            called = (self._action if column == "action" else self._state).get("names") or ()  # axis_1 too, as by 0.84
+            names, units = feature.get("names"), feature.get("units")
+            if its and ((names, units) == (None, None) or names in (None, called) and units == its.get("units")):
+                # where the robot was, and not what it was told, which a policy may say past the turn
+                went = None if column == "action" else json.loads((folder / "meta/stats.json").read_text()).get(column)
+                if joint := _counted_elsewhere(feature.get("wraps"), its.get("wraps"), called, went or {}):
+                    raise InvalidRequest(f"{folder} counts {joint} from another place than this policy does, and the "
+                                         "same number is not the same pose: name another folder")
+                feature.update({key: said for key, said in its.items() if feature.get(key) is None})
+
+
+def _counted_elsewhere(held: Optional[list], its: Optional[list], names: Sequence, went: Mapping) -> Optional[str]:
+    """The first joint that a folder counts from another place than a policy does (`wraps`), None for none. Where the
+    folder says nothing of it, `held`, how far its joints `went` does: all of it is in the turn the policy counts in."""
+    if held is not None:
+        return next((name for name, here, there in zip_longest(names, held, its or ()) if here != there), None)
+    for name, turn, low, high in zip(names, its or (), went.get("min", ()), went.get("max", ())):
+        slack = turn and turn["turn"] / 100                             # what a joint at rest may tremble
+        if turn and not turn["from"] - slack <= low <= high <= turn["from"] + turn["turn"] + slack:
+            return name
+    return None
 
 
 def _axes(lane: Mapping) -> dict:
-    """An axis' names, and its units where they are known: what tells degrees from -100 to 100 to whoever reads it."""
-    return {"names": list(lane["names"]), **({"units": list(lane["units"])} if lane.get("units") else {})}
+    """What the recordings a policy learned from say of each axis, all of it: two datasets are learned from together
+    where both say the same. Units tell degrees from -100 to 100, and `wraps` a joint that starts over after a turn:
+    of one said by the policy's alone, the platform takes the same pose for another, and training on these alone sends
+    the arm once around."""
+    said = {key: lane[key] for key in VECTOR_FIELDS["action"] if key not in VECTOR_PLACE and lane.get(key) is not None}
+    return {**said, "names": None if lane.get("names_source") == "numbered" else list(lane["names"])}
 
 
 class _Layout:
@@ -759,6 +785,7 @@ class _Camera:
     def close(self) -> None:
         if self._sink is not None:
             self._sink.close()
+        self._encoder = self._decoder = None        # its threads end now: it holds this too, by its clock
 
     def stats(self) -> dict:
         """The statistics of each colour over the frames kept for it, 0 to 1."""

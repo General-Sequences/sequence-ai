@@ -22,7 +22,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("safetensors")
 pytest.importorskip("sequence_ai.base")         # how the loss is handed its observations is the contract's
 
-from sequence_ai.engine import lerobot, train, trained  # noqa: E402
+from sequence_ai.engine import apart, lerobot, train, trained  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 
 STEPS = 24
@@ -1190,13 +1190,13 @@ def test_a_batch_made_ready_ahead_is_the_one_a_loss_is_handed(collate):
 
 
 @pytest.mark.parametrize("collate", [True, False], ids=["stacked", "a list"])
-def test_batches_made_ready_by_the_threads_that_read_them_come_in_order_and_whole(monkeypatch, collate):
-    """As a run on a GPU reads them, but for memory that a GPU copies from by itself, which takes one."""
-    monkeypatch.setattr(torch.Tensor, "pin_memory", lambda t: t)
+@pytest.mark.parametrize("read", [iter, pytest.param(apart._made_apart, marks=pytest.mark.skipif(
+    sys.platform != "linux", reason="a run on an NVIDIA GPU reads so, which a Mac has not"))], ids=["here", "apart"])
+def test_batches_made_ready_by_the_threads_that_read_them_come_in_order_and_whole(read, collate):
     policy, data = keeps(collate), Kinds()
     call, listed, near, _ = train._loss_of(policy, "loss")
     how = {"steps": 5, "threads": 3, "listed": listed}
-    for ready, batch in zip(train._Near(near, data, 8, **how), train.Batches(data, 8, **how), strict=True):
+    for ready, batch in zip(read(train._Near(near, data, 8, **how)), train.Batches(data, 8, **how), strict=True):
         call(ready)
         call(batch)
     assert len(policy.handed) == 10 and alike(policy.handed[::2], policy.handed[1::2])
@@ -1297,6 +1297,57 @@ def test_what_goes_to_the_gpu_ahead_is_what_went_there_as_it_was_needed(tmp_path
     (ahead, one), (needed, other) = held
     assert len(ahead) == STEPS and alike(ahead, needed) and ends_as(one, other)
     assert ahead[0][1].device.type == "cuda"
+
+
+class NoCard:
+    """The CPU in the place of a GPU: a batch is where it is computed on already."""
+
+    def __init__(self, device):
+        pass
+
+    def copied(self, batch):
+        return batch, None
+
+    def given(self, batch, there):
+        return batch
+
+    def mark(self):
+        return SimpleNamespace(synchronize=lambda: None)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a run on an NVIDIA GPU reads so, which a Mac has not")
+@pytest.mark.parametrize("ends", ["trained", "told to stop", "broken"])
+def test_the_process_that_reads_for_a_run_is_over_with_it(tmp_path, monkeypatch, ends):
+    """While somebody still holds what the run raised, and with it all that the run had, as a notebook does."""
+    of, held, fork, forked = train._loss_of, None, os.fork, []
+    monkeypatch.setattr(os, "fork", lambda: forked.append(fork()) or forked[-1])
+    monkeypatch.setattr(train, "_loss_of", lambda *a: (*of(*a)[:3], torch.device("cpu")))
+    monkeypatch.setattr(train, "_Card", NoCard)
+
+    class Ends(type(keeps(True))):
+        def loss(self, obs: dict[str, torch.Tensor], actions, mask, success):
+            if len(self.handed) == 5 and ends == "told to stop":
+                os.kill(os.getpid(), signal.SIGTERM)
+            if len(self.handed) == 5 and ends == "broken":
+                raise ValueError("a loss of their own")
+            return super().loss(obs, actions, mask, success)
+
+    policy = Ends()
+    try:
+        run(policy, tmp_path, Kinds(), threads=2)
+    except (train.Stopped, ValueError) as exc:
+        held = exc
+
+    def over():                                 # its own alone: a test before may have left this process another
+        try:
+            os.waitpid(forked[0], os.WNOHANG)
+        except ChildProcessError:
+            return True
+
+    comes(over)
+    assert len(forked) == 1
+    assert len(policy.handed) == {"trained": STEPS, "told to stop": 6, "broken": 5}[ends]
+    assert isinstance(held, {"trained": type(None), "told to stop": train.Stopped, "broken": ValueError}[ends])
 
 
 def test_the_log_says_how_long_a_step_waited_for_its_batch(tmp_path, monkeypatch):

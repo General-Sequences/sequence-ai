@@ -519,8 +519,11 @@ def lay(folder: str | os.PathLike, policy: Any, *, on_robot_io: Callable[[Mappin
     them already (engine.merged), which is handed all but the weights."""
     said = about(folder)
     held = {} if said.get("merged") else read(folder)
-    if "robot_io" in said and hand_robot_io(policy, said["robot_io"]) and on_robot_io is not None:
-        on_robot_io(said["robot_io"])
+    if "robot_io" in said:
+        # what a checkpoint of LeRobot's says of its network (lerobot_checkpoint) is its class's to read, no robot's
+        own = {"lerobot": said["lerobot"]} if "lerobot" in said else {}
+        if hand_robot_io(policy, {**said["robot_io"], **own}) and on_robot_io is not None:
+            on_robot_io(said["robot_io"])
     if said.get("stats") is not None:
         hand_stats(policy, stats_of(folder))                    # first: a policy may make a module of them
     if said.get("merged"):

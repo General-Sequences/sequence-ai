@@ -230,6 +230,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     beside = _Beside(root, name)
     module.__dict__["__builtins__"] = beside.builtins
     sys.modules[name] = module
+    from .handed_out import mended
     from .shared import quiet
 
     try:
@@ -247,7 +248,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     if len(found) != 1:
         names = ", ".join(sorted(c.__name__ for c in found)) or "none"
         raise SeqAuthoringError(f"{entry} names {len(found)} @arm classes ({names}): an arm's {ENTRY} names one")
-    return found[0], beside.own
+    return mended(found[0]), beside.own
 
 
 def _annotations(node: ast.AST) -> Set[int]:

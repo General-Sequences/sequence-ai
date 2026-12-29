@@ -167,6 +167,15 @@ class Needs:
             raise Halt(f"{self.policy} answered a number that is none (NaN or infinite).")
         return rows
 
+    def joints(self, state: np.ndarray, action: np.ndarray, names: Sequence[str]) -> Tuple[np.ndarray, np.ndarray]:
+        """What a recording has of them, a row each frame, as an arm with joints of those `names` reads its own and is told."""
+        return (state[:, [self.state.names.index(name) for name in names]],
+                action[:, [self.action.names.index(name) for name in names]])
+
+    def recorded(self, goal: np.ndarray) -> np.ndarray:
+        """A goal of the arm's, in the action's order, as its recordings have one."""
+        return goal
+
 
 def units_of(joints: Joints, body: Sequence[bool]) -> Optional[str]:
     """DEGREES or PERCENT, whichever `joints`' own numbers prove; None where they prove neither. `body`: which are

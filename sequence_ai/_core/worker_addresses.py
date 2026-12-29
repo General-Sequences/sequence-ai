@@ -65,6 +65,8 @@ _lock = threading.Lock()
 
 _goes_by: Dict[Optional[str], int] = {}
 
+_let_out: Dict[Optional[str], set] = {}
+
 _only_443: Dict[Optional[str], "_Stopped"] = {}
 _said: set = set()
 
@@ -187,6 +189,16 @@ def let_through(address: str, uplink: Optional[str] = None) -> bool:
     return lets_out(port_of(address), (_goes_by.get(uplink),))
 
 
+def let_through_once(address: str, uplink: Optional[str] = None) -> bool:
+    """... by any that this process ever went by there."""
+    return let_through(address, uplink) or lets_out(port_of(address), _let_out.get(uplink, ()))
+
+
+def _went(uplink: Optional[str], address: str) -> None:
+    _goes_by[uplink] = port_of(address)
+    _let_out.setdefault(uplink, set()).add(port_of(address))
+
+
 def in_order(addresses: Sequence[str], uplink: Optional[str] = None) -> list:
     """`addresses` as an opening by `uplink` tries them: the one on the port this process went by last there first - on
     443 where its network lets out that one alone -, else as named."""
@@ -294,7 +306,7 @@ def first_open(addresses: Sequence[str],
             left += named
             more = more if not named and again_s is not None else None
         elif why is None:
-            _goes_by[uplink] = port_of(address)
+            _went(uplink, address)
             for other, its_why in met.items():
                 failed(other, its_why, address)
             return address, opened
@@ -305,7 +317,7 @@ def first_open(addresses: Sequence[str],
                 with deciding:
                     if not won:
                         over.set()
-                        _goes_by[uplink] = port_of(address)
+                        _went(uplink, address)
                         met = {address: why}
                         break
             if known and address == addresses[0] and not _timed_out(why) and not isinstance(why, CertPinError):

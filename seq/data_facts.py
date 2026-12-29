@@ -50,7 +50,7 @@ def whole(found: Found) -> dict:
     """What a dataset that engine.lerobot_check.check() read holds: its form and rate, how many episodes, frames and
     seconds, its robot, its cameras, how many numbers an action and a state are, how many episodes are labelled a
     success or a failure, and what of it is not trained on: the whole of it first, where that is so, then each of its
-    episodes that is broken. InvalidRequest for one of more than EPISODES_MOST."""
+    episodes that is broken, _PROBLEMS in all, and how many of those there are. InvalidRequest for one of more than EPISODES_MOST."""
     from sequence_ai.engine.lerobot_check import action_of
 
     listed, features, fps = _episodes(found), found.info["features"], float(found.info["fps"])
@@ -72,7 +72,8 @@ def whole(found: Found) -> dict:
             "seconds": round(frames / fps, 3), "robot": robot if robot not in ("", "unknown") else None,
             "cameras": [{"name": name, "width": w, "height": h} for name, (h, w) in sizes.items()],
             "action": action or 0, "state": state, "success": labels.count(True), "failed": labels.count(False),
-            "problems": said[:_PROBLEMS]}
+            "problems": said[:_PROBLEMS],
+            "broken": len({each["episode"] for each in said} - {None})}
 
 
 def recorded(found: Found) -> list[dict] | None:

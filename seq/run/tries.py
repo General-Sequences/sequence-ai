@@ -13,6 +13,7 @@ WHY nothing here ever raises into the loop: an arm in the air waits for no disk,
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import errno
 import io
@@ -46,6 +47,7 @@ class Tries:
         self.at = _folder(needs.policy, self._robot_io)
         self.now = False
         self.worked = False
+        self.unsaid = 0
         self.missed: List[Any] = []
         self._sheet = self.at / time.strftime("missed-%m%d-%H%M.jpg")
         self._needs, self._answers = needs, answers
@@ -65,6 +67,10 @@ class Tries:
             _load()
         except Exception as exc:
             self._off(str(exc))
+
+    def reads(self, needs: Needs) -> None:
+        """What the arm and its recordings have in common, taken another way from the next one on."""
+        self._needs = needs
 
     def go(self, policy: Any) -> None:
         """Before `policy` works the arm: the folder open, where this disk has room."""
@@ -99,7 +105,7 @@ class Tries:
             recording.acting()
             if not by_hand:
                 recording.answered.by(self._policy.version)
-            recording.moved(_Step(at, seen, _size(seen), by_hand), goal[self._order])
+            recording.moved(_Step(at, seen, _size(seen), by_hand), self._needs.recorded(goal[self._order]))
         except Exception as exc:
             self._off(f"{type(exc).__name__}: {exc}")
 
@@ -108,12 +114,32 @@ class Tries:
         if not self.now:
             return
         self.now = False
+        self.unsaid += did is None
         if did is not None:
-            self._answers.tried(_weights(self._policy), did)
+            self._answers.tried(weights_of(self._policy), did)
         if did is False:
             self.missed.append(more.small(self._began[self._eye].image))
         if self._recording is not None:
             self._recording.end(did)
+
+    def passed(self) -> None:
+        """The last one was an arm's left to itself: nobody saw it, and nobody is asked how it went."""
+        unsaid = self.unsaid
+        self.over(None)
+        self.unsaid = unsaid
+
+    def sees(self, pictures: Mapping[str, Picture]) -> Optional[str]:
+        """The table as it is now, a JPEG in base64 for a mail; None where no camera sees it."""
+        try:
+            from PIL import Image
+
+            image, page = Image.fromarray(pictures[self._eye].image), io.BytesIO()
+            image.thumbnail((960, 960))
+            image.convert("RGB").save(page, "JPEG", quality=80)
+            return base64.b64encode(page.getvalue()).decode()
+        except Exception as exc:
+            print(f"no picture of the table: {exc}", file=sys.stderr)
+            return None
 
     def shown(self) -> None:
         """The last one was a person's, who showed it the job where it had just missed: kept as one that did it, and not
@@ -182,7 +208,8 @@ def _folder(policy: str, robot_io: Mapping[str, Any]) -> Path:
     return at
 
 
-def _weights(policy: Any) -> str:
+def weights_of(policy: Any) -> str:
+    """What a policy's tries are counted by: the training that made it."""
     said = policy.version
     return "@".join(str(said[each]) for each in ("policy", "weights", "weights_revision", "version") if said.get(each))
 

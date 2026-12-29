@@ -2,11 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """A dataset written an episode at a time (engine/lerobot_writer.py): read back it is what was seen and done, a robot's
 own video goes in as it was sent, and what a machine loses with its power is the episode it was in."""
+import gc
 import json
 import os
 import signal
 import subprocess
 import sys
+import weakref
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -16,8 +19,9 @@ pq = pytest.importorskip("pyarrow.parquet")
 av = pytest.importorskip("av")
 
 from sequence_ai.base.codec import marked  # noqa: E402
+from sequence_ai.base.contract.robot_io import infer_robot_io  # noqa: E402
 from sequence_ai.engine.lerobot import Episodes, stats  # noqa: E402
-from sequence_ai.engine.lerobot_writer import Writer  # noqa: E402
+from sequence_ai.engine.lerobot_writer import Writer, _Camera  # noqa: E402
 from sequence_ai.engine.stack import stack  # noqa: E402
 from sequence_ai.errors import InvalidRequest  # noqa: E402
 from sequence_ai.network import msgpack_io  # noqa: E402
@@ -414,6 +418,21 @@ def test_a_robots_own_video_goes_in_as_it_was_sent(tmp_path):
         assert np.array_equal(data[i]["observation"]["head"], handed) and handed.shape == (49, 63, 3)
 
 
+def test_a_video_that_is_over_holds_no_encoder(tmp_path):
+    """An encoder has threads of its own, and memory: 28 threads and 20 MB more with each episode of an arm that works
+    for hours, until Python next looks for garbage."""
+    camera = _Camera(tmp_path / "front.mp4", Fraction(30))
+    for n in range(3):
+        camera.add(np.full((64, 96, 3), 40 * n, np.uint8))
+    encoder = weakref.ref(camera._encoder)
+    gc.disable()
+    try:
+        camera.close()
+        assert encoder() is None
+    finally:
+        gc.enable()
+
+
 def test_a_camera_may_change_between_its_own_video_and_pictures(tmp_path):
     sender = marked.encoder("video", clock=lambda: 0.0)
     own = [sender.encode(scene(i)) for i in range(6)]
@@ -675,3 +694,96 @@ def test_a_folder_is_let_go_where_the_disk_refuses_the_last_of_an_episode_that_i
             assert not (tmp_path / "d").exists()
     assert out.end_episode() == 0
     out.close()
+
+
+def test_what_a_folder_says_otherwise_of_its_axes_is_left_as_it_says(tmp_path):
+    """A folder gone on with is given what it does not say of the same axes. Of others, by their names or their units,
+    nothing is said: they are not the policy's."""
+    turns = [{"turn": 360, "from": -180, "robot_from": 0}, None, None]
+    state = {"key": "q", "feature": "observation.state", "shape": [3], "names": ["pan", "lift", "jaw"],
+             "units": ["degrees", "degrees", "0 to 100"], "wraps": turns}
+    for its, given in ((dict(state), True), ({**state, "units": ["radians"] * 3}, False),
+                       ({**state, "names": ["lift", "pan", "jaw"]}, False), ({**state, "wraps": None}, True)):
+        folder = tmp_path / f"runs-{len(list(tmp_path.iterdir()))}"
+        for robot_io in ({"state": {k: v for k, v in its.items() if k != "wraps"}}, {"state": state}):
+            with Writer(folder, fps=30, robot_io=robot_io) as writer:
+                writer.add(seen(0), [0.0] * 3)
+                writer.end_episode()
+        held = json.loads((folder / "meta" / "info.json").read_text())["features"]["observation.state"]
+        assert (held["names"], held["units"]) == (its["names"], its["units"])
+        assert held.get("wraps") == (turns if given else None)
+
+
+@pytest.mark.parametrize("names, units, begun", [
+    (["pan", "jaw"], ["degrees", "percent"], {"names": None}),                    # as sequence-ai did before 0.84
+    (None, ["degrees", "percent"], {"names": None}),
+    (None, ["degrees", "percent"], {"names": ["axis_1", "axis_2"], "units": ["degrees", "percent"]}),  # and 0.84
+    (None, None, {"names": ["axis_1", "axis_2"]}),
+])
+def test_a_folder_that_an_older_sequence_ai_began_is_given_all_that_the_policy_says(names, units, begun, tmp_path):
+    """The platform sends whoever recorded so back to the same folder, to record once more: what it asks for is there
+    then, though the policy's own recordings name no joint, which 0.84 numbered."""
+    said = {"dtype": "float32", "shape": [2], "names": names, **({"units": units} if units else {}),
+            "wraps": [{"turn": 360, "from": -180, "robot_from": 0}, None]}
+    its = {"fps": 30, "features": {"observation.state": said, "action": {**said, "mode": "position", "grippers": []}}}
+    robot_io, asks = infer_robot_io(its)
+    assert not asks
+    folder = tmp_path / "runs"
+    with Writer(folder, fps=30) as writer:
+        writer.add({"state": np.zeros(2, np.float32)}, [0.0] * 2)
+        writer.end_episode()
+    held = json.loads((folder / "meta" / "info.json").read_text())
+    for column in its["features"]:
+        held["features"][column].update(begun)
+    (folder / "meta" / "info.json").write_text(json.dumps(held))
+    with Writer(folder, fps=30, robot_io=robot_io) as writer:
+        writer.add({"state": np.zeros(2, np.float32)}, [0.0] * 2)
+        writer.end_episode()
+    now = json.loads((folder / "meta" / "info.json").read_text())["features"]
+    for column, feature in its["features"].items():
+        assert {key: now[column].get(key) for key in feature} == {**feature, "names": names or begun["names"]}
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_a_folder_that_counts_a_joint_from_another_place_is_not_gone_on_with(says, tmp_path):
+    """Two policies of one robot, whose recordings start its joint over in two places: -135 of the one is 225 of the
+    other, and one that learned from both in one folder would go to neither. `says`: whether the folder says where its
+    joint starts over. One that sequence-ai 0.84 began does not, and its numbers show it."""
+    def robot_io(start):
+        lane = {"shape": [2], "names": ["pan", "lift"], "units": ["degrees"] * 2,
+                "wraps": [start is not None and {"turn": 360, "from": start, "robot_from": 0} or None, None]}
+        return {"state": {"key": "q", "feature": "observation.state", **lane},
+                "action": {"key": "actions", "feature": "action", **lane}}
+
+    def record(start, pan):
+        with Writer(folder, fps=30, robot_io=robot_io(start)) as writer:
+            writer.add({"q": np.array([pan, 40.0], np.float32)}, [pan - 60, 40.0])
+            writer.end_episode()
+
+    folder = tmp_path / "runs"
+    record(-180, -135.0)
+    record(-180, 180.5)                 # at rest where it starts over, it trembles past it
+    held = json.loads((folder / "meta" / "info.json").read_text())
+    if not says:
+        for column in ("observation.state", "action"):
+            del held["features"][column]["wraps"]
+        (folder / "meta" / "info.json").write_text(json.dumps(held))
+    for other in (-90, None) if says else (-90,):
+        with pytest.raises(InvalidRequest, match="counts pan from another place than this policy.*name another folder"):
+            record(other, 225.0 if other else 20.0)
+    record(-180, 30.0)                  # told to go past the turn, a robot is still where it is
+    now = json.loads((folder / "meta" / "info.json").read_text())
+    assert now["total_episodes"] == 3 and now["features"]["action"]["wraps"][0]["from"] == -180
+
+
+def test_axes_that_the_recordings_never_named_are_not_named_here(tmp_path):
+    """What a policy's recordings leave unnamed is numbered as they are read, and so are these: the same, and LeRobot
+    puts datasets together where their columns say the same."""
+    said = {"key": "q", "feature": "observation.state", "shape": [3], "names": ["axis_1", "axis_2", "axis_3"],
+            "names_source": "numbered"}
+    with Writer(tmp_path / "runs", fps=30, robot_io={"state": said}) as writer:
+        writer.add(seen(0), [0.0] * 3)
+        writer.end_episode()
+    info = json.loads((tmp_path / "runs" / "meta" / "info.json").read_text())
+    assert info["features"]["observation.state"]["names"] is None
+    assert infer_robot_io(info)[0]["state"] == {**said, "key": "state"}

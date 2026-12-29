@@ -45,7 +45,9 @@ __all__ = ["Found", "command", "converted", "data_convert", "found", "holds", "w
 _LINES = 10
 _SAID_EVERY_S = 30.0
 _AT_ONCE = 8
+
 _NOTE = "meta/converted.json"
+_CAMERA = "observation.images."
 _ALOHAS = 50
 
 
@@ -246,7 +248,7 @@ def _with(command: Optional[str], asked: Mapping) -> str:
 def _lines(it: Found, like: hdf5.Recording, moved: Mapping, rates: list, *, from_files: bool) -> list:
     plan, n = it.plan, len(it.good)
     tasks = list(dict.fromkeys(task for _, _, task in it.good))
-    sizes = {name: "x".join(map(str, like.arrays[key][0])) for name, key in plan.cameras.items()}
+    sizes = {name: _by(size) for name, size in _sizes(like, plan).items()}
     shown = f"{', '.join(sizes)} ({next(iter(sizes.values()))})" if len(set(sizes.values())) == 1 else \
         ", ".join(f"{name} ({size})" for name, size in sizes.items())
     lines = [f"{n:,} recording{'s' * (n != 1)}, " + (f'"{tasks[0]}"' if len(tasks) == 1 else f"{len(tasks)} tasks"),
@@ -321,12 +323,18 @@ def written(it: Found, out: str | os.PathLike, *, say: Callable[[str], Any] = pr
     try:
         held = Joined(out, work)
         gone = {row["recording_id"] for row in held.rows} - {its for _, its, _ in it.good} if only else ()
-        if gone or not held.episodes:
+        other = _other(it, out, held) if held.episodes else None
+        if other and not only:
+            raise InvalidRequest(f"{out} {other}: name another folder")
+        if gone or other or not held.episodes:
             _emptied(out)
             held = Joined(out, work)
-        new = _new(it, out, held)
+        kept = {row["recording_id"] for row in held.rows}
+        new = [one for one in it.good if one[1] not in kept]
         for line in it.lines:
             say(line)
+        if other and not gone:
+            say(f"  all of them are converted again: what was kept of them {other}")
         if gone:
             one = len(gone) == 1
             say(f"  {len(gone):,} converted before {'is' if one else 'are'} no longer in {it.named}: the others are "
@@ -340,7 +348,7 @@ def written(it: Found, out: str | os.PathLike, *, say: Callable[[str], Any] = pr
             say(f"  {there:,} of them {'is' if there == 1 else 'are'} in {out} already" + (
                 f", with {others:,} that {'is' if others == 1 else 'are'} not in {it.named}" if others else ""))
         (out / _NOTE).parent.mkdir(exist_ok=True)
-        (out / _NOTE).write_text(json.dumps(_arrays(it.plan), indent=2))
+        (out / _NOTE).write_text(json.dumps({**_arrays(it.plan), "sent_as": _sent_as(it)}, indent=2))
         left = _joined(it, new, held, work, say, each)
     except OSError as exc:
         if exc.errno != errno.ENOSPC:
@@ -381,25 +389,46 @@ def _arrays(plan: hdf5.Plan) -> dict:
     return {"action": list(plan.action), "state": list(plan.state), "cameras": dict(plan.cameras), "bgr": plan.swap}
 
 
-def _new(it: Found, out: Path, held: Any) -> list:
-    """The recordings that `out` does not hold. InvalidRequest where what it holds was made another way: with these, one
-    dataset would be of two."""
-    if not held.episodes:
-        return it.good
+def _sizes(one: hdf5.Recording, plan: hdf5.Plan) -> dict:
+    """{a camera: [the height, the width] of its pictures} in a recording."""
+    return {name: list(one.arrays[key][0]) for name, key in plan.cameras.items()}
+
+
+def _sent_as(it: Found) -> dict:
+    """{a camera's column: how its pictures were in the recordings}, as the meta/capture.json of a robot's own steps
+    says it: a video's sides are even, so of an odd size the column's is a line more than the robot's camera gives."""
+    from sequence_ai.engine.lerobot_writer import _layout, _Names
+
+    one = {_CAMERA + name: np.broadcast_to(np.uint8(0), (*size, 3))
+           for name, size in _sizes(it.good[0][0], it.plan).items()}
+    return _layout(one, it.fps, _Names(None)).sent_as
+
+
+def _other(it: Found, out: Path, held: Any) -> Optional[str]:
+    """How what `out` holds was made another way than `it` is to be, in words; None where it was not."""
+    from sequence_ai.engine.lerobot_check import read_info
+
     was, now = json.loads((out / _NOTE).read_text()), _arrays(it.plan)
     for name, said in now.items():
         if was.get(name) != said:
-            raise InvalidRequest(f"{out} was converted with {name} {_shown(was.get(name))}, and this is with "
-                                 f"{_shown(said)}: name another folder")
+            return f"was converted with {name} {_shown(was.get(name))}, and this is with {_shown(said)}"
+    video, sizes = read_info(out)["features"], was.get("sent_as") or {}
+    for column, sent in _sent_as(it).items():
+        its, size = sizes.get(column, video[column])["shape"][:2], sent["shape"][:2]
+
+        if its != size and (sizes or its != [n + n % 2 for n in size]):
+            return f"was converted with {column.removeprefix(_CAMERA)} {_by(its)}, and this is with {_by(size)}"
     if float(held.fps) != float(it.fps):
-        raise InvalidRequest(f"{out} was converted at {held.fps:g} frames a second, and this is at {it.fps:g}: name "
-                             "another folder")
-    there = {row["recording_id"]: row for row in held.rows}
+        return f"was converted at {held.fps:g} frames a second, and this is at {it.fps:g}"
+    there = {row["recording_id"]: row["tasks"] for row in held.rows}
     for one, its, task in it.good:
-        if its in there and there[its]["tasks"] != [task]:
-            raise InvalidRequest(f"{out} holds {one.name} as \"{there[its]['tasks'][0]}\", and this says \"{task}\": "
-                                 "name another folder")
-    return [each for each in it.good if each[1] not in there]
+        if there.get(its, [task]) != [task]:
+            return f"holds {one.name} as \"{there[its][0]}\", and this says \"{task}\""
+    return None
+
+
+def _by(size: Sequence) -> str:
+    return "x".join(map(str, size))
 
 
 def _shown(said: Any) -> str:
@@ -461,10 +490,10 @@ def _part(one: hdf5.Recording, plan: hdf5.Plan, task: str, fps: float, its: str,
     this converted is there whole, or not at all: its info.json is written last."""
     from sequence_ai.engine.lerobot_writer import Writer
 
-    about = {"task": task, "fps": fps, **_arrays(plan)}
+    about = {"task": task, "fps": fps, **_arrays(plan), "sizes": _sizes(one, plan)}
     if (folder / "meta" / "info.json").is_file():
         with suppress(OSError, ValueError):
-            if json.loads((folder / "about.json").read_text()) == about:
+            if {"sizes": about["sizes"], **json.loads((folder / "about.json").read_text())} == about:
                 at[its] = one.length
                 return None
     shutil.rmtree(folder, ignore_errors=True)
@@ -473,7 +502,7 @@ def _part(one: hdf5.Recording, plan: hdf5.Plan, task: str, fps: float, its: str,
             for i, pictures in enumerate(read.pictures()):
                 if stop.is_set():
                     raise _Stopped
-                out.add({**{f"observation.images.{name}": picture for name, picture in pictures.items()},
+                out.add({**{_CAMERA + name: picture for name, picture in pictures.items()},
                          "observation.state": read.state[i], "task": task}, read.action[i], at=i / fps)
                 at[its] = i + 1
             (folder / "about.json").write_text(json.dumps(about))

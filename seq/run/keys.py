@@ -34,7 +34,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Iterator, List, Optional, Tuple
 
 from seq.run.robot import Halt
 
@@ -188,8 +188,8 @@ class Keys:
             if came[0] in wanted:
                 return came[0]
 
-    def line(self) -> str:
-        """A line typed or pasted, shown nowhere: a key."""
+    def line(self, shows: Callable[[str], None] = lambda line: None) -> str:
+        """A line typed or pasted, shown nowhere: a key. `shows` is told each change of one that is no secret."""
         self.pressed()
         line = ""
         while True:
@@ -201,6 +201,7 @@ class Keys:
                 if key == ENTER:
                     return line
                 line = line[:-1] if key in "\x7f\b" else "" if key == "\x15" else line + key
+            shows(line)
 
     def _waits(self, seconds: Optional[float]) -> bool:
         return bool(select.select([self._fd], [], [], seconds)[0])
@@ -274,6 +275,10 @@ class Screen:
         self._write(self._clear() + line)
         self._live = len(line)
 
+    def ring(self) -> None:
+        """The terminal's bell, for who looks elsewhere."""
+        self._write("\a")
+
     def _clear(self) -> str:
         was, self._live = self._live, 0
         return "\r\x1b[K" if was else ""
@@ -328,6 +333,21 @@ def fold(line: str, width: int) -> List[str]:
     rows = textwrap.wrap(words + colon + pasted.replace(" ", "\u00a0"), width, break_long_words=False,
                          break_on_hyphens=False, subsequent_indent=" " * (beside.end() if beside else 0))
     return [row.replace("\u00a0", " ") for row in rows]
+
+
+def clock(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
+
+
+def long(seconds: float) -> str:
+    minutes, rest = divmod(int(round(seconds)), 60)
+    return f"{minutes} min {rest} s" if minutes else f"{rest} s"
+
+
+def about(seconds: float) -> str:
+    if seconds < 90:
+        return f"{max(1, round(seconds))} seconds"
+    return f"{round(seconds / 60)} minutes"
 
 
 def _width() -> int:

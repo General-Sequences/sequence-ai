@@ -547,6 +547,16 @@ def _record_adds(sock: Any) -> int:
     return 0
 
 
+def trip_of(fd: int) -> float:
+    """How long a round trip takes on the connection `fd` is, one still opening, as its system takes it by its TCP connect -
+    held by a line that was out, or not. 0 where that ended, or its system does not tell."""
+    try:
+        with socket.socket(fileno=os.dup(fd)) as sock:
+            return _tcp_info(sock).trip_us / 1e6
+    except OSError:
+        return 0.0
+
+
 def _delivered(sock: socket.socket, passed: int) -> int:
     """The segments sent on `sock` that the other end has said it has, those behind a lost one too, which _kernel_holds
     counts as held until that one comes: 0 where the kernel does not tell, on macOS. An older Linux tells of those behind

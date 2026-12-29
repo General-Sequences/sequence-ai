@@ -6,9 +6,11 @@ In one sentence: the CLI sends the deployment as its folder has it now (Deployme
 deploys with) → the gateway tells what differs from the state it keeps (ChangeKind) → one asked `rebuild` (a deploy of
 the name again, `sequence deploy`) is built whole, anew from scratch beside what serves, which serves until that is live,
 a robot connected then staying on it until it leaves; one that is not (`sequence deploy --dev`, and each save it watches)
-is taken only while no robot is on the version that serves, kept and handed to its workers (WorkerOrder: POST /change on
-an up worker, SEQ_LIVE on one starting) → each worker puts it in place with no robot on it, plays its sample, and goes
-back to what it ran when that fails → DeploymentChangeState says where each of them is.
+is kept, the newest alone, and handed to its workers as the last robot on any of them leaves, at once where none is
+(WorkerOrder: POST /change on an up worker, SEQ_LIVE on one starting) → the worker puts it in place before the next robot
+acts, plays its sample, and goes back to what it ran when that fails → DeploymentChangeState says where each of them is,
+and which robots it waits for. One that waits is let go of by `DELETE …/changes?digest=`, and a minute after it was last
+read.
 
 WHY the whole request and not a diff: the gateway holds what the deployment runs, so it alone can tell what differs, and
 the CLI sends the body it deploys with. WHY no list of the changes: GS keeps no versions - the gateway keeps the latest
@@ -203,6 +205,7 @@ class WorkerChange(BaseModel):
     digest: str | None = None
     state: Literal["starting", "applying", "ready", "failed", "behind"]
     how: Literal["hot", "restart"] | None = None
+
 
     why: str | None = None
     seconds: float | None = Field(default=None, ge=0)

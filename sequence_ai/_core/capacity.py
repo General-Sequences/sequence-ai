@@ -127,6 +127,13 @@ def deploy_on(cards: list, folder: str = FOLDER) -> str:
             f"`sequence deploy {folder} --gpu {cards[0]}`")
 
 
+def _named(details: Mapping[str, Any], none: str) -> str:
+    """What a robot waits for, as a sentence names it: its card (`none` where the platform names none), "a machine" for a
+    policy that runs on no card, which the platform names "cpu"."""
+    gpu = str(details.get("gpu") or none)
+    return "a machine" if gpu.lower() == "cpu" else gpu
+
+
 def card_out_said(details: Optional[Mapping[str, Any]], folder: str = FOLDER, *, when: bool = True) -> Optional[str]:
     """What a robot waiting for its card is told while the platform has none of it anywhere (the gateway's
     `every_place_out`): what to do first - keep waiting, or deploy its policy on a card it runs on too, named, with the
@@ -144,7 +151,7 @@ def card_out_said(details: Optional[Mapping[str, Any]], folder: str = FOLDER, *,
     if d.get("every_place_out") is not True:
         return None
     again = asked_again(d.get("next_check_in_s"), when=when)
-    card = f"{d.get('gpu') or 'its card'} is not available right now" + (f"; {again}" if again else "")
+    card = f"{_named(d, 'its card')} is not available right now" + (f"; {again}" if again else "")
     instead = deploy_on(runs_too(d), folder)
     return f"Keep waiting, or {instead}. {card[0].upper()}{card[1:]}." if instead else f"Keep waiting: {card}."
 
@@ -199,7 +206,8 @@ def explain(details: Optional[Mapping[str, Any]], *, retry_after_s: Optional[flo
 
 
 
-        gpu, waited = d.get("gpu") or "This card", d.get("waited_s")
+        named, waited = _named(d, "This card"), d.get("waited_s")
+        gpu = named[0].upper() + named[1:]
         if queued:
 
             most = d.get("queue_timeout_s")
@@ -242,8 +250,9 @@ def queue_phrase(reason: Optional[str], details: Optional[Mapping[str, Any]] = N
     anywhere (its answer's `details`, card_out_said) hears which card, one for a machine of the platform's own that is at
     its limit, which one that is - an agent or a policy the platform runs."""
     d = details if isinstance(details, Mapping) else {}
-    if reason == "gpu_low_stock" and d.get("every_place_out") is True and d.get("gpu"):
-        return f"{d['gpu']} is not available right now"
+    named = _named(d, "its card")
+    if reason == "gpu_low_stock" and (d.get("every_place_out") is True or named == "a machine"):
+        return f"{named} is not available right now"
     if reason == "platform_full" and d.get("scope") == "model" and d.get("model"):
         return f"{d['model']} is at the most machines it may use now"
     return {"gpu_busy": "its card is not available right now",

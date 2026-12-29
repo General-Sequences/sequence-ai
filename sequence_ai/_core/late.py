@@ -191,10 +191,14 @@ def rest_words(rest: int, acts: int, hz: float, valid_len: int, worst: tuple) ->
 
 def wait_words(late: int, acts: int, wait_ms: float, slowest: tuple) -> str:
     """What is said of a policy that sets max_wait_for_batch: how many of its answers took longer than that wait, the
-    slowest of them (ms, its worker's ms), and what keeps more of them within it."""
+    slowest of them (ms, its worker's ms), and what shortens the part of it that took most."""
+    ms, worker_ms = slowest
+    change = ("a GPU nearer the robot, smaller observations or a lighter loop on its computer shortens the way, and a "
+              "longer max_wait_for_batch leaves room for it" if worker_ms is not None and ms > 2 * worker_ms else
+              "its worker seats fewer robots as its batches take longer, and a longer max_wait_for_batch keeps more of "
+              "them seated")
     return (f"{late} of {acts} answers took longer than the {wait_ms:.0f} ms this robot waits for one "
-            f"(max_wait_for_batch), the slowest {_split(*slowest)}: its worker seats fewer robots as its batches take "
-            "longer, and a longer max_wait_for_batch keeps more of them seated")
+            f"(max_wait_for_batch), the slowest {_split(ms, worker_ms)}: {change}")
 
 
 def slow_words(late: int, acts: int, asks: Asks, *, whole: bool = True) -> str:

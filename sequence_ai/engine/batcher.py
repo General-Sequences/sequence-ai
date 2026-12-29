@@ -89,7 +89,9 @@ class Batcher:
         if not self._sizes or self._sizes[0] != 1:
             raise ValueError(f"sizes {sorted(self._sizes)} must include 1: a call that waits alone is a batch of 1, "
                              "and a batch in which the model raised is re-run call by call")
-        self._run, self._is_async = run, inspect.iscoroutinefunction(run)
+        self._run = run
+        self._is_async = (inspect.iscoroutinefunction(run)
+                          or inspect.iscoroutinefunction(type(run).__call__))
         self._max, self._wait_s, self._runners = self._sizes[-1], max(0.0, wait_ms) / 1000.0, max(1, int(runners))
         self._hold, self._first = hold, first
         self._open: list[tuple[Any, asyncio.Future, Any]] = []        # (item, its future, its key)

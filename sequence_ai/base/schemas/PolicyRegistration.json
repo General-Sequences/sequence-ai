@@ -700,7 +700,7 @@
       ],
       "title": "SeqFlags",
       "type": "integer",
-      "x-contract-version": "0.5.81",
+      "x-contract-version": "0.5.82",
       "x-flag-names": {
         "CHECK": 65536,
         "INFER": 16,
@@ -813,5 +813,5 @@
   ],
   "title": "PolicyRegistration",
   "type": "object",
-  "x-contract-version": "0.5.81"
+  "x-contract-version": "0.5.82"
 }

@@ -21,7 +21,7 @@ from typing import Any
 from seq.errors import PolicyDefinitionError
 from sequence_ai._core.daemons import Daemons, finished
 
-__all__ = ["LeftDownloading", "folder"]
+__all__ = ["LeftDownloading", "files", "folder"]
 
 _LOGIN = "`hf auth login`, or HF_TOKEN set to a token"
 
@@ -34,24 +34,42 @@ class LeftDownloading(KeyboardInterrupt):
     it ends, minutes of a model's: the program ends without that (os._exit)."""
 
 
+def files(uri: str) -> list[str] | None:
+    """The files of a model's repo that `uri` names, hf://org/name@revision/path, by their paths from there on, before any
+    is downloaded; None where Hugging Face does not say: away, or no such repo, which its download says."""
+    repo, revision, path = _model(uri)
+    from huggingface_hub import HfApi
+
+    try:
+        held = HfApi().list_repo_files(repo, revision=revision or None)
+    except Exception:
+        return None
+    return [file.removeprefix(f"{path}/") for file in held if not path or file.startswith(f"{path}/")]
+
+
+def _model(uri: str) -> tuple[str, str, str]:
+    """(the repo, its revision, the path in it) that a model's `uri` names, "" for what it leaves out."""
+    named = _WEIGHTS.fullmatch(uri)
+    if named is None:
+        raise PolicyDefinitionError(f"{uri} names no model: write hf://org/name, hf://org/name@revision, or a file "
+                                    "or a folder of it, hf://org/name@revision/path")
+    return tuple(part or "" for part in named.groups())
+
+
 def folder(uri: str, *, dataset: bool = False, into: str | os.PathLike | None = None,
            instead: str = "name its folder", say: Callable[[str], Any] = print, only: tuple[str, ...] = ()) -> str:
     """The files of the repo `uri` names - hf://org/name, or hf://org/name@revision; of a model's, one folder or file of
     it too, hf://org/name@revision/path - downloaded where they are not here yet: their folder, laid out as the platform
     hands a deployed class its weights. PolicyDefinitionError, in one line, for one that cannot be had. `into`: a folder
     of its own to download into, laid out as the repo is, the one with what `uri` names in it given back. `instead`:
-    what to do with a repo downloaded by hand. `only`: the files of a dataset that are wanted, as patterns: "meta/*"."""
+    what to do with a repo downloaded by hand. `only`: the files of a whole repo that are wanted, as patterns: "meta/*"."""
     if dataset:
         repo, _, revision = uri[len("hf://"):].strip("/").partition("@")
         repo, path = repo.removeprefix("datasets/"), ""
         if len(list(filter(None, repo.split("/")))) != 2:
             raise PolicyDefinitionError(f"{uri} names no dataset: write hf://org/name, or hf://org/name@revision")
     else:
-        named = _WEIGHTS.fullmatch(uri)
-        if named is None:
-            raise PolicyDefinitionError(f"{uri} names no model: write hf://org/name, hf://org/name@revision, or a file "
-                                        "or a folder of it, hf://org/name@revision/path")
-        repo, revision, path = (part or "" for part in named.groups())
+        repo, revision, path = _model(uri)
     try:
         from huggingface_hub import snapshot_download, utils
     except ImportError:

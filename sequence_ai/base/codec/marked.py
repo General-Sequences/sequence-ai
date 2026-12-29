@@ -41,7 +41,7 @@ The map, version 1 (inside the observe body's msgpack; `data` is bin):
 WHY a map with a reserved key rather than a msgpack extension type: sequence_ai.base.msgpack_io refuses every extension
 type, so that reading a body runs nothing its sender chose; a map reads as data everywhere.
 WHY the codecs live here: the SDK encodes with the same module the worker decodes with, so the two cannot drift, and one
-round-trip test pins the format (tests/test_marked.py), as codec/image.py does for the frames of the robot-arm preset.
+round-trip test pins the format (tests/base/test_marked.py), as codec/image.py does for the frames of the robot-arm preset.
 
 Needs numpy, PyAV (av) and zstd - zstandard, else Python 3.14's own compression.zstd - which `pip install sequence-ai`
 brings; each is imported where a codec first needs it, so nothing here is needed by a robot that marks nothing.

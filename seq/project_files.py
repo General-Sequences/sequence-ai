@@ -57,7 +57,7 @@ ASSISTANT_WHY = "a coding assistant's own files"
 TRAINED_WHY = "what `sequence train` wrote: a deployment serves it with `sequence deploy --weights`"
 
 
-VENV_WHY = "a virtualenv of this machine's"
+VENV_WHY = "a virtualenv or conda environment of this machine's"
 
 
 _WHY_SKIPPED = {".git": "version control", ".hg": "version control", ".svn": "version control"}
@@ -217,7 +217,7 @@ def _folder_files(root: Path, official: set[str]) -> tuple[list[tuple[Path, str]
             elif source.skipped(d, True):
                 why = _why(d, True)
             elif not here and (d in _ROOT_SKIP_DIRS or d.endswith(_ROOT_SKIP_SUFFIXES)):
-                why = "a virtualenv or build output at the folder's root"
+                why = "a virtualenv, conda environment or build output at the folder's root"
             elif not here and d == SOURCE_CONTEXT_DIR:
                 why = "a version's build context, as its source download writes it - not its code"
             elif not here and d == ARM_DIR and is_arm_package(Path(dirpath) / d):

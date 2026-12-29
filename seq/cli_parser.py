@@ -253,7 +253,7 @@ waits until it can answer, observe() and act().
                             robot connects with connect("http://127.0.0.1:8000", token="...") and the token it
                             prints - from another machine, with this machine's address on your network in place
                             of 127.0.0.1
-  run <policy>              on the computer your arm is plugged into: a policy trained from your LeRobot recordings
+  run <policy>              on the computer your arm's cameras are plugged into: a policy trained from your recordings
                             drives the arm they were made with. Nothing moves until you press Enter
   check <url|name>          what is on, and what is not, between this machine and a policy server, or a deployment
                             on GS's platform by its name
@@ -385,11 +385,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the difference from eager mode's answers you accept for the switches above: a number (the "
                         "largest absolute difference), or max_abs=...,mean_abs=...,cosine=...")
 
-    p = sub.add_parser("run", description="Drive an arm with a policy trained from its LeRobot recordings: run it on "
-                                          "the computer the arm and its cameras are plugged into, in the terminal you "
-                                          "recorded in. It finds the arm and the cameras by themselves, and asks where "
-                                          "it is not sure. Nothing moves until you press Enter, and any key stops the "
-                                          "arm where it is.")
+    p = sub.add_parser("run", description="Drive an SO-100, an SO-101 or a Universal Robots arm with a policy trained "
+                                          "from its recordings: run it on the computer the cameras are plugged into, "
+                                          "for an SO-100 or SO-101 in the terminal you recorded in. It finds the arm "
+                                          "and the cameras by themselves, and asks where it is not sure. Nothing moves "
+                                          "until you press Enter, and any key stops the arm where it is.")
     p.add_argument("name", metavar="policy", help="the policy, by its name on your Inference page")
     p.add_argument("--task", metavar='"..."', help="what the arm should do, in words like the ones you recorded with "
                                                    "(default: the recordings' own)")

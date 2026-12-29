@@ -667,13 +667,13 @@ class _Fleet:
 
     def _no_time(self, robots: list, seats: int) -> str:
         return (f"this server has no time for another robot beside the {_robots(len(robots))} it serves. "
-                f"{self._why(seats)} Or serve this robot from another GPU, or act again once one of them has stopped: "
-                f"{self._again()}")
+                f"{self._why(seats)} Or serve this robot from another machine, or act again once one of them has "
+                f"stopped: {self._again()}")
 
     def _full(self, robots: list) -> str:
         return (f"this server already serves {_robots(len(robots))}, as many as its largest batch holds "
-                f"({self.sizes[-1]}). Serve this robot from another GPU, or act again once one of them has stopped: "
-                f"{self._again()}")
+                f"({self.sizes[-1]}). Serve this robot from another machine, or act again once one of them has "
+                f"stopped: {self._again()}")
 
     def _late(self, outside: Optional[float], robots: list, put_out: list) -> str:
         """Why a robot is not seated, in words its robot is shown: by the network latency it reports, or a default one

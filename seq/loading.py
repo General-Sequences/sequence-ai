@@ -7,12 +7,15 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from seq._partial import refusals_kept
-from seq.errors import SeqAuthoringError
+from seq.errors import MissingPackage, SeqAuthoringError
 
 
 def load_deployable(ref: str) -> tuple[str, type]:
@@ -114,6 +117,27 @@ def _missing_dependency(exc: ModuleNotFoundError, own: str, verb: str = "deploy"
     return (f"imports {missing!r}, which is not installed here. sequence deploy reads your policy file on this machine to "
             f"build the deployment, so a package it imports at the top must be installed here too{fix} (or move a "
             "heavy import into the method that uses it)")
+
+
+@contextmanager
+def its_packages(folder: str | os.PathLike) -> Iterator[None]:
+    """The policy in `folder` built, or trained, on this machine: a package that its own methods import, as an official
+    template's do, and that is not installed here is said in a line, with what installs it. A template's folder names
+    all that its image installs (requirements-policy.lock), which is what it needs here too. As it was raised where
+    neither that nor _PACKAGES has the name: it may be a file of the folder's own."""
+    try:
+        yield
+    except ModuleNotFoundError as exc:
+        missing = (exc.name or "").split(".", 1)[0]
+        package, lock = _PACKAGES.get(missing, missing), Path(folder) / "requirements-policy.lock"
+        named = missing and missing not in (*_OWN_DISTS, *_MOVED) and lock.is_file() and re.search(
+            rf"^{re.escape(package).replace('_', '[-_]')}[\w-]*==", lock.read_text(encoding="utf-8"), re.M | re.I)
+        if not named and missing not in _PACKAGES:
+            raise
+        raise MissingPackage(
+            f"{folder} imports {missing!r}, which is not installed here",
+            hint=f"install what its image installs: uv pip install --no-deps --require-hashes -r {lock}" if named else
+            f"pip install {package}") from exc
 
 
 def load_folder(folder: str | os.PathLike, name: str | None = None, *, verb: str = "deploy") -> tuple[str, Any]:

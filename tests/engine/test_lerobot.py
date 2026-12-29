@@ -1169,10 +1169,12 @@ def test_a_map_of_numbers_is_read_a_frame_at_a_time(tmp_path, monkeypatch, versi
 
 @pytest.mark.parametrize("mark", [
     {"info": {"is_depth_map": True}}, {"info": {"video.is_depth_map": True}},
-    {"video_info": {"video.is_depth_map": True}}, {"info": {"video.pix_fmt": "gray12le"}}])
+    {"video_info": {"video.is_depth_map": True}}, {"info": {"video.pix_fmt": "gray12le"}},
+    {"dtype": "depth_video", "info": {"video.is_depth_map": True, "depth_encoder": "ffv1", "depth_ext": ".mkv"}}])
 def test_what_it_does_not_read_is_left_out_and_named(tmp_path, mark):
     """A depth camera's video: LeRobot packs the distances into its shades, and as a picture they would be another
-    thing; and a column of words, where a policy is handed the episode's task."""
+    thing; Flex-π's own kind of one, in a file beside the cameras' and in no parquet; and a column of words, where a
+    policy is handed the episode's task."""
     folder = lerobot(tmp_path / "d", "v3.0")
     info = json.loads((folder / "meta/info.json").read_text())
     info["features"]["observation.images.depth"] = {"dtype": "video", "shape": [48, 64, 1], "names": None, **mark}

@@ -46,6 +46,7 @@ from typing import Any, NamedTuple, Optional
 import numpy as np
 
 from sequence_ai.base.codec.marked import on_one_thread
+from sequence_ai.base.contract.robot_io import recorded_sizes
 
 from ..errors import InvalidRequest, MissingPackage
 from . import stack
@@ -62,6 +63,7 @@ from .lerobot_check import (
     no_action,
     observed,
     one_number,
+    read_capture,
     read_info,
     says_nothing,
     with_numpy,
@@ -100,16 +102,22 @@ class Episodes:
     def __init__(self, folder: str | os.PathLike, *, hz: float, horizon: int,
                  cameras: Optional[Mapping[str, str]] = None, action_column: str | None = None,
                  state_column: str | None = None, camera_columns: set[str] | None = None,
-                 videos: bool = True) -> None:
+                 videos: bool = True, recording_fps: int | None = None) -> None:
         """The dataset in `folder`, for a policy that plays `hz` steps a second and answers `horizon` of them.
         `cameras`: {the name the policy, or the arm it is read with, has for a camera: the dataset's own for it}, for
         those it is read under another name (default: none). `camera_columns` gives the views that the policy reads,
         defaulting to all. `videos=False`: of one whose videos are not here, everything but them. InvalidRequest, saying
         why, for a folder that is no dataset, one whose rate `hz` does not divide, one with no episode to train on, or
-        no such camera."""
+        no such camera. `recording_fps`: the only rate a policy trains on whose actions are each the state of the next
+        frame: of a faster recording, that is less than one of its steps."""
         self.folder, self.hz, self.horizon = Path(folder), float(hz), int(horizon)
         self.info = read_info(self.folder)
         self.fps, features = float(self.info["fps"]), self.info["features"]
+        if recording_fps is not None and abs((times := self.fps / recording_fps) - 1) > 1e-6:
+            copy = (f", or a copy of this one that keeps one frame in {times:g}, with each action set to the state of "
+                    "the next frame kept" if times > 1 and abs(round(times) - times) <= 1e-6 * times else "")
+            raise InvalidRequest(f"{folder} was recorded at {self.fps:g} fps, and this policy trains on "
+                                 f"{recording_fps} fps only. Use a recording at {recording_fps} fps{copy}.")
         self.stride = round(self.fps / hz) if math.isfinite(self.fps) else 0
         if self.stride < 1 or abs(self.stride * hz - self.fps) > 1e-6 * self.fps:
             meant = max(1, self.stride) * hz                # of a robot that runs late, at the policy's rate
@@ -123,7 +131,7 @@ class Episodes:
         if self.action_column is None:
             raise InvalidRequest(f"{folder} has {no_action(features)}")
         with _reading(self.folder):
-            self._sent = self._sent_as()
+            self._sent, self._sizes = self._sent_as(), recorded_sizes(features, read_capture(self.folder))
             self._read(features, state_column=state_column, camera_columns=camera_columns, videos=videos)
             for column in self._sent.keys() & self.numbers.keys():  # a number sent alone is a list of one in its column
                 values = self.numbers[column]
@@ -464,8 +472,6 @@ class Episodes:
             value = columns[column]
             if "dtype" in sent:
                 value = value.astype(sent["dtype"])
-            if column in self.cameras and "shape" in sent:          # a video's sides are even, and its own may be odd
-                value = value[:sent["shape"][0], :sent["shape"][1]]
             if sent.get("plain"):
                 value = value.tolist()
             if not sent["key"]:                                     # an observation that is one array, under no key
@@ -477,18 +483,20 @@ class Episodes:
     shrinks: Mapping[str, Callable] = {}    # {a camera: what makes of its picture the smaller one that is learned from}
 
     def _picture(self, camera: str, episode: int, i: int) -> np.ndarray:
-        """Frame i of `camera`, (height, width, 3) uint8; of a depth camera's pictures, (height, width) distances."""
+        """Frame i of `camera`, (height, width, 3) uint8, as it was recorded: without the line that a video, whose sides
+        are even, has more of an odd size. Of a depth camera's pictures, (height, width) distances."""
         kept, name, shrink = _files().kept, (self.folder, camera, i), self.shrinks.get(camera)
         picture = None if kept is None else kept.get(name)
-        if picture is not None:
-            return picture
-        still = self.info["features"][camera]["dtype"] == "image"
-        held = self._still(camera, i) if still else self._frame(camera, episode, i, kept)
-        if shrink is not None:
-            held = shrink(held if still else _rgb(held))
-        if kept is not None:
-            kept.keep(name, held)
-        return held if isinstance(held, np.ndarray) else _rgb(held)
+        if picture is None:
+            still = self.info["features"][camera]["dtype"] == "image"
+            held = self._still(camera, i) if still else self._frame(camera, episode, i, kept)
+            if shrink is not None:
+                held = shrink(held if still else _rgb(held))
+            if kept is not None:
+                kept.keep(name, held)
+            picture = held if isinstance(held, np.ndarray) else _rgb(held)
+        height, width = self._sizes.get(camera, (None, None))
+        return picture[:height, :width]
 
     def _frame(self, camera: str, episode: int, i: int, kept: Optional[_Kept]) -> Any:
         """Frame i of a camera's video, as it is decoded; `kept` is given those before it that it is decoded from."""
@@ -669,11 +677,12 @@ class Together:
 
 
 def held_out(data: Any, count: int, skip_idle: bool = False, these: Sequence[str] = (), *,
-             action_chunk_start: int = 0) -> np.ndarray:
+             only_these: bool = False, action_chunk_start: int = 0) -> np.ndarray:
     """`count` episodes of `data` (Episodes, or Together) to keep out of a training and test what it learned on, by
     their places among its own: evenly spaced among those that are learned from end to end (`skip_idle`: from where
     their robot moves) and are there once, so that each part of it has its share of them, and the same at every call.
-    `these` of them, by their digests, before any other, where they are such.
+    `these` of them, by their digests, before any other, where they are such. `only_these` restricts the test to those
+    eligible digests even if there are fewer than `count` left.
     InvalidRequest where that leaves none of those to learn, or for a dataset named twice, which has none there once."""
     parts = getattr(data, "parts", ())
     if len({part.fingerprint() for part in parts}) < len(parts):
@@ -683,29 +692,32 @@ def held_out(data: Any, count: int, skip_idle: bool = False, these: Sequence[str
     shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
     learned = data.learned(skip_idle, **shift).frames
     learned, whole = (np.bincount(data.episode[frames], minlength=data.episodes) for frames in (learned, moving))
-    once = _there_once(data)
+    known = digests(data)
+    # A copied episode would be learned from the other dataset even if one copy is held out.
+    _, same, times = np.unique(known, return_inverse=True, return_counts=True)
+    once = times[same] == 1
     fit = np.flatnonzero((learned == whole) & (learned > 0) & once)
+    wanted = set(these)
+    kept = np.array([e for e in fit if known[e] in wanted][:count], fit.dtype)
+    if only_these:
+        count = len(kept)
+        if not count:
+            return kept
     if count >= len(fit):
         raise InvalidRequest(f"--hold-out {count:,} leaves nothing to learn from: {len(fit):,} of its "
                              f"{data.episodes:,} episodes are learned from end to end"
                              f"{'' if once.all() else ' and there once'}, and it takes from those")
-    known = digests(data) if these else ()
-    kept = np.array([e for e in fit if these and known[e] in these][:count], fit.dtype)
+    if only_these:
+        return kept
     rest, more = np.setdiff1d(fit, kept), count - len(kept)
     return np.union1d(kept, rest[(2 * np.arange(more) + 1) * len(rest) // (2 * more)] if more else kept)
 
 
-def _there_once(data: Any) -> np.ndarray:
-    """Whether each episode of `data` is there once. One whose numbers another has too, every frame the same - a take
-    copied, or one of a dataset merged into another that is named beside it - is learned from there."""
-    _, same, times = np.unique(digests(data), return_inverse=True, return_counts=True)
-    return times[same] == 1
-
-
 def digests(data: Any) -> list[str]:
     """What tells each episode of `data` from any other, by the numbers recorded in every frame of it: the same wherever
-    it lies, in whichever dataset."""
-    columns, ends = list(data.columns().values()), np.cumsum(np.bincount(data.episode, minlength=data.episodes))
+    it lies, in whichever dataset. WHY as float32: put together with a robot's own float64, any other's are too."""
+    columns = [each.astype(np.float32, copy=False) for each in data.columns().values()]
+    ends = np.cumsum(np.bincount(data.episode, minlength=data.episodes))
     return [hashlib.sha256(b"".join(c[first:end].tobytes() for c in columns)).hexdigest()[:12]
             for first, end in zip([0, *ends], ends)]
 
@@ -1053,10 +1065,13 @@ _FILES = _Files()
 
 
 def _files() -> _Files:
-    """This process's: one forked from another opens its own, as the two would move each other's place in a file."""
+    """This process's: one forked from another opens its own, as the two would move each other's place in a file, and
+    keeps the pictures of the run it was forked from."""
     global _FILES
     if _FILES.process != os.getpid():
-        _FILES = _Files()
+        files = _Files()                                # another thread of it may come here at once
+        files.kept = _FILES.kept
+        _FILES = files
     return _FILES
 
 

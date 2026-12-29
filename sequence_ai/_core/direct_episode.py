@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Optional
 
-from ..errors import Unavailable
+from ..errors import OutOfCredit, Unavailable
 from . import blocks as _blocks
 from . import marked_observe as _marked
 from . import observe_stream as _observe
@@ -155,8 +155,7 @@ class _Episodes:
                 self._caller_episode = self._worker_episode = None
                 try:
                     self._connect(renew=False, move=True)
-                except Unavailable:
-
+                except (OutOfCredit, Unavailable):
 
 
                     if self._worker is not None:
@@ -379,13 +378,15 @@ class _Episodes:
 
         again = (stopped == _NOT_SAVED and self._resumed is not None
                  and not getattr(self._worker, "latest_only", False))
-        self._drop_resumed()
         if self._caller_episode is None:
             if standby is not None:
                 warn(f"this robot's act went to {standby}")
             return None
         self._note_refusals()
         left, begun, waits = self._worker_episode, self._begun(), self._waits_from(self._caller_episode)
+
+
+        reached = self._drop_resumed() is not None or reached
         self._worker_episode = uuid.uuid4().hex
         self._aliases.setdefault(self._caller_episode, []).append(self._worker_episode)
         self.episode_resets += 1
@@ -546,11 +547,20 @@ class _Episodes:
         seen = self._numbers.get(self._caller_episode, 0)
         return seen > 1 or (self._acted_in == self._worker_episode if seen else self._episode_open)
 
-    def _resumes_on(self, standby: "_WorkerTransport") -> bool:
-        """Whether the robot's episode goes on under its id on `standby`: its worker said, on an answer, that it reads an
-        episode's state back (RESUME_FORMAT) - one that has not, or reads none (a policy that takes no stream), starts
-        it anew."""
-        return standby.resumes is True and self._caller_episode is not None
+    def _saved(self, left: "_WorkerTransport") -> bool:
+        """Whether the robot's episode was saved as it went, for the worker it goes on at to read back: `left`, the one it
+        leaves, said so - or it was carried to that one already, and no act of it was answered there. Under _lock."""
+        return left.resumes is True or self._resumed is not None and self._resumed[1] is left
+
+    def _resumes_on(self, standby: "_WorkerTransport", left: "_WorkerTransport") -> bool:
+        """Whether the robot's episode goes on under its id on `standby`, from `left`: its worker said, on an answer,
+        that it reads an episode's state back (RESUME_FORMAT) - one that said it does not (a policy that takes no
+        stream) starts it anew. One not heard yet, its connection still opening as the robot's worker went, has it as it
+        was saved, and settles it by its first word, before anything of it is sent there (StreamLink._reads_none, post).
+        WHY not taken at `left`'s word: a deployment's workers may run different releases of the harness. Under _lock."""
+        if self._caller_episode is None:
+            return False
+        return self._saved(left) if standby.resumes is None else standby.resumes
 
     def _resume_episode(self, standby: "_WorkerTransport", why: str, onto: str = _ONTO_STANDBY) -> None:
         """The robot's act went to its standby copy (_switch) - or to another worker its reconnect reached (`onto`,
@@ -559,8 +569,11 @@ class _Episodes:
         and it takes those after that state. Each post and act of it there says it switched (SWITCHED_HEADER) - read
         back even from its 0, its every frame kept - and whether an act of it was answered before (ACTED_HEADER: with
         nothing saved of it, it is lost), until one is answered there, and then it is said, once
-        (_resumed_answered): one that read back less than is kept starts the episode anew instead, said so
-        (_rotate_episode) - one word a switch, and a true one. Under _lock."""
+        (_resumed_answered): one that read back less than is kept, or reads none back after all, starts the episode anew
+        instead, said so (_rotate_episode) - one word a switch, and a true one. Under _lock."""
+        first = self._waits_from(self._caller_episode)
+        self._resumed_from = self._numbers.get(self._caller_episode, 0) if first is None else first
+        self._begins_from_here()
         standby.switched, standby.switched_acted = self._worker_episode, self._caller_episode in self._answered
         self._resumed = (f"{onto} {why}", standby)
 
@@ -568,9 +581,10 @@ class _Episodes:
         """Whether the robot's episode may go on under its id on `new`, the worker its reconnect through the platform
         reached once the one it was on (`old`) failed mid-episode (`why`, _reconnect's words): `old` said it reads an
         episode back - a worker whose robots may carry their episodes on, a spot machine's or one beside it, which saves
-        them as they go - and so does `new`, asked again until it says so for _CARRY_WAIT_S (its checkpoint form comes with
-        its first log post's answer, a moment after it is up), before the robot is on it, the lock let go meanwhile
-        (_aside). The robot's posts and act there then say it switched (_resume_episode), as on a standby; a worker that
+        them as they go (_saved) - and so does `new`, asked again until it says so for _CARRY_WAIT_S (its checkpoint form
+        comes with its first log post's answer, a moment after it is up), before the robot is on it, the lock let go
+        meanwhile (_aside) - or it said nothing yet, its connection still opening (_resumes_on). The robot's posts and act
+        there then say it switched (_resume_episode), as on a standby; a worker that
         has nothing saved of it answers the act episode_lost, and it goes on as a new one then (_lose_episode). Else a
         new episode at once (_rotate_episode). Under _lock.
         WHY: a spot machine its cloud takes back leaves its robots no standby unless the deployment keeps spare workers -
@@ -578,19 +592,20 @@ class _Episodes:
         def goes_on() -> bool:
             return self._begun() and self._worker is old and not self._closing()
 
-        if why is None or old.resumes is not True:
+        if why is None or not self._saved(old):
             return False
-        until = time.monotonic() + _CARRY_WAIT_S
-        with self._aside():
-            while new.resumes is not True and not new.gone and goes_on():
+        if old.resumes is True:
+            until = time.monotonic() + _CARRY_WAIT_S
+            with self._aside():
+                while new.resumes is not True and not new.gone and goes_on():
 
-                if not new.alive(timeout_s=_CARRY_ASK_S) or new.resumes is True:
-                    break
-                left = until - time.monotonic()
-                if left <= 0:
-                    break
-                time.sleep(min(_CARRY_ASK_EVERY_S, left))
-        return goes_on() and self._resumes_on(new)
+                    if not new.alive(timeout_s=_CARRY_ASK_S) or new.resumes is True:
+                        break
+                    left = until - time.monotonic()
+                    if left <= 0:
+                        break
+                    time.sleep(min(_CARRY_ASK_EVERY_S, left))
+        return goes_on() and self._resumes_on(new, old)
 
     def _resumed_answered(self) -> None:
         """An act answered on the worker the robot's episode went on on (_resume_episode): said once."""

@@ -49,7 +49,7 @@ def gate_of(move: Any, limits: Any) -> Optional["Gate"]:
     if not callable(move):
         raise InvalidRequest(f"move= is the function move() writes each step to the motors with - one that takes a "
                              f"step - not {type(move).__name__}")
-    if inspect.iscoroutinefunction(move):
+    if inspect.iscoroutinefunction(move) or inspect.iscoroutinefunction(type(move).__call__):
         raise InvalidRequest("move= is called and has written the step when it returns, and an async def function "
                              "returns before it runs: give a plain function that writes the step")
     return Gate(move, None if limits is None else Limits(limits))

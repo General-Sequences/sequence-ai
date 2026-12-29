@@ -19,16 +19,13 @@ from sequence_ai.base.contract.robot_io import infer_robot_io
 from sequence_ai.errors import InvalidRequest
 
 from .lerobot import Episodes
-from .lerobot_check import read_info, says_nothing
+from .lerobot_check import VECTOR_FIELDS as _VECTOR_FIELDS
+from .lerobot_check import read_capture, read_info, says_nothing
 
 SO_ARMS = ("so_follower", "so100_follower", "so101_follower")   # LeRobot 0.4.3 and newer: the first, for either
 _PROFILE_ENV = "SEQ_TRAINING_ROBOT_IO"
 SAMPLES_FILE = "robot-samples.json"
 _SAMPLES_MAX = 1 << 20
-_VECTOR_FIELDS = {
-    "state": ("key", "feature", "shape", "names", "names_source", "units", "wraps"),
-    "action": ("key", "feature", "shape", "names", "names_source", "units", "wraps", "mode", "grippers"),
-}
 
 
 def platform_profile() -> dict | None:
@@ -108,8 +105,6 @@ def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, suppl
     policy it is for. `keep_robot_type` keeps the recording's identity for local compatibility checks."""
     says = says or {}
     info = read_info(folder)
-    metadata = folder / "meta" / "capture.json"
-    capture = metadata.read_bytes() if metadata.is_file() else None
     overrides = {}
     chosen = {}
     pinned = None
@@ -118,7 +113,7 @@ def profile_for(folder: Path, *, cameras: Mapping[str, str] | None = None, suppl
     for role, name in (cameras or {}).items():
         full = f"observation.images.{name}"
         chosen[role] = full if name not in info["features"] and full in info["features"] else name
-    profile, unresolved = infer_robot_io(info, cameras=chosen, overrides=overrides, capture=capture)
+    profile, unresolved = infer_robot_io(info, cameras=chosen, overrides=overrides, capture=read_capture(folder))
     if says.get("task") is False:
         del profile["task"]
     if pinned is not None:
@@ -211,7 +206,7 @@ def shrinking(policy: Any, data: Any, profile: Mapping | None) -> Iterator[None]
              if math.prod(one["shape"]) // min(one["shape"]) > most] if most else []
 
     def of(part: RobotEpisodes, camera: str) -> Callable:
-        size = part._sent.get(camera, {}).get("shape")      # a video's of an odd size has a line more than was sent
+        size = part._sizes.get(camera)                      # a video's of an odd size has a line more than was sent
         return policy.shrunk if not size else lambda picture: policy.shrunk(picture[:size[0], :size[1]])
 
     if large:
@@ -242,19 +237,14 @@ class RobotEpisodes(Episodes):
         if missing := set(names.values()) - set(self.cameras):
             raise InvalidRequest(f"{folder}: these cameras did not yield images: {', '.join(sorted(missing))}.")
         self._state = example.reshape(len(self), *state["shape"])
-        self._images = {camera["key"]: (camera["feature"], camera["shape"]) for camera in profile["cameras"]}
+        self._images = names
         self._task_key = profile["task"]["key"] if "task" in profile else None
         self._profile = profile
 
     def _observation(self, i: int) -> dict:
         episode = int(self.episode[i])
-        seen = {"state": self._state[i].copy(), "task": self.asked(i)}
-        for key, (source, shape) in self._images.items():
-            image = self._picture(source, episode, i)
-            if shape and shape == self._sent.get(source, {}).get("shape"):
-                image = image[:shape[0], :shape[1]]
-            seen[key] = image
-        return seen
+        return {"state": self._state[i].copy(), "task": self.asked(i),
+                **{key: self._picture(source, episode, i) for key, source in self._images.items()}}
 
     def for_serving(self, observation: dict) -> dict:
         """A training frame as a robot hands it to the served checkpoint."""

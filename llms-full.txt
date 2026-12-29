@@ -760,7 +760,7 @@ after that while the version that serves has them on. Where a capture failed, it
 
 ## Where to go next
 
-- An SO-100 or SO-101, and a policy trained on its recordings:
+- An SO-100, an SO-101 or a Universal Robots arm, and a policy trained on its recordings:
   [one line runs it](https://generalsequences.com/docs/run/arm/).
 - No GPU of your own: [deploy this policy to one of ours](https://generalsequences.com/docs/deploy/), from the same
   folder.
@@ -3591,9 +3591,12 @@ chunk_user = policy_user.act()                              # (16, 2): 16 steps,
 ## An official template
 
 [act](https://generalsequences.com/templates/act/) learns one task on any robot arm, from your recordings alone. It reads
-their cameras and joints as your dataset has them:
+their cameras and joints as your dataset has them. Install
+[what its image installs](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#install-what-the-image-installs) first:
 
 ```bash
+# your key: it downloads the network its eyes begin from
+export SEQUENCES_API_KEY=...
 sequence init act my_act_user
 sequence train my_act_user --dataset ./demos
 sequence serve my_act_user --weights my_act_user-trained
@@ -3618,8 +3621,7 @@ sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
 sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
 ```
 
-Each needs [what its image installs](https://github.com/General-Sequences/sequence-ai/blob/main/docs/how-do-i-run-a-template-on-my-own-gpu.md#install-what-the-image-installs), and its
-README says which cameras and numbers it reads.
+Each needs what its image installs too, and its README says which cameras and numbers it reads.
 
 ## The loss
 
@@ -4198,8 +4200,10 @@ the policy learns from every episode, and nothing is tested.
   data holds twice, whose copy it would learn from.
 - With `skip_idle_start=True` it is asked from where the robot moves.
 - A run that was stopped is tested once it is done, and goes on only with the same `--hold-out`.
-- Where `--weights` names an earlier training, `before` is that one, and the run says so where it may have learned from
-  the episodes held out of this one.
+- Where `--weights` names an earlier training, this one is tested on the episodes that one held out, wherever they are in
+  your data by now, and `before` is that one. If you deleted any of those episodes, the comparison uses the ones still
+  available. If none are left, training finishes without a test. If you explicitly ask for more episodes, the run says
+  when the earlier policy may have learned from some of them.
 
 ## What it writes
 
@@ -4213,10 +4217,12 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
   since the one before. The run's first five steps, which make ready what the others go by, are left out of `steps_s`
   and `data_share` once it took as many more, and so is the time its checkpoints take. A run of 2,000 steps or more
   writes one line more, marked `first`, as it takes its first step and each time it goes on; the next line counts that
-  step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked
-  for, how far each number was `before` and once `trained`, in `range` how far it went in what was done there, its 1st
-  percentile to its 99th, `null` where it stood still, and in `hand_m`, of an SO-100 or an SO-101, how many meters its hand
-  is beside where yours was as it grasps, on average and in `each` episode held out.
+  step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked for, how far each number was `before`
+  and once `trained`, in `range` how far it went in what was done there, its 1st percentile to its 99th, `null` where it
+  stood still, in `of` which episodes those were, each by a digest of what was recorded in it, in `apart`, where it
+  began from an earlier training, whether that one is known to have learned from none of them, and in `hand_m`, of an
+  SO-100 or an SO-101, how many meters its hand is beside where yours was as it grasps, on average and in `each` episode
+  held out.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 
@@ -5351,7 +5357,7 @@ a test named after each line holds it.
 
 | What | Its limit | At the limit |
 |---|---|---|
-| `connect()` waits for its policy to be ready | 600 s, or `startup_timeout_s` where you set it; a line on stderr every 30 s says how long it has waited and how long it may | `Unavailable`, saying what it waited for. Ctrl-C stops the wait and closes the connection; `connect(..., wait=False)` returns at once |
+| `connect()` waits for its policy to be ready | 600 s, or `startup_timeout_s` where you set it. On the platform a start that still gets nearer is waited for past those 600 s: 3 minutes longer than the platform says is left of it, 1800 s at most. A line on stderr every 30 s says how long it has waited, how long it may, and about how long is left | `Unavailable`, saying what it waited for, and about how long was left. Ctrl-C stops the wait and closes the connection; `connect(..., wait=False)` returns at once |
 | With `connect(observe=)`, `act()` reads the robot | Once as each act goes, on the thread that calls `act()`; once more after a wait in the act, never twice | The wait's `Unavailable` (details.reason `"waited"`), saying it read the robot again once already |
 | With `connect(observe=)`, `act()` waits for the call before it to end, where that one still runs (an act it gave up on): it reads the robot only after | Within the act's 5 s, counted from when it began | `Unavailable` (details.reason `"waited"`, held_by `"previous_call"`): the robot not read, nothing asked |
 | With `connect(move=)`, `move(step)` checks each step before your function writes it | Every number finite; with `limits=`, one number at each cell it declares (a key that holds no number, such as a robot-use agent's `"thinking"`, goes as it is), each within its `low` and `high`, and within `max_step` of the step written before it, the first measured from `reset(at)` | `StepRefused`, saying which number is off and by how much: nothing written, and every `move()` after it refused until `reset(at)` |
@@ -5540,6 +5546,11 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", observe=n
 sequence-ai's own tests, each named after what it holds:
 
 - `connect()`'s wait: `test_page_connect_waits_600_s_at_most_for_its_policy_saying_how_long_every_30_s`,
+  `test_page_connect_goes_on_past_600_s_for_a_start_that_gets_nearer`,
+  `test_page_connect_goes_on_for_a_start_that_reaches_its_last_stage`,
+  `test_page_connect_gives_a_start_up_once_it_gets_no_nearer`,
+  `test_page_connect_waits_1800_s_at_most_however_near_its_start_gets`,
+  `test_page_a_bound_of_the_robots_own_ends_connects_wait_whatever_is_left`,
   `test_page_connect_waits_unless_told_wait_false_and_ctrl_c_ends_the_wait_with_the_connection_closed`,
   `test_page_connects_600_s_is_the_platforms_own_wait_for_a_start`
 - Reading the robot: `test_page_each_act_reads_the_robot_again_at_most_once`,

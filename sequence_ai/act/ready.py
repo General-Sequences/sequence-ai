@@ -15,7 +15,7 @@ from .._core import told_to_stop as _stop
 from .._core.names import name_or_id
 from ..errors import Unavailable
 from .types import Ready
-from .waits import START_WAIT_S
+from .waits import _about, _ConnectWait, _span, _StartWait
 
 
 
@@ -245,18 +245,24 @@ class _Ready:
     def _connect_wait(self) -> float:
         """connect()'s own wait (wait=True, its default), before it hands the robot its Policy: wait_until_ready()'s,
         begun with the robot's connect where that one polls first, within the policy's startup_timeout_s where it set
-        one, else START_WAIT_S - the platform's wait for a start's card - saying every SAY_WAITED_S how long it has
-        waited and how long it may; past it, Unavailable as wait_until_ready() gives up, its bound named. Ctrl-C stops
-        it, and connect() closes the connection.
+        one, else START_WAIT_S - the platform's wait for a start's card - and longer for a start that gets nearer its end
+        (_ConnectWait), saying every SAY_WAITED_S how long it has waited, how long it may and, once the platform counts
+        it down, about how long is left; past it, Unavailable as wait_until_ready() gives up, its bound named. Ctrl-C
+        stops it, and connect() closes the connection.
         WHY: a loop that never called wait_until_ready() met a cold start at its first act, and raised.
 
  """
         say = SAY_WAITED_S if self._on_warming is _default_warming_notice else None
-        if self._startup_timeout_s:
-            return self._wait_ready(self._startup_timeout_s, named="startup_timeout_s", say_every_s=say, new=True)
-        named = (f"connect's wait, {START_WAIT_S:.0f} s at most - startup_timeout_s= waits longer for a policy that "
-                 "starts slower")
-        return self._wait_ready(START_WAIT_S, named=named, say_every_s=say, new=True)
+        wait_for = _StartWait(self._startup_timeout_s) if self._startup_timeout_s else _ConnectWait()
+        return self._wait_ready(wait_for.budget_s, wait_for=wait_for, say_every_s=say, new=True)
+
+    def _say_waited(self, wait_for: _StartWait) -> None:
+        """connect()'s wait on stderr, a line every SAY_WAITED_S: how long it has waited, how long it may, and about how
+        long is left of its start where the platform counts it down."""
+        left = f", about {_about(wait_for.left_s)} to go" if wait_for.left_s is not None else ""
+        print(f"[sequences] {self._model}: waited {_span(wait_for.waited())} of at most "
+              f"{_span(wait_for.deadline - wait_for.began)} for it to be ready{left} - Ctrl-C stops the wait, and "
+              "connect(..., wait=False) returns at once", file=sys.stderr, flush=True)
 
     def _say_loading(self, loading: threading.Event, over: threading.Event) -> None:
         """A line on stderr once the encoders (marked_observe.warm) have loaded for marked_observe.SAY_LOADING_AFTER_S

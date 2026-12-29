@@ -49,7 +49,8 @@ from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 from ..errors import InvalidRequest, MissingPackage
-from . import convert, lerobot, stack, trained
+from . import apart, convert, lerobot, stack, trained
+from .apart import each_tensor
 from .beside import Beside
 from .cuda_graphs import modules_of
 from .handed import OURS, WITH_HISTORY, Handed, by_key, columns_said, gaps, hand, kept_said
@@ -126,7 +127,8 @@ class Batches:
             for step in numbers:
                 yield self._together([self.example(i) for i in self.frames(step)])
             return
-        # threads and not processes: nearly all of an example is a picture decoded, which holds no lock of Python's
+        # threads and not processes: nearly all of an example is a picture decoded, which holds no lock of Python's, and
+        # what one of them keeps the others have
         reads, puts = ThreadPoolExecutor(self.threads, "read"), ThreadPoolExecutor(_AHEAD, "batch")
         ahead: deque = deque()
         try:
@@ -162,17 +164,14 @@ class _Made(NamedTuple):
 
 
 class _Near(Batches):
-    """Batches made what a loss is handed by the threads that put them together, in memory that a GPU copies from by
-    itself."""
+    """Batches made what a loss is handed by the threads that put them together."""
 
     def __init__(self, near: Callable[[tuple], _Made], *args: Any, **how: Any) -> None:
         super().__init__(*args, **how)
         self.near = near
 
-    def _together(self, examples: list) -> Any:
-        import torch
-
-        return _each_tensor(self.near(super()._together(examples)), torch.Tensor.pin_memory)
+    def _together(self, examples: list) -> _Made:
+        return self.near(super()._together(examples))
 
 
 class _Card:
@@ -190,7 +189,7 @@ class _Card:
 
         try:
             with torch.cuda.stream(self.beside):
-                return _each_tensor(batch, lambda t: t.to(self.device, non_blocking=True)), self.beside.record_event()
+                return each_tensor(batch, lambda t: t.to(self.device, non_blocking=True)), self.beside.record_event()
         except torch.cuda.OutOfMemoryError:
             return batch, None
 
@@ -198,7 +197,7 @@ class _Card:
         """A batch as copied() returned it, for what is computed from now on, which waits until it is there."""
         if there is not None:
             self.now.wait_event(there)
-            _each_tensor(batch, lambda t: t.record_stream(self.now))    # its memory is another's once all that is done
+            each_tensor(batch, lambda t: t.record_stream(self.now))    # its memory is another's once all that is done
         return batch
 
     def mark(self) -> Any:
@@ -223,9 +222,9 @@ def _ahead(batches: Iterable, card: _Card, lines: _Lines) -> Iterator:
             computed.synchronize()
         return card.copied(batch)
 
+    read, computed = threading.Event(), None
+    coming = pool.submit(one, read, None)
     try:
-        read, computed = threading.Event(), None
-        coming = pool.submit(one, read, None)
         while True:
             if not read.is_set():
                 if computed is not None:                # until then the GPU computes the last step, and does not wait
@@ -241,20 +240,10 @@ def _ahead(batches: Iterable, card: _Card, lines: _Lines) -> Iterator:
             yield card.given(*got)
             got, computed = None, card.mark()
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
-
-
-def _each_tensor(value: Any, do: Callable[[Any], Any]) -> Any:
-    """`value` with what `do` returns of each tensor in it, at any depth of its dicts and lists, in its place."""
-    import torch
-
-    if isinstance(value, torch.Tensor):
-        return do(value)
-    if isinstance(value, dict):
-        return {k: _each_tensor(v, do) for k, v in value.items()}
-    if isinstance(value, _Made):
-        return _Made(*(_each_tensor(v, do) for v in value))
-    return type(value)(_each_tensor(v, do) for v in value) if isinstance(value, (list, tuple)) else value
+        coming.cancel()
+        if hasattr(each, "close"):                      # by the thread that may be asking it for the next
+            pool.submit(each.close)
+        pool.shutdown(wait=False)
 
 
 def _waited(batches: Iterable, lines: _Lines) -> Iterator:
@@ -413,11 +402,14 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
     shift = {"action_chunk_start": action_chunk_start} if action_chunk_start else {}
     learned, waited = None if asks else data.learned(bool(skip_idle), **shift), int(data.idle.sum()) if skip_idle else 0
     frames = (~data.idle).nonzero()[0] if asks and skip_idle else None if learned is None else learned.frames
-    kept = {}                                       # said of the run only where any are: another run's is as it was
+    kept, those = {}, {}                            # said of the run only where any are: another run's is as it was
     if len(hold_out):
         frames = np.arange(len(data)) if frames is None else frames
         frames = frames[~np.isin(data.episode[frames], hold_out)]
         kept = {"held_out": lerobot.numbered(data, hold_out)}
+        # their numbers are others' once an episode is taken out. Not in the recipe: a run begun without these goes on
+        known, its = lerobot.digests(data), iter(sorted(hold_out))
+        those = {"held_out_digests": [[known[next(its)] for _ in numbers] for numbers in kept["held_out"]]}
     among = None if frames is None or len(frames) == len(data) else frames
     if among is not None and not len(among):
         stands = skip_idle and (asks or len(data.learned(**shift).frames))
@@ -502,7 +494,8 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
 
     def leave(**more: Any) -> Path:
         saved.written()                                     # first: until then it holds three times as much in memory
-        return trained.save(policy, weights, out, {**(about or {}), **kept, "steps": steps, "batch_size": batch_size,
+        return trained.save(policy, weights, out, {**(about or {}), **kept, **those, "steps": steps,
+                                                   "batch_size": batch_size,
                                                    **({"robot_io": profile} if profile is not None else {}),
                                                    **more}, stats)
 
@@ -544,6 +537,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
             one.step()
         return value, more
 
+    batches: Any = None
     pipes, whole = os.environ.get(PIPES), [start]           # the last step it took all of
     began: list = []                                        # when it had taken its first
 
@@ -559,6 +553,9 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
                     leave(step=whole[-1])
                     lines.last(whole[-1], optimizers[0])
             raise
+        finally:
+            if batches is not None:                         # what is read ahead, however it ends
+                batches.close()
 
     with _told(bool(pipes)) as (told, asked, goes), open(out / LOG, "a") as log, \
             lerobot._keeping(lerobot._room(checkpoint) if again else 0), \
@@ -571,7 +568,7 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
                "driven": "intervention" in asks, "columns": takes.columns,
                "threads": _processors() if threads is None else threads, **window}
         batches = _waited(Batches(data, batch_size, **how), lines) if card is None else \
-            _ahead(_Near(near, data, batch_size, **how), _Card(card), lines)
+            _ahead(apart.read(_Near(near, data, batch_size, **how)), _Card(card), lines)
         taking = _Taken(batches, call.named, taken) if step else batches
         for n in range(start + 1, steps + 1):
             try:
@@ -604,7 +601,6 @@ def run(policy: Any, data: Any, *, loss: str, optimizer: str, step: Optional[str
             if stop:
                 leave(step=n)                               # after it: the checkpoint is what cannot be made again
                 raise Stopped(f"stopped at step {n:,} of {steps:,}, written in {out}")
-        batches.close()                                     # those read ahead for a step there is none of
         lines.finite(steps, weights)
     for module, training in was:
         module.training = training
@@ -770,7 +766,7 @@ def _loss_of(policy: Any, name: str, how: Optional[Handed] = None, *, batch_fiel
     def handed_of(batch: tuple) -> tuple:
         observations, handed = batch if isinstance(batch, _Made) else made(batch)
         if card is not None:                                # what had no room there ahead
-            observations = _each_tensor(observations, lambda t: t.to(card))
+            observations = each_tensor(observations, lambda t: t.to(card))
         handed = {k: v.to(device, non_blocking=True) for k, v in handed.items()}
         args, kwargs = ([observations], {}) if by_name is None else by_key(by_name, observations, what)
         return args, {**kwargs, **handed}

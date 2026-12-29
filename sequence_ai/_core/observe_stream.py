@@ -90,6 +90,9 @@ TEXT_FORMAT = "x-seq-text/1"
 
 
 LOST_FORMAT, ASKS_LOST_HEADER, EPISODE_LOST = "x-seq-lost/1", "X-Seq-Asks-Lost", "episode_lost"
+
+
+READS_NONE = "reads_none"
 FRAMES_MISSING = "frames_missing"
 
 

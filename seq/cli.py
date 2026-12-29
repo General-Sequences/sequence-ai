@@ -586,6 +586,9 @@ def _init_official(spec: str, target: str | None, base_url: str | None, *, no_so
 
         waits = waits.replace(f"{name} ", f"{dest} ")
         print(f"next: {waits if cloud else waits.removesuffix(' --gpu auto')}")
+    elif entry == "policy.py" and template_fetch.takes_lerobots(dest, entry):
+        print("next: deploy the one you trained with LeRobot, from Hugging Face or its folder on this computer: "
+              f"sequence deploy {dest} --weights hf://<yours> --gpu auto")
     elif entry == "policy.py":
 
 

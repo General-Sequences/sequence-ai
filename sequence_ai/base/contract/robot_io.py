@@ -39,9 +39,10 @@ def infer_robot_io(info: Mapping, *, cameras: Mapping[str, str] | None = None,
 
     `cameras` maps explicit roles to source columns. `overrides` can give nested fields for `state` or
     `action` (feature, names, units, action mode or grippers), or explicit `arms`. The optional `capture`, the
-    recording's meta/capture.json, gives the camera sizes before video padding. Unresolved entries have
-    field, message and optional choices keys. Unnamed numeric vectors have positional names and `names_source` set to
-    `numbered`. Optional physical interpretation stays unset where the recording gives no evidence.
+    recording's meta/capture.json, or the meta/converted.json of one made of HDF5 files, gives the camera sizes
+    before video padding. Unresolved entries have field, message and optional choices keys. Unnamed numeric vectors
+    have positional names and `names_source` set to `numbered`. Optional physical interpretation stays unset where
+    the recording gives no evidence.
     """
     if not isinstance(info, Mapping):
         raise ValueError("LeRobot meta/info.json must be a JSON object")
@@ -174,6 +175,12 @@ def _camera_shape(feature: Mapping, sent: object) -> list[int]:
             if encoded == [height + height % 2, width + width % 2, channels]:
                 return raw
     return encoded
+
+
+def recorded_sizes(features: Mapping, capture: bytes | None) -> dict[str, tuple[int, int]]:
+    """The (height, width) of the cameras whose video is padded, by column. `capture` is infer_robot_io's."""
+    shapes = {name: _camera_shape(features[name], sent) for name, sent in _sent_as(capture).items() if name in features}
+    return {name: (shape[0], shape[1]) for name, shape in shapes.items() if shape != _frame_shape(features[name])}
 
 
 def _word_list(raw, width: int) -> list[str]:

@@ -669,5 +669,5 @@
   ],
   "title": "PolicySpec",
   "type": "object",
-  "x-contract-version": "0.5.81"
+  "x-contract-version": "0.5.82"
 }

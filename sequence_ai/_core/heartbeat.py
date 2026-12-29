@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import threading
 import weakref
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 WINDOW_S = 2.0
 EVERY_S = WINDOW_S / 5
+
+HEARTBEAT_ACT_WAITS_MOST = 8
 
 
 def said(state: Any, now: Optional[datetime] = None) -> dict:
@@ -51,22 +54,43 @@ class Heartbeat:
         self._owner = weakref.ref(owner)
         self._every = EVERY_S if every_s is None else every_s
         self._stop = threading.Event()
+        self._act_wait: deque[dict] = deque(maxlen=HEARTBEAT_ACT_WAITS_MOST)
+        self._wait_lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True, name="seq-heartbeat")
         self._thread.start()
 
+    def note_act_wait(self, request_id: str, elapsed_ms: float) -> None:
+        """Queue a measured batch wait overrun for the next heartbeat, without doing network I/O in act()."""
+        with self._wait_lock:
+            self._act_wait.append({"request_id": request_id, "elapsed_ms": round(elapsed_ms, 3)})
+
     def _run(self) -> None:
-        while not self._stop.wait(self._every):
+        while True:
+            closing = self._stop.wait(self._every)
             owner = self._owner()
-            if owner is None or getattr(owner, "_closed", False):
+            if owner is None:
+                return
+            if getattr(owner, "_closed", False) and not closing:
+                del owner
+                continue
+            with self._wait_lock:
+                act_waits = list(self._act_wait)
+                self._act_wait.clear()
+            if closing and not act_waits:
                 return
             send, state = getattr(owner._t, "heartbeat", None), owner._stale.state
             del owner
             try:
-                send(said(state))
+                body = said(state)
+                if act_waits:
+                    body["act_wait"] = act_waits
+                send(body)
             except Exception:
                 pass
+            if closing:
+                return
 
     def close(self) -> None:
-        """No more heartbeats: the thread ends at once, or as the one on its way is answered."""
+        """Ask the heartbeat thread to flush any last act waits and stop, with a short wait for it to finish."""
         self._stop.set()
         self._thread.join(0.1)

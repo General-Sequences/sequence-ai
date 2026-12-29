@@ -93,7 +93,7 @@ for name in CAMERAS:
     cv2.imwrite(picture, look(name)[:, :, ::-1])
     print(f"{picture} is what {name} sees now: it has to look like your recordings")
 
-print("Starting its GPU, <price>. The robot does not move yet.")
+print("<starts>. The robot does not move yet.")
 limits = {"unit": "as recorded", "low": LOW, "high": HIGH, "max_step": STEP}
 try:
     with sequence_ai.connect(<name>, observe=observe, move=<send>, limits=limits, pictures="auto") as policy:
@@ -175,11 +175,15 @@ LEAST, MOST = np.array(list(STATE.values()), float).T''',
 }
 
 
+_STARTS = "Starting its GPU, billed by the second"
+
+
 def write(needs: Needs, folder: Path, why: str, samples: Optional[Mapping[str, Sequence[np.ndarray]]] = None,
-          price: str = "") -> List[str]:
+          starts: str = _STARTS, passed_on: bool = False) -> List[str]:
     """The program in `folder`, and what to say of it, `why` first. One written before, and filled in since, is left as
-    it is. `samples`, as Platform.samples() has them: a picture of each camera's recordings is put beside it. `price`:
-    its GPU's, as Price.said() has it."""
+    it is. `samples`, as Platform.samples() has them: a picture of each camera's recordings is put beside it. `starts`:
+    what it says as it asks for its GPU, as Price.starts() has it. `passed_on`: who reads this programs nothing, and is
+    told whom to give it to."""
     ask = "Or ask us: https://app.generalsequences.com/support/"
     if any(numbers is None for numbers in (needs.action.low, needs.action.high, needs.state.low, needs.state.high,
                                            needs.max_step, needs.start)) or not needs.max_step.any():
@@ -188,12 +192,16 @@ def write(needs: Needs, folder: Path, why: str, samples: Optional[Mapping[str, S
     at = folder / f"{_file(needs)}.py"
     wrote = not at.exists()
     if wrote:
-        at.write_text(program(needs, price), encoding="utf-8")
+        at.write_text(program(needs, starts), encoding="utf-8")
     for camera in needs.cameras:
         for picture in list((samples or {}).get(camera.key, ()))[:1]:
             from PIL import Image
 
             Image.fromarray(picture).save(folder / f"{re.sub('[^A-Za-z0-9_.-]', '_', camera.key)}-recorded.jpg")
+    if passed_on:
+        here = "So here is a program for it:" if wrote else "The program for it is"
+        return [why, f"{here} {at.name}, in {_where(folder)}.",
+                "Give it to the company that installed your robot: they fill in two functions in it, and run it."]
     return [why, (f"So here is a program for it: {at.name}, in this folder. Your joints, cameras and limits are in it."
                   if wrote else f"The program for it is {at.name}, in this folder."),
             "Two functions in it are for whoever programs your robot: read(), where its joints are, and move(), which "
@@ -202,7 +210,15 @@ def write(needs: Needs, folder: Path, why: str, samples: Optional[Mapping[str, S
             f"    python {at.name}", "", ask]
 
 
-def program(needs: Needs, price: str = "") -> str:
+def _where(folder: Path) -> str:
+    """For whoever looks for it in a window, and not at a prompt."""
+    home = Path.home()
+    if home in folder.parents:
+        return f"the folder {folder.relative_to(home)} of your home folder"
+    return "your home folder" if folder == home else f"the folder {folder}"
+
+
+def program(needs: Needs, starts: str = _STARTS) -> str:
     state, action, start, most = needs.state, needs.action, needs.start, needs.max_step
     assert action.low is not None and action.high is not None and most is not None and start is not None
     order = _places(needs)
@@ -220,7 +236,7 @@ def program(needs: Needs, price: str = "") -> str:
     said = {
         "policy": _plain(needs.policy), "name": _quoted(needs.policy), "robot": _plain(needs.robot) or "robot",
         "file": f"{_file(needs)}.py", "hz": f"{needs.hz:g}", "action": _quoted(action.key), "units": _units(action),
-        "price": price or "billed by the second", "late": f"{max(0.2, 3 / needs.hz):.1f}",
+        "starts": starts, "late": f"{max(0.2, 3 / needs.hz):.1f}",
         "count": str(len(action.names)), "reading": str(len(state.names)), "wide": str(max(map(len, names))),
         "state": f"{_quoted(state.key)}: {numbers}",
         "joints": _table(action, rows, ["low", "high", "step", "start"][:len(rows)]),

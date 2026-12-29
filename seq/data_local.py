@@ -36,7 +36,8 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     `wrong` and `suspicious` list [{"episode", "file", "why"}]: the episodes that cannot be trained on, which
     `sequence train` leaves out, and those worth a look, which it does not. An "episode" of None is all of them.
     `folder`: a folder here, or hf://org/name, which is downloaded."""
-    from sequence_ai.engine.lerobot_check import action_of, check, observed
+    from sequence_ai.base.contract.robot_io import recorded_sizes
+    from sequence_ai.engine.lerobot_check import action_of, check, observed, read_capture
 
     here = dataset_dir(folder, say=say)
     with called(folder, here):
@@ -47,12 +48,13 @@ def data_show(folder: str | os.PathLike, *, say: Callable[[str], Any] = print) -
     action, seen = action_of(features), observed(features)
     held = {k: f for k, f in features.items() if k == action or k in seen and k not in found.unread and
             not any(f"{name}.".startswith(k.removeprefix("observation.") + ".") for name in parts)}
-    pictures = [k for k, f in held.items() if f["dtype"] in ("video", "image")]
+    sizes = {k: _size(f) for k, f in held.items() if f["dtype"] in ("video", "image")}
+    sizes.update((k, size) for k, size in recorded_sizes(features, read_capture(here)).items() if k in sizes)
     of_task = [found.tasks.get(t, f"task {t}") for n in found.episode_tasks for t in found.tasks_of(n)]
     return {"folder": os.fspath(folder), "version": found.info["codebase_version"], "episodes": len(found.frames),
             "frames": frames, "seconds": round(frames / found.info["fps"], 3), "fps": found.info["fps"],
-            "cameras": {k: list(_size(held[k])) for k in pictures},
-            "numbers": {k: list(f["shape"]) for k, f in held.items() if k not in pictures}, "unread": found.unread,
+            "cameras": {k: list(size) for k, size in sizes.items()},
+            "numbers": {k: list(f["shape"]) for k, f in held.items() if k not in sizes}, "unread": found.unread,
             "succeeded": labels.count(True), "failed": labels.count(False), "unlabelled": labels.count(None),
             "tasks": {t: of_task.count(t) for t in dict.fromkeys(of_task)},
             "idle_start": found.idle_start(),

@@ -182,7 +182,8 @@ def test_as_many_robots_as_it_says_act_none_stands_still_and_the_next_is_told_wh
         assert isinstance(refused.raised, Unavailable) and refused.raised.details.get("reason") == "not_seated"
         said = re.search(WHY, str(refused.raised))
         assert said and int(said[1]) == seats, refused.raised
-        assert "Or serve this robot from another GPU, or act again once one of them has stopped" in str(refused.raised)
+        assert ("Or serve this robot from another machine, or act again once one of them has stopped"
+                in str(refused.raised))
     finally:
         server.should_exit = True
         thread.join(10)
@@ -237,7 +238,7 @@ def test_its_log_says_from_the_start_why_it_seats_no_more_and_nothing_where_its_
             "with even one robot. Send smaller frames or fewer of them.")
     assert past["seats"] == 1 and of_frames(past) == [["WARNING", said]]
     assert past["refused"][0].startswith(f"this server has no time for another robot beside the 1 robot it serves. "
-                                         f"{said} Or serve this robot from another GPU")
+                                         f"{said} Or serve this robot from another machine")
 
 
 def test_a_robot_too_many_for_its_acts_is_told_of_those_and_not_of_its_frames():

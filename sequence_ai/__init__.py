@@ -253,9 +253,9 @@ _SEQ_CLOUD_NAMES = frozenset((
     "DeploymentHandle", "audit", "deploy", "deployment_request", "gpu_add", "gpu_allow", "gpu_history", "gpu_list",
     "gpu_places", "gpu_remove", "gpu_save", "gpu_saved", "gpu_saved_remove", "gpu_ssh", "gpu_usage", "policy_fork",
     "policy_list", "policy_logs", "policy_metrics", "policy_rm", "policy_set", "policy_settings", "policy_source",
-    "policy_start", "policy_status", "policy_stop", "storage", "training_auto", "training_gpu", "training_list",
-    "training_logs", "training_rm", "training_start", "training_status", "training_stop", "volume_files", "volume_get",
-    "volume_list", "volume_put", "volume_rm", "volume_show",
+    "policy_start", "policy_status", "policy_stop", "storage", "training_auto", "training_deploy", "training_gpu",
+    "training_list", "training_logs", "training_rm", "training_start", "training_status", "training_stop", "volume_files",
+    "volume_get", "volume_list", "volume_put", "volume_rm", "volume_show",
 ))
 
 
@@ -366,16 +366,17 @@ def connect(
                 platform - and a machine that keeps none downloads the newest, checked by its sha256: with your key
                 (api_key=, else SEQUENCES_API_KEY), even for a server of your own, or with none for the platform's own
                 arms. `sequence arm pull <name>` moves this machine to the newest, and `sequence arm push` from it to
-                what it pushed. It runs in this process: each observe(raw) sends its observation(raw), and each act()
-                returns its action(<the policy's answer>, <the raw this episode last observed>); what either raises is
-                raised here, and `except` with a class the robot's code imports from the arm's files catches it where
-                those files are the copy this robot runs (policy.arm.module holds its classes). Or its folder on this
-                machine, written as a path - "./my_policy_user/arm": a "/", or a "." or "~" first, or a Path - run as it
-                is at this connect with no push and no key: checked as `sequence arm push` checks it, a copy of it made
-                then is what runs, and the robot is told once that it runs a local folder; its connect's report says
-                {name, sha256, "local": true}. A class is never taken: its folder is. One of the platform's arms changes
-                no step and checks none: limits= is the check, and a robot that gives none is told so once. None: what
-                the robot hands over goes as it is
+                what it pushed; a robot on an older copy of one of the platform's arms is told once, as it connects,
+                what a newer one has it do otherwise. It runs in this process: each observe(raw) sends its
+                observation(raw), and each act() returns its action(<the policy's answer>, <the raw this episode last
+                observed>); what either raises is raised here, and `except` with a class the robot's code imports from
+                the arm's files catches it where those files are the copy this robot runs (policy.arm.module holds its
+                classes). Or its folder on this machine, written as a path - "./my_policy_user/arm": a "/", or a "." or
+                "~" first, or a Path - run as it is at this connect with no push and no key: checked as `sequence arm
+                push` checks it, a copy of it made then is what runs, and the robot is told once that it runs a local
+                folder; its connect's report says {name, sha256, "local": true}. A class is never taken: its folder is.
+                One of the platform's arms changes no step and checks none: limits= is the check, and a robot that gives
+                none is told so once. None: what the robot hands over goes as it is
     language_model
                 which language model one of the platform's robot-use agents runs on for this robot: "claude-opus-5-5"
                 (Claude Opus 5.5) - its default, where None - "gemini-4-carbon" (Gemini 4 Carbon), "gpt-6-2-astra"
@@ -454,8 +455,9 @@ def connect(
                 this machine. Needs observe=, move=, pyarrow (pip install 'sequence-ai[data]') and Python 3.10 or later;
                 None: nothing is recorded
     wait        whether connect() waits for the policy to be ready before it returns, as wait_until_ready() does: True,
-                the default - within startup_timeout_s where it is set, else 600 s (the platform's wait for a start),
-                a line on stderr every 30 s saying how long it has waited and how long it may, Ctrl-C stopping it.
+                the default - within startup_timeout_s where it is set, else 600 s, and on for a start that the platform
+                says gets nearer, 1800 s at most; a line on stderr every 30 s says how long it has waited, how long it
+                may and about how long is left, and Ctrl-C stops it.
                 False returns at once - for a program that connects several robots before it waits for each. Given
                 several names it returns their handles at once, whatever wait= says: call wait_until_ready() on each
     base_url    the platform's address (sequence-cloud's), for a policy by its name or an arm by its name

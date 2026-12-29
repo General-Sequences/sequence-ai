@@ -67,38 +67,91 @@ _STANDS_S = 0.5                 # a robot that stands as long before it moves is
 _TOLD = 0.1                     # of how far a number of the action goes in the dataset: as far, it is told to move
 _HELD = 0.005                   # of how far most of the action's go: one that goes no farther is held, and shakes
 UNASKED = "unspecified"         # the task that is recorded of a robot that sent none (engine/lerobot_writer)
+# What a policy's contract (base/contract/robot_io.py) says of its robot's numbers: where they are, then of each axis,
+# which a recording says in its column's own words. Here, as a robot records on a Python that contract is not read on.
+VECTOR_PLACE = ("key", "feature", "shape", "names_source")
+VECTOR_FIELDS = {"state": (*VECTOR_PLACE, "names", "units", "wraps"),
+                 "action": (*VECTOR_PLACE, "names", "units", "wraps", "mode", "grippers")}
 _THREADS = 8
+_JOINT_LANES = {"state": "observed joints", "action": "action targets"}
+_JointAxis = tuple[str, str]
+
+
+def _joint_axes(robot_io: Mapping, source: str) -> dict[str, tuple[_JointAxis, ...]]:
+    axes = {}
+    for lane, label in _JOINT_LANES.items():
+        vector = robot_io.get(lane) if isinstance(robot_io, Mapping) else None
+        names = vector.get("names") if isinstance(vector, Mapping) else None
+        units = vector.get("units") if isinstance(vector, Mapping) else None
+        if (not isinstance(names, (list, tuple)) or not names
+                or not all(isinstance(name, str) and name.strip() for name in names)
+                or len(set(names)) != len(names)
+                or not isinstance(units, (list, tuple)) or len(units) != len(names)
+                or not all(isinstance(unit, str) and unit.strip() for unit in units)):
+            raise ValueError(f"Give {source} robot_io.{lane} distinct names and one unit per joint for "
+                             f"{label}, in order.")
+        axes[lane] = tuple(zip(names, units))
+    return axes
 
 
 class LeRobotStateGuard:
-    """Refuse a first joint reading clearly outside the observation range saved by a LeRobot checkpoint."""
+    """Check a LeRobot policy's joint units and order, and its first reading against the saved observation range.
 
-    def __init__(self, preprocessor: Any) -> None:
+    Set `robot_io` to the checkpoint's state and action names and units to require the connected robot to declare its
+    own names and units. Without a checkpoint declaration, only the numerical range is checked.
+    """
+
+    def __init__(self, preprocessor: Any, *, robot_io: Mapping | None = None) -> None:
         self.center: np.ndarray | None = None
         self._range: tuple[np.ndarray, np.ndarray] | None = None
+        self._axes = _joint_axes(robot_io, "the checkpoint's") if robot_io is not None else None
         for step in preprocessor.steps:
             recorded = (getattr(step, "stats", None) or {}).get("observation.state")
             if recorded and (bounds := _joint_range(recorded)) is not None:
                 low, high = self._range = bounds
                 self.center = ((low + high) / 2).astype(np.float32)
                 break
+        if self._axes is not None and self.center is not None and len(self._axes["state"]) != self.center.size:
+            raise ValueError(f"The checkpoint's robot_io.state must describe all {self.center.size} observed joints.")
 
-    def check(self, state: Any, episode: Any) -> None:
-        """Raise ConversionError where `state`, the first of `episode` (a seq.Episode), is not in the units or the order
-        of the recordings; an episode is checked once."""
+    def check(self, state: Any, episode: Any, *, robot_io: Mapping | None = None) -> None:
+        """Raise ConversionError if the robot's declared joint units or order differ, or if the first state is far
+        outside the recording range. Pass the robot's own `robot_io` for every observation used for an action."""
         # the contract's, which a robot that only records does without
         from .convert import ConversionError
+        if self._axes is not None:
+            if robot_io is None:
+                raise ConversionError("Include robot_io with the names and units of the joints your robot reads and "
+                                      "writes, in order, before requesting actions.")
+            try:
+                given_axes = _joint_axes(robot_io, "the robot's")
+            except ValueError as exc:
+                raise ConversionError(str(exc)) from None
+            for lane, label in _JOINT_LANES.items():
+                expected, actual = self._axes[lane], given_axes[lane]
+                if tuple(name for name, _ in expected) != tuple(name for name, _ in actual):
+                    raise ConversionError(f"The robot's {label} differ from the checkpoint's joint order. "
+                                          f"Check the names in robot_io.{lane}.")
+                for (name, want), (_, got) in zip(expected, actual):
+                    if got != want:
+                        raise ConversionError(f"For {label}, joint {name!r} expects {want!r}. "
+                                              f"The robot reports {got!r}.")
+
         checked = "lerobot.state_checked"
-        if self._range is None or state is None or episode.local.get(checked):
+        if episode.local.get(checked) or (self._axes is None and (self._range is None or state is None)):
             return
-        low, high = self._range
-        shape_error = f"observation.state must contain {low.size} finite joint values in the checkpoint's order."
+        joints = len(self._axes["state"]) if self._axes is not None else self._range[0].size
+        shape_error = f"observation.state must contain {joints} finite joint values in the checkpoint's order."
         try:
             given = np.asarray(state, dtype=np.float64).reshape(-1)
         except (TypeError, ValueError, OverflowError):
             raise ConversionError(shape_error) from None
-        if given.shape != low.shape or not np.isfinite(given).all():
+        if given.shape != (joints,) or not np.isfinite(given).all():
             raise ConversionError(shape_error)
+        if self._range is None:
+            episode.local[checked] = True
+            return
+        low, high = self._range
 
         width = high - low
         varied = width > 0
@@ -212,6 +265,14 @@ def read_info(folder: str | os.PathLike) -> dict:
     if not (math.isfinite(fps) and fps > 0):
         raise InvalidRequest(f"{folder} holds {fps:g} frames a second, by its meta/info.json: no such rate is played")
     return info
+
+
+def read_capture(folder: str | os.PathLike) -> Optional[bytes]:
+    """What says the size a camera's pictures had where its video, whose sides are even, has a line more ("sent_as",
+    base.contract.robot_io): the meta/capture.json of a dataset written as its robot ran, or the meta/converted.json of
+    one made of recordings in HDF5 (seq.data_convert). None for any other."""
+    held = (Path(folder) / "meta" / name for name in ("capture.json", "converted.json"))
+    return next((path.read_bytes() for path in held if path.is_file()), None)
 
 
 def data_files(folder: Path) -> list:
@@ -1004,6 +1065,8 @@ def _unread(feature: dict) -> Optional[str]:
     """Why an example leaves a column of the observations out, where it does."""
     if feature["dtype"] == "string":
         return "words, where a policy is handed its episode's task"
+    if feature["dtype"] == "depth_video":       # as Flex-π's datasets have it: in a file beside the cameras' videos
+        return "depth in a video of its own, which no policy is handed"
     # what some datasets say there of a camera is words
     said = [its for its in (feature.get("video_info"), feature.get("info")) if isinstance(its, dict)]
     if feature["dtype"] == "video" and any(its.get("is_depth_map") or its.get("video.is_depth_map")

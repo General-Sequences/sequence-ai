@@ -851,6 +851,7 @@ def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None, offi
 
     from .check import _imported
     from .description import shapes_known
+    from .handed_out import mended
     from .shared import adopted, share
 
     # the robot's own copy of this arm, imported before its connect, byte for byte: the arm, never imported again,
@@ -858,7 +859,7 @@ def _made(name: str, sha: str, folder: Path, source: Optional[Path] = None, offi
     local = adopted(name, sha, folder)
     found = [v for v in vars(local).values() if isinstance(v, type) and ARM_ATTR in v.__dict__] if local else []
     if found:
-        cls, module, home, own = found[0], local, Path(local.__file__).parent, {}
+        cls, module, home, own = mended(found[0]), local, Path(local.__file__).parent, {}
     else:
         cls, own = _imported(folder)
         module, home = sys.modules.get(cls.__module__), folder

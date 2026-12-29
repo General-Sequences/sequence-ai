@@ -395,7 +395,10 @@ class _ObservationStream:
 
     def _waits_from(self, episode_id: str) -> Optional[int]:
         """The first of the caller's `episode_id`'s observations that its worker did not say it has: on the stream to
-        it, let go of there or not, or held for the episode's next act. None for none. Under _lock."""
+        it, let go of there or not, or held for the episode's next act. Of one that went on elsewhere, no act of it
+        answered there yet, the worker it left: that stream has those it read too. None for none. Under _lock."""
+        if self._resumed is not None and episode_id == self._caller_episode:
+            return self._resumed_from if self._resumed_from < self._numbers.get(episode_id, 0) else None
         firsts = [s.start if isinstance(s, range) else s for s, _ in self._held.get(episode_id, ())[:1]]
         if self._stream is not None:
             there = _marked._worker_side(self, episode_id)

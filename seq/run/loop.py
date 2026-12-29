@@ -8,9 +8,13 @@ their torque and hold the last goal they were given.
 
 WHY that goal, and not where the arm reads as it stops: a motor carries its arm's weight a few degrees under its goal,
 so a goal set to the reading sinks by as much, and again at every stop. Only a joint that leans on something - the
-table, a hand - is told to stay where it is, so that it stops pressing.
+table, a hand - is told to stay where it is, so that it stops pressing. An arm that brakes by itself is told to first
+(Arm.stop), and its goal is asked of it afresh once it is held again.
 WHY two threads: the one at the motors waits for no network, so a key stops the arm within a step whatever becomes of
 an answer.
+WHY it waits for a key once answers stay away, and goes on by itself only where its owner said so (Drive.goes_on): whoever
+sees an arm stand reaches in. Told to, it says that it waits, counts down before it moves again, and begins gently, from what
+it sees then: an answer to a picture from before may be of a pen that somebody took meanwhile.
 WHY the limits are the recordings': whoever runs the arm has seen it go that far and that fast. The policy's own numbers
 bound nothing.
 WHY the arm has a limit besides its joints': people move one joint at its fastest, not all of them. All at once, each
@@ -27,14 +31,16 @@ from typing import Any, Callable, Dict, Optional, Tuple
 import numpy as np
 
 from seq.run.needs import Needs, _and
-from seq.run.robot import Arm, Cameras, Halt, Lost, Picture
+from seq.run.robot import TICK as _TICK
+from seq.run.robot import Arm, Cameras, Halt, Lost, Picture, TakenOver
 from sequence_ai._core.daemons import Daemons, finished
 from sequence_ai.act.gate import gate_of
-from sequence_ai.errors import SequencesError, StepRefused
+from sequence_ai.errors import SequencesError, StepRefused, Unavailable
 
 
-KEY, ARM, CAMERA, ANSWER, POLICY = "key", "arm", "camera", "no answer", "policy"
-FURTHER, FASTER, HELD, ASLEEP, LOCKED = "further", "faster", "held back", "asleep", "locked"
+KEY, ARM, TAKEN, CAMERA, ANSWER, POLICY = "key", "arm", "taken over", "camera", "no answer", "policy"
+FURTHER, FASTER, HELD, ASLEEP, LOCKED, TURNED = "further", "faster", "held back", "asleep", "locked", "turned"
+BACK = "back"
 
 
 _NEAR = 3.0
@@ -44,7 +50,6 @@ _CHASE = 10
 _SLOW, _SLOWEST = 30.0, 10.0
 
 _PAST = 10.0
-_TICK = 1 / 50
 _GO_S, _SETTLE_S = 2.0, 2.0
 _EASE_S = 1.0
 _READS = 3
@@ -53,6 +58,10 @@ _NO_ANSWER_S = 2.0
 
 
 _FIRST_ANSWER_S = 5.0
+
+
+_WAITS_S, _BACK_S = 300.0, 3.0
+_ASKS_S = 1.0
 _ASLEEP_S = 1.0
 _NAP_S = 0.002
 
@@ -63,12 +72,6 @@ _FAST, _GENTLE = 1.0, 0.25
 _ASTRAY = 0.3
 
 
-
-_BENDS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex")
-_SHOULDER, _BONES = 0.0304 + 0.1166j, np.array([0.0280 + 0.1126j, 0.1349 + 0.0052j, 0.1592 + 0j])
-_TURNS = np.array([110.0, 100.0, 97.0, 95.0])
-
-
 @dataclass(frozen=True)
 class Stopped:
     """The arm stands still, its torque on."""
@@ -77,6 +80,12 @@ class Stopped:
     what: str = KEY
     part: Optional[str] = None
     error: Optional[BaseException] = None
+    seconds: float = 0.0
+
+    @classmethod
+    def by(cls, lost: Lost) -> "Stopped":
+        """An arm that no longer answers, or one that somebody beside it has taken over."""
+        return cls(str(lost), TAKEN if isinstance(lost, TakenOver) else ARM)
 
     @property
     def lost(self) -> bool:
@@ -98,12 +107,12 @@ class Bounds:
     high: np.ndarray
     least: np.ndarray
     most: np.ndarray
+
     max_step: np.ndarray
     reach: np.ndarray
     slow: np.ndarray
     limits: Dict[str, Any]
-    bends: np.ndarray
-    degrees: np.ndarray
+    points: Callable[[np.ndarray], np.ndarray]
 
     @classmethod
     def of(cls, needs: Needs, arm: Arm) -> "Bounds":
@@ -135,17 +144,12 @@ class Bounds:
         if (low >= high).any():
             raise Halt(f"{_joint(arm.names[int(np.argmax(low >= high))])} was recorded where this arm cannot go: it is "
                        "not calibrated as it was then.")
-        max_step = needs.max_step[order]
+        max_step = needs.max_step[order] / arm.hurries
         reach, slow = np.maximum(_CHASE * max_step, _BEHIND), np.clip(max_step * needs.hz / 2, _SLOWEST, _SLOW)
         limits = {"unit": "units", "low": (arm.low - _PAST).tolist(), "high": (arm.high + _PAST).tolist(),
                   "max_step": np.maximum(max_step, slow * _TICK).tolist()}
-        bends = _bends(needs, arm)
         return cls(low=low, high=high, least=least, most=most, max_step=max_step, reach=reach, slow=slow, limits=limits,
-                   bends=bends, degrees=_degrees(arm, bends))
-
-    def points(self, joints: np.ndarray) -> np.ndarray:
-        """Where each arm's elbow, wrist and fingertip are, in meters from its base."""
-        return points_of((joints * self.degrees)[..., self.bends])
+                   points=arm.points)
 
     def travel(self, begin: np.ndarray, end: np.ndarray) -> float:
         """How far the one of them goes that goes furthest between two poses, in meters."""
@@ -160,7 +164,8 @@ class Drive:
     policy      what sequence_ai.connect() returned; None, or another, whenever neither is running: go() needs none, as
                 an arm is laid down whatever became of the connection
     pressed     whether a key was pressed since it was last asked. It is asked all the time, and never waits
-    tell        called each step: "go" and the seconds left, "work" and the seconds it has worked
+    tell        called each step: "go" and the seconds left, "work" and the seconds it has worked; "waits" and the seconds
+                that no answer came for, and "back" and those until it moves again (goes_on)
     locked      whether the screen is locked, and a key pressed there comes to nothing. Asked as often as `pressed`
     kept        told of each goal the policy had written: when the joints were read, where they were, what the cameras
                 saw, and the goal. It never raises, and never waits
@@ -175,8 +180,16 @@ class Drive:
         assert gate is not None
         self.gate = gate
         self.goal: Optional[np.ndarray] = None
+        self.goes_on = False
+        self.asks = False
+        self.left = False
+        self.shows: Optional[Callable[[Dict[str, Picture]], Dict[str, Picture]]] = None
+
+        self.watch: Optional[Callable[[float, np.ndarray, np.ndarray], Optional[str]]] = None
+
         self._needs, self._arm, self._cameras, self._task = needs, arm, cameras, task
         self._pressed, self._locked, self._tell = pressed, locked, tell or (lambda phase, seconds: None)
+        self._fast, self._gentle = _FAST / arm.hurries, _GENTLE / arm.hurries
         self._kept = kept or (lambda at, joints, pictures, goal: None)
         self._order = [needs.action.names.index(name) for name in arm.names]
         self._body = np.array(["gripper" not in name for name in arm.names])
@@ -201,17 +214,23 @@ class Drive:
         self._agree()
         return rows
 
+    def sees(self) -> bool:
+        """Whether every camera sends pictures now."""
+        return self._pictures()[1] is None
+
     def seconds_to(self, pose: np.ndarray) -> float:
         """How long go(pose) takes from here."""
         at = self._arm.read() if self.goal is None or self._arm.loose() else self.goal
         return self._ticks(at, self._within(pose)) * _TICK
 
     def go(self, pose: np.ndarray) -> Optional[Stopped]:
-        """The arm taken slowly to `pose`: None once it stands there."""
+        """The arm taken slowly to `pose`: None once it stands there. Not moved at all where it is not to be taken there
+        (Arm.turned)."""
         return self._until_stopped(lambda: self._slowly(pose))
 
     def work(self) -> Stopped:
-        """The arm moved as its policy says, until it is stopped. Called again, it begins from a new picture."""
+        """The arm moved as its policy says, until it is stopped. Called again, it begins from a new picture; after a
+        stop of the arm's own, by a slow way to where the policy has it (Arm.gently)."""
         stopped = self._until_stopped(self._play)
         assert stopped is not None
         return stopped
@@ -227,7 +246,7 @@ class Drive:
         except _Stop as stop:
             stopped = stop.stopped
         except Lost as lost:
-            stopped = Stopped(str(lost), ARM)
+            stopped = Stopped.by(lost)
         except Halt as halt:
             stopped = Stopped(" ".join(halt.lines), POLICY, error=halt)
         except StepRefused as refused:
@@ -240,6 +259,8 @@ class Drive:
 
     def _stand(self) -> None:
         """Nothing more is written: each motor holds the goal it has, but for a joint that leans on something."""
+        if self._arm.stop():
+            self.goal = None
         try:
             if self.goal is not None:
                 once, joints = self._arm.read(), self._arm.read()
@@ -273,7 +294,7 @@ class Drive:
         past = np.maximum(self._arm.low - joints, joints - self._arm.high)
         if past.max() > _PAST:
             joint = _joint(self._arm.names[int(np.argmax(past))])
-            raise _Stop(Stopped(f"{joint} is further than it was calibrated to go. Calibrate the arm again.", FURTHER,
+            raise _Stop(Stopped(f"{called(joint)} is further than it was calibrated to go. Calibrate the arm again.", FURTHER,
                                 joint))
         self.gate.reset(self.goal)
 
@@ -308,7 +329,7 @@ class Drive:
 
         gone = max(now - before for now, before in zip(self._clocks, was))
         if gone > _ASLEEP_S + step_s:
-            raise _Stop(Stopped(f"this computer stood still for {gone:.1f} seconds, asleep or too busy.", ASLEEP))
+            raise _Stop(Stopped(f"this computer stood still for {gone:.1f} seconds, asleep or too busy.", ASLEEP, seconds=gone))
         try:
             joints = self._arm.read()
         except Lost:
@@ -346,7 +367,7 @@ class Drive:
         self._behind = since, np.where(afresh, joints, at)
         if (now - since).max() >= _BEHIND_S:
             joint = _joint(self._arm.names[int(np.argmin(since))])
-            raise _Stop(Stopped(f"something holds {joint} back.", HELD, joint))
+            raise _Stop(Stopped(f"something holds {called(joint)} back.", HELD, joint))
 
 
 
@@ -357,12 +378,14 @@ class Drive:
         """How many goals the way takes with no joint and no part of the arm faster anywhere on it than go() may."""
         way = at + (pose - at) * _eased(np.linspace(0, 1, 101))[:, None]
         joints = (np.abs(np.diff(way, axis=0)) / self.bounds.slow).max()
-        parts = np.linalg.norm(np.diff(self.bounds.points(way), axis=0), axis=-1).max() / _GENTLE
+        parts = np.linalg.norm(np.diff(self.bounds.points(way), axis=0), axis=-1).max() / self._gentle
         return int(np.ceil(max(100 * joints, 100 * parts, _GO_S) / _TICK))
 
     def _slowly(self, pose: np.ndarray) -> None:
         begin, end = self.goal, self._within(pose)
         assert begin is not None
+        if (turned := self._arm.turned(end)) is not None:
+            raise _Stop(Stopped(turned.said(), TURNED))
         joints = self._look(_TICK)
         if joints is not None:
 
@@ -375,7 +398,8 @@ class Drive:
             if joints is not None:
                 self._held_back(joints, though_it_moves=True)
                 tick = min(tick + 1, ticks)
-                self._towards(begin + (end - begin) * _eased(tick / ticks), self.bounds.slow * _TICK, _GENTLE * _TICK)
+                self._towards(begin + (end - begin) * _eased(tick / ticks), self.bounds.slow * _TICK,
+                              self._gentle * _TICK)
                 self._tell("go", (ticks - tick) * _TICK)
             self._pause(_TICK)
         there = still = time.monotonic()
@@ -387,8 +411,9 @@ class Drive:
                 if was is None or np.abs(joints - was).max() > 0.5:
                     was, still = joints, time.monotonic()
                 elif time.monotonic() - still >= 0.2:
-                    return
+                    break
             self._pause(_TICK)
+        self._arm.gently = False
 
 
 
@@ -405,6 +430,10 @@ class Drive:
         dry = time.monotonic()
         began: Optional[float] = None
         approached = False
+
+
+        waits, back, not_yet = False, None, 0.0
+        worked: Optional[float] = None
         while True:
             joints = self._look(step_s)
             if joints is None:
@@ -416,36 +445,57 @@ class Drive:
                 raise _Stop(Stopped(f"the {missing} camera sends no new picture.", CAMERA, missing))
             now = time.monotonic()
             if asked is not None and asked.done():
-                answer, asked = self._came(asked), None
+                answer, asked = self._came_or_waits(asked, self.left or worked is not None), None
+                if answer is None:
+                    back, not_yet = None, now + _ASKS_S
+                elif waits and back is None and self.asks:
+                    raise _Stop(Stopped(None, BACK))
+                elif waits and now - asked_at > _NO_ANSWER_S:
+                    back = None
+                elif waits and back is None:
+                    back = not_yet = now + _BACK_S
 
 
-                if not (rows is None and asked_at < dry) and played < len(answer):
+                elif not (rows is None and asked_at < (back or dry)) and played < len(answer):
+                    if waits:
+                        began, approached, waits, back = None, False, False, None
 
 
-                    if not approached and began is None and self._far(answer[0]):
-                        approached = True
+                    if not approached and began is None and (self._arm.gently or self._far(answer[0])):
+                        approached, gently = True, self._arm.gently
                         self._slowly(self._aim(answer[0]))
+                        if gently:
+                            self._take()
                         dry = time.monotonic()
                         continue
                     rows, row = answer, played
             if rows is not None and row >= len(rows):
                 rows, dry = None, now
-            if asked is None and ended.done() and (
+            if asked is None and ended.done() and now >= not_yet and (
                     rows is None or row >= (policy.action_chunk_replan_at or max(1, len(rows) // 2))):
                 asked, asked_at, played = self._ask(joints, pictures), now, 0
             if rows is None:
-                within = _FIRST_ANSWER_S if began is None else _NO_ANSWER_S
+                goes_on = self.goes_on and (self.left or worked is not None)
+                within = _WAITS_S if goes_on else _FIRST_ANSWER_S if worked is None else _NO_ANSWER_S
                 if now - dry > within:
-                    raise _Stop(Stopped(f"no answer came for {within:.0f} seconds. The internet is slow or gone.",
-                                        ANSWER))
+                    raise _Stop(Stopped(f"no answer came for {within / 60:.0f} minutes. The internet is gone." if goes_on else
+                                        f"no answer came for {within:.0f} seconds. The internet is slow or gone.", ANSWER))
+
+                waits = waits or goes_on and now - dry > (_FIRST_ANSWER_S if worked is None and self.asks else _NO_ANSWER_S)
             else:
                 began = now if began is None else began
+                worked = worked or now
                 share = min(1.0, (now - began) / _EASE_S)
                 self._chase(rows[row], gentle + share * (self.bounds.max_step - gentle),
-                            (_GENTLE + share * (_FAST - _GENTLE)) * step_s)
+                            (self._gentle + share * (self._fast - self._gentle)) * step_s)
                 self._kept(now, joints, pictures, self.goal)
                 row, played = row + 1, played + 1
-            self._tell("work", 0.0 if began is None else now - began)
+                if self.watch is not None and (word := self.watch(now, joints, self.goal)) is not None:
+                    raise _Stop(Stopped(None, word))
+            if waits:
+                self._tell("waits", now - dry) if back is None or now >= back else self._tell("back", back - now)
+            else:
+                self._tell("work", 0.0 if worked is None else now - worked)
             self._pause(step_s)
 
     def _chase(self, row: np.ndarray, furthest: np.ndarray, meters: float) -> None:
@@ -459,10 +509,10 @@ class Drive:
         self._towards(aim, furthest, meters)
 
     def _aim(self, row: np.ndarray) -> np.ndarray:
-        past = np.maximum(self.bounds.least - row, row - self.bounds.most)
+        past = np.where(self._body, np.maximum(self.bounds.least - row, row - self.bounds.most), 0)
         if past.max() > 0:
             joint = _joint(self._arm.names[int(np.argmax(past))])
-            raise _Stop(Stopped(f"it wanted to move {joint} further than you did in any recording, or further than "
+            raise _Stop(Stopped(f"it wanted to move {called(joint)} further than you did in any recording, or further than "
                                 "this arm is calibrated to go.", FURTHER, joint))
         return np.clip(row, self.bounds.low, self.bounds.high)
 
@@ -471,7 +521,7 @@ class Drive:
 
     def _too_fast(self, ahead: np.ndarray) -> _Stop:
         joint = _joint(self._arm.names[int(np.argmax(np.abs(ahead) / self.bounds.reach))])
-        return _Stop(Stopped(f"it wanted to move {joint} faster than you did in any recording.", FASTER, joint))
+        return _Stop(Stopped(f"it wanted to move {called(joint)} faster than you did in any recording.", FASTER, joint))
 
 
 
@@ -494,8 +544,19 @@ class Drive:
 
     def _answer(self, policy: Any, joints: np.ndarray, pictures: Dict[str, Picture]) -> np.ndarray:
         """On the thread that asks: one question, and its answer's rows in arm.names' order."""
+        if self.shows is not None:
+            pictures = self.shows(pictures)
         policy.observe(self._needs.observation(dict(zip(self._arm.names, joints)), pictures, self._task))
         return self._needs.rows(policy.act())[:policy.action_chunk_valid_len, self._order]
+
+    def _came_or_waits(self, asked: "Future[Any]", worked: bool) -> Optional[np.ndarray]:
+        """_came(): None where the platform is not reached, and its owner had it go on by itself once it is."""
+        try:
+            return self._came(asked)
+        except _Stop as stop:
+            if self.goes_on and worked and isinstance(stop.stopped.error, Unavailable):
+                return None
+            raise
 
     def _came(self, asked: "Future[Any]") -> np.ndarray:
         """The answer to a question, or a stop that says what came instead."""
@@ -514,36 +575,18 @@ def _joint(name: str) -> str:
     return name.rsplit(".", 1)[0]
 
 
+_PARTS = {"shoulder_pan": "base", "shoulder_lift": "shoulder", "elbow_flex": "elbow", "wrist_flex": "wrist",
+          "wrist_roll": "wrist's turn", "gripper": "gripper"}
+
+
+def called(joint: str) -> str:
+    """A joint by what it is on an arm, and by its name, which its calibration and its log have: "its elbow (elbow_flex)",
+    "its left elbow (left_elbow_flex)" of one of two arms; one that is not known here by its name alone."""
+    side, _, name = joint.partition("_") if joint.startswith(("left_", "right_")) else ("", "", joint)
+    part = _PARTS.get(name)
+    return joint if part is None else f"its {side}{' ' * bool(side)}{part}" + (f" ({joint})" if joint != part else "")
+
+
 def _eased(share: Any) -> Any:
     """`share` of a way, 0 to 1 at an even pace, begun and ended gently."""
     return share * share * (3 - 2 * share)
-
-
-def points_of(degrees: np.ndarray) -> np.ndarray:
-    """Where an arm's elbow, wrist and fingertip are, in meters from its base, with its _BENDS at `degrees`."""
-    at = np.radians(degrees)
-    pan, bent = at[..., :1], np.cumsum(at[..., 1:], axis=-1)
-    out = _SHOULDER + np.cumsum(_BONES * np.exp(-1j * bent), axis=-1)
-    return np.stack([out.real * np.cos(pan), -out.real * np.sin(pan), out.imag], axis=-1)
-
-
-def _bends(needs: Needs, arm: Arm) -> np.ndarray:
-    """_BENDS of each arm in arm.names' order: of one, or of left_ and right_."""
-    names = list(arm.names)
-    arms = [name[:-len("shoulder_pan.pos")] for name in names if name.endswith("shoulder_pan.pos")]
-    try:
-        return np.array([[names.index(f"{which}{joint}.pos") for joint in _BENDS] for which in arms or [""]])
-    except ValueError:
-        raise Halt(f"{needs.policy} moves an arm whose fingertip nothing here can follow.") from None
-
-
-def _degrees(arm: Arm, bends: np.ndarray) -> np.ndarray:
-    """How many degrees one unit of each joint is. An arm in units of its own range goes from -100 to 100, whose ends
-    its calibration has; where it does not say them they are taken to be an SO-101's own, to which people turn each
-    joint as they calibrate it."""
-    said: Optional[np.ndarray] = getattr(arm, "degrees", None)
-    if said is None:
-        said = np.ones(len(arm.names))
-        if (arm.low[bends] == -100).all():
-            said[bends] = _TURNS / 100
-    return said

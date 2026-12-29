@@ -5,9 +5,11 @@ LeRobot of this computer, and tests make them over a simulated arm.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional, Protocol, Tuple
+from typing import Dict, NamedTuple, Optional, Protocol, Tuple
 
 import numpy as np
+
+TICK = 1 / 50
 
 
 class Halt(Exception):
@@ -23,13 +25,39 @@ class Lost(Exception):
     (motor 5) does not answer any more. Check its cable."."""
 
 
+class TakenOver(Lost):
+    """The arm answers, and is no longer moved from here: somebody beside it is about to move it by its own tablet."""
+
+
+class Trouble(NamedTuple):
+    """What keeps an arm from being moved."""
+
+    what: str
+    lines: Tuple[str, ...]
+
+    def said(self) -> str:
+        """In one line, to follow "Stopped: "."""
+        return " ".join(line.strip() for line in self.lines)
+
+
 class Arm(Protocol):
     """One arm or two, its joints together in one order. Every number is in the policy's own units, read by the
-    calibration that is in the motors. No call but hold(), write() and release() changes anything in a motor."""
+    calibration that is in the motors. No call but hold(), write(), stop() and release() changes anything in a motor."""
 
     names: Tuple[str, ...]
     low: np.ndarray
     high: np.ndarray
+    lies_down: bool
+    turns_off: bool
+    has_gripper: bool
+    gives_way: bool
+    gently: bool
+
+    hurries: float
+
+    def points(self, joints: np.ndarray) -> np.ndarray:
+        """Where it is with its joints so: [..., arm, part, xyz], in meters from the arm's base. The parts are what may
+        hit something, the elbow first and the fingertip last. `joints` are in the order and the units of read()."""
 
     def read(self) -> np.ndarray:
         """Where each joint is now. Lost when a motor does not answer."""
@@ -40,6 +68,14 @@ class Arm(Protocol):
 
     def write(self, goal: np.ndarray) -> None:
         """The goal of each joint, written at once and never waited for. Lost when the port is gone."""
+
+    def stop(self) -> bool:
+        """It goes no further. Never waited for, and nothing is raised. True for an arm that brakes and then holds itself
+        where it came to rest; False for one whose motors go on holding the last goal they were given."""
+
+    def turned(self, pose: np.ndarray) -> Optional[Trouble]:
+        """Why it is not to be taken to `pose`, None where it may be: a joint that goes around more than once is not
+        turned back more than half a turn, or the arm's cables go around with it."""
 
     def loose(self) -> bool:
         """Whether every motor's torque is off: the arm lies as its own weight has it."""

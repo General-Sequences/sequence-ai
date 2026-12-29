@@ -14,6 +14,7 @@ installed, `sequence init` says when this sequence-ai cannot deploy the version 
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import io
 import os
@@ -99,15 +100,24 @@ def deploy_flags(items: dict) -> list[str]:
 def weights_from_gs(dest: Path, entry: str) -> bool:
     """Whether the class in `entry` declares weights GS keeps (seq.Weights.template(...)): `sequence serve` downloads them
     with a General Sequences key. Read from the file's syntax, never by running it."""
-    import ast
-
-    try:
-        tree = ast.parse((dest / entry).read_text())
-    except (OSError, SyntaxError, ValueError):
-        return False
     return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "template"
                and (getattr(n.func.value, "attr", None) or getattr(n.func.value, "id", None)) == "Weights"
-               for n in ast.walk(tree))
+               for n in ast.walk(_syntax(dest / entry)))
+
+
+def takes_lerobots(dest: Path, entry: str) -> bool:
+    """Whether the class in `entry` is deployed with a policy that LeRobot trained, as its LEROBOT_CHECKPOINT says
+    (seq.lerobot_checkpoint). Read as weights_from_gs reads it."""
+    return any(isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "LEROBOT_CHECKPOINT" for t in n.targets)
+               for n in _syntax(dest / entry).body)
+
+
+def _syntax(file: Path) -> ast.Module:
+    """What `file` says; nothing where it cannot be read."""
+    try:
+        return ast.parse(file.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return ast.Module(body=[], type_ignores=[])
 
 
 def entry_of(dest: Path) -> str | None:

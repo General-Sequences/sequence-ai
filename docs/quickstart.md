@@ -339,7 +339,7 @@ after that while the version that serves has them on. Where a capture failed, it
 
 ## Where to go next
 
-- An SO-100 or SO-101, and a policy trained on its recordings:
+- An SO-100, an SO-101 or a Universal Robots arm, and a policy trained on its recordings:
   [one line runs it](https://generalsequences.com/docs/run/arm/).
 - No GPU of your own: [deploy this policy to one of ours](https://generalsequences.com/docs/deploy/), from the same
   folder.

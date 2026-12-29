@@ -104,9 +104,12 @@ chunk_user = policy_user.act()                              # (16, 2): 16 steps,
 ## An official template
 
 [act](https://generalsequences.com/templates/act/) learns one task on any robot arm, from your recordings alone. It reads
-their cameras and joints as your dataset has them:
+their cameras and joints as your dataset has them. Install
+[what its image installs](how-do-i-run-a-template-on-my-own-gpu.md#install-what-the-image-installs) first:
 
 ```bash
+# your key: it downloads the network its eyes begin from
+export SEQUENCES_API_KEY=...
 sequence init act my_act_user
 sequence train my_act_user --dataset ./demos
 sequence serve my_act_user --weights my_act_user-trained
@@ -131,8 +134,7 @@ sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
 sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
 ```
 
-Each needs [what its image installs](how-do-i-run-a-template-on-my-own-gpu.md#install-what-the-image-installs), and its
-README says which cameras and numbers it reads.
+Each needs what its image installs too, and its README says which cameras and numbers it reads.
 
 ## The loss
 
@@ -711,8 +713,10 @@ the policy learns from every episode, and nothing is tested.
   data holds twice, whose copy it would learn from.
 - With `skip_idle_start=True` it is asked from where the robot moves.
 - A run that was stopped is tested once it is done, and goes on only with the same `--hold-out`.
-- Where `--weights` names an earlier training, `before` is that one, and the run says so where it may have learned from
-  the episodes held out of this one.
+- Where `--weights` names an earlier training, this one is tested on the episodes that one held out, wherever they are in
+  your data by now, and `before` is that one. If you deleted any of those episodes, the comparison uses the ones still
+  available. If none are left, training finishes without a test. If you explicitly ask for more episodes, the run says
+  when the earlier policy may have learned from some of them.
 
 ## What it writes
 
@@ -726,10 +730,12 @@ The folder is `./<the policy's name>-trained`, or the one `--out` names:
   since the one before. The run's first five steps, which make ready what the others go by, are left out of `steps_s`
   and `data_share` once it took as many more, and so is the time its checkpoints take. A run of 2,000 steps or more
   writes one line more, marked `first`, as it takes its first step and each time it goes on; the next line counts that
-  step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked
-  for, how far each number was `before` and once `trained`, in `range` how far it went in what was done there, its 1st
-  percentile to its 99th, `null` where it stood still, and in `hand_m`, of an SO-100 or an SO-101, how many meters its hand
-  is beside where yours was as it grasps, on average and in `each` episode held out.
+  step too. With `--hold-out`, one more: `held_out`, how many `answers` were asked for, how far each number was `before`
+  and once `trained`, in `range` how far it went in what was done there, its 1st percentile to its 99th, `null` where it
+  stood still, in `of` which episodes those were, each by a digest of what was recorded in it, in `apart`, where it
+  began from an earlier training, whether that one is known to have learned from none of them, and in `hand_m`, of an
+  SO-100 or an SO-101, how many meters its hand is beside where yours was as it grasps, on average and in `each` episode
+  held out.
 - `checkpoint.pt`, until the run is finished: what the same command goes on from. `checkpoint.step` beside it is the step
   it was written after.
 

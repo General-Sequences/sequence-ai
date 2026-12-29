@@ -52,9 +52,18 @@ def one_unit(named: Sequence, read: Sequence, profile: dict, say: Callable[[str]
             return None
 
     each = [its_units(one) for one in read]
-    first, its = next(((d, units) for d, units in zip(named, each) if units), (None, None))
-    for d, units in zip(named, each):
+    first, first_recording, its = next(((d, one, units) for d, one, units in zip(named, read, each) if units),
+                                       (None, None, None))
+    for d, one, units in zip(named, read, each):
         if units and units != its:
+            degree, percent = (first_recording, one) if its == DEGREES else (one, first_recording)
+            if not degree._profile["state"].get("units") and _can_share_percent_calibration(
+                degree.columns()[("state",)], percent.columns()[("state",)], profile["state"]["names"]
+            ):
+                raise InvalidRequest(f"{first} and {d} can share the same -100 to 100 calibration. Check which units each "
+                                     "was recorded in. If they match, add the units per axis to observation.state and action "
+                                     "under features in each meta/info.json. If they differ, train on one dataset at a time "
+                                     "or record them in the same units.")
             as_first = str(its == DEGREES).lower()
             raise InvalidRequest(f"the joints of {d} are {_so(units)}, and those of {first} {_so(its)}: record it again with "
                                  f"--robot.use_degrees={as_first} --teleop.use_degrees={as_first}, or train on one of them alone.")
@@ -76,9 +85,85 @@ def one_unit(named: Sequence, read: Sequence, profile: dict, say: Callable[[str]
     return {**profile, **{lane: {**profile[lane], "units": says[lane]["units"]} for lane in ("state", "action")}}
 
 
-def throughout(d: Any, one: Any, *, pinned: Mapping | None = None) -> None:
-    """Reject encoder readings that disagree across episodes or with the chosen training units."""
+def _declared_units(profile: Mapping, lane: str) -> str | None:
     from seq.run.needs import _units
+
+    vector = profile.get(lane)
+    return _units(vector.get("units")) if isinstance(vector, Mapping) else None
+
+
+def _checkpoint_conflict(d: Any, checkpoint: Any, label: str, was: str, now: str) -> InvalidRequest:
+    return InvalidRequest(f"The recording {d} holds {label} {_so(now)}. The weights in {checkpoint} learned them "
+                          f"{_so(was)}. Choose a recording in those units or start a new training without --weights.")
+
+
+def check_checkpoint_units(d: Any, checkpoint: Any, earlier: Mapping, current: Mapping) -> None:
+    """A local training inherits weights whose inputs and outputs may already have declared units."""
+    for lane, label in (("state", "observed joints"), ("action", "action targets")):
+        was, now = _declared_units(earlier, lane), _declared_units(current, lane)
+        if was and now and was != now:
+            raise _checkpoint_conflict(d, checkpoint, label, was, now)
+
+
+def _so_checkpoint_layout(earlier: Mapping, current: Mapping) -> bool:
+    from seq.run.arms import _MOTORS
+    from sequence_ai.engine.robot_io import SO_ARMS
+
+    if earlier.get("robot_type") not in SO_ARMS or current.get("robot_type") not in (None, *SO_ARMS):
+        return False
+    for profile in (earlier, current):
+        for lane in ("state", "action"):
+            vector = profile.get(lane)
+            names = vector.get("names") if isinstance(vector, Mapping) else None
+            if (not isinstance(names, (list, tuple)) or len(names) != len(_MOTORS)
+                    or vector.get("names_source") == "numbered"
+                    or tuple(name.removeprefix("main_").removesuffix(".pos") for name in names if isinstance(name, str))
+                    != _MOTORS):
+                return False
+    return True
+
+
+def keep_checkpoint_units(profile: dict, earlier: Mapping) -> dict:
+    """Continuing weights keeps their declared units where the new recording leaves the same axes unlabelled."""
+    kept = dict(profile)
+    matched_so = _so_checkpoint_layout(earlier, profile)
+    if matched_so and not profile.get("robot_type"):
+
+        kept["robot_type"] = earlier["robot_type"]
+    for lane in ("state", "action"):
+        before, current = earlier.get(lane), profile[lane]
+        if (isinstance(before, Mapping) and before.get("units") and not current.get("units")
+                and before.get("shape") == current.get("shape")
+                and (matched_so or before.get("names") == current.get("names"))):
+            kept[lane] = {**current, "units": before["units"]}
+    return kept
+
+
+def _can_share_percent_calibration(degrees: np.ndarray, percent: np.ndarray, names: Sequence[str]) -> bool:
+    import numpy as np
+
+    from seq.run.needs import _COUNT
+
+    shared = 0
+    for name, a, b in zip(names, degrees.T, percent.T):
+        if "gripper" in name.lower():
+            continue
+        if max(np.abs(a).max(), np.abs(b).max()) > 100 + _COUNT / 2:
+            return False
+        a, b = np.unique(a).astype(np.float64), np.unique(b).astype(np.float64)
+        if len(a) < 8 or len(b) < 8 or _on_grid(b - b[0], 1 / _COUNT):
+            continue
+        scales = _percent_scales(b, _COUNT)
+        if scales:
+            if not any(_on_grid(a - a[0], scale) for scale in scales):
+                return False
+            shared += 1
+    return shared >= 2
+
+
+def throughout(d: Any, one: Any, *, pinned: Mapping | None = None, weights: tuple[Any, Mapping] | None = None) -> None:
+    """Reject encoder readings that disagree across episodes or with the chosen training units."""
+    from seq.run.needs import DEGREES, PERCENT
     from sequence_ai.base.contract.robot_io import _UNKNOWN
     from sequence_ai.engine.robot_io import SO_ARMS
 
@@ -86,7 +171,8 @@ def throughout(d: Any, one: Any, *, pinned: Mapping | None = None) -> None:
 
     robot = profile.get("robot_type") or one.info.get("robot_type")
     robot = robot.strip().lower() if isinstance(robot, str) else ""
-    known_so = robot in SO_ARMS
+    named_so = weights is not None and robot in _UNKNOWN and _so_checkpoint_layout(weights[1], profile)
+    known_so = robot in SO_ARMS or named_so
     unnamed = robot in _UNKNOWN and all(
         profile[lane].get("names_source") == "numbered" and len(profile[lane].get("names") or ()) == 6
         for lane in ("state", "action")
@@ -111,12 +197,16 @@ def throughout(d: Any, one: Any, *, pinned: Mapping | None = None) -> None:
                 ("observed joints", seen, "robot"), ("action targets", moved, "teleop")) if groups]
         raise InvalidRequest(f"{d}: {' '.join(issues)}")
 
-    if pinned is None:
+    expected = pinned if weights is None else weights[1]
+    if expected is None:
         return
-    state_units = _units(pinned["state"].get("units"))
-    action_units = _units(pinned["action"].get("units")) if positions else None
+    state_units = _declared_units(expected, "state")
+    action_units = _declared_units(expected, "action") if positions else None
     wrong_state = state_units if state_units and _opposite_grid(observed, state, grippers, state_units) else None
     wrong_action = action_units if action_units and _opposite_grid(actions, action, grippers, action_units) else None
+    if weights is not None and (wrong_state or wrong_action):
+        label, was = ("observed joints", wrong_state) if wrong_state else ("action targets", wrong_action)
+        raise _checkpoint_conflict(d, weights[0], label, was, PERCENT if was == DEGREES else DEGREES)
     if wrong_state and wrong_state == wrong_action:
         issues = [_contract_issue("joints", wrong_state, "robot", "teleop", known_so=known_so)]
     else:
@@ -124,6 +214,38 @@ def throughout(d: Any, one: Any, *, pinned: Mapping | None = None) -> None:
             ("observed joints", wrong_state, "robot"), ("action targets", wrong_action, "teleop")) if units]
     if issues:
         raise InvalidRequest(f"{d} {' '.join(issues)}")
+
+
+def fixed_degrees(d: Any, one: Any, recipe: Mapping) -> None:
+    """Check a fixed-column SO training recipe's stated degree axes in the arrays it learns from."""
+    from seq.run.needs import DEGREES, PERCENT, _units
+
+    order, degrees, columns = (recipe.get(key) for key in ("joint_order", "degrees", "columns"))
+    if not all(isinstance(value, (list, tuple)) for value in (order, degrees, columns)):
+        return
+    if len(order) != 6 or not all(isinstance(name, str) for name in (*order, *degrees)):
+        return
+    steps, axes = set(degrees), set(order)
+    if len(axes) != len(order) or len(steps) < 2 or not steps <= axes:
+        return
+    other = axes - steps
+    windows = list(zip(one._own_index, one.start, one.end))
+    issues = []
+    for column, values, label, flag in (
+        ("observation.state", one.numbers.get("observation.state"), "observed joints", "robot"),
+        (one.action_column, one.action, "action targets", "teleop"),
+    ):
+        if column not in columns or values is None or values.shape[1:] != (len(order),):
+            continue
+        groups = _different_grids(values, {"names": order}, other, windows)
+        if groups:
+            episodes = _ranges(groups[1])
+            issues.append(f"episodes {episodes} have {label} from -100 to 100. This policy learns them in degrees. "
+                          f"Keep the degree episodes or record again with --{flag}.use_degrees=true.")
+        elif _units(one.info["features"][column].get("units")) == PERCENT or _opposite_grid(values, order, other, DEGREES):
+            issues.append(_contract_issue(label, DEGREES, flag, known_so=True))
+    if issues:
+        raise InvalidRequest(f"{d}: {' '.join(issues)}")
 
 
 def _opposite_grid(values: np.ndarray, names: Sequence[str], grippers: set[str], expected: str) -> bool:
@@ -179,14 +301,19 @@ def _different_grids(values: np.ndarray, vector: Mapping, grippers: set[str],
         on, off = set(), set()
         for i, joint in enumerate(readings.T):
             unique = np.unique(joint).astype(np.float64)
-            if len(unique) >= 8:
-                offsets = unique - unique[0]
-                (on if _on_grid(offsets, 1 / _COUNT) else off).add(i)
-        if len(off) > allowed:
+            if len(unique) < 8:
+                continue
+            if _on_grid(unique - unique[0], 1 / _COUNT):
+                on.add(i)
+            elif not _on_grid(unique, 10):
+
+                off.add(i)
+
+        if off:
             percent[episode] = off
             for i in off:
                 off_grid.setdefault(i, []).append(values[start:stop, body[i]])
-        elif on:
+        if on and len(off) <= allowed:
             degrees[episode] = on
 
 

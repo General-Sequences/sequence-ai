@@ -1,5 +1,28 @@
 {
   "$defs": {
+    "HeartbeatActWait": {
+      "additionalProperties": false,
+      "description": "How long a robot waited for an answer that came past its policy's max_wait_for_batch, by the id echoed on it: from\nthe send of the try that was answered, the way of its pictures included and no connection's opening, to the\nanswer.",
+      "properties": {
+        "elapsed_ms": {
+          "maximum": 86400000.0,
+          "minimum": 0.0,
+          "title": "Elapsed Ms",
+          "type": "number"
+        },
+        "request_id": {
+          "pattern": "^[A-Za-z0-9._-]{1,64}$",
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request_id",
+        "elapsed_ms"
+      ],
+      "title": "HeartbeatActWait",
+      "type": "object"
+    },
     "HeartbeatStale": {
       "additionalProperties": false,
       "description": "The stretches a robot's actions ran out in: why the latest did (late: an act was on its way, its request_id;\nfailed: the act before raised; not asked: none was), how many there were, the seconds of all of them, and of the\none going on (for_s).",
@@ -62,8 +85,24 @@
     }
   },
   "additionalProperties": false,
-  "description": "A robot's heartbeat, a message on its stream: the window it is held to, how it is (acting: asking ahead, its\ndeadline watched; waiting; stale), and its stale stretches, if it had any. A worker reads these fields alone, and\nleaves out any other.",
+  "description": "A robot's heartbeat, a message on its stream: the window it is held to, how it is (acting: asking ahead, its\ndeadline watched; waiting; stale), and its stale stretches, if it had any. Act waits can be sent beside that state\nfor logging. A worker reads the fields it knows and leaves out any other.",
   "properties": {
+    "act_wait": {
+      "anyOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/HeartbeatActWait"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Act Wait"
+    },
     "stale": {
       "anyOf": [
         {
@@ -103,5 +142,5 @@
   ],
   "title": "Heartbeat",
   "type": "object",
-  "x-contract-version": "0.5.81"
+  "x-contract-version": "0.5.82"
 }

@@ -23,7 +23,7 @@ import numpy as np
 
 from seq.run import command
 from seq.run.keys import CTRL_C, ENTER, LINE
-from seq.run.loop import _ASTRAY, _BEHIND, _EASE_S, _FAST, _GENTLE, _READS, CAMERA, KEY, Drive, Stopped, _joint, _Stop
+from seq.run.loop import _ASTRAY, _BEHIND, _EASE_S, _FAST, _GENTLE, _READS, CAMERA, KEY, Drive, Stopped, _joint, _Stop, called
 from seq.run.robot import Halt, Lost
 
 HAND = "hand"
@@ -200,9 +200,10 @@ def _alike(run: Any, hand: Any) -> str:
             continue
         far, said = int((off > near).sum()), "       Alike. Press Enter, and this arm follows your hand: "
         if far:
-            most, degrees = int(np.argmax(off / near)), off * run.drive.bounds.degrees
+
+            most, degrees = int(np.argmax(off / near)), off * getattr(run.arm, "degrees", 1.0)
             by = f"{degrees[most]:.0f} degrees" if run.drive._body[most] else f"{off[most]:.0f}%"
-            said = f"       Not yet alike: {_joint(run.arm.names[most])} by {by}"
+            said = f"       Not yet alike: {called(_joint(run.arm.names[most]))} by {by}"
             said += f", and {far - 1} more" if far > 1 else ""
         if said != line:
             line = said
@@ -284,7 +285,7 @@ def _led(drive: Drive, hand: Any, kept: Callable[..., None], tell: Callable[[flo
         now = time.monotonic()
         if was is not None and (over := np.abs(at - was) - leap * max(1.0, (now - was_at) / step_s)).max() > 0:
             joint = _joint(drive._arm.names[int(np.argmax(over))])
-            raise _Stop(Stopped(f"{joint} of {hand.name} leapt further than a hand moves it. Did it slip out of yours?",
+            raise _Stop(Stopped(f"{hand.name} leapt further than a hand moves it, at {called(joint)}. Did it slip out of yours?",
                                 HAND, joint))
         was, was_at = at, asked
         aim = drive._within(at)

@@ -26,6 +26,7 @@ from ..errors import InternalError, NewVersion, Unavailable
 from . import seat as _seat
 from .capacity import SHORTFALL
 from .connect_trace import ConnectTrace
+from .redial import EVERY_S
 from .reporting import error_of
 from .worker_transport import _WorkerGone, _WorkerTransport
 
@@ -295,8 +296,8 @@ class _SameWorker:
         stayed_s, stale.stayed_s = stale.stayed_s, 0.0
         dial_until = min(began + max(ASK_AGAIN_S, DIAL_FOR_S - stayed_s), until)
         ask = same = unsaid = None
-        waited = False
-        self._connecting = True
+        waited, again_at = False, 0.0
+        self._connecting = stale.dialed_anew = True
         try:
             while True:
                 if ask is None and ask_at <= time.monotonic() < dial_until:
@@ -341,7 +342,11 @@ class _SameWorker:
                 if fresh.turned_away:
                     stale.turned_away = True
                 standby = self._failover() is not None and not self._standby.gone
-                if not over and time.monotonic() < (began + ASK_AGAIN_S if standby else dial_until):
+                ended = over and fresh._stream is not None
+                if (not over or ended) and time.monotonic() < (began + ASK_AGAIN_S if standby else dial_until):
+                    if ended and time.monotonic() >= again_at:
+                        fresh.prewarm()
+                        again_at = time.monotonic() + EVERY_S
                     continue
                 if standby:
                     trace.dropped()
@@ -369,7 +374,8 @@ class _SameWorker:
                 trace.failed(error_of(lost), stage="tcp")
                 raise lost
         finally:
-            self._connecting, self._dialing = False, None
+            self._connecting = stale.dialed_anew = False
+            self._dialing = None
             self._connected.notify_all()
             if self._worker is not fresh:
                 fresh.close()

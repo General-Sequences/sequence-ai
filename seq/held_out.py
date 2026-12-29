@@ -26,7 +26,7 @@ import os
 import random
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from itertools import repeat
+from itertools import chain, repeat
 from pathlib import Path
 from typing import Any
 
@@ -34,10 +34,11 @@ import numpy as np
 
 from sequence_ai.errors import InvalidRequest
 
-__all__ = ["ASKS", "asked_at", "tell"]
+__all__ = ["ASKS", "asked_at", "tell", "tell_none"]
 
 ASKS = 100
 _LEADS = (1.5, 1.0, 0.5)
+_THE_SAME = 0.01
 
 
 def tell(built: Callable[[Any], Any], data: Any, episodes: Sequence[int], out: str | os.PathLike, *, steps: int,
@@ -50,15 +51,13 @@ def tell(built: Callable[[Any], Any], data: Any, episodes: Sequence[int], out: s
     laid over it. `begin`: that of the training this one began from; None for the policy's own weights. `plays`: how
     many steps of an answer a robot plays before the next. `skip_idle`: asked from where its robot moves."""
     from sequence_ai.engine.lerobot import digests
-    from sequence_ai.engine.train import LOG
-
     asks = asked_at(data, episodes, plays, skip_idle)
     say(f"testing it on the {_many(len(episodes), 'episode')} held out: {_many(len(asks), 'answer')}, after the "
         "training and as it was before")
     done: dict = {}
     hands: dict = {"trained": [], "before": []}
     grasps = _grasps(data, episodes)
-    known = digests(data) if grasps else ()
+    known = digests(data)
     now, why = _told(built, out, asks, plays, done, grasps, hands["trained"])
     if now is None:
         return say(f"not tested: {why}. What it learned is written")
@@ -72,24 +71,58 @@ def tell(built: Callable[[Any], Any], data: Any, episodes: Sequence[int], out: s
         say(f"as it grasps, its hand is {100 * hand['trained']:.1f} cm from where yours was, on average{was}")
     if before is None:
         say(f"as it was before the training it was not tested: {why}")
-    if begin is not None and _learned_from(begin, out):
+    of = [known[e] for e in episodes]
+    apart = begin is not None and _apart(begin, of, before)
+    if begin is not None and not apart and _learned_from(begin, out):
         say(f"{begin} may have learned from them: its own training did not hold them out")
     held = {"answers": len(asks), "before": before and _numbers(before), "trained": _numbers(now),
-            "range": {name: _went(each) for name, each in done.items()},
+            "range": {name: _went(each) for name, each in done.items()}, "of": of,
+            **({} if begin is None else {"apart": apart}),
             **({"hand_m": {"before": hand.get("before") if before else None, "trained": hand["trained"],
                            "each": {known[e]: float(np.mean([m for its, m in hands["trained"] if its == e]))
                                     for e, _ in hands["trained"]}}} if "trained" in hand else {})}
+    _write(out, steps, held)
+
+
+def tell_none(out: str | os.PathLike, steps: int, say: Callable[[str], Any]) -> None:
+    """Distinguish an empty test set from a worker that never reported how many it held out."""
+    say("not tested: none of the previous training's held-out episodes can still be tested. What it learned is written")
+    _write(out, steps, {"answers": 0, "of": []})
+
+
+def _write(out: str | os.PathLike, steps: int, held: dict) -> None:
+    from sequence_ai.engine.train import LOG
+
     with open(Path(out) / LOG, "a") as log:
         log.write(json.dumps({"step": steps, "of": steps, "at": round(time.time(), 1), "held_out": held}) + "\n")
 
 
+def _apart(begin: Any, of: Sequence[str], before: Mapping[str, float] | None) -> bool:
+    """Whether the training in the folder `begin` is known to have learned from none of the episodes `of` a test, by their digests:
+    it held out each of them too. Of one that kept their numbers alone: its own test, the last line of its log, came to what
+    `before`, this test of it, comes to, as the same policy's does that is asked the same.
+    WHY not by those numbers: they are others' once an episode is taken out, or a dataset is given in another place, which is all
+    the name that the platform has for it."""
+    from sequence_ai.engine.train import LOG
+    from sequence_ai.engine.trained import about
+
+    if held := about(begin).get("held_out_digests"):
+        return {*of} <= {*chain(*held)}
+    try:
+        own = (json.loads((Path(begin) / LOG).read_text().splitlines()[-1]).get("held_out") or {}).get("trained")
+    except (OSError, ValueError, IndexError):
+        own = None
+    return bool(own and before) and own.keys() == before.keys() and all(
+        off is not None and math.isclose(off, before[name], rel_tol=_THE_SAME) for name, off in own.items())
+
+
 def _learned_from(begin: Any, out: Any) -> bool:
     """Whether the training in the folder `begin` had a dataset of the name of one that the training in `out` has, and
-    did not hold out of it each episode that this one does."""
+    is not known to have held out of it each episode that this one does: one that kept their numbers alone, of none."""
     from sequence_ai.engine.trained import about
 
     were, are = ({os.path.normpath(name): {*held} for name, held in zip(
-        said.get("datasets") or (), said.get("held_out") or repeat(()))} for said in (about(begin), about(out)))
+        said.get("datasets") or (), said.get("held_out_digests") or repeat(()))} for said in (about(begin), about(out)))
     return any(are[name] - were[name] for name in are.keys() & were.keys())
 
 
@@ -111,7 +144,7 @@ def _hand_of(part: Any) -> Callable[[Mapping[str, float]], np.ndarray] | None:
     meters from its base: by the size and the units that `sequence run` moves one by. None for the recordings of any other
     robot, whose size nothing here knows, and for those that do not show that they hold places in degrees or in parts of its
     range."""
-    from seq.run.loop import _BENDS, _TURNS, points_of
+    from seq.run.arms import _BENDS, _TURNS, points_of
     from seq.recorded_units import units_of
     from seq.run.needs import DEGREES, Needs
     from seq.run.robot import Halt

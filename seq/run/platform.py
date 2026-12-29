@@ -1,9 +1,10 @@
 """
 What `sequence run` asks the platform: what the policy reads and answers, the pictures its cameras took as it was
-recorded, what its GPU costs. All of it is read with no GPU started; connect() alone starts one.
+recorded, what it costs. All of it is read with no GPU started; connect() alone starts one.
 """
 from __future__ import annotations
 
+import math
 import re
 import sys
 import time
@@ -23,19 +24,38 @@ from sequence_ai.errors import PermissionDenied, SequencesError, Unavailable
 
 @dataclass(frozen=True)
 class Price:
-    """What the policy's GPU costs while it is on."""
+    """What the policy's GPU, or its machine where it runs on none, costs while it is on."""
 
     card: Optional[float]
     hour: Optional[float]
     idle_s: float
+    most: bool = False
+
+    @property
+    def what(self) -> str:
+        """What it is the price of, in the words of who pays it. With no price known, a GPU."""
+        return "machine" if self.hour and not self.card else "GPU"
+
+    def starts(self) -> str:
+        return f"Starting its {self.what}, {self.said()}"
 
     def said(self) -> str:
-        rest = round(self.hour, 2) - round(self.card, 2) if self.card and self.hour else 0
-        if rest > 0:
-            return f"{amount(self.card)} an hour + {amount(rest)} for its CPU and memory"
+        if (rest := self._rest()) > 0:
+            return f"{amount(self.card)} an hour + {self._up_to()}{amount(rest)} for its CPU and memory"
         if self.hour:
             return f"{amount(self.hour)} an hour" + ("" if self.idle_s else ", only while your arm is connected")
         return "billed by the second"
+
+    def told(self) -> str:
+        """The same for whoever never heard of a GPU. An hour after each amount: the second was taken for a second's."""
+        if (rest := self._rest()) > 0:
+            return (f"It costs {amount(self.card)} an hour, and {self._up_to()}{amount(rest)} an hour more for its CPU "
+                    "and memory")
+        return f"It costs {amount(self.hour)} an hour" if self.hour else "It is billed by the second"
+
+    def _rest(self) -> float:
+        """What its hour is besides the card's, as the page has both."""
+        return (self._cents(self.hour) - self._cents(self.card)) / 100 if self.card and self.hour else 0
 
     def of(self, seconds: float) -> Optional[str]:
         """What `seconds` of it come to, to the cent: "about $0.08". None where the platform gave no price."""
@@ -43,6 +63,12 @@ class Price:
             return None
         cents = round(self.hour * max(0.0, seconds) / 36)
         return f"about ${cents / 100:.2f}" if cents else "less than $0.01"
+
+    def _up_to(self) -> str:
+        return "up to " if self.most else ""
+
+    def _cents(self, usd: float) -> int:
+        return math.ceil(usd * 100 - 1e-6) if self.most else round(usd * 100)
 
 
 class Bill:
@@ -68,6 +94,12 @@ class Bill:
     def so_far(self) -> Optional[str]:
         return self.price.of(self.seconds(time.time()))
 
+    def in_all(self) -> Tuple[Optional[float], Optional[float]]:
+        """Once it is given back: when its GPU is off, time.time(), and the dollars this run then came to, to the cent."""
+        if not self.billed or self._off is None:
+            return None, None
+        return self._off, round(self.price.hour * self.seconds(self._off) / 3600, 2) if self.price.hour else None
+
     def is_on(self) -> bool:
         """Whether a GPU is on for it now, or for a while yet."""
         return self.billed and (self._off is None or time.time() < self._off)
@@ -85,8 +117,8 @@ class Platform:
         self._key, self._base_url = key, base_url
         self._t = Transport(key, base_url)
         self.newer: Any = None
-        self.tested: Any = None
         self.update: Optional[str] = None
+        self.mails_to: Optional[str] = None
 
     def close(self) -> None:
         self._t.close()
@@ -95,13 +127,15 @@ class Platform:
         """What `name` reads and answers - None for a policy that was not trained from recordings, which says neither -
         and what its GPU costs."""
         said = self._robot_io(name)
-        self.newer, self.tested = said.get("newer"), said.get("tested")
+        self.newer = said.get("newer")
+        mails = said.get("mails_to")
+        self.mails_to = mails if isinstance(mails, str) and "@" in mails else None
         newest = said.get("update_to")
         self.update = newest if isinstance(newest, str) and re.fullmatch(r"\d+\.\d+\.\d+", newest) else None
         price, robot_io, idle = said.get("price") or {}, said.get("robot_io"), said.get("idle_timeout")
         return Needs.of(name, robot_io) if robot_io else None, Price(
             card=_number(price.get("gpu_usd_per_hour")), hour=_number(price.get("usd_per_hour")),
-            idle_s=0.0 if idle == 0 else _number(idle) or IDLE_S)
+            idle_s=0.0 if idle == 0 else _number(idle) or IDLE_S, most=bool(price.get("at_most")))
 
     def on_since(self, name: str, asked: float) -> Optional[float]:
         """Since when this run is billed for a GPU of `name`: `asked`, when it asked for one, or later, when one started
@@ -109,8 +143,22 @@ class Platform:
         on = _when(self._robot_io(name).get("on_since"))
         return None if on is None else max(asked, on)
 
+    def ended(self, name: str, said: Dict[str, Any]) -> Dict[str, Any]:
+        """What came of an arm left alone, for the mail to its owner: {"state": "sent", "to"}, whom it went to, or "recorded" where
+        none goes out any more today. The same `id` again is the same mail."""
+        return self._t.post(f"/v1/deployments/{segment(name)}/runs", said)
+
     def _robot_io(self, name: str) -> Dict[str, Any]:
         return self._t.get(f"/v1/deployments/{segment(name)}/robot-io")
+
+    def left(self) -> Optional[float]:
+        """What the account may still spend, in dollars; None with a key that runs policies alone, which is not told."""
+        if not self._key.startswith("seq_admin_"):
+            return None
+        try:
+            return _number((self._t.get("/v1/account").get("balance") or {}).get("spendable"))
+        except SequencesError:
+            return None
 
     def names(self) -> Optional[List[str]]:
         """The account's own policies, by name; None with a key that runs policies alone, which is not told."""

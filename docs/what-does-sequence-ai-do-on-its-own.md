@@ -9,7 +9,7 @@ a test named after each line holds it.
 
 | What | Its limit | At the limit |
 |---|---|---|
-| `connect()` waits for its policy to be ready | 600 s, or `startup_timeout_s` where you set it; a line on stderr every 30 s says how long it has waited and how long it may | `Unavailable`, saying what it waited for. Ctrl-C stops the wait and closes the connection; `connect(..., wait=False)` returns at once |
+| `connect()` waits for its policy to be ready | 600 s, or `startup_timeout_s` where you set it. On the platform a start that still gets nearer is waited for past those 600 s: 3 minutes longer than the platform says is left of it, 1800 s at most. A line on stderr every 30 s says how long it has waited, how long it may, and about how long is left | `Unavailable`, saying what it waited for, and about how long was left. Ctrl-C stops the wait and closes the connection; `connect(..., wait=False)` returns at once |
 | With `connect(observe=)`, `act()` reads the robot | Once as each act goes, on the thread that calls `act()`; once more after a wait in the act, never twice | The wait's `Unavailable` (details.reason `"waited"`), saying it read the robot again once already |
 | With `connect(observe=)`, `act()` waits for the call before it to end, where that one still runs (an act it gave up on): it reads the robot only after | Within the act's 5 s, counted from when it began | `Unavailable` (details.reason `"waited"`, held_by `"previous_call"`): the robot not read, nothing asked |
 | With `connect(move=)`, `move(step)` checks each step before your function writes it | Every number finite; with `limits=`, one number at each cell it declares (a key that holds no number, such as a robot-use agent's `"thinking"`, goes as it is), each within its `low` and `high`, and within `max_step` of the step written before it, the first measured from `reset(at)` | `StepRefused`, saying which number is off and by how much: nothing written, and every `move()` after it refused until `reset(at)` |
@@ -198,6 +198,11 @@ policy_user = sequence_ai.connect("http://YOUR_GPU:8000", token="...", observe=n
 sequence-ai's own tests, each named after what it holds:
 
 - `connect()`'s wait: `test_page_connect_waits_600_s_at_most_for_its_policy_saying_how_long_every_30_s`,
+  `test_page_connect_goes_on_past_600_s_for_a_start_that_gets_nearer`,
+  `test_page_connect_goes_on_for_a_start_that_reaches_its_last_stage`,
+  `test_page_connect_gives_a_start_up_once_it_gets_no_nearer`,
+  `test_page_connect_waits_1800_s_at_most_however_near_its_start_gets`,
+  `test_page_a_bound_of_the_robots_own_ends_connects_wait_whatever_is_left`,
   `test_page_connect_waits_unless_told_wait_false_and_ctrl_c_ends_the_wait_with_the_connection_closed`,
   `test_page_connects_600_s_is_the_platforms_own_wait_for_a_start`
 - Reading the robot: `test_page_each_act_reads_the_robot_again_at_most_once`,

@@ -3,6 +3,47 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.85.0 — 2026-12-29
+
+With `sequence run`, an SO-101 goes on from one object to the next by itself, and once done or stuck it lies down, stops the
+billing and mails you how many it did and what it cost.
+
+### Added
+
+- `sequence run` moves a UR3e, UR5e, UR10e or UR16e too, with the same one line
+  ([the steps](https://generalsequences.com/docs/run/arm/#ur)).
+- `sequence deploy my_smolvla --weights hf://org/smolvla_my_task --gpu L4` deploys a SmolVLA that LeRobot trained
+  ([the steps](https://generalsequences.com/docs/lerobot/)).
+
+### Fixed
+
+- `Batcher` runs a model object whose `__call__` is an `async def`, thanks to hudengfenglai ([#6](https://github.com/General-Sequences/sequence-ai/pull/6)).
+
+### Upgrading
+
+Upgrade your server and your robots in any order, one at a time: 0.84 and 0.85 work with each other.
+
+`sequence run` from before 0.85 goes on, and costs, until you press a key: upgrade it on the computer your arm is on.
+
+`sequence deploy --weights hf://<yours>` refused a policy you trained with LeRobot, saying that its numbers are outside its
+folder. Upgrade on the computer you deploy from, and run it again.
+
+If an SO-100, a Koch or a Z1 of yours is driven by a robot-use agent, run `sequence arm pull so100`, or `koch` or `z1`, on its
+computer: it then grips where its fingers meet.
+
+Where your policy closes the gripper with a NumPy number, an official arm now closes it, also in your own copy.
+
+Without `startup_timeout_s`, `connect()` now waits on past 10 minutes, 30 at most, while a policy's start gets nearer, and
+says about how many minutes are left. `startup_timeout_s=600` stops at 10 as before.
+
+What `connect(record=)` records now trains together with the recordings your policy learned from where a joint starts over
+after a full turn too.
+
+An `extra` that is only the name of an optional group of your own project, as in `extra=["mujoco"]`, is now stopped before
+anything is uploaded. Write `".[mujoco]"` for the group, or `"mujoco>=0"` for the package of that name.
+
+A recording with a depth camera trains on all the rest: its depth is not read, and `sequence train` says so.
+
 ## 0.84.0 — 2026-12-28
 
 Where your robot misses, `sequence run` says what to do next: show it the job there or record more, press Train again,
@@ -244,8 +285,8 @@ In a training's `log.jsonl`, `steps_s` leaves out the run's first five steps and
 another way than its code says: by `lora`, or `full` for all of its weights, and for the steps you name. `auto`, for
 either, leaves it to the platform.
 
-On an upload that slows down, the pictures before an act go up once: 2.0 s instead of 4.1 for a 240 KB one at 120 KB/s.
-Its worker, not answering in time, was taken for gone, and they were sent again from their first byte.
+On an upload that slows down, the pictures before an act go up once, in half the time. Its worker, not answering in time,
+was taken for gone, and they were sent again from their first byte.
 
 A connection that passes none of an act on for 0.3 s has another opened beside it, and the act goes on by whichever
 answers it first. So has one whose picture a proxy on the way took whole and then lost: it was 15 to 31 s till the robot
@@ -264,8 +305,8 @@ there being another: on the standby it is connected to where your deployment kee
 names. It stood for a minute or more first, dialing the one that was gone.
 
 On a server of your own, a robot whose new connection broke too, right after a network drop, waited out that act and
-those after it, 30 s each unless you set `timeout_s=`. It acts again about 5 s later, and 0.6 s after a network that was
-out for 20 s or more is back, instead of 2.5.
+those after it, 30 s each unless you set `timeout_s=`. It acts again about 5 s later, and four times as soon once a
+network that was out for 20 s or more is back.
 
 After a network that was out for 15 s, a robot whose policy reads every picture catches up in one go. While what it had
 kept filled the line, its worker was taken for gone, and all of it went up again from the first picture.

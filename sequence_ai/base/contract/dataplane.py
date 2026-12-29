@@ -128,7 +128,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from sequence_ai.base.constants.serving import HEARTBEAT_WINDOW_S
+from sequence_ai.base.constants.serving import HEARTBEAT_ACT_WAITS_MOST, HEARTBEAT_WINDOW_S
 from sequence_ai.base.contract.changes import WorkerChange
 from sequence_ai.base.contract.policy import ArmRef, ArmRefs, check_arm
 
@@ -229,16 +229,27 @@ class HeartbeatStale(BaseModel):
     request_id: Optional[str] = Field(default=None, pattern=f"^{REQUEST_ID_PATTERN}$")
 
 
+class HeartbeatActWait(BaseModel):
+    """How long a robot waited for an answer that came past its policy's max_wait_for_batch, by the id echoed on it: from
+    the send of the try that was answered, the way of its pictures included and no connection's opening, to the
+    answer."""
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(pattern=f"^{REQUEST_ID_PATTERN}$")
+    elapsed_ms: float = Field(strict=True, ge=0.0, le=86_400_000.0, allow_inf_nan=False)
+
+
 class Heartbeat(BaseModel):
     """A robot's heartbeat, a message on its stream: the window it is held to, how it is (acting: asking ahead, its
-    deadline watched; waiting; stale), and its stale stretches, if it had any. A worker reads these fields alone, and
-    leaves out any other."""
+    deadline watched; waiting; stale), and its stale stretches, if it had any. Act waits can be sent beside that state
+    for logging. A worker reads the fields it knows and leaves out any other."""
     model_config = ConfigDict(extra="forbid")
 
     t: Literal["heartbeat"] = "heartbeat"
     window_s: float = Field(default=HEARTBEAT_WINDOW_S, ge=0.1, le=60.0)
     state: Literal["acting", "waiting", "stale"]
     stale: Optional[HeartbeatStale] = None
+    act_wait: Optional[list[HeartbeatActWait]] = Field(default=None, max_length=HEARTBEAT_ACT_WAITS_MOST)
 
 
 

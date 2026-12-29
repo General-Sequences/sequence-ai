@@ -26,9 +26,6 @@ answer every second.
 Wiring them together — retries, failure detection, choosing the next sub-goal — is the
 caller's. This package provides inference, not orchestration.
 
-
-
-
 `interrupt()` is the other half of being a tool: a brain that can start a subtask has to be
 able to change its mind. It is thread-safe, and it cuts through an act waiting for a starting
 worker or a slow answer — the stop latency is never the service's.
@@ -62,7 +59,7 @@ from .._core import told_to_stop as _stop
 from .._core import which as _which
 from .._core.daemons import Daemons
 from .._core.worker_transport import _episode_ended
-from .._core.late import LateAnswers
+from .._core.late import WAIT, LateAnswers
 from .._core.observe_stream import FRAMES_OVER_LIMIT
 from .._core.pace import Pace, plays_of
 from .._core.heartbeat import Heartbeat
@@ -78,8 +75,8 @@ from .._core.reporting import (
     Reporter,
     error_of,
 )
-from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, Interrupted, _RobotsWaits, _StartWait, _Waits, _gpu_said,
-                    _network, _span)
+from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, Interrupted, _about, _RobotsWaits, _StartWait, _Waits,
+                    _gpu_said, _network)
 from .chained import _Chained, _Overdue
 from .cost import ModelCallsCost
 from .episodes import _NAMES_KEPT, _Episodes
@@ -285,6 +282,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
         if said is not None and hasattr(self._t, "arm"):
             self._t.arm, self._t.arm_sha256 = said["name"], said.get("sha256")
+            self._t.arm_local = bool(said.get("local"))
         if reporter is not None and hasattr(self._t, "on_trace"):
             self._t.on_trace = lambda report: reporter.record({"connect": report if said is None else
                                                                {**report, "arm": said}})
@@ -586,11 +584,12 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         self._on_queue(position, eta_s, waited_s, reason)
 
     @_stop.ours
-    def _wait_ready(self, timeout_s: float | None, poll_s: float = 5.0, *, named: str | None = None,
+    def _wait_ready(self, timeout_s: float | None, poll_s: float = 5.0, *, wait_for: _StartWait | None = None,
                     say_every_s: float | None = None, new: bool = False) -> float:
-        """wait_until_ready()'s wait - and connect()'s (_connect_wait): `named`, its bound as a give-up names it;
-        `say_every_s`, how often a line on stderr says how long it has waited and how long it may; `new`, nothing was
-        asked of the platform for this robot yet (_poll_until_ready) - a server of its own is asked its /ping first."""
+        """wait_until_ready()'s wait - and connect()'s (_connect_wait): `wait_for`, its bound, which may move as its start
+        goes; `say_every_s`, how often a line on stderr says how long it has waited and how long it may; `new`, nothing
+        was asked of the platform for this robot yet (_poll_until_ready) - a server of its own is asked its /ping
+        first."""
         began = time.monotonic()
 
 
@@ -619,7 +618,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
 
                 poll_s = min(poll_s, getattr(gateway, "poll_s", poll_s))
-                more = {k: v for k, v in (("named", named), ("say_every_s", say_every_s)) if v is not None}
+                more = {k: v for k, v in (("wait_for", wait_for), ("say_every_s", say_every_s)) if v is not None}
                 if new and not own:
                     more["new"] = True
                 try:
@@ -629,6 +628,8 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
                     self._gave_up(exc)
                     raise
+                if wait_for is not None:
+                    timeout_s = wait_for.budget_s
 
 
                 if loading is None and keyframes and own and getattr(gateway, "video", None) is True:
@@ -669,7 +670,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                 and not getattr(self._t, "platform_answered", True)
                 and time.monotonic() - started >= _FIRST_ANSWER_S)
 
-    def _poll_until_ready(self, timeout_s: float | None, poll_s: float, *, named: str | None = None,
+    def _poll_until_ready(self, timeout_s: float | None, poll_s: float, *, wait_for: _StartWait | None = None,
                           say_every_s: float | None = None, new: bool = False) -> float:
         """wait_until_ready()'s wait, until this robot holds a seat on a running worker - its connection to it open - or
         its limit passes: the seconds that took. A poll only looks (GET /v1/act/ready): what places the robot is its
@@ -685,8 +686,9 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 """
 
 
-        wait_for = (_StartWait(timeout_s, named or "wait_until_ready timeout_s") if timeout_s is not None
-                    else _StartWait(self._startup_timeout_s or None))
+        if wait_for is None:
+            wait_for = (_StartWait(timeout_s, "wait_until_ready timeout_s") if timeout_s is not None
+                        else _StartWait(self._startup_timeout_s or None))
         started = wait_for.began
         said_at = started
         missed = 0
@@ -698,11 +700,8 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         body: dict = {}
         while True:
             if say_every_s is not None and time.monotonic() - said_at >= say_every_s:
-
                 said_at = time.monotonic()
-                print(f"[sequences] {self._model}: waited {_span(said_at - started)} of at most "
-                      f"{_span(wait_for.deadline - started)} for it to be ready - Ctrl-C stops the wait, and "
-                      "connect(..., wait=False) returns at once", file=sys.stderr, flush=True)
+                self._say_waited(wait_for)
             if line:
                 status = "queued"
             elif new:
@@ -720,6 +719,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                     if (not _unanswered(exc) or time.monotonic() >= wait_for.deadline
                             or self._nothing_of_ours_there(exc, started)):
                         raise
+                    wait_for.came_nearer({})
                     waits_since = started
                     self._robots_waits.begin(waits_since)
                     missed += 1
@@ -732,6 +732,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                     continue
                 missed = 0
                 wait_for.saw(body)
+                wait_for.came_nearer(body)
                 if not body.get("ready"):
                     waits_since = started
                 self._robots_waits.begin(time.monotonic() if waits_since is None else waits_since)
@@ -827,9 +828,9 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                          else f"had no answer from {body.get('address') or 'its address'}" if status == "stopped"
 
                          else "had no seat for this robot" if status == "no_seat"
-                         else f"was still {_stage_words(body) or 'loading'}"
+                         else f"was still {_stage_words(body) or 'loading'}")
 
-                              + (f"; it reports about {eta:.0f}s to go" if eta is not None else ""))
+                left = f"; it reports about {_about(eta)} to go" if eta is not None and not queued else ""
 
 
                 gpu = _gpu_said(body.get("gpu"))
@@ -843,7 +844,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                                       f"{body.get('why')}", status=503, body={}, retryable=True,
                                       details={"reason": "not_seated"})
                 raise Unavailable(
-                    f"{self._model} {doing} after {wait_for.after():.0f}s ({wait_for.why()})" + stopped
+                    f"{self._model} {doing} after {wait_for.after():.0f}s ({wait_for.why()})" + stopped + left
                     + (f"; {gpu}" if gpu else ""),
                     status=503, body={}, retry_after_s=eta, warming=True,
                     details={"gpu": body["gpu"]} if gpu else None,
@@ -1334,6 +1335,14 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                     metrics.rid_mismatch = True
                     warn("the worker answered this act under another request id than the one it was sent, so "
                          "`sequence policy logs --rid` cannot join the worker's lines to it")
+
+
+                beat = getattr(self, "_beat", None)
+                batch_wait = (getattr(self._t, "_plays", None) or {}).get(WAIT)
+                took_ms = metrics.trip_ms + metrics.line_ms
+                if (beat is not None and metrics.rid_echo == rid and metrics.tcp_ms is None and metrics.tls_ms is None
+                        and type(batch_wait) in (int, float) and 0 < batch_wait * 1000 < took_ms):
+                    beat.note_act_wait(rid, took_ms)
                 self._report(metrics)
                 self._robots_waits.fresh(payload.get("episode_id"), time.monotonic())
                 break

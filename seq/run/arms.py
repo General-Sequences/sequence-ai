@@ -60,6 +60,12 @@ _SET = (("Operating_Mode", 0), ("P_Coefficient", 16), ("I_Coefficient", 0), ("D_
 _SET_GRIPPER = (("Max_Torque_Limit", 500), ("Protection_Current", 250), ("Overload_Torque", 25))
 _LETS_GO_HOT = 4
 
+
+
+_BENDS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex")
+_SHOULDER, _BONES = 0.0304 + 0.1166j, np.array([0.0280 + 0.1126j, 0.1349 + 0.0052j, 0.1592 + 0j])
+_TURNS = np.array([110.0, 100.0, 97.0, 95.0])
+
 _BROKEN = (OSError, RuntimeError, termios.error if termios else OSError)
 
 T = TypeVar("T")
@@ -143,6 +149,29 @@ def open_arm(lerobot: LeRobot, kind: Kind, found: Found, units: str) -> Arm:
     if found.role == LEADER or found.missing:
         raise ValueError(f"a whole arm that is no leader is opened here, not {found}")
     return _Arm(lerobot, kind, found, units)
+
+
+def so_points(arm: Any, joints: np.ndarray) -> np.ndarray:
+    """Arm.points() of an SO-100 or an SO-101, one or two of them (left_, right_). An arm in units of its own range goes
+    from -100 to 100, whose ends its calibration has; where it does not say how many `degrees` a unit is, they are taken
+    to be an SO-101's own, to which people turn each joint as they calibrate it."""
+    names = list(arm.names)
+    arms = [name[:-len("shoulder_pan.pos")] for name in names if name.endswith("shoulder_pan.pos")]
+    bends = np.array([[names.index(f"{which}{joint}.pos") for joint in _BENDS] for which in arms or [""]])
+    degrees: Optional[np.ndarray] = getattr(arm, "degrees", None)
+    if degrees is None:
+        degrees = np.ones(len(names))
+        if (arm.low[bends] == -100).all():
+            degrees[bends] = _TURNS / 100
+    return points_of((joints * degrees)[..., bends])
+
+
+def points_of(degrees: np.ndarray) -> np.ndarray:
+    """Where an SO-101's elbow, wrist and fingertip are, in meters from its base, with its _BENDS at `degrees`."""
+    at = np.radians(degrees)
+    pan, bent = at[..., :1], np.cumsum(at[..., 1:], axis=-1)
+    out = _SHOULDER + np.cumsum(_BONES * np.exp(-1j * bent), axis=-1)
+    return np.stack([out.real * np.cos(pan), -out.real * np.sin(pan), out.imag], axis=-1)
 
 
 def _listed() -> Dict[str, Any]:
@@ -230,6 +259,8 @@ class _Arm:
     """robot.py's Arm: six motors on one port."""
 
     lies_down = turns_off = has_gripper = True
+    gives_way = gently = False
+    hurries = 1.0
 
     def __init__(self, lerobot: LeRobot, kind: Kind, found: Found, units: str) -> None:
         kept = {m: _Kept(*found.marks[3 * n:3 * n + 3]) for n, m in enumerate(_MOTORS)}
@@ -253,6 +284,8 @@ class _Arm:
 
         self.degrees = np.where(body & (not in_degrees), turns / 100, 1.0)
 
+    points = so_points
+
     def read(self) -> np.ndarray:
         """Asked of all six at once, and where that came back broken of each alone, which also says which one is gone.
         LeRobot waits 50 ms for an answer, and the first that is silent ends it."""
@@ -275,6 +308,12 @@ class _Arm:
 
     def write(self, goal: np.ndarray) -> None:
         self._sure(self._bus.sync_write, "Goal_Position", {m: float(g) for m, g in zip(_MOTORS, goal)})
+
+    def stop(self) -> bool:
+        return False
+
+    def turned(self, pose: np.ndarray) -> None:
+        return None
 
     def loose(self) -> bool:
         return len(self._off()) == len(_MOTORS)

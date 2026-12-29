@@ -153,6 +153,7 @@ _CLOUD_NAMES = frozenset({
     "policy_stop",
     "storage",
     "training_auto",
+    "training_deploy",
     "training_gpu",
     "training_list",
     "training_logs",

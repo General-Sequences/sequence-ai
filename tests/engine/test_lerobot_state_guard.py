@@ -92,3 +92,47 @@ def test_a_checkpoint_without_state_statistics_keeps_its_existing_behavior():
 def test_a_numeric_reading_within_both_scales_stays_valid():
     guard = _check(np.r_[DEGREES[:-1], 45], np.r_[SPAN_DEG[:-1], 45])
     guard.check(np.r_[DEGREES[:-1], 0.6], Episode("in_range"))
+
+
+def _joint_io():
+    names = [f"{arm}_{joint}" for arm in ("left", "right")
+             for joint in ("shoulder", "elbow", "gripper")]
+    units = ["degrees", "degrees", "0 to 100"] * 2
+    return {lane: {"names": names.copy(), "units": units.copy()} for lane in ("state", "action")}
+
+
+@pytest.mark.parametrize("lane,field,change,why", [
+    ("state", "units", "radians", "observed joints.*degrees.*radians"),
+    ("action", "units", "0 to 1", "action targets.*0 to 100.*0 to 1"),
+    ("action", "names", "swap", "action targets.*joint order"),
+])
+def test_declared_joint_mismatch_stops_a_zero_pose_even_after_a_good_frame(lane, field, change, why):
+    expected, robot = _joint_io(), _joint_io()
+    guard = LeRobotStateGuard(SimpleNamespace(steps=[]), robot_io=expected)
+    episode = Episode("same episode")
+    guard.check(np.zeros(6), episode, robot_io=robot)
+    if change == "swap":
+        robot[lane][field].reverse()
+    else:
+        robot[lane][field][0 if lane == "state" else 2] = change
+    with pytest.raises(ConversionError, match=why):
+        guard.check(np.zeros(6), episode, robot_io=robot)
+
+
+def test_the_robot_has_to_identify_its_axes_when_the_policy_declares_them():
+    guard = LeRobotStateGuard(SimpleNamespace(steps=[]), robot_io=_joint_io())
+    with pytest.raises(ConversionError, match="Include robot_io"):
+        guard.check(np.zeros(6), Episode("missing"))
+    with pytest.raises(ConversionError, match="one unit per joint"):
+        incomplete = _joint_io()
+        incomplete["action"]["units"].pop()
+        guard.check(np.zeros(6), Episode("missing a unit"), robot_io=incomplete)
+    with pytest.raises(ConversionError, match="6 finite joint values"):
+        guard.check(None, Episode("missing state"), robot_io=_joint_io())
+
+
+def test_a_checkpoint_contract_with_missing_axis_information_cannot_start():
+    incomplete = _joint_io()
+    del incomplete["state"]["units"]
+    with pytest.raises(ValueError, match="checkpoint.*observed joints"):
+        LeRobotStateGuard(SimpleNamespace(steps=[]), robot_io=incomplete)

@@ -315,6 +315,9 @@ class _WorkerTransport(StreamLink):
         self.turned_away = False
 
 
+        self.dialed_anew = False
+
+
 
         self.unanswered = self.replaced = self.read_each = False
         self.was_reached = False
@@ -483,8 +486,8 @@ class _WorkerTransport(StreamLink):
         self._ensure_stream()
         self._warm = self._stream_opening
 
-    def _new_trace(self, over: Optional[threading.Event] = None) -> "_ConnectionTrace":
-        return _ConnectionTrace(over)
+    def _new_trace(self, dial: Optional[threading.Event] = None) -> "_ConnectionTrace":
+        return _ConnectionTrace(dial)
 
     def answers_on(self, urls: Optional[Sequence[str]]) -> None:
         """The addresses the platform names for this worker (connect's worker_urls), for its next opening. None - a
@@ -629,7 +632,7 @@ class _WorkerTransport(StreamLink):
         every exception the act raised, and kept the old stream and its pictures alive.
         Raises where the episode ended meanwhile (_episode_ended): it took back what was not on the stream yet, which
         the worker would wait for."""
-        self._leaves_waited()
+        self._leaves_waited(episode)
         frames_first = self.frames_first
         goes = frames_first is None or frames_first(episode, timeout_s)
         del frames_first
@@ -1162,17 +1165,17 @@ class _ConnectionTrace:
     connection already open sends neither, and its phases are None, never 0. worker_stream tells the same two of a stream's
     opening, and its writing as "http11.send_request_headers"."""
 
-    def __init__(self, over: Optional[threading.Event] = None) -> None:
+    def __init__(self, dial: Optional[threading.Event] = None) -> None:
         self._at: dict = {}
         self.port: Optional[int] = None
         self._fd: Optional[int] = None
 
         self.went: "_ConnectionTrace" = self
 
-        self._over = over
+        self.dial = dial
 
     def __call__(self, event: str, info: Any) -> None:
-        if event in _stream.STOPS_AT and self._over is not None and self._over.is_set():
+        if event in _stream.STOPS_AT and self.dial is not None and self.dial.is_set():
             raise _stream.StreamClosed("another connection to its worker opened first")
         phase, _, edge = event.rpartition(".")
         if edge in ("started", "complete"):
@@ -1182,7 +1185,7 @@ class _ConnectionTrace:
             self._at[(name, edge)] = time.monotonic()
             if event == "connection.connect_tcp.complete":
                 self.port, self._fd = _port_of((info or {}).get("return_value")), (info or {}).get("fd")
-                getattr(self._over, "through", lambda: None)()
+                getattr(self.dial, "through", lambda: None)()
 
     def ms(self, phase: str) -> Optional[float]:
         start, end = self._at.get((phase, "started")), self._at.get((phase, "complete"))

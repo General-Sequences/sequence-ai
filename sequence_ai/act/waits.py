@@ -66,6 +66,11 @@ def _span(seconds: float) -> str:
     return f"{h} h {m} min"
 
 
+def _about(seconds: float) -> str:
+    """What is left of a start, in the words a wait says it in: "40 s", "9 min"."""
+    return f"{seconds:.0f} s" if seconds < 90 else f"{seconds / 60:.0f} min"
+
+
 def _gpu_said(gpu: Any, now: float | None = None) -> str | None:
     """Where a start stands on its GPU, as the platform said it - a ready poll's `gpu`, a warming answer's
     `details.gpu`: {"state": "held" | "waiting", "since": Unix seconds, "card"} - in the words a give-up says it in: "it
@@ -124,6 +129,9 @@ RUN_WAIT_S = 30.0
 
 
 START_WAIT_S = 600.0
+
+
+STILL_S = 180.0
 RUN_WAIT_NAMED = f"the {RUN_WAIT_S:.0f} s an act waits once its robot runs"
 
 
@@ -423,6 +431,10 @@ def _not_up(model: str, body: dict, wait_for: _StartWait, gateway: Any) -> Unava
 
 _UNSAID_WAIT_S = 1800.0
 
+_STAGES = ("card", "boot", "files", "loading")
+
+_ANOTHER_S = 30.0
+
 
 class _StartWait:
     """How long a wait for a worker to start may go on: the caller's own bound when given (`budget_s`:
@@ -444,6 +456,33 @@ class _StartWait:
         self.budget_s = budget_s
         self.named = named
         self._platform: float | None = None
+        self.left_s: float | None = None
+        self._last: float | None = None
+        self._first: tuple[float | None, float] = (None, 0.0)
+        self._reached = -1
+
+    def came_nearer(self, body: dict) -> bool:
+        """Whether a ready poll's answer has the start nearer its end: a stage its machine had not reached yet, or a
+        countdown further down - which `left_s` then is. A countdown goes down with the clock, half as fast at least
+        since it was first heard: a number that stays as it is, the platform's of a start it knows nothing of, or that
+        goes up and down in place is none. An answer of no start - in line, holding nothing - says neither."""
+        starting = body.get("status") == "starting"
+        stage = _STAGES.index(body["stage"]) if starting and body.get("stage") in _STAGES else -1
+        left, at = body.get("eta_s") if starting else None, time.monotonic()
+        before, self._last = self._last, left
+        if left is None or before is None or left > before + _ANOTHER_S:
+            self._first = (left, at)
+        began_at, since = self._first
+        fewer = (left is not None and before is not None and left < before
+                 and began_at is not None and began_at - left >= (at - since) / 2)
+        if left != before:
+            self.left_s = left if fewer else None
+        further = stage > self._reached > -1
+        if stage > -1:
+
+
+            self._reached = stage if stage < _STAGES.index("files") else max(stage, self._reached)
+        return fewer or further
 
     def saw(self, said: Any) -> None:
         """Take the platform's deadline for the start from an answer: a ready poll's body, a warming answer's details."""
@@ -492,6 +531,31 @@ class _StartWait:
         if self.budget_s is not None:
             return f"{self.named}={self.budget_s:.0f}"
         return f"{max(0.0, self.deadline - time.monotonic()):.0f}s left until {self.why()}"
+
+
+class _ConnectWait(_StartWait):
+    """connect()'s own wait where its startup_timeout_s says nothing (Policy._connect_wait): START_WAIT_S - or, for a
+    start that gets nearer its end by the platform's ready polls (came_nearer), until the seconds they leave it have run
+    out and STILL_S more, in whole minutes, _UNSAID_WAIT_S from its first ask at most.
+    WHY: a policy's first start on a machine that holds none of its files took 13 min 30 s for 54 GB of weights: its
+    robot's program ended at 10 minutes, with the platform saying how few were left. WHY not _UNSAID_WAIT_S for every
+    wait: one whose start stands still, or whose server nothing answers from, is told so at 10 minutes, as before."""
+
+    def __init__(self) -> None:
+        super().__init__(START_WAIT_S)
+        self._may_take(START_WAIT_S)
+
+    def _may_take(self, most_s: float) -> None:
+        self.budget_s = most_s
+        self.named = (f"connect's wait, {most_s:.0f} s at most - startup_timeout_s= waits longer for a policy that "
+                      "starts slower")
+
+    def came_nearer(self, body: dict) -> bool:
+        nearer = super().came_nearer(body)
+        if nearer:
+            most_s = round(self.waited() + (body.get("eta_s") or 0.0) + STILL_S)
+            self._may_take(min(max(START_WAIT_S, math.ceil(most_s / 60) * 60.0), _UNSAID_WAIT_S))
+        return nearer
 
 
 class Interrupted(BaseException):

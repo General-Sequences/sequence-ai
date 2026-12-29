@@ -12,7 +12,8 @@ WHY not a file an episode, as the Writer leaves them: a training on GS's platfor
 episodes of three cameras are.
 WHY no meta/capture.json, which a Writer's dataset has: it says that a policy was handed these very numbers, so a
 training reads them through no arm and calls no camera by another name (seq.train_local, Episodes.exported). These are
-the robot's own.
+the robot's own. The one thing of it that is wanted of them, how large each camera's pictures were, is in the
+meta/converted.json that seq.data_convert writes beside them (lerobot_check.read_capture).
 """
 from __future__ import annotations
 
@@ -44,7 +45,6 @@ from .lerobot_writer import (
 __all__ = ["Joined"]
 
 _VIDEO_BYTES = 200 * 10 ** 6        # as LeRobot's own: a camera's file is done at this size, and so are the others
-_RENUMBERED = ("episode_index", "index", "task_index")
 
 
 class Joined:

@@ -646,7 +646,9 @@ def test_a_ping_that_names_a_robot_with_no_seat_and_none_free_says_why_and_any_o
     assert free[0] == 200 and first[0] == 200 and seated[0] == 200 and anyone[0] == 200
     assert said["robots"] == 1                                        # the ping that found a seat took none
     assert waiting[1]["retry-after"] == "1"
-    assert _refusal(waiting).startswith("this server already serves 1 robot, as many as its largest batch holds (1)")
+    assert _refusal(waiting).startswith("this server already serves 1 robot, as many as its largest batch holds (1). "
+                                        "Serve this robot from another machine, or act again once one of them has "
+                                        "stopped: ")
 
 
 def test_a_ping_looks_for_a_seat_by_the_round_trip_it_says_and_by_the_default_where_it_says_none(monkeypatch):
