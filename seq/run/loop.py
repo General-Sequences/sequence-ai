@@ -40,7 +40,7 @@ from sequence_ai.act.gate import gate_of
 from sequence_ai.errors import SequencesError, StepRefused, Unavailable
 
 
-KEY, ARM, TAKEN, CAMERA, ANSWER, POLICY = "key", "arm", "taken over", "camera", "no answer", "policy"
+KEY, ARM, TAKEN, CAMERA, DARK, ANSWER, POLICY = "key", "arm", "taken over", "camera", "dark", "no answer", "policy"
 FURTHER, FASTER, HELD, ASLEEP, LOCKED, TURNED = "further", "faster", "held back", "asleep", "locked", "turned"
 BACK = "back"
 
@@ -93,6 +93,10 @@ class Stopped:
     def lost(self) -> bool:
         """Whether the arm itself no longer answers: its motors hold what they have, and nothing more reaches them."""
         return self.what == ARM
+
+
+def asleep(seconds: float) -> Stopped:
+    return Stopped(f"this computer stood still for {seconds:.1f} seconds, asleep or too busy.", ASLEEP, seconds=seconds)
 
 
 class _Stop(Exception):
@@ -331,7 +335,7 @@ class Drive:
 
         gone = max(now - before for now, before in zip(self._clocks, was))
         if gone > _ASLEEP_S + step_s:
-            raise _Stop(Stopped(f"this computer stood still for {gone:.1f} seconds, asleep or too busy.", ASLEEP, seconds=gone))
+            raise _Stop(asleep(gone))
         try:
             joints = self._arm.read()
         except Lost:

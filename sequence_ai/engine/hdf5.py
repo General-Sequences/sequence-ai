@@ -28,6 +28,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -163,7 +164,9 @@ def _opened(path: Path) -> Any:
     try:
         import h5py
     except ImportError:
-        raise MissingPackage(f"{path} is HDF5, which h5py reads", hint="pip install 'sequence-ai[data]'") from None
+        hint = ("pip install 'sequence-ai[data]'" if sys.version_info < (3, 15) else
+                "h5py is not out for Python 3.15 yet: run this in an environment of Python 3.14 or older")
+        raise MissingPackage(f"{path} is HDF5, which h5py reads", hint=hint) from None
     return h5py.File(path, "r", locking="best-effort")          # a disk of recordings may be one that keeps no locks
 
 

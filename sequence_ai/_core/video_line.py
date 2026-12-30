@@ -122,7 +122,20 @@ HELD_SHARE = 0.5
 
 
 
+
+HELD_S = 1.0
+
+
+
+
 KNOWN_S = 0.5
+
+
+LATER_S = 2.0
+
+
+
+ANY_S = 1.25
 
 
 
@@ -232,14 +245,18 @@ class VideoLine:
 
         self._full = 0
 
+        self._less_at = 0.0
+
 
         self._held = 0.0
 
         self._was = (0, self._at)
 
 
+
         self._starting, self._came_up = False, 0
         self._start: Optional[Start] = Start()
+        self._any = Start()
 
 
     def opened(self, stream: Any, trip_ms: Optional[float], starting: bool = False) -> None:
@@ -265,7 +282,7 @@ class VideoLine:
                 self._was = (0, self._at)
                 self._ahead, self._flow, self._flowed, self._late_s, self._full = None, Flow(), 0.0, 0.0, 0
                 self._going = self._up = self._how = None
-                self._start = Start()
+                self._start, self._any = Start(), Start()
                 self._cv.notify_all()
             if trip_ms is not None and not self._trips:
                 self._trip = trip_ms / 1000.0
@@ -754,11 +771,12 @@ class VideoLine:
         once none was answered for in as long, how long the first of them was not, and from then on where as much waits
         still - one that comes makes room for one, not for `most_s` more. None before, and where nothing waits. `names`:
         what each level is called (short_words). BACKLOG_S says why.
-        `held_to`: how old the robot says what an act goes on may be, and what its policy takes of that: on a line
-        measured to carry less than is made, what waits may take HELD_SHARE of the rest at most - but while auto has a
-        harder level to go to: it makes less a second or two later, and none is refused for that. One of its machine's
-        own stalls leaves what came before it and after not alike, and nothing measured (Flow): such a line goes by what
-        it was last measured to carry, while its answers come late.
+        `held_to`: how old the robot says what an act goes on may be, None where it says nothing, and what its policy
+        takes of that (direct_observe.held_to): on a line measured to carry less than is made, what waits may take
+        HELD_SHARE of the rest at most, and HELD_S once it is known to be one (LATER_S) - but while auto has a harder
+        level to go to: it makes less a second or two later, and none is refused for that. One of its machine's own
+        stalls leaves what came before it and after not alike, and nothing measured (Flow): such a line goes by what it
+        was last measured to carry, while its answers come late.
         WHY: unmeasured for a second or two, it took seconds of them at once, and no act was answered till they were
         up.
         While its worker comes up: by what the line brings, as the robot's kernel has it, and only where that is less
@@ -772,18 +790,24 @@ class VideoLine:
         with self._cv:
             now, oldest = self._clock(), next(iter(self._questions.values()), None)
             rate, backlog = self._flows(now), waits + max(0, self._went - self._came)
-            if held_to is None or not self._flow.late or not rate and self._flow.came(now):
-                self._held = 0.0
-            else:
-                self._held = rate = rate or self._held
+            holds = held_to is not None and self._flow.late and (rate > 0 or not self._flow.came(now))
+            self._held = (rate or self._held) if holds else 0.0
+            rate = rate or self._held
             hz, at, last = self._hz if start is None else start.hz(now), self._at, len(self._levels) - 1
             makes = self._makes(at, hz) if hz else 0.0
+            slow = (1 - DRAINS) * makes
             if start is not None:
+                rate = 0.0
                 if told:
-                    start.told(waits, *told)
-
-                rate = start.brings if told and start.brings < (1 - DRAINS) * makes else 0.0
-                start.less_at = (start.less_at or now) if rate else 0.0
+                    on_line, passed, busy_s, shut_s, trip_s = told
+                    for count, count_s, once in zip((start, self._any), busy_s, (0.0, ANY_S * makes)):
+                        count.told(waits, on_line, passed, count_s, shut_s, trip_s)
+                        rate = max(rate, count.less(slow, passed, once))
+            less = 0 < rate < slow
+            self._less_at = (self._less_at or now) if less else 0.0
+            known = less and now - self._less_at >= (LATER_S if start is None else KNOWN_S)
+            if holds and held_to[0] is None:
+                self._held = rate if known else 0.0
             if not backlog or not rate and (oldest is None or self._coming_up()):
                 return None
             one = makes / hz if hz else 0.0
@@ -793,20 +817,22 @@ class VideoLine:
                 if now - max(oldest[0], self._came_at) - self._trip > most_s:
                     self._full = min(self._full or backlog, backlog)
                 took = now - oldest[0] - self._trip if self._full and backlog >= self._full else 0.0
-            held_s = None
-            if held_to is not None and 0 < rate < (1 - DRAINS) * makes and not (self._adapts and at < last):
-                held_s = HELD_SHARE * max(0.0, held_to[0] - held_to[1])
-            most = most_s if held_s is None else min(most_s, held_s)
-            brings, first = HELD_SHARE * most, start is not None and rate > 0 and now - start.less_at >= KNOWN_S
-            if first:
-                most = min(most, HELD_SHARE * most_s)
+            held_s = most_s
+            if held_to is not None and less and not (self._adapts and at < last):
+                if held_to[0] is not None:
+                    held_s = min(held_s, HELD_SHARE * max(0.0, held_to[0] - held_to[1]))
+                if known and start is None:
+                    held_s = min(held_s, HELD_S)
+            brings, first = HELD_SHARE * held_s, known and start is not None
+            most = min(held_s, HELD_SHARE * most_s) if first else held_s
             if took <= most or rate and told and (waits + told[0] + one) / rate <= brings:
                 return None
             camera = (makes - self._rest * hz) / hz / max(cameras, 1) if hz else 0.0
             sure = start is not None or self._sure(rate)
-        if held_s is not None and held_s <= most:
-            past = (f"each act waits for all of them, and max_observation_age_s lets none be answered from an observation "
-                    f"over {held_to[0]:g} s old, so no more than {held_s:.1f} s of them wait")
+        if held_s <= most and held_s < most_s:
+            aged = "" if held_s == HELD_S else (", and max_observation_age_s lets none be answered from an observation "
+                                                f"over {held_to[0]:g} s old")
+            past = f"each act waits for all of them{aged}, so no more than {held_s:.1f} s of them wait"
         elif first:
             past = (f"its first act waits for all of them, and none is answered from an observation over {most_s:g} s old, "
                     f"so no more than {most:.1f} s of them wait")
@@ -912,7 +938,7 @@ class VideoLine:
         if alone:
             said = (f"this robot's {what} more than its {_carries(sure).rstrip(',')}: {made}, and its "
                     f"{_carried(sure)} {_kb(carries)} a second. Each observation takes about {up_s:.1f} s to go up, "
-                    f"past the {BACKLOG_S:.0f} s a picture may be: its acts are refused, or answered from one that old")
+                    f"past the {BACKLOG_S:.0f} s a picture may be: its acts are refused")
         elif makes > carries:
             said = (f"this robot's {what} more than its {_carries(sure).rstrip(',')}: {made}, {_each_second(hz)} "
                     f"observations a second, come to {_kb(makes)} a second, and its {_carried(sure)} {_kb(carries)} a "

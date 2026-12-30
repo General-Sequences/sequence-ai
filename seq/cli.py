@@ -33,7 +33,7 @@ from sequence_ai._core.printable import printable as _printable
 from sequence_ai.errors import InvalidRequest, NotFound, SequencesError
 
 
-_OWN = ("init", "serve", "run", "train", "weights", "data", "check", "doctor", "skill")
+_OWN = ("init", "serve", "run", "record", "train", "weights", "data", "check", "doctor", "skill")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -350,6 +350,10 @@ def _dispatch(args: argparse.Namespace) -> int:
         from seq.run.command import run
 
         return run(args.name, args.task, args.base_url, args.record)
+    if args.cmd == "record":
+        from seq.run.record import record
+
+        return record(args.name, args.many)
     if args.cmd == "train":
         from seq import train_local
         from sequence_ai.engine.train import Stopped

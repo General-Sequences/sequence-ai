@@ -35,13 +35,14 @@ _LOOKS_S = 0.12
 
 
 def open_(at: Path, cameras: List[Camera], features: Dict[str, str],
-          latest: Callable[[], Dict[str, Picture]]) -> Tuple[Optional["Tray"], str]:
+          latest: Callable[[], Dict[str, Picture]], *, setup_only: bool = False) -> Tuple[Optional["Tray"], str]:
     """The table of the recordings in `at`, by the camera of theirs that stands still. None where none does, or where they do not
     say for sure what is on the table and what is not, and why, in words to stand after "one at a time: "."""
     from seq.run import recorded_pictures
 
+    options = {"most": 12, "during": 2, "seconds": 5.0} if setup_only else {}
     which, table, why = one_piece.before_enter(
-        [None if camera.on_the_arm else recorded_pictures.of(at, features[camera.key]) for camera in cameras])
+        [None if camera.on_the_arm else recorded_pictures.of(at, features[camera.key], **options) for camera in cameras])
     return (None, why) if which is None else (Tray(table, cameras[which].key, latest), "")
 
 
@@ -53,6 +54,12 @@ class Tray:
         self._lock, self._works = threading.Lock(), threading.Event()
         self.left: Optional[int] = None
         self.other = ""
+
+    def more_than_one(self) -> bool:
+        """A warning before Enter uses the picture as it is."""
+        picture = self._latest().get(self._key)
+        found = self._eyes.table.find(picture.image) if picture is not None else None
+        return found is not None and len(found) > 1
 
     @property
     def stuck(self) -> bool:

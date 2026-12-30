@@ -31,6 +31,7 @@ take a map with "__seq__"; a reference is never inside either, and neither is cu
 from __future__ import annotations
 
 import hashlib
+import sys
 from collections import deque
 from typing import Any, Iterable, Mapping
 
@@ -85,8 +86,8 @@ def cut(value: Any, text_from: int = MIN_BLOCK_BYTES) -> "list[bytes] | None":
     if isinstance(value, str):
         data = value.encode("utf-8")
         return [data] if len(data) >= text_from else None
-    np = _numpy()
-    if np is None or not isinstance(value, np.ndarray) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
+    np = sys.modules.get("numpy")
+    if not isinstance(value, getattr(np, "ndarray", ())) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
         return None
     data = np.ascontiguousarray(value)
     if data.ndim >= 2 and 2 <= data.shape[0] <= SPLIT_MAX and data.nbytes // data.shape[0] >= MIN_BLOCK_BYTES:
@@ -238,7 +239,7 @@ class Retention:
 
 
 def _numpy():
-    """numpy where it is installed - a machine without it holds no array to cut."""
+    """numpy where it is installed, to read an array reference."""
     try:
         import numpy as np
     except ImportError:

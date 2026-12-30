@@ -22,6 +22,8 @@ more (Start).
 """
 from __future__ import annotations
 
+from typing import Optional
+
 
 
 LEAST_S, IN_TIME_S = 0.05, 0.15
@@ -117,7 +119,7 @@ class Start:
 
     def __init__(self) -> None:
         self.brings = 0.0
-        self.less_at = 0.0
+        self._less: Optional[int] = None
         self._points: list = []
         self._all: list = []
         self._handed: list = []
@@ -149,6 +151,15 @@ class Start:
             self.brings = max(_halves(self._points, busy_s)) or self.brings
         if self.brings:
             self.brings = max(self.brings, *((passed - had) / max(START_S, busy_s - at) for at, had in self._all))
+
+    def less(self, than: float, passed: int, once: float) -> float:
+        """What the line brings a second, where that is less `than` that much, and was all the while that `once` more
+        bytes came: of those that `passed`. 0 else."""
+        if not 0 < self.brings < than:
+            self._less = None
+            return 0.0
+        self._less = passed if self._less is None else self._less
+        return self.brings if passed - self._less >= once else 0.0
 
 
 def _with(points: list, at: float, size: int) -> list:

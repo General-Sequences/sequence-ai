@@ -362,7 +362,8 @@ class ObserveStream:
                  takes_diffs: Optional[Callable[[], bool]] = None,
                  takes_texts: Optional[Callable[[], bool]] = None,
                  stays: Optional[Callable[[], bool]] = None, by_lines: bool = False,
-                 says_lost: Optional[Callable[[], bool]] = None) -> None:
+                 says_lost: Optional[Callable[[], bool]] = None,
+                 passed_by: Optional[Callable[[str, int, float], bool]] = None) -> None:
         self._post = post
 
 
@@ -376,7 +377,9 @@ class ObserveStream:
 
 
 
+
         self._submit, self._room, self._latest, self._video, self._begins = submit, room, latest, video, begins
+        self._passed_by = passed_by
 
         self._ask = ask
 
@@ -911,7 +914,8 @@ class ObserveStream:
     def _begun(self, episode: str) -> bool:
         """Whether its worker knows where `episode` begins (under self._cv): said so on this connection, where it can
         say that the episode is lost there - behind another may be one started again since, though each post landed.
-        What is on its way failed with the last, or went on to this one, asking (WorkerStream.hands_over)."""
+        What is on its way failed with the last, or went on to this one, asking (WorkerStream.hands_over) - or waits for
+        this one to open: the first queued on it asks then (_queue_in_turn)."""
         if episode not in self._open or not self._told_of_lost() or self._flying.get(episode):
             return episode in self._open
         on = self._on()
@@ -1351,19 +1355,48 @@ class ObserveStream:
         act's latest observation alone (latest) - and but those the newest is decoded from, where they hold video: the
         last whose own needs none before it (`begins`), and each after it. A frame a newer one stood behind before it was
         posted is none it reads - its number goes as left out, so no act waits for it, and it is kept as left out for a
-        worker that asks for it again. Only frames not yet posted: one on its way, or posted, goes as it is - nor one its
-        worker has and cannot read (_unreadable)."""
+        worker that asks for it again. Nor does the newest here go where it is no act's any more (_passed): up a line
+        slow as it comes back, the one that moves the robot would wait behind it. Only frames not yet posted: one on its
+        way, or posted, goes as it is - nor one its worker has and cannot read (_unreadable)."""
         framed = [s for s, f in waiting if f is not None]
         first = framed[-1] if framed else 0
         if len(framed) > 1 and self._video is not None and self._video(episode):
             begins = self._begins
             first = next((s for s in reversed(framed) if begins is not None and begins(episode, s)), framed[0])
+        elif framed and self._passed(episode, first):
+            first += 1
         stale = {s for s in framed if s < first} - self._unreadable.get(episode, set())
         if not stale:
             return waiting
         self._left(episode, stale)
         flying, last = self._flying.get(episode, ()), waiting[-1][0]
         return [(s, f) for s, f in self._pending[episode] if s <= last and s not in flying]
+
+    def _passed(self, episode: str, seq: int) -> bool:
+        """Whether `seq` of `episode` is no act's any more (passed_by), for a policy that reads each act's latest alone:
+        never where its frames hold video, which those after it are decoded from, nor while its worker has no room for
+        its frames - what that has room for by then goes."""
+        if (self._passed_by is None or self._latest is None or not self._latest() or episode in self._full
+                or episode in self._crowd or self._video is not None and self._video(episode)):
+            return False
+        return self._passed_by(episode, seq, self._handed.get(episode, {}).get(seq, math.inf))
+
+    def left_out(self, episode: str, seq: int) -> bool:
+        """Whether `seq` of `episode` was handed over here and goes to its worker as left out."""
+        with self._cv:
+            return self._kept.get(episode, {}).get(seq, b"") is None
+
+    def _put_back(self, episode: str, batch: list[tuple[int, Optional[bytes]]], numbers: set[int], on: Any) -> bool:
+        """Whether a post picked while no stream was open - `on` what was then - waits again, not posted, as one opened
+        since: its last frame is no act's any more (_passed), and the one that moves the robot would wait behind it."""
+        with self._cv:
+            framed = [s for s, f in batch if f is not None]
+            if self._on() == on or episode not in self._flying or not framed or not self._passed(episode, framed[-1]):
+                return False
+            self._landed(episode, numbers)
+            self._forget_held(episode)
+            self._cv.notify_all()
+            return True
 
     def _trim(self, episode: str) -> None:
         """While posts do not land - the last that ended did not (_lost), or none did for waits.FRESH_S, as one to a
@@ -1594,19 +1627,27 @@ class ObserveStream:
 
     def _queue_in_turn(self, ticket: int, body: Optional[bytes], episode: str, alone: bool, numbers: set[int],
                        batch: list[tuple[int, Optional[bytes]]], make: Optional[Callable[[], bytes]] = None,
-                       waits: bool = False, asks: Optional[dict] = None) -> bool:
+                       waits: bool = False, asks: Optional[dict] = None, was_on: Any = None) -> bool:
         """Queue a picked post on the robot's stream once every one picked before it was queued (its `ticket`), so the
         worker reads them in the order picked: True, the post done once taken or answered (_after, from the stream's
-        thread) - False when no stream is open now, or there is no body: the post goes by `post`. An episode's first
-        post queued there opens it at once where it is one observation's: the worker reads it first. One of several may
-        be refused for its size, and go again as smaller ones: what went behind it meanwhile would begin the episode
-        there, and those before it be dropped. So that is asked of at once (_run), and the next goes once it is taken,
-        one round trip later - as behind one that asks whether its episode is lost there (`asks`), where it `waits`."""
+        thread), or put back, a stream opened since it was picked on `was_on` (_put_back) - False when no stream is open
+        now, or there is no body: the post goes by `post`. An episode's first post queued there opens it at once where
+        it is one observation's: the worker reads it first. One of several may be refused for its size, and go again as
+        smaller ones: what went behind it meanwhile would begin the episode there, and those before it be dropped. So
+        that is asked of at once (_run), and the next goes once it is taken, one round trip later - as behind one that
+        asks whether its episode is lost there (`asks`), where it `waits`. Of a policy that reads the newest alone the
+        first queued on a stream asks, whatever it was picked as: one from before that opened may still be on its way,
+        and wait again (_put_back). Where none asked, nothing told an act that its worker, whose policy was loading,
+        was up."""
         with self._cv:
             while self._turn != ticket and not self._closed:
                 self._cv.wait()
             queued, on = False, self._on()
-            if body is not None and not self._closed and episode in self._flying:
+            back = body is not None and self._put_back(episode, batch, numbers, was_on)
+            if (not asks and not self._reads_each() and self._open.get(episode) != on
+                    and self._asks_lost(episode, batch)):
+                asks, alone = {"asks": True}, True
+            if body is not None and not back and not self._closed and episode in self._flying:
                 size = len(body)
 
                 def done(exc: Optional[BaseException], took: Optional[float]) -> None:
@@ -1619,7 +1660,7 @@ class ObserveStream:
                 self._open[episode] = on
             self._turn += 1
             self._cv.notify_all()
-            return queued
+            return queued or back
 
     def _landed(self, episode: str, numbers: set[int]) -> dict[int, int]:
         """A post came back, answered or not (under self._cv): its numbers are no longer on their way. The bytes of
@@ -1645,7 +1686,7 @@ class ObserveStream:
             while True:
                 if self._closed:
                     return False
-                held = self._hold - time.monotonic()
+                held, was_on = self._hold - time.monotonic(), self._on()
                 picked = self._next() if held <= 0 else None
                 if picked is not None:
                     break
@@ -1704,7 +1745,7 @@ class ObserveStream:
             if ticket is not None:
                 queued = self._queue_in_turn(ticket, body, episode, alone, numbers, batch,
                                              functools.partial(self._made_again, episode, batch, left_out, carries),
-                                             waits, asks)
+                                             waits, asks, was_on)
         if queued:
             if ask:
                 with self._cv:
@@ -1714,18 +1755,22 @@ class ObserveStream:
         try:
             if ticket is not None and self._opens is not None:
                 self._opens()
+                if self._put_back(episode, batch, numbers, was_on):
+                    return True
             with self._cv:
                 on = self._on()
-                if self._asks_lost(episode, batch):
-                    asks = {"asks": True}
-                    if self._reads_each():
-                        alone = True
-                        self._open.pop(episode, None)
 
                 over = self._closed or episode not in self._flying
                 if over:
                     self._busy -= 1
                     self._cv.notify_all()
+                elif self._asks_lost(episode, batch):
+                    asks = {"asks": True}
+                    if self._reads_each():
+                        alone = True
+                        self._open.pop(episode, None)
+                    else:
+                        self._open[episode] = on
             if over:
                 return True
             t0 = time.monotonic()

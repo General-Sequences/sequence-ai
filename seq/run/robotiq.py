@@ -6,6 +6,7 @@ that whoever moves the arm never waits for the gripper → a goal is sent once, 
 
 It speaks in percent of how far it is open, 100 for open and 0 for closed; the gripper's own numbers go from 0, open, to
 255. WHY its force is left as it is: how hard it may press what it holds is set beside the robot, for what it holds.
+Only while hands are beside it, to show it a job, it is another (softly), and then what it was.
 
 https://sdurobotics.gitlab.io/ur_rtde/_static/robotiq_gripper.py has the words, "tested with HAND-E"
 """
@@ -29,6 +30,12 @@ _OPEN = 85.0
 GRIPPER = "gripper"
 
 _SHORT, _THERE, _MOVED = 0.05, 0.02, 0.2
+
+
+
+
+
+_SLOWLY, _LIGHTLY = 59, 36
 _ACTIVE = "3"
 _MOVES, _FULL = "0", ("1", "2")
 
@@ -46,6 +53,8 @@ class Robotiq:
     def __init__(self, address: str, port: int = PORT) -> None:
         self._there = address, port
         self._line: Optional[socket.socket] = None
+        self._speaks = threading.Lock()
+        self._speed, self._force = 255, None
         try:
             active, at = self._ask("STA"), self._ask("POS")
         except OSError as e:
@@ -100,6 +109,25 @@ class Robotiq:
         """Why the arm is not to be moved with it, None where it may be."""
         return self._why or (_GONE if time.monotonic() - self._heard > _SILENT_S else None)
 
+    def softly(self) -> int:
+        """Slowly and lightly from its next goal on: hands are beside it. How hard it pressed until now, for as_it_was().
+        Lost where it does not say so: then it is as it was."""
+        try:
+            was = int(self._ask("FOR"))
+        except (OSError, ValueError):
+            raise Lost(_GONE.said()) from None
+        self._speed, self._force = _SLOWLY, _LIGHTLY
+        return was
+
+    def as_it_was(self, force: int) -> None:
+        """As fast as its goals come again, and as hard as it was set. It lets go of nothing by that. Lost where that does
+        not get through."""
+        self._speed, self._force = 255, None
+        try:
+            self._tell({"FOR": force})
+        except OSError:
+            raise Lost(_GONE.said()) from None
+
     def opens(self) -> Optional[Trouble]:
         """Opened all the way, and waited for. None once it is, else what is wrong with it."""
         self._goal, self._again = 0, True
@@ -129,7 +157,8 @@ class Robotiq:
                     self._again, self._why = False, None
                 if (goal := self._goal) != sent or self._again:
                     self._again = False
-                    self._tell({"POS": goal, "SPE": 255, "GTO": 1})
+                    how = {} if self._force is None else {"FOR": self._force}
+                    self._tell({"POS": goal, "SPE": self._speed, **how, "GTO": 1})
                     sent = goal
             except (OSError, ValueError):
                 self._why = _GONE
@@ -148,19 +177,21 @@ class Robotiq:
             raise OSError(f"{said!r} to SET")
 
     def _said(self, line: str) -> str:
-        if self._line is None:
-            self._line = socket.create_connection(self._there, _CONNECT_S)
-            self._line.settimeout(_ANSWER_S)
-        self._line.sendall(line.encode("ascii") + b"\n")
-        said = self._line.recv(1024)
+        with self._speaks:
+            if self._line is None:
+                self._line = socket.create_connection(self._there, _CONNECT_S)
+                self._line.settimeout(_ANSWER_S)
+            self._line.sendall(line.encode("ascii") + b"\n")
+            said = self._line.recv(1024)
         if not said:
             raise OSError("it closed the connection")
         return said.decode("ascii", "replace").strip()
 
     def _hang_up(self) -> None:
-        if self._line is not None:
-            self._line.close()
-            self._line = None
+        with self._speaks:
+            if self._line is not None:
+                self._line.close()
+                self._line = None
 
 
 def shut_is_more(needs: Needs, joint: str) -> Optional[bool]:

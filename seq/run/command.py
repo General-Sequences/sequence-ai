@@ -21,28 +21,27 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
 import numpy as np
 
-from seq.run import by_itself, find, kept, lerobot_here, more
+from seq.run import by_itself, find, kept, learns, lerobot_here, more
 from seq.run.alone import HELD as _HELD
 from seq.run.alone import HOLDING, IDLE_S, LONGEST_S
 from seq.run.by_itself import ANEW, BACK_S, NEXT_S, OVER
 from seq.run.by_itself import Stop as _Stop
-from seq.run.keys import CTRL_C, ENTER, LINE, Keys, Screen, ahead, fold
+from seq.run.keys import CTRL_C, ENTER, LINE, Keys, Screen, ahead, drift, fold
 from seq.run.keys import about as _about
 from seq.run.keys import clock as _clock
 from seq.run.keys import long as _long
 from seq.run.needs import Needs
 from seq.run.newer import Newer
-from seq.run.platform import Bill, Platform, Price
+from seq.run.platform import CONSOLE, Bill, Platform, Price
 from seq.run.robot import Arm, Halt, Lost
 from seq.run.tray import MOST
 from sequence_ai._core.printable import shell_word
 
-CONSOLE = "https://app.generalsequences.com"
 NUMBERS = "123456789"
 ALONE_S = 300.0
 HOLD = "       Hold the arm with your hand, then press 9 again: "
@@ -51,13 +50,47 @@ NOBODY = "nobody"
 TOLD_S = 10.0
 
 
+
+
+_MONEY = {
+    "insufficient_credit": ("there is not enough credit left", "add credit"),
+    "unpaid_charge": ("a payment did not go through", "replace the card on file or add credit"),
+    "card_required": ("this account needs a credit card", "add a credit card"),
+    "card_needs_confirmation": ("the bank asks to confirm the card on file", "confirm the card"),
+    "card_declined": ("the card on file did not pass verification", "replace the card"),
+}
+
+
+def _for_money(error: Any, runs: str) -> List[str]:
+    """Why the platform runs the policy `runs` no further until somebody sees to its account, and where that is done: a
+    line each. The platform's own words where they say another thing, as those of a key at its own limit do."""
+    reason, asks = by_itself.billing_reason(error), "owner" in (error.hint or "")
+    if reason == "budget_exhausted":
+        return [f"the monthly budget of {runs} is used up.",
+                f"Raise the budget, then press Start: {CONSOLE}/detail/?id={quote(runs, safe='')}&tab=settings"]
+    why, do = _MONEY.get(reason or "", (error.message.rstrip("."), ""))
+    said, _, card = error.message.partition(" - ")
+    if reason == "insufficient_credit" and "credit card" in card:
+        why, do = said, do if asks else card
+    if asks:
+        return [f"{why}.", f"Ask this account's owner to {do}." if do else f"{error.hint[:1].upper()}{error.hint[1:].rstrip('.')}."]
+    if not do:
+        return [f"{why}.", *([f"{CONSOLE}/billing/"] if "Billing page" in why else [])]
+    return [f"{why}.", f"{do[:1].upper()}{do[1:]}: {CONSOLE}/billing/"]
+
+
 def run(name: str, task: Optional[str] = None, base_url: Optional[str] = None, record: bool = True) -> int:
     """The command, and its exit code. `record`: whether each try is kept on this computer (tries.py)."""
+    return at_the_keys(lambda screen, keys: _Run(name, task, base_url, screen, keys, record))
+
+
+def at_the_keys(of: Callable[[Screen, Keys], "_Run"]) -> int:
+    """A command that an arm is run by, from its first line to its exit code, in the terminal it is typed in."""
     screen = Screen()
     ahead()
     try:
         with Keys() as keys:
-            here = _Run(name, task, base_url, screen, keys, record)
+            here = of(screen, keys)
             with screen.aside(here.answers.log):
                 return here.through()
     except Halt as halt:
@@ -96,22 +129,15 @@ class _Run:
         self.up: Optional[bool] = False
         self.rest: Optional[np.ndarray] = None
         self._as_they_are = False
+        self.lit: Dict[str, float] = {}
         self._shown, self._doing, self._phase = 0.0, "", ""
         self.alone = by_itself.ByItself(self)
+        self.learns = learns.Learns(self)
         self._stood = 0.0
 
     def through(self) -> int:
         try:
-            self._know()
-            self.screen.say("", "1/4  Looking for your robot. Nothing moves.", "")
-            self._find()
-            if not self.up or self._taken_over():
-                self._start()
-                self.screen.say("", "     Now set the table up as it was when you recorded, nothing else on it, and take your "
-                                "hands away.")
-                self._until_down(self._begin())
-                self._last_one()
-                self._which_next()
+            self._goes()
             code = 0
         except (Halt, Lost) as end:
             again = f"When it is done:  {self.again}" if self.again and not self.up else ""
@@ -122,9 +148,29 @@ class _Run:
         except KeyboardInterrupt:
             self.screen.say("", self._still())
             code = 130
+        except Exception:
+            if self._still():
+                raise
+            self.alone.broke()
+            code = 1
         finally:
             self._close()
         return code
+
+    def _goes(self) -> None:
+        self._know()
+        self.screen.say("", "1/4  Looking for your robot. Nothing moves.", "")
+        self._find()
+        if (not self.up or self._taken_over()) and not self.learns.goes_on():
+            self._start()
+            setup = ("Your recordings start with one item. Leave only one item to pick up."
+                     if self.alone.extra_items_at_start() else
+                     "Set the table up as it was in your recordings. If there was one item on it, put out just one.")
+            self.screen.say("", f"     {setup} Take your hands away.")
+            self._until_down(self._begin())
+            self._last_one()
+            self._which_next()
+            self.learns.goes()
 
     def _still(self) -> str:
         """What a stop before the arm took its weight left as it was."""
@@ -165,8 +211,11 @@ class _Run:
     def _press(self, prompt: str, wanted: str, ends_s: Optional[float] = None) -> Optional[str]:
         """The key pressed at `prompt`. After ALONE_S with none its GPU is given back, once, and the wait goes on: an
         arm that holds itself up is not moved by anybody's absence. NOBODY after `ends_s` with none, where that is said."""
+        clocks = drift()
         came = self._heard(prompt, wanted, ends_s if ends_s is not None else
                            ALONE_S if self.drive is not None and self.drive.policy is not None else None)
+        if (slept := drift() - clocks) > by_itself.SLEPT_S:
+            self._give_back(time.time() - slept)
         if came is None and ends_s is not None:
             return NOBODY
         if came is None:
@@ -352,6 +401,7 @@ class _Run:
         self.tries = Tries(self.needs, self.here.units, self.arm.names, self.answers, self.task, self.record)
         self.drive = self.drives(None)
         self.alone.begin()
+        self.learns.reads()
 
     def drives(self, policy: Any) -> Any:
         """What moves the arm as `policy` says, by the numbers of self.needs."""
@@ -478,7 +528,8 @@ class _Run:
 
         print(repr(exc), file=sys.stderr)
         if isinstance(exc, OutOfCredit):
-            return [exc.message, f"Add credit: {CONSOLE}/billing/"]
+            why, *then = _for_money(exc, self.newer.runs)
+            return [why[:1].upper() + why[1:], *then]
         if isinstance(exc, Unavailable):
             if self.platform is not None and self.platform.answers():
                 return [f"Its {self.price.what} did not answer. Try again in a minute.",
@@ -496,20 +547,23 @@ class _Run:
                         *self._warm(), *(f"     {line}" for line in self.keys.stay()))
         stopped: Any = None
         while True:
-            key = self._menu(stopped, first=True)
+            key = self._menu(stopped, first=True, goes_on=self.learns.left_off())
             if key == "1":
                 return True
             stopped, done = self._does(key)
             if done:
                 return False
 
-    def _begin(self) -> Any:
+    def _begin(self, first: Optional[List[str]] = None) -> Any:
         """The arm up, its weight its own, and at the start of its recordings: None once it is there, else what stopped
-        it on the way."""
-        start = self._at_start()
+        it on the way. `first`: what is said of it, where it is not to work next."""
+        start, leaves = self._at_start(), CTRL_C + NUMBERS if self.up or first else ""
+        told = first is not None and self.rest is not None
         if self.ur is not None:
             return self.ur.begin(start)
-        if start is None:
+        if first is not None:
+            pass
+        elif start is None:
             first = ["3/4  Press Enter, and the arm holds itself up where it is now.", "",
                      "       From then on Space stops it, or any other key: it holds still and does not drop."]
         else:
@@ -518,9 +572,10 @@ class _Run:
                      "it holds still and does not drop."]
         stays = self.keys.stay()
         drops = "Pulling its plug makes it drop. " if self.arm.turns_off else ""
-        self.screen.say("", *first, f"       ({drops}Keys pressed in another window do not stop it.)",
-                        *([""] if stays else []), *(f"       {line}" for line in stays), "")
-        if self._press("       Press Enter: ", ENTER + (CTRL_C + NUMBERS if self.up else "")) != ENTER:
+        self.screen.say("", *first, *([] if told else [
+            f"       ({drops}Keys pressed in another window do not stop it.)",
+            *([""] if stays else []), *(f"       {line}" for line in stays)]), "")
+        if self._press("       Press Enter: ", ENTER + leaves) != ENTER:
             return _Stop(None)
         arm, loose = self.arm, not self.up
         assert arm is not None
@@ -647,6 +702,8 @@ class _Run:
                      f"Lay out {'as many as you like' if self.alone.tray else f'up to {MOST}' if self.alone.many else 'as many as you recorded'}"
                      f", then press Enter{'. You can leave' if self.alone.tray or self.alone.many else ''}{told}" if several else
                      f"Put one on the table, then press Enter{told}")
+            if not several and not chooses and self.alone.extra_items_at_start():
+                first = f"It learned to pick up one at a time. Leave only one item to pick up, then press Enter{told}"
             again = "until you press Enter again: put the next there first." if asks else f"for {round(NEXT_S)} seconds: put the next there."
             return [f"4/4  {first}", "", *([self.ur.stand_back(), ""] if self.ur else []),
                     *(["       1   one: I put the next one there after each",
@@ -750,9 +807,10 @@ class _Run:
             self.screen.say("       " + ("Lying down ... done, its" if key == "3" else "Its") + " motors are off.")
         return stopped, stopped is None
 
-    def _menu(self, stopped: Any, first: bool = False) -> str:
+    def _menu(self, stopped: Any, first: bool = False, goes_on: Optional[str] = None) -> str:
         """What next, once the arm holds still: what this arm can do of it. A key pressed a moment ago to stop it
-        answers nothing here. `first`: the arm was found so, with no GPU on."""
+        answers nothing here. `first`: the arm was found so, with no GPU on. `goes_on`: what 1 goes on with, where that is
+        not its job: from its start, so there is no 2."""
         arm = self.arm
         assert arm is not None
         seen_to = self.ur is not None and stopped is not None and stopped.lost
@@ -776,11 +834,12 @@ class _Run:
             f"The arm holds still. Nobody presses a key for {round(ends_s / 60)} minutes? It {self.alone.ending()}, and its {self.price.what} is "
             "given back.")
         why = [*why, f"       {stays}"] if why or seen_to else [] if first else [f"       Stopped. {stays}"]
-        on = self.bill is not None and self.bill.is_on() and self.price.idle_s
-        after = f". Billing stops by itself {_about(on)} later" if on else ""
+        on = self.bill is not None and self.bill.left()
+        after = f". Billing stops by itself {_about(on)} later" if on and not goes_on else ""
         begins, keeps = self._at_start() is not None, " without letting go" if self.ur and self.ur.holds() else ""
         lines = [] if self.ur is not None and self.ur.knocked else [
-            "       1   " + (f"go on: its {self.price.what} is started first" if first or self.drive.policy is None else
+            "       1   " + (goes_on if goes_on else
+                             f"go on: its {self.price.what} is started first" if first or self.drive.policy is None else
                              "go on by itself, from where it is now" if self.touched else
                              "go on: the arm moves at once" if self.ur else "go on")]
         waited = stopped is not None and (stopped.what == "no answer" or getattr(stopped.error, "status", 0) is None)
@@ -788,7 +847,7 @@ class _Run:
             back = f": go back slowly{keeps}" if begins else ""
             lines = [f"       Y   it did this one{back}{'' if keeps else ', for the next one'}",
                      f"       N   it missed this one{back}, and see how to make it better", *lines]
-        if begins and not first:
+        if begins and not first and not goes_on:
             lines.append("       2   go back slowly" + (
                 f" to where it began{keeps}, and wait there" if not self.tries.now else
                 f"{keeps},{' and' if keeps else ''} without saying whether it did this one" if self.ur else
@@ -847,18 +906,20 @@ class _Run:
             said = [stopped.why] if stopped.why else []
         else:
             traceback.print_exception(type(error), error, error.__traceback__)
-            log = f"       What it said is in {self.answers.log}"
+            log = self.whose()[:1]
             if isinstance(error, OutOfCredit):
-                said = [f"your balance is used up. Add credit: {CONSOLE}/billing/"]
+                why, *then = _for_money(error, self.newer.runs)
+                said = [why, *(f"       {line}" for line in then)]
             elif isinstance(error, StepRefused):
-                said = ["it wanted a move that this arm must not make, and the arm did not make it.", log]
+                said = ["it wanted a move that this arm must not make, and the arm did not make it.", *log]
             elif isinstance(error, SequencesError) and error.status is None:
-                said = [f"its {self.price.what} does not answer. The internet is slow or gone.", log]
+                said = [f"its {self.price.what} does not answer. The internet is slow or gone.", *log]
             else:
-                said = ["it ran into an error, and gave no answer.", log,
-                        f"       If it happens again, send us that file: {CONSOLE}/support/"]
+                said = ["it ran into an error, and gave no answer.", *self.whose()]
         if stopped.what == "camera" and self._down():
             said.append(f"       Press {self._down()} before you touch its cable.")
+        if stopped.what == "dark":
+            said.append("       Turn on a light, then press 1.")
         if stopped.what == "taken over":
             said.append(f"       {self.ur.TO_REMOTE}")
         if stopped.what in ("further", "faster") and not self.touched:
@@ -866,6 +927,10 @@ class _Run:
         if stopped.what == "asleep":
             said.append(f"       Close what else is running on it{'' if self.touched else ', then press 1'}.")
         return [f"       Stopped: {said[0]}", *said[1:]] if said else []
+
+    def whose(self) -> List[str]:
+        """Where an error says what it is, and who is to have that."""
+        return [f"       What it said is in {self.answers.log}", f"       If it happens again, send us that file: {CONSOLE}/support/"]
 
     def _work(self) -> Any:
         try:
@@ -1024,14 +1089,14 @@ class _Run:
         ends = [self.tries.said(self.alone.own)] if worked else []
         shift = self.alone.shift
         if self.bill is not None and self.bill.billed and not (shift and shift.over):
-            cost, idle = self.bill.so_far(), self.bill.price.idle_s
+            cost, idle = self.bill.so_far(), self.bill.left()
             after = self.bill.price.of(idle)
             ends += [f"This run cost {cost}."] if cost else []
             ends += [f"Its {self.bill.price.what} stays on {_about(idle)} more in case you run it again"
                      f"{f', {after}' if after else ''}, then turns itself off."] if self.bill.is_on() else []
         if ends:
             self.screen.say("", " ".join(ends))
-        if self._well and not self.went_back and (self.tries.missed or self.shown):
+        if self._well and not self.went_back and not self.learns.did and (self.tries.missed or self.shown):
             self._better()
 
     def _better(self) -> None:

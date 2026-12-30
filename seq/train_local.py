@@ -39,7 +39,8 @@ from sequence_ai.errors import InvalidRequest
 __all__ = ["called", "dataset_dir", "how_it_trains", "train", "train_folder"]
 
 
-_BESIDE = {"budget_usd": "training for so many dollars", "online": "putting what a training learns online by itself"}
+_BESIDE = {"learning_rate": "choosing the learning rate of a training", "budget_usd": "training for so many dollars",
+           "online": "putting what a training learns online by itself"}
 
 
 def train_folder(folder: str | os.PathLike, name: str | None = None, *, dataset: str | Sequence[str],
@@ -183,7 +184,8 @@ def how_it_trains(cls: type) -> tuple[Recipe, int]:
 def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm: str | os.PathLike | None = None,
           cameras: Mapping[str, str] | None = None, task: str | None = None, gpu: str | None = None,
           weights: str | list[str] | None = None, max_usd: float | None = None, hold_out: int | None = None,
-          method: str | None = None, steps: int | str | None = None, budget_usd: float | None = None,
+          method: str | None = None, steps: int | str | None = None, learning_rate: float | None = None,
+          budget_usd: float | None = None,
           online: bool = False, out: str | os.PathLike | None = None, api_key: str | None = None,
           base_url: str | None = None, say: Callable[[str], Any] = print) -> Path | str:
     """Train a policy - a @sequence_ai.policy class, or the folder that holds one - by its own @sequence_ai.loss and
@@ -206,11 +208,12 @@ def train(policy: type | str | os.PathLike, *, dataset: str | Sequence[str], arm
     then one of yours there, by its name, or hf://org/name, `arm` one that is there, by its name, `weights` the name of
     an earlier training, and `max_usd` the most this one may spend. There, `method` is "lora" or "full", for all of its
     weights, and `steps` how many, in place of what its code says; "auto", for either, leaves it to the platform.
+    `learning_rate`: a positive, finite rate for a supported template (default: the recipe's rate).
     `budget_usd`: train for as many steps as that much pays for. `online`: what it learns is put online by itself."""
     _counts(hold_out)
     task = _asked(task)
-    by = {name: said for name, said in (("method", method), ("steps", steps), ("budget_usd", budget_usd),
-                                        ("online", online or None)) if said is not None}
+    by = {name: said for name, said in (("method", method), ("steps", steps), ("learning_rate", learning_rate),
+                                        ("budget_usd", budget_usd), ("online", online or None)) if said is not None}
     if gpu is not None or max_usd is not None or by:
         return on_the_platform(hold_out, cameras, by, task)(
             policy, dataset=dataset, arm=arm, gpu=gpu, weights=weights, max_usd=max_usd, out=out, api_key=api_key,

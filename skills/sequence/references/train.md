@@ -3,13 +3,13 @@
 `sequence train <folder> --dataset <dataset>` trains a policy locally on LeRobot data using its loss and optimizer in
 `seq_policy.py`. A rented GPU is billed until removed. Ask before a long run.
 
-`act` learns one task on any arm. Run `sequence init act <folder>`, then the training command above. For SO-100 or
-SO-101 use `molmoact2-so101`, or `flux-3-action-so101` on SO-101. For two YAM arms use `molmoact2-yam`. For a Franka Panda
-with DROID cameras use `molmoact2-droid`, `gr00t-droid`, `pi05-droid`, `pi05-droid-qwen`, `flux-3-action-droid`
-or `praxis-1-droid`.
+`act` learns one task on any arm. Run `sequence init act <folder>`, then the training command above. `pi05-base` and
+`gr00t-base` fine-tune a large model on recordings of any arm. For SO-100 or SO-101 use `molmoact2-so101`, or
+`flux-3-action-so101` on SO-101. For two YAM arms use `molmoact2-yam` or `flex-pi-yam`. For a Franka Panda with DROID
+cameras use `molmoact2-droid`, `gr00t-droid`, `pi05-droid`, `pi05-droid-qwen`, `flux-3-action-droid` or `praxis-1-droid`.
 
-Use the template README's training command, including `--arm` only where shown. Both FLUX templates and Praxis-1 DROID
-read their required dataset columns directly.
+Use the template README's training command, including `--arm` only where shown. The two bases, both FLUX templates,
+Praxis-1 DROID and Flex-π read their dataset's columns directly.
 
 For other policies, use the repository's loss and preprocessing just as `infer` uses its model. Find both in the
 training code and config, and show the user the file and line for each.

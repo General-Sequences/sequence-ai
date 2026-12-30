@@ -489,7 +489,7 @@ def unsaid(fd: int) -> int:
 
 class _Told(NamedTuple):
     """What this machine's kernel says of a connection, 0 for each it does not tell: Linux tells all of it, one from
-    before 4.18 not `came`, from before 4.10 none of the three before `segment`; macOS the first and the last two."""
+    before 4.18 not `came`, from before 4.10 none of the three before `segment`; macOS the first and the last four."""
     trip_us: int = 0
     least_us: int = 0
     takes: int = 0
@@ -505,6 +505,7 @@ class _Told(NamedTuple):
 
     held: str = ""
     room: int = 0
+    has: int = 0
 
 
 
@@ -525,8 +526,8 @@ def _tcp_info(sock: socket.socket) -> _Told:
 
     if mac:
         takes, room, has = at(24), at(28), at(32)
-        return _Told(at(44) * 1000, shut=room < at(16),
-                     held="" if has < min(takes, room) / 2 else "line" if takes < room else "end", room=room)
+        return _Told(at(44) * 1000, shut=room < at(16), room=room, has=has,
+                     held="" if has < min(takes, room) / 2 else "line" if takes < room else "end")
     least = at(148)
     of_time = [at(byte, "Q") for byte in (160, 168, 176)] if len(said) >= 184 else (0, 0, 0)
     return _Told(at(68), least if least < 0xFFFFFFFF else 0, *of_time, at(16), at(24), at(28), at(192))
@@ -632,7 +633,7 @@ class WorkerStream:
         self._put, self._record, self._count = 0, _record_adds(sock), threading.Lock()
 
 
-        self._held_at, self._held_s, self._widest = 0.0, (0.0, 0.0), 0
+        self._held_at, self._held_s, self._widest = 0.0, (0.0, 0.0, 0.0), 0
         self._before: deque = deque(maxlen=1024)
         self._took_to = 0.0
 
@@ -952,26 +953,32 @@ class WorkerStream:
 
     def line_has(self) -> Optional[tuple]:
         """How much the line has yet to bring (to_bring), how much it brought (passed_on), and, in seconds, for how long
-        there was some to bring, for how long of that the other end had no room for more - both since the stream opened
-        on Linux, and on macOS since this was first asked -, and what a round trip takes now. None where the kernel does
-        not tell."""
+        there was some to bring - on macOS by both of _holds_now's counts -, for how long of that the other end had no
+        room for more - both since the stream opened on Linux, and on macOS since this was first asked -, and what a
+        round trip takes now. None where the kernel does not tell."""
         told = _tcp_info(self._sock)
-        busy_s, shut_s = told.busy_us / 1e6, told.shut_us / 1e6
+        *busy_s, shut_s = told.busy_us / 1e6, told.shut_us / 1e6
         if sys.platform == "darwin":
             with self._count:
-                busy_s, shut_s = self._holds_now()
-        return (self.to_bring(), self.passed_on(), busy_s, shut_s, told.trip_us / 1e6) if busy_s else None
+                *busy_s, shut_s = self._holds_now()
+        return (self.to_bring(), self.passed_on(), busy_s, shut_s, told.trip_us / 1e6) if busy_s[0] else None
 
     def _holds_now(self) -> tuple:
-        """macOS: the time since the last look, counted as held up by what holds more up now (under self._count) - by
-        the other end only where that has half the room it ever had, or less: it has bytes there that it did not read.
+        """macOS: the time since the last look, counted by what is so now (under self._count): as busy while the socket
+        has half a window or more to bring, and, a second count, while it has any, as Linux counts it; and as held up by
+        the other end only where as much is on its way as that has room for, and it has half the room it ever had, or
+        less: it has bytes there that it did not read.
+        WHY two (VideoLine.backlog_words): a slow line's socket has less than half of a wide window now and then, and by
+        the first alone one of 5.5 MB/s was one of 12. By the second alone a quick line that stalled for a second is a
+        slow one for a moment, and its robot is refused what it was not before.
         WHY not wherever as much is on its way as it has room for: so it is on any line whose own buffers take that
         much, to an end that reads all of it at once. A line of 7 MB/s, its round trip 30 ms, then 280 under a camera of
         twice that, was measured never, and a robot's first act waited for half a minute."""
-        now, told, (busy_s, shut_s) = time.monotonic(), _tcp_info(self._sock), self._held_s
+        now, told, (busy_s, any_s, shut_s) = time.monotonic(), _tcp_info(self._sock), self._held_s
         took, self._widest = now - (self._held_at or now), max(self._widest, told.room)
         shut = told.held == "end" and told.room <= self._widest / 2
-        self._held_at, self._held_s = now, (busy_s + took * bool(told.held), shut_s + took * shut)
+        self._held_at = now
+        self._held_s = busy_s + took * bool(told.held), any_s + took * bool(told.has), shut_s + took * shut
         return self._held_s
 
     def delivered(self) -> int:

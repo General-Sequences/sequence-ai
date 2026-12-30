@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import errno
 import io
 import json
@@ -67,6 +68,13 @@ class Tries:
             _load()
         except Exception as exc:
             self._off(str(exc))
+
+    def beside(self, at: Path) -> "Tries":
+        """Another folder kept as this one is, with nothing in it yet: for what the arm records by itself."""
+        its = copy.copy(self)
+        its.at, its._record, its._recording, its.now, its.worked = at, True, None, False, False
+        its.missed, its._began, its._lost, its._why = [], {}, 0, ""
+        return its
 
     def reads(self, needs: Needs) -> None:
         """What the arm and its recordings have in common, taken another way from the next one on."""
@@ -167,6 +175,14 @@ class Tries:
         except Exception as exc:
             print(f"where it missed is on no picture: {exc}", file=sys.stderr)
             return None
+
+    def takes(self) -> bool:
+        """Whether what is done next would be kept."""
+        return self._recording is not None
+
+    def written(self) -> int:
+        """How many this disk has since go()."""
+        return 0 if self._recording is None else self._recording.stats()["episodes"]
 
     def not_kept(self) -> Optional[str]:
         """Why the last one is not in the folder, said once."""

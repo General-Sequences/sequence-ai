@@ -152,16 +152,12 @@ def _pack_head(n: int, out: list, *, fix: tuple | None, sizes: tuple, what: str)
 def _numpy_map(obj: Any) -> dict | None:
     """A numpy array or scalar as the map msgpack-numpy writes for it, or None for anything else. If numpy has not been
     imported by this process, `obj` cannot be one."""
-    import sys
-
     np = sys.modules.get("numpy")
-    if np is None:
-        return None
-    if isinstance(obj, np.ndarray):
+    if isinstance(obj, getattr(np, "ndarray", ())):
         _readable_dtype(obj.dtype)
         return {b"nd": True, b"type": obj.dtype.str, b"kind": b"", b"shape": list(obj.shape),
                 b"data": np.ascontiguousarray(obj).tobytes()}
-    if isinstance(obj, (np.bool_, np.number)):
+    if isinstance(obj, getattr(np, "bool_", ())) or isinstance(obj, getattr(np, "number", ())):
         _readable_dtype(obj.dtype)
         return {b"nd": False, b"type": obj.dtype.str, b"data": np.asarray(obj).tobytes()}
     return None

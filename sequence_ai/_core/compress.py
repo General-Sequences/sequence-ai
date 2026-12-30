@@ -337,7 +337,8 @@ def _raw(value: Any) -> "tuple[Optional[bytes], dict]":
     if isinstance(value, (bytes, bytearray, memoryview)):
         return bytes(value), {}
     np = sys.modules.get("numpy")
-    if np is not None and isinstance(value, np.ndarray) and not (value.dtype.hasobject or value.dtype.kind in "OV"):
+
+    if isinstance(value, getattr(np, "ndarray", ())) and not (value.dtype.hasobject or value.dtype.kind in "OV"):
         return np.ascontiguousarray(value).tobytes(), {"type": value.dtype.str, "shape": list(value.shape)}
     return None, {}
 

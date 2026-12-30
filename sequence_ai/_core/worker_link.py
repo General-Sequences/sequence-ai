@@ -81,8 +81,6 @@ QUICKER = 1.5
 
 _NO_WEBSOCKET = ("a robot's requests reach its worker on one WebSocket (wss, GET /stream), and the network between this "
                  "machine and its worker did not let it through")
-_MAY_BE_THE_NETWORK = ("a robot's key that was not revoked may still meet this: a proxy on the way that refuses the "
-                       "WebSocket (wss) a robot reaches its worker on")
 
 
 def _gone_cert(exc: BaseException) -> bool:
@@ -241,13 +239,12 @@ def _no_worker(base: str, verify: Any, *, refused: Optional[int] = None) -> Opti
 
 def _refused(exc: _stream.StreamRefused, base: str, verify: Any) -> Optional[Exception]:
     """What a robot is told when its stream's upgrade was answered `exc.status`: its secret turned away (AuthError: a
-    new worker epoch, DirectConnection connects again) - or a proxy's refusal, which reads the same; a worker in front of
-    which something answered for it (5xx: None - a worker not reached, as any); a program that is no worker of
-    Sequence's (_no_worker); a worker built before it took a stream (404); anything else, a network that lets no
-    WebSocket through."""
+    new worker epoch, or a robot it was told to let go of; DirectConnection connects again) - by the worker itself, whose
+    certificate the platform pinned, so nothing on the way answers for it; a worker in front of which something answered
+    for it (5xx: None - a worker not reached, as any); a program that is no worker of Sequence's (_no_worker); a worker
+    built before it took a stream (404); anything else, a network that lets no WebSocket through."""
     if exc.status in (401, 403):
-        return AuthError(f"the worker refused this robot's stream ({exc})", status=exc.status,
-                         hint=_MAY_BE_THE_NETWORK)
+        return AuthError(f"the worker refused this robot's stream ({exc})", status=exc.status)
     if exc.status >= 500:
         return None
     other = _no_worker(base, verify, refused=exc.status)
@@ -628,6 +625,13 @@ class StreamLink:
         none."""
         stream = self._stream
         return stream.opened_at if stream is not None and stream.alive else 0.0
+
+    @property
+    def passed_by(self) -> Optional[tuple[str, int]]:
+        """An episode here and the observation its act was to go on, too old for that as the robot's stream opened
+        (goes_till): the next act goes on one made since. None for none."""
+        till = self.goes_till
+        return till[1:] if till is not None and self.streams_since > till[0] else None
 
     @property
     def reached(self) -> bool:

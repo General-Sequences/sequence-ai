@@ -58,7 +58,7 @@ def cut(value: Any, text_from: int = MIN_BLOCK_BYTES) -> "Optional[list[bytes]]"
         data = value.encode("utf-8")
         return [data] if len(data) >= text_from else None
     np = sys.modules.get("numpy")
-    if np is None or not isinstance(value, np.ndarray) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
+    if not isinstance(value, getattr(np, "ndarray", ())) or value.dtype.hasobject or value.nbytes < MIN_BLOCK_BYTES:
         return None
     data = np.ascontiguousarray(value)
     if data.ndim >= 2 and 2 <= data.shape[0] <= SPLIT_MAX and data.nbytes // data.shape[0] >= MIN_BLOCK_BYTES:

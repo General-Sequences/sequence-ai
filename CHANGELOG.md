@@ -3,6 +3,43 @@
 What changed in each release of SequenceLink's package, `sequence-ai`, newest first. It starts at 0.34.10. The same notes are public at
 https://generalsequences.com/docs/changelog/.
 
+## 0.87.0 — 2026-12-29
+
+Before an arm moves, `sequence run` says where your table is unlike your recordings.
+
+### Added
+
+- `sequence train --learning-rate`, and `train(learning_rate=...)`, set a training's learning rate.
+- `sequence volume put` joins a dataset's many small files before it uploads them, so 500 episodes and more train.
+
+### Fixed
+
+- `pip install 'sequence-ai[data]'` installs on Python 3.15, where it stopped at h5py.
+
+### Upgrading
+
+Upgrade your server and your robots in any order, one at a time: 0.86 and 0.87 work with each other.
+
+After an error your robot moves only by a picture of the last second. Until now it could make one more move by an older one.
+
+Once what you owe is paid, a robot that stopped for it moves again by itself. With `sequence run` it waits for you to
+press Enter.
+
+On a connection slower than its cameras, a robot whose policy reads every observation (`@sequence_ai.observe`) is now
+answered every second or two, where a camera has a thread of its own that goes on after `observe()` refused a picture.
+
+Where your connection takes more than 5 s to carry a picture, an act that goes on it now raises `Unavailable`, where some
+were answered. If your robot may move by an older picture, say how old with `connect(max_observation_age_s=)`.
+
+With `sequence run`, a Universal Robots arm that pressed on somebody never goes back towards them.
+
+The first time your robot hands a policy two cameras or more, what each sees is kept as one picture on its disk. A line says
+where, for you to check which is which.
+
+`sequence data convert` stopped as it ended and run again counts every episode. It could count fewer than it had made.
+
+To read recordings in HDF5, use Python 3.14 or older: h5py is not out for 3.15 yet.
+
 ## 0.86.0 — 2026-12-29
 
 Train on recordings of your own robot arm: the policy keeps your joints, cameras and frame rate as you recorded them, and

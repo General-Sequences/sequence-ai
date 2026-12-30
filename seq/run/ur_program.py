@@ -1,6 +1,6 @@
 """
 The programs for a Universal Robots arm's own controller: all that has to go on, or to stop, without this computer. One
-moves the arm (program), and one lets a hand push it away (gives_way).
+moves the arm (program), one lets a hand push it away (gives_way), and one lets a hand lead it through a job (led).
 
 In one sentence: a goal comes every so often → the controller goes there in a straight line of the joints, as long as
 the next is due, rounded off twice, a step 500 times a second → no goal, and it comes to rest at the last → no word from
@@ -17,9 +17,15 @@ does not go faster than `fast` here. How fast it goes changes along a straight l
 piece by piece, and the way takes as long as at its fastest.
 WHY an old goal moves nothing: the controller keeps what was last written to its registers after whoever wrote it is
 gone, so each start has a number of its own and heeds only what came with that.
+WHY the weight it carries is not checked as a hand is to push it away: it presses on somebody then, and to its controller
+that is what a wrong weight looks like: C156, "Wrong payload or mounting detected, or something is pushing the robot when
+entering Freedrive mode". UNCHECKED is Universal Robots' own for "where the user is pushing the robot while entering
+Freedrive mode". What the check is there for, an arm that was told a wrong weight and sinks or rises once it is loose, is
+seen to here: hands are on it, and it is loose for no longer than a key is held down.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Sequence
 
 
@@ -28,15 +34,20 @@ WRITES = tuple(f"input_int_register_{_INTS + n}" for n in range(4)) + tuple(
     f"input_double_register_{_FLOATS + n}" for n in range(7))
 
 READS = tuple(f"output_int_register_{_INTS + n}" for n in range(2))
-STARTING, FOLLOWS, STOPPED, HEARD_NOTHING, GIVES_WAY = range(5)
+
+STARTING, FOLLOWS, STOPPED, HEARD_NOTHING, GIVES_WAY, LED, TOO_FAST = range(7)
 FOLLOW, STOP, GIVE_WAY = 1, 2, 3
 
 FAST, GENTLE = 1.0, 0.24
+
+AWAY = 0.03
 
 BRAKE = 8.0
 
 CREEP = 0.1
 HURRIES = 1.05
+CHECKED, UNCHECKED = "freedrive_mode()", "freedrive_mode_no_incorrect_payload_check()"
+_HAS_UNCHECKED = (5, 11, 5)
 _GAIN, _AHEAD = 2000, 0.03
 _PIECE, _PIECES = 0.2, 20
 
@@ -54,10 +65,26 @@ def program(start: int, quiet: float, smooth: float, fastest: Sequence[float], t
         F=", ".join(f"read_input_float_register({_FLOATS + n})" for n in range(6)))
 
 
-def gives_way(start: int, quiet: float) -> str:
+def gives_way(start: int, quiet: float, software: str) -> str:
     """The program that lets the arm go for a hand to push it, as long as it is told so: `quiet` seconds without a word,
-    or any other word than GIVE_WAY, and the arm holds itself where it is."""
-    return _filled(_GIVES_WAY, start, quiet, GIVES_WAY=GIVES_WAY, GIVE_WAY=GIVE_WAY)
+    or any other word than GIVE_WAY, and the arm holds itself where it is. `software`: its controller's, "5.26.3". One
+    that lacks UNCHECKED would not start a program that names it."""
+    has = tuple(int(n) for n in re.findall(r"\d+", software)[:3]) >= _HAS_UNCHECKED
+    return _filled(_GIVES_WAY, start, quiet, GIVES_WAY=GIVES_WAY, GIVE_WAY=GIVE_WAY, LETS_GO=UNCHECKED if has else CHECKED)
+
+
+def led(start: int, quiet: float, fast: float) -> str:
+    """The program that lets a hand lead the arm, to show it a job, as long as it is told so: as gives_way(), and moved
+    faster than `fast`, in meters a second, it holds itself too, whatever this computer does.
+
+    WHY it is let go of once a pass, and not again after each time its gripper moved: as freedrive_mode() begins the
+    controller weighs what the arm carries against what its tablet was told. Nothing may touch the arm then, and with
+    something in its gripper that nobody told the tablet of the two differ: a stop of its own (C156, "Wrong payload or
+    mounting detected, or something is pushing the robot when entering Freedrive mode").
+    WHY with that check, where gives_way() is for an arm that somebody pushes already: told a wrong weight it is not to
+    be let go of at all. "Failure to correctly configure the installation settings, can increase the risk of the robot
+    arm falling during Freedrive, due to payload errors" (UR user manual 5.26, Freedrive in the Move tab)."""
+    return _filled(_LED, start, quiet, LED=LED, GIVE_WAY=GIVE_WAY, FAST=fast, TOO_FAST=TOO_FAST)
 
 
 def _filled(text: str, start: int, quiet: float, **said: Any) -> str:
@@ -186,7 +213,7 @@ _GIVES_WAY = """def sequence_run():
   silent = 0.0
   ends = 0
   rtde_set_watchdog("input_int_register_$I1", $SLOWEST, "stop")
-  freedrive_mode()
+  $LETS_GO
   write_output_integer_register($I1, $GIVES_WAY)
   while ends == 0:
     if read_input_integer_register($I0) == $START:
@@ -202,6 +229,43 @@ _GIVES_WAY = """def sequence_run():
     silent = silent + tick
     if silent > $QUIET:
       ends = $HEARD_NOTHING
+    end
+    sync()
+  end
+  end_freedrive_mode()
+  stopj($BRAKE)
+  write_output_integer_register($I1, ends)
+end
+"""
+
+_LED = """def sequence_run():
+  tick = get_steptime()
+  write_output_integer_register($I1, 0)
+  write_output_integer_register($I0, $START)
+  heard = 0
+  silent = 0.0
+  ends = 0
+  rtde_set_watchdog("input_int_register_$I1", $SLOWEST, "stop")
+  freedrive_mode()
+  write_output_integer_register($I1, $LED)
+  while ends == 0:
+    if read_input_integer_register($I0) == $START:
+      word = read_input_integer_register($I1)
+      if word != heard:
+        heard = word
+        silent = 0.0
+      end
+      if read_input_integer_register($I3) != $GIVE_WAY:
+        ends = $STOPPED
+      end
+    end
+    silent = silent + tick
+    if silent > $QUIET:
+      ends = $HEARD_NOTHING
+    end
+    goes = get_actual_tcp_speed()
+    if norm([goes[0], goes[1], goes[2]]) > $FAST:
+      ends = $TOO_FAST
     end
     sync()
   end

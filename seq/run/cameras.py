@@ -245,6 +245,11 @@ def _fit(was: _Marks, now: _Marks, far: float = 0.12, tilt: float = 20.0, within
 
 
 
+def light(image: np.ndarray) -> float:
+    """How bright a picture is, 0 to 255, by one in 64 of its pixels: asked for at each step of an arm."""
+    return float(image[::8, ::8].mean())
+
+
 @dataclass(frozen=True)
 class Shift:
     """How what a camera sees now lies against what its recordings show."""

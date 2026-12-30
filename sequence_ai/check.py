@@ -524,6 +524,7 @@ def run(target: str, *, token: Optional[str] = None, api_key: Optional[str] = No
             policy = connect(name, api_key=api_key, wait=False)
         except SequencesError as e:
             return [Row("no", "server", str(e))], 2
+    policy._cameras_shown = True
     try:
         try:
             policy.wait_until_ready(timeout_s=wait_s)

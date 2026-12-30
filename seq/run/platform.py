@@ -10,7 +10,8 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -20,6 +21,9 @@ from sequence_ai._core.names import segment
 from sequence_ai._core.transport import Transport
 from sequence_ai.base.constants.serving import IDLE_S
 from sequence_ai.errors import PermissionDenied, SequencesError, Unavailable
+
+
+CONSOLE = "https://app.generalsequences.com"
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,10 @@ class Bill:
         """Whether a GPU is on for it now, or for a while yet."""
         return self.billed and (self._off is None or time.time() < self._off)
 
+    def left(self) -> float:
+        """For how many seconds it stays on yet with no robot: from now where it is given back only now, else from when it was."""
+        return 0.0 if not self.is_on() else self.price.idle_s if self._off is None else self._off - time.time()
+
     @property
     def billed(self) -> bool:
         return self._since is not None
@@ -122,6 +130,12 @@ class Platform:
 
     def close(self) -> None:
         self._t.close()
+
+    @property
+    def console(self) -> str:
+        """Where its pages are: beside its API."""
+        base = self._t.base_url
+        return re.sub(r"^https://api", "https://app", base) if base.startswith("https://api") else CONSOLE
 
     def of(self, name: str) -> Tuple[Optional[Needs], Price]:
         """What `name` reads and answers - None for a policy that was not trained from recordings, which says neither -
@@ -146,7 +160,31 @@ class Platform:
     def ended(self, name: str, said: Dict[str, Any]) -> Dict[str, Any]:
         """What came of an arm left alone, for the mail to its owner: {"state": "sent", "to"}, whom it went to, or "recorded" where
         none goes out any more today. The same `id` again is the same mail."""
-        return self._t.post(f"/v1/deployments/{segment(name)}/runs", said)
+        receipt = dict(said)
+        reason = receipt.pop("billing_reason", None)
+
+        headers = {"X-Seq-Run-Billing-Reason": reason} if reason else None
+        return self._t.post(f"/v1/deployments/{segment(name)}/runs", receipt, headers=headers)
+
+    def recording_ended(self, name: str, said: Dict[str, Any]) -> Dict[str, Any]:
+        """Report a pause or finish to the owner of this policy using its robot key."""
+        return self._t.post(f"/v1/deployments/{segment(name)}/recording-reports", said)
+
+    def trains(self, name: str, goes: bool = False) -> Dict[str, Any]:
+        """Of its next training: "record", how many more recordings make it do its job, and "least", how many it takes before one is
+        worth it, 0 once there are; "by_itself", whether its owner has the platform begin each, and "once", the next one alone; "asks_at",
+        the training on whose page they say so of that one, where they have not; "seconds" and "usd", about what it takes, and "most_usd",
+        where that one stops; "goes", one that is under way, and "with_added", whether that has what this key added last; "said", why none
+        begins. `goes`: with no price, which takes a while to reckon. {} for a policy that is trained otherwise, and of a platform from before."""
+        said = self._t.get(f"/v1/deployments/{segment(name)}/robot-io?trains={'goes' if goes else 1}").get("trains")
+        return said if isinstance(said, dict) else {}
+
+    def adds(self, name: str, folder: Path) -> Iterator[Tuple[float, bool]]:
+        """The recordings in `folder` into the account, beside those that `name` learned from: how much of them is there, and whether
+        this computer reaches the platform, until all are. The one thing besides running it that a key made for `name` may do."""
+        from seq.run.adds import adds
+
+        return adds(self._t, name, folder)
 
     def _robot_io(self, name: str) -> Dict[str, Any]:
         return self._t.get(f"/v1/deployments/{segment(name)}/robot-io")
@@ -206,9 +244,11 @@ class Platform:
         that, else as video: two cameras are 40 Mbit/s, and a shop's line has a tenth of it up."""
         import sequence_ai
 
-        return sequence_ai.connect(name, api_key=self._key, base_url=self._base_url, wait=False, pictures="auto",
-                                   on_warming=lambda waited_s, retry_s: waiting(None),
-                                   on_queue=lambda position, eta_s, waited_s, reason: waiting(position))
+        policy = sequence_ai.connect(name, api_key=self._key, base_url=self._base_url, wait=False, pictures="auto",
+                                     on_warming=lambda waited_s, retry_s: waiting(None),
+                                     on_queue=lambda position, eta_s, waited_s, reason: waiting(position))
+        policy._cameras_shown = True
+        return policy
 
 
 def _number(said: Any) -> Optional[float]:

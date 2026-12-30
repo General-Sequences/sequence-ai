@@ -81,9 +81,10 @@ def _unmasked(data: bytes, mask: bytes) -> bytes:
     if not n:
         return b""
     np = sys.modules.get("numpy")
-    if np is not None:
+    frombuffer, uint32 = getattr(np, "frombuffer", None), getattr(np, "uint32", None)
+    if frombuffer is not None and uint32 is not None:
         whole = n - n % 4
-        out = (np.frombuffer(data, np.uint32, whole // 4) ^ np.frombuffer(mask, np.uint32)[0]).tobytes()
+        out = (frombuffer(data, uint32, whole // 4) ^ frombuffer(mask, uint32)[0]).tobytes()
         return out + bytes(b ^ mask[k] for k, b in enumerate(data[whole:]))
     out = bytearray(data)
     for k in range(4):

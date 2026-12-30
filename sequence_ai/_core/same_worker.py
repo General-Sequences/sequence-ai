@@ -404,7 +404,10 @@ class _SameWorker:
             self._resumed = (self._resumed[0], fresh)
         self._dialed_back += 1
         try:
-            stale.close()
+
+
+
+            stale.close(cut=True)
         except Exception:
             pass
 

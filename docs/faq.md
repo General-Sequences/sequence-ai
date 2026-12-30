@@ -351,7 +351,7 @@ Where the act could not reach its worker again, the error says whether this mach
 `details["reason"]` is `"network"`. Else `details["held_by"]` says what it waited for:
 
 - `"answer"`: none came in time, or one came back too late.
-- `"worker"`: its worker was starting, gone, or had no room for it.
+- `"worker"`: its worker was starting, gone, had no room for it, or was not taking your robot back yet.
 - `"platform"`: the platform, asked which worker your robot goes to.
 - `"network"`: this machine's network lets nothing through to its worker's port.
 - `"away"`: the picture was made while your robot had no connection to its worker.
@@ -601,10 +601,9 @@ you chose even on a slow connection.
 
 ### `Unavailable: this robot's connection carries about ... a second, and an observation, ... takes about ... s to go up`
 
-One observation takes longer to go up than the 5 s a picture may be old. With `connect(observe=)` no act is answered.
-Where your loop calls `observe()` itself, count on none either: on some networks a later act is answered all the same,
-from a picture as old as an observation takes to go up. The error says what your connection carries a second, how long
-one observation takes and what would keep up, from the first act on, and a warning says it once.
+One observation takes longer to go up than the 5 s a picture may be old, so no act is answered: your robot would move by
+what it saw that long ago. The error says what your connection carries a second, how long one observation takes and what
+would keep up, from the first act on, and a warning says it once.
 `connect(..., pictures="auto")` sends the next picture at the quality your connection carries, and your acts are answered
 from then on. Smaller pictures or fewer cameras keep up too; fewer observations a second do not, as each one alone takes
 too long.
@@ -641,11 +640,11 @@ be measured, that the first of those on their way was not answered for in 5 s. O
 takes observations again. `connect(..., pictures="auto")` sends pictures as video keyframes where the connection asks
 for it; smaller pictures, or fewer a second, keep up too.
 
-With `connect(max_observation_age_s=2.0)` and a camera on a thread of its own, once `observe()` has refused one and your
-program went on, no more than half of what your policy's own time leaves of those 2 s wait, and the message says so: an
-act waits for all of them, and is answered within your number. Where one loop observes and acts, it is 5 s all along.
-Without the number, a camera on a thread of its own keeps about 5 s of them waiting: an act is answered now and then,
-from a picture 4 to 5 s old, and the rest raise `Unavailable`.
+With a camera on a thread of its own, once `observe()` has refused one and your program went on, no more than about 1 s
+of them wait: an act waits for all of them, or for the next one taken where the newest was refused, and one is answered
+every second or two, from a picture about 1 s old. `connect(max_observation_age_s=)` holds that to half of what your
+policy's own time leaves of your number, where it is less, and the message says so. Where one loop observes and acts, it
+is 5 s all along.
 
 Where it says instead that none has reached your policy for some seconds and how many wait already, the network is out.
 What you observe meanwhile waits on the robot and goes up once the network is back, and past 5 s of it, once 960

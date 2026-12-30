@@ -298,7 +298,7 @@ class _WorkerTransport(StreamLink):
         self.open_till: Optional[float] = None
 
 
-        self.goes_till: Optional[float] = None
+        self.goes_till: Optional[tuple[float, str, int]] = None
         self._playing_asked: Optional[float] = None
 
         self.gone = False
@@ -621,7 +621,7 @@ class _WorkerTransport(StreamLink):
     def _opened_late(self) -> None:
         """For an act whose connection is open now: _StillOpening where the picture that it goes on was too old for it
         as that opened (goes_till). What else the act waits for is judged as ever."""
-        if self.goes_till is not None and self.streams_since > self.goes_till:
+        if self.passed_by is not None:
             raise _StillOpening()
 
     def _behind_frames(self, episode: Optional[str], timeout_s: float) -> None:
@@ -1118,7 +1118,7 @@ class _WorkerTransport(StreamLink):
         return (not self.gone and self._base == str(worker_url).rstrip("/")
                 and hmac.compare_digest(held, f"Bearer {direct_secret}".encode()))
 
-    def close(self, now: bool = False) -> None:
+    def close(self, now: bool = False, *, cut: bool = False) -> None:
 
 
 
@@ -1130,8 +1130,8 @@ class _WorkerTransport(StreamLink):
         self.give_up_opening()
         if not waits:
             self._close_clients()
-        elif now and stream is not None:
-            stream.close()
+        elif (now or cut) and stream is not None:
+            stream.close(cut=cut)
         else:
             self.ask_taken()
             threading.Thread(target=self._see_off, daemon=True, name="seq-stream-left").start()

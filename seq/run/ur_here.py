@@ -25,10 +25,10 @@ import numpy as np
 
 from seq.run import command, lerobot_here, robotiq, ur
 from seq.run.find import Here
-from seq.run.keys import CTRL_C, ENTER, LINE
+from seq.run.keys import CTRL_C, ENTER, LINE, counts_down
 from seq.run.loop import _GENTLE, Stopped
 from seq.run.needs import DEGREES, Joints, Needs, Start, _positions
-from seq.run.robot import Halt, Lost, Picture, Trouble
+from seq.run.robot import TICK, Halt, Lost, Picture, Trouble
 from sequence_ai.base.contract.robot_io import _words
 
 _NAMED = re.compile(r"(?:^|[^a-z])ur(?:$|[^a-z])|universal.?robots?")
@@ -46,6 +46,10 @@ _FULL = (0.05, 0.085, 0.14, 0.8, 1.0, 100.0, 255.0)
 _HOLDS_M = 0.2
 _DOWN_S = 0.8
 _FINDS_S = 15.0
+_TELLS_S = 2.0
+_LOOSE_S = 0.5
+_LATE_S = 0.25
+
 _NOWHERE = "0.0.0.0"
 _AGAIN_S = 0.05
 _LOOKS_S = 0.3
@@ -53,7 +57,6 @@ _GRIPS_S = 1.5
 _TAKES_S = 10.0
 _UP_S = 1.0
 
-_SLEPT_S = 1.0
 GONE = "gone"
 _OTHER = {"open": "shut", "shut": "open"}
 
@@ -314,6 +317,11 @@ class Ur:
     TO_REMOTE = ("To go on from here, first change its tablet back to Remote Control: the arm does not move when you "
                  "do.")
 
+
+    BY_ITS_TABLET = ("Its tablet can let go of it: change that to Local (or Manual), keep the Freedrive button at the top "
+                     "of its back down, and push the arm. (On one with a three-position button: press that lightly, let "
+                     "go, press it lightly again, and keep it so.)")
+
     def __init__(self, run: Any) -> None:
         self.run = run
         self.arm: Any = None
@@ -356,6 +364,8 @@ class Ur:
             gripper = self._gripper(robot.address)
             self.arm.close()
             self._open(robot, gripper)
+            if "force" in known:
+                self.as_it_was(int(known.pop("force")))
             now = gripper.read()
             run.screen.say(f"       {'gripper':<15} Robotiq, "
                            + ("open now" if now >= 85 else "shut now" if now <= 15 else f"{now:.0f}% open now"))
@@ -446,6 +456,18 @@ class Ur:
                 self._say(*halt.lines)
             if self.run._press("     Press Enter once it is, or N if its gripper is no Robotiq: ", ENTER + "nN") != ENTER:
                 raise self.run._program("sequence run works no other gripper than a Robotiq yet.")
+
+    def softly(self) -> int:
+        """Its gripper slow and light from now on, for hands beside it. How strong it was, for as_it_was(): kept on this
+        computer meanwhile, and given back the next time it is found, should this one go down before."""
+        was = self.arm.gripper.softly()
+        self.run.answers.keep(ur={**self.run.answers.said.get("ur", {}), "force": was})
+        return was
+
+    def as_it_was(self, force: int) -> None:
+        with contextlib.suppress(Lost):
+            self.arm.gripper.as_it_was(force)
+            self.run.answers.keep(ur={k: v for k, v in self.run.answers.said.get("ur", {}).items() if k != "force"})
 
     def _read(self, open_first: bool, now: np.ndarray) -> None:
         self.run.needs = needs_of(self._recorded, self._lanes, open_first, now,
@@ -619,7 +641,7 @@ class Ur:
                        f"       It takes about {command._about(run.drive.seconds_to(start))}, by the shortest way: it does "
                        "not steer around anything in its way. Clear what is between, and stop the conveyor, if there is "
                        "one."])
-        stays = " ".join(run.keys.stay()).replace("the arm's plug", "that red button")
+        stays = " ".join(self.stays("that red button"))
         run.screen.say(
             "", *first, f"       Nobody nearer than {self._reaches()} to its foot, you neither: move this computer first if "
             "it stands nearer.",
@@ -630,6 +652,10 @@ class Ur:
         run.keys.no_signals()
         run.up = True
         return run._go(start)
+
+    def stays(self, button: str) -> List[str]:
+        """What keeps a key within reach, as keys.stay says it. This arm is stopped at its tablet: it has no plug to pull."""
+        return [line.replace("the arm's plug", button) for line in self.run.keys.stay()]
 
     def _reaches(self) -> str:
         """How far from its foot it gets with what it holds, in whole feet."""
@@ -712,15 +738,18 @@ class Ur:
         if run._press("       ", CTRL_C + command.NUMBERS) != "4":
             return None
         run.keys.settle(_UP_S)
-        until, clocks = time.monotonic() + _TAKES_S, time.time() - time.monotonic()
-        while (left := until - time.monotonic()) > 0:
-            run.screen.live(f"       Its gripper opens in {int(left) + 1} s. 4 opens it now, any other key stops this.")
-            if came := run.keys.came():
-                return None if came.strip("4") else "4"
-            if time.time() - time.monotonic() - clocks > _SLEPT_S:
-                return None
-            time.sleep(_AGAIN_S)
-        return "4"
+        came = counts_down(run.keys, run.screen, _TAKES_S, lambda left: (
+            f"       Its gripper opens in {left} s. 4 opens it now, any other key stops this."))
+        return None if came is None or came.strip("4") else "4"
+
+    def steps_back(self) -> Any:
+        """From the Enter that has the arm move by itself until it does, for who just had a hand on it, or laid something
+        down for it: _TAKES_S, rung and counted, to get out of its reach. None, and it may move; a stop at any key."""
+        run = self.run
+        run.keys.settle(_UP_S)
+        came = counts_down(run.keys, run.screen, _TAKES_S, lambda left: (
+            f"       Step back: it moves in {left} s. Space stops it, or any other key."), rings=True)
+        return None if came == "" else command._Stop(None, "asleep" if came is None else "key")
 
 
 
@@ -792,7 +821,9 @@ class Ur:
             if key == "4":
                 self.open_gripper()
             elif key == "5":
-                self.push("Enter, once nobody is held")
+                if (lost := self._pushed("Enter, once nobody is held")) is not None:
+                    self._say(f"Stopped: {lost}")
+                    self.run.keys.settle(_UP_S)
             else:
                 trouble = self._told(self.arm.trouble)
                 if trouble is not None and trouble.what == ur.PROTECTIVE:
@@ -807,19 +838,78 @@ class Ur:
         return command._Stop(None)
 
     def push(self, then: str = "2, and it goes back slowly to where it began") -> Any:
-        """A hand pushes the arm for as long as the 5 key is down, and any other key ends it at once. What stopped it
-        besides, or a stop of its own kind. `then`: what to press after it."""
-        run, arm = self.run, self.arm
-        self._say("Keep the 5 key down, and somebody else pushes the arm. Let go of the key, and it holds still.")
-        trouble = self._told(arm.trouble)
+        """At a menu (_pushed): what stopped it but a key, or a stop of that kind."""
+        lost = self._pushed(then)
+        return Stopped.by(lost) if lost is not None else command._Stop(None)
+
+    def _pushed(self, then: str) -> Optional[Lost]:
+        """A hand pushes the arm for as long as the 5 key is down. Where it does not come loose, it goes back by itself
+        for as long as that key is down. Any other key ends either at once. `then`: what to press after it. What stopped
+        it but a key, None where that is said already."""
+        arm = self.arm
+        self._say("Keep the 5 key down, and somebody else holds the arm and pushes it: loose, it may sink. Let go of the "
+                  "key, and it holds still. If it does not come loose, it goes back slowly by itself, the way it came.")
+        trouble = self._unlocked("It takes a few seconds before it can be pushed. Keep the 5 key down.")
+        if trouble is not None and trouble.what != ur.SLOW:
+            self._say(*([self.BY_ITS_TABLET, "This computer cannot let go of it now: its tablet is not on Remote Control."]
+                        if trouble.what == ur.LOCAL else trouble.lines), gap=False)
+            self.run.keys.settle(_UP_S)
+            return None
+        try:
+            down = self._while_5_is_down(
+                lambda since, late: arm.give_way() or ("The arm is loose." if since > _LOOSE_S else "It lets go ..."))
+            self._holds_still(down, then)
+        except ur.Tight:
+            self._backs_off(then)
+        except Lost as lost:
+            return lost
+        return None
+
+    def _backs_off(self, then: str) -> None:
+        """It presses on somebody and does not come loose: back the way it came, which was free. WHY not with something
+        in its gripper: that may be a hand, and it would be pulled along. Where it does not go back, what there is to do
+        is said first and why after it, and the stop it is in is ended: else its tablet asks for that before all else."""
+        arm, told, self.knocked, first = self.arm, time.monotonic(), True, [self.BY_ITS_TABLET]
+        self._say("It does not come loose.", gap=False)
+        try:
+            if self._grips():
+                first.insert(0, "Open the gripper first, then press 5 again.")
+                raise Lost("its gripper holds something, and that may be a hand.")
+            arm.way_back()
+            if arm.now().slowed:
+                raise Lost("the speed slider on its tablet is not all the way up.")
+            self._say("Keep the 5 key down, and in a few seconds it goes back slowly by itself, the way it came. Say so to "
+                      "whoever pushes it. Let go of the key, and it holds still.", gap=False)
+            trouble = self._unlocked()
+            if trouble is not None:
+                raise Lost(trouble.said())
+            time.sleep(max(0.0, told + _TELLS_S - time.monotonic()))
+            down = self._while_5_is_down(lambda since, late: (
+                "It is back as far as it goes at a time. Let go of the 5 key." if arm.go_back(on=not late) else
+                "It goes back slowly. Let go of the 5 key, and it holds still."))
+            self._holds_still(down, then)
+        except Lost as lost:
+            self._say(*first, f"It does not go back by itself: {lost}", gap=False)
+            self._unlocked("...")
+            self.run.keys.settle(_UP_S)
+
+    def _unlocked(self, says: str = "") -> Optional[Trouble]:
+        """What keeps it from being moved, once the protective stop it is in, if any, is ended: that takes 5 seconds from
+        when it came. A gripper that is off is no reason not to push the arm away."""
+        trouble = self._told(self.arm.trouble)
         if trouble is not None and trouble.what == ur.PROTECTIVE:
-            run.screen.live("       It takes a few seconds before it can be pushed. Keep the 5 key down.")
-            trouble = self._told(arm.unlock)
-        if trouble is not None:
-            self._say(*trouble.lines, gap=False)
-            return command._Stop(None)
+            if says:
+                self.run.screen.live(f"       {says}")
+            trouble = self._told(self.arm.unlock)
+        return trouble
+
+    def _while_5_is_down(self, does: Callable[[float, bool], str]) -> bool:
+        """`does` again and again as long as the 5 key is, told for how many seconds by now and whether that key is late
+        (_LATE_S), and the line that it answers with on the screen; whether that key was down at all. The arm holds still
+        after it, whatever ends it."""
+        run, shown, began = self.run, "", 0.0
         run.keys.came()
-        until, loose = time.monotonic() + _FINDS_S, False
+        until = time.monotonic() + _FINDS_S
         try:
             while time.monotonic() < until and not run.keys.locked():
                 came = run.keys.came()
@@ -827,19 +917,30 @@ class Ur:
                     break
                 if came:
                     until = time.monotonic() + _DOWN_S
-                    if not loose:
-                        run.screen.live("       The arm is loose.")
-                    loose = True
-                if loose:
-                    arm.give_way()
-                time.sleep(_AGAIN_S)
-        except Lost as lost:
-            return Stopped.by(lost)
+                if came or shown:
+                    now = time.monotonic()
+                    line = does(now - began if shown else 0.0, now > until - _DOWN_S + _LATE_S)
+                    if line != shown:
+                        run.screen.live(f"       {line}")
+                    began, shown = began if shown else time.monotonic(), line
+                time.sleep(TICK)
         finally:
-            arm.stop()
-        run.screen.say(f"       It holds still again. Press {then}. Or 5 again, to push it further." if loose else
-                       "       The 5 key was not kept down: it held still.")
-        return command._Stop(None)
+            self.arm.stop()
+        return bool(shown)
+
+    def _holds_still(self, down: bool, then: str) -> None:
+        self.run.screen.say(f"       It holds still again. Press {then}. Or 5 again, to push it further." if down else
+                            "       The 5 key was not kept down: it held still.")
+
+    def _grips(self) -> bool:
+        """Whether its gripper may have hold of something: by what it says, and by the last it said where it says nothing
+        any more, as after its red button."""
+        if not self.arm.has_gripper:
+            return False
+        try:
+            return self.arm.holds()[0]
+        except Lost:
+            return self.arm.grips() is not False
 
     def over(self) -> None:
         """They are done: the arm stays where it stands, and is its tablet's again."""

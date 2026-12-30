@@ -472,7 +472,8 @@ class Transport:
     def post(self, path: str, payload: dict[str, Any],
              timeout_s: float | None = None, *,
              rid: Optional[str] = None, metrics: Any = None,
-             ended: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
+             ended: Optional[Callable[[], bool]] = None,
+             headers: Optional[dict[str, str]] = None) -> dict[str, Any]:
         """
         POST and translate the outcome into one of our typed errors.
 
@@ -495,7 +496,8 @@ class Transport:
         `ended`: given for what an act waits for, its robot cut off - asked on another connection where the one kept
         open went with the network, until it says that the robot is closed (asked_anew).
         """
-        headers = {RID_HEADER: rid} if rid else None
+        if rid:
+            headers = {**(headers or {}), RID_HEADER: rid}
         t0 = time.monotonic()
         try:
             if ended is not None:

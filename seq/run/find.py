@@ -16,7 +16,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -170,8 +170,9 @@ def _units(needs: Needs, answers: Answers, ask: Ask) -> str:
         known = known or units_of(joints, [not name.endswith("gripper.pos") for name in joints.names])
     if known is None and needs.robot in ("so100_follower", "so101_follower"):
         known = PERCENT
-    was = answers.said.get("units")
-    if known is None and answers.did()[0]:
+    was, recording = answers.said.get("units"), answers.said.get("recording") or {}
+    under_way = recording and (answers.said.get("added") or [None])[0] != recording.get("id")
+    if known is None and (answers.did()[0] or under_way):
         known = was
     if known not in (DEGREES, PERCENT):
         here = lerobot_here.here()
@@ -269,7 +270,7 @@ def cameras_of(needs: Needs, samples: Mapping[str, Sequence[np.ndarray]], answer
         say(f"       {'cameras':<15} {len(wanted)}, and either way round is fine")
         wanted = ()
     for camera in wanted:
-        said = "sees what it saw in your recordings"
+        said = "matched to a camera in your recordings"
         if camera.key not in chosen:
             left = [s for s in there if all(s is not taken for taken, _ in chosen.values())]
             pictures = samples.get(camera.key, ())
@@ -318,8 +319,8 @@ def _asked(policy: str, camera: Any, samples: Sequence[np.ndarray], seen: Sequen
     return seen[which] if which < min(len(seen), 8) else None
 
 
-def shown(path: Path) -> bool:
-    """Shown by whatever shows pictures here. False over ssh and on a computer with no screen."""
+def shown(path: Union[Path, str]) -> bool:
+    """A picture, a folder or a page, shown by whatever shows those here. False over ssh and on a computer with no screen."""
     if sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return False
     try:

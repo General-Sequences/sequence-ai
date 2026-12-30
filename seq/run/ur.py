@@ -39,10 +39,11 @@ EMERGENCY, SAFEGUARD, FAULT, LOCAL, PROTECTIVE, OFF, BRAKES, BUSY, SLOW = (
 TURNED = "turned"
 
 SET_TO_LOCAL = "its tablet was set to Local (or Manual)."
+LED_TOO_FAST = "it was moved too fast, so it holds itself."
 
 _SAYS = ("timestamp", "actual_q", "target_q", "robot_mode", "safety_status", "safety_mode", "robot_status_bits",
-         "target_speed_fraction", "tcp_offset") + ur_program.READS
-_MAY_LACK = ("safety_status", "safety_mode", "tcp_offset")
+         "target_speed_fraction", "tcp_offset", "payload") + ur_program.READS
+_MAY_LACK = ("safety_status", "safety_mode", "tcp_offset", "payload")
 _RUNS = 2
 _IDLE, _RUNNING = 5, 7
 _SAFETY = {
@@ -64,6 +65,20 @@ _POWERS_S, _FREES_S = 40.0, 20.0
 _ALL = 0.995
 _HALF = 180.0
 _TIP = np.array([0.0, 0.0, 0.2])
+
+_APART, _KEPT = np.radians(0.2), 600
+_GOES = np.radians(0.02)
+_SAME = np.radians(0.6)
+_LEAPS = np.radians(6)
+_BRAKES_S = 1.0
+_BACK_M, _LEAST_M = 0.1, 0.01
+_TURNS = ur_program.AWAY / 0.2
+_NEARER_M = 0.005
+_PAST_M = 0.001
+_JOINS_M = 0.02
+_BESIDE_M = 0.07
+_STANDS_S, _LEANT_M = 0.5, 0.001
+
 
 
 class Now(NamedTuple):
@@ -117,6 +132,10 @@ class NotYet(Halt):
     """An arm that this does not move, whatever is changed beside it."""
 
 
+class Tight(Lost):
+    """It was let go of for a hand to push it, and did not come loose: its controller stopped it at once."""
+
+
 class OtherSize(NotYet):
     """One of a size that nobody has gone through this with. WHY that keeps it from being moved: a large one reaches
     further and pushes harder, and how soon it stops is not known."""
@@ -135,6 +154,96 @@ class OtherTablet(NotYet):
     def __init__(self, polyscope: str) -> None:
         super().__init__(f"Your robot has PolyScope {polyscope} on its tablet, and sequence run cannot move one of "
                          "those yet, only one with PolyScope 5.")
+
+
+class Way(NamedTuple):
+    """How an arm came to where it is."""
+
+    came: np.ndarray
+
+    went: np.ndarray
+    leant: np.ndarray
+
+    pressed: Optional[np.ndarray]
+
+
+class Back(NamedTuple):
+    """A way back."""
+
+    poses: np.ndarray
+    at: np.ndarray
+    came: np.ndarray
+    pressed: np.ndarray
+
+
+class Came:
+    """The way an arm came by our program: the poses it went through, in radians, the last of them where it is. Where a
+    hand or its tablet took it is not kept, and it came there by no way of its own: also where it had come by before. WHY:
+    it came there from the other side, and whom it presses on now may stand on that way."""
+
+    def __init__(self) -> None:
+        self._poses: "Deque[np.ndarray]" = deque(maxlen=_KEPT)
+        self._last: Optional[np.ndarray] = None
+        self._from: Optional[np.ndarray] = None
+        self._went: Any = None
+        self._leant = np.zeros(6)
+        self._pressed: Optional[np.ndarray] = None
+        self._moved = np.inf
+        self._until = -1e9
+        self._back = False
+        self._lock = threading.Lock()
+
+    def starts(self, fast: float) -> None:
+        """A program of ours is about to, as _begin() has it: one that takes it to its goals, back (AWAY), or lets a hand
+        push it (0)."""
+        with self._lock:
+            self._last = self._from = None
+            self._back = fast == ur_program.AWAY
+            if not fast:
+                self._until = -1e9
+            elif not self._back:
+                self._pressed = None
+
+    def hears(self, at: float, pose: np.ndarray, wanted: np.ndarray, holds: bool, goes: bool) -> None:
+        """A state of the arm's: where it is, and where its controller has it be. `holds`: nothing stopped it, and it is
+        not let go of. `goes`: and the program that takes it to its goals runs."""
+        with self._lock:
+            if self._back or not holds:
+                self._moved = np.inf
+            elif at - self._moved > _STANDS_S and np.abs(pose - wanted).max() > np.abs(self._leant).max():
+                self._leant = pose - wanted
+            if goes:
+                self._until = at + _BRAKES_S
+            if at > self._until:
+                return
+            if self._back:
+                self._poses[-1] = pose
+                return
+            if self._poses:
+                was, most = (self._poses[-1], _SAME) if self._last is None else (self._last, _LEAPS)
+                if np.abs(pose - was).max() > most:
+                    self._poses.clear()
+            self._last = pose
+            both = np.stack([pose, wanted])
+            if goes and (self._from is None or (np.abs(both - self._from).max(axis=1) >= _GOES).all()):
+                if self._from is not None:
+                    self._went, self._moved, self._leant = (self._from[0], pose), at, np.zeros(6)
+                self._from = both
+            if not self._poses or np.abs(pose - self._poses[-1]).max() >= _APART:
+                self._poses.append(pose)
+
+    def before(self, pose: np.ndarray) -> Way:
+        """How it came to `pose`, where it is."""
+        with self._lock:
+            poses, went = np.array(self._poses).reshape(-1, 6)[::-1], np.array(self._went or (pose, pose))
+            leant, pressed = self._leant, self._pressed
+        came = poses[1:] if len(poses) and np.abs(poses[0] - pose).max() <= _SAME else poses[:0]
+        return Way(came, went, leant, pressed)
+
+    def goes_back(self, back: Back, gone: int, pose: np.ndarray) -> None:
+        """It is at `pose`, on that way back, and past the first `gone` of its poses: the others are its way still."""
+        with self._lock:
+            self._poses, self._pressed = deque([*back.came[gone - 1:][::-1], pose], maxlen=_KEPT), back.pressed
 
 
 def look(address: str) -> Found:
@@ -176,9 +285,11 @@ class UrArm:
         self.found, self.gripper = found, gripper
         self.names = JOINTS + ((GRIPPER,) if gripper is not None else ())
         self.has_gripper = gripper is not None
+        self._start = 0
+        self._came = Came()
         try:
             self._measures = ur_wire.measures(found.address)
-            self._rtde = Rtde(found.address, _SAYS, may_lack=_MAY_LACK)
+            self._rtde = Rtde(found.address, _SAYS, may_lack=_MAY_LACK, heard=self._hears)
         except Gone as e:
             raise Halt(f"The robot at {found.address} answers, but does not say where its joints are. {_SERVICES}"
                        ) from e
@@ -192,14 +303,17 @@ class UrArm:
         self._quiet = max(_QUIET_S, 2.5 / hz)
         self._smooth = min(max(self._step / 2, 0.01), 0.05)
         self._wrote: "Deque[float]" = deque(maxlen=6)
-        self._start = 0
         self._fast = 0.0
 
+        self._led = False
         self._over: Optional[Lost] = None
         self._tablet: Tuple[int, Optional[Lost]] = (0, None)
+        self._back: Optional[Back] = None
+        self._back_s = self._back_at = 0.0
         self._word = self._number = 0
         self._spoke = -1e9
         self._from = self._goal = np.zeros(6)
+        self._let_go = np.zeros(6)
         self.gently = False
 
 
@@ -238,11 +352,14 @@ class UrArm:
         turned = np.degrees(np.abs(joints - self._from))
         if turned.max() > _HALF:
             raise self._ended(Lost(f"{JOINTS[int(np.argmax(turned))]} was to turn more than half a turn."))
+        self._goes_to(joints)
+        if self.gripper is not None:
+            self.gripper.write(float(goal[6]))
+
+    def _goes_to(self, joints: np.ndarray) -> None:
         self._wrote.append(time.monotonic())
         self._goal, self._number = joints, self._number + 1
         self._say()
-        if self.gripper is not None:
-            self.gripper.write(float(goal[6]))
 
     def hold(self) -> None:
         """Our program started on its controller, its goal where the arm is, and its end no faster than on a slow way as
@@ -289,6 +406,7 @@ class UrArm:
             with contextlib.suppress(Lost):
                 self._say(ur_program.STOP)
             self._start = 0
+        self._back = None
         return True
 
     def turned(self, pose: np.ndarray) -> Optional[Trouble]:
@@ -377,19 +495,121 @@ class UrArm:
     def give_way(self) -> None:
         """A hand may push the arm now, as long as this is called again within _PUSHED_S, and again: that is said by a
         key held down. Not called, or nothing gets through, and it holds itself where it is; so does stop() at once. The
-        way after it is a slow one. Lost where it cannot be let go of: with the words of trouble().
+        way after it is a slow one. Lost where it cannot be let go of: with the words of trouble(), and Tight where its
+        controller does not let it. How far up its speed slider is counts for its own ways alone.
 
         It carries what its tablet was told that it carries: told wrong, it sinks or rises by itself."""
-        if self._start and not self._fast and time.monotonic() - self._spoke <= _PUSHED_S:
-            if lost := self._stopped(self._said()):
-                raise self._ended(lost)
+        if self._start and not self._fast and not self._led and time.monotonic() - self._spoke <= _PUSHED_S:
+            said = self._said()
+            if lost := self._stopped(said):
+                self._ended(lost)
+                raise lost if said[ur_program.READS[1]] == ur_program.HEARD_NOTHING else self._tight(lost)
             self._say(ur_program.GIVE_WAY)
             return
+        self.stop()
+        if (trouble := self.trouble()) and trouble.what != SLOW:
+            raise Lost(trouble.said())
+        self.gently, self._let_go = True, self._said()["actual_q"]
+        try:
+            self._begin(0.0)
+        except Lost as lost:
+            raise self._tight(lost) from lost
+
+    def _tight(self, lost: Lost) -> Lost:
+        """What to raise for `lost`, once it was let go of. Tight, where it stands as it stood before and nothing that
+        somebody beside it has to see to first is why. WHY not by how soon: how long its controller looks at what
+        presses on it before it stops is written nowhere."""
+        trouble = self.trouble()
+        pushed = np.abs(self._said()["actual_q"] - self._let_go).max() > _SAME
+        return lost if pushed or (trouble and trouble.what not in (PROTECTIVE, SLOW)) else Tight(str(lost))
+
+    def go_back(self, on: bool = True) -> bool:
+        """The way it came, gone back slowly as long as this is called again within _QUIET_S, and again: that is said by
+        a key held down, of an arm that presses on somebody and is Tight. Not called, or nothing gets through, and it
+        holds itself where it is; so does stop() at once. `on`: False, and it stands where it is on that way until it is
+        told to go on. True once it is as far back as it goes at a time: _BACK_M, and no further than all of it goes on
+        leaving where it presses. WHY not past where it had turned round: from there on it came at them. Lost where it
+        cannot be moved, where nothing shows which way it came, and once something stopped it on that way: it lies
+        behind the arm, and may be who pushes it. That way is not gone on, however often it is asked for."""
+        if self._back is None:
+            self.stop()
+            if trouble := self.trouble():
+                raise Lost(trouble.said())
+            back = self.way_back()
+            self._came.goes_back(back, 1, back.poses[0])
+            self.gently = True
+            self._begin(ur_program.AWAY)
+            self._back, self._back_s, self._back_at = back, 0.0, time.monotonic()
+        said, back, now = self._said(), self._back, time.monotonic()
+        if lost := self._stopped(said):
+            gone = self._outline(said["actual_q"]) - self._outline(back.pressed)
+            if _stop(_safety(said)) and np.linalg.norm(gone, axis=-1).max() > _NEARER_M:
+                self._came = Came()
+            raise self._ended(lost)
+        self._back_s, self._back_at = min(self._back_s + min(now - self._back_at, 0.1) * on, back.at[-1]), now
+        self._came.goes_back(back, int(np.searchsorted(back.at, self._back_s, "right")), said["actual_q"])
+        self._goes_to(np.array([np.interp(self._back_s, back.at, joint) for joint in back.poses.T]))
+        return bool(self._back_s == back.at[-1])
+
+    def way_back(self) -> Back:
+        """Where go_back() would take it from here. Lost where nothing shows which way it came, and where somebody leans on
+        it from there. It moves nothing.
+        WHY it leaves out what lies about where it presses, and what is further on, the way it was going: it bounces off
+        whom it runs into, and what it went through last is then between here and them."""
+        here = self._said()["actual_q"]
+        came, went, leant, pressed = self._came.before(here)
+        pressed = here if pressed is None else pressed
+        poses = np.concatenate([here[None], came])
+        parts, on = self._outline(poses) - self._outline(pressed), np.diff(self._outline(went), axis=0)[0]
+        away = np.linalg.norm(parts, axis=-1)
+        past = (parts * on).sum(axis=-1).max(axis=-1) / max(float(np.linalg.norm(on, axis=-1).max()), 1e-9)
+        first = 1 + int(np.argmin(np.append((past > _PAST_M) | (away.max(axis=-1) <= _NEARER_M), False)[1:]))
+        poses, away, past = (np.delete(each, np.s_[1:first], 0) for each in (poses, away, past))
+        legs = np.maximum(
+            np.linalg.norm(np.diff(self._outline(poses), axis=0), axis=-1).max(axis=-1, initial=0) / ur_program.AWAY,
+            np.abs(np.diff(poses, axis=0)).max(axis=-1, initial=0) / _TURNS)
+        at = np.append(0.0, np.cumsum(legs))
+        turned = (past > _PAST_M) | (away < np.maximum.accumulate(away, axis=0) - _NEARER_M).any(axis=-1)
+        ends = np.flatnonzero(turned | (at > _BACK_M / ur_program.AWAY))
+        far = away[:ends[0] if len(ends) else None].max(axis=-1)
+        count = 1 + int(np.argmax(far))
+        if far[count - 1] - far[0] < _LEAST_M or at[1] > _JOINS_M / ur_program.AWAY:
+            raise Lost("nothing here shows which way it came.")
+        by, back = self._outline(here) - self._outline(here - leant), self._outline(poses[1]) - self._outline(here)
+        if np.linalg.norm(by, axis=-1).max() > _LEANT_M and (by * back).sum() < 0:
+            raise Lost("who presses on it may stand where it came from.")
+        return Back(poses[:count], at[:count], came[first - 1:], pressed)
+
+    def _outline(self, joints: np.ndarray) -> np.ndarray:
+        """points() of poses in radians, and two more, beside its fingertip: [..., part, xyz]. WHY those two: its last wrist
+        turns its gripper's fingers against somebody, and takes none of the others anywhere."""
+        ends, turn = self._along(joints)
+        tips = self.tip + _BESIDE_M * np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+        return np.concatenate([ends[..., 1:, :], ends[..., -1:, :] + np.einsum("...ij,kj->...ki", turn, tips)], axis=-2)
+
+    def let_go(self) -> None:
+        """A hand may lead the arm through a job now, as long as led() is called within _PUSHED_S, and again. Nothing may
+        touch the arm as this is called (ur_program.led). Lost as give_way() has it."""
         self.stop()
         if trouble := self.trouble():
             raise Lost(trouble.said())
         self.gently = True
-        self._begin(0.0)
+        self._begin(0.0, led=True)
+
+    def led(self) -> np.ndarray:
+        """Where that hand has led it by now, and leave to go on. Lost once the arm holds itself, for whatever reason, this
+        computer's own silence too. WHY it is not let go of again by this: a hand is on it, and it may hold something."""
+        if not (self._start and self._led) or time.monotonic() - self._spoke > _PUSHED_S:
+            raise self._over or self._ended(self._unheard())
+        if lost := self._stopped(self._said()):
+            raise self._ended(lost)
+        self._say(ur_program.GIVE_WAY)
+        return self.read()
+
+    def carries(self) -> Optional[float]:
+        """What its tablet was told that it carries, in kilograms: its gripper, and nothing that is in it. Loose, it
+        holds up that much. None: its software says nothing of it."""
+        return self._said(again=True).get("payload")
 
     def holds(self) -> Tuple[bool, float]:
         """Whether its gripper has something in its hand, by its own word, and how far it is open. Its joints are not
@@ -407,30 +627,34 @@ class UrArm:
 
 
 
-    def _begin(self, fast: float) -> None:
+    def _begin(self, fast: float, led: bool = False) -> None:
         """Our program started: the one that goes to its goals, its end so `fast` at most, or at 0 the one that a hand
-        may push."""
+        may push, or lead."""
         if not self._ours:
             self._open(ur_program.WRITES)
         said = self._said()
+        self._came.starts(fast)
         self._from = self._goal = said["target_q"]
         self._wrote.clear()
         self._start, self._word, self._number = random.randrange(1, 2 ** 31), 0, 0
-        self._fast, self._over = fast, None
-        wanted, does = ((ur_program.FOLLOW, ur_program.FOLLOWS) if fast else
-                        (ur_program.GIVE_WAY, ur_program.GIVES_WAY))
+        self._fast, self._led, self._over = fast, led, None
+        wanted, does = ur_program.FOLLOW if fast else ur_program.GIVE_WAY, self._doing
         start, started = self._start, time.monotonic()
         self._say(wanted)
         try:
             ur_wire.play(self.found.address, ur_program.program(
                 start, self._quiet, self._smooth, self._measures.fastest.tolist(), self.tip.tolist(), fast)
-                if fast else ur_program.gives_way(start, _PUSHED_S))
+                if fast else ur_program.led(start, _PUSHED_S, ur_program.FAST) if led else
+                ur_program.gives_way(start, _PUSHED_S, self.found.software))
         except Gone as e:
             self._start = 0
             raise Lost("its controller takes no program from this computer.") from e
         names = ur_program.READS
         while not self._rtde.wait(lambda now: now[names[0]] == start and now[names[1]] == does, 0.02):
             self._say(wanted)
+            if stop := _stop(safety := _safety(self._said())):
+                self._start, self.gently = 0, True
+                raise Lost(_trouble(stop, safety).said())
             if time.monotonic() - started > _STARTS_S:
                 self._start = 0
                 raise Lost("its controller did not start the program that moves it. Look at its tablet.")
@@ -487,9 +711,19 @@ class UrArm:
         assert self._rtde.latest is not None
         return self._rtde.latest.said
 
+    def _hears(self, state: ur_wire.State) -> None:
+        """Every state as it comes, on the thread that reads them. WHY not by our program's own word alone: once the arm
+        is stopped, that stands there still."""
+        said = state.said
+        start, does = (said[name] for name in ur_program.READS)
+        runs = said["robot_status_bits"] & _RUNS
+        holds = said["robot_mode"] == _RUNNING and not _stop(_safety(said)) and not (runs and does == ur_program.GIVES_WAY)
+        self._came.hears(state.at, said["actual_q"], said["target_q"], holds,
+                         bool(holds and runs and start == self._start != 0 and does == ur_program.FOLLOWS))
+
     def _open(self, writes: Sequence[str]) -> None:
         try:
-            fresh = Rtde(self.found.address, _SAYS, writes, may_lack=_MAY_LACK)
+            fresh = Rtde(self.found.address, _SAYS, writes, may_lack=_MAY_LACK, heard=self._hears)
         except Taken:
             raise Lost("another program on this network moves this arm. Close it first.") from None
         except Old:
@@ -513,10 +747,11 @@ class UrArm:
         start, does = (said[name] for name in ur_program.READS)
         if start == self._start and does == ur_program.HEARD_NOTHING:
             return self._unheard()
-        if (start != self._start or does != (ur_program.FOLLOWS if self._fast else ur_program.GIVES_WAY)
-                or not said["robot_status_bits"] & _RUNS):
+        if start == self._start and does == ur_program.TOO_FAST:
+            return Lost(LED_TOO_FAST)
+        if start != self._start or does != self._doing or not said["robot_status_bits"] & _RUNS:
             return Lost("its program was stopped, on its tablet or from another computer.")
-        if (speed := said["target_speed_fraction"]) < _ALL:
+        if self._fast and (speed := said["target_speed_fraction"]) < _ALL:
             return Lost(f"the speed slider on its tablet was pulled to {100 * speed:.0f}%.")
         return None
 
@@ -526,6 +761,11 @@ class UrArm:
         self.stop()
         self._over = lost
         return lost
+
+    @property
+    def _doing(self) -> int:
+        """What our program says that it does, as long as it goes on."""
+        return ur_program.FOLLOWS if self._fast else ur_program.LED if self._led else ur_program.GIVES_WAY
 
     def _patience(self) -> float:
         """How long our program goes on without a word, in seconds."""

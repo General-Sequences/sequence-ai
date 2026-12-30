@@ -23,7 +23,7 @@ import socket
 import struct
 import threading
 import time
-from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -181,10 +181,12 @@ class Rtde:
                 among `may_lack`
     writes      the names of the registers written. They are this connection's alone: Taken where another has them, Old
                 where the controller has none of that name
+    heard       told of every state as it comes, on the thread that reads them: it never raises, and never waits
     """
 
     def __init__(self, address: str, reads: Sequence[str], writes: Sequence[str] = (),
-                 may_lack: Sequence[str] = ()) -> None:
+                 may_lack: Sequence[str] = (), heard: Optional[Callable[[State], None]] = None) -> None:
+        self._heard = heard or (lambda state: None)
         self.latest: Optional[State] = None
         self.why: Optional[str] = None
         self._writing = threading.Lock()
@@ -261,8 +263,10 @@ class Rtde:
                     for name, wide in zip(self._reads, self._wide):
                         said[name] = numbers[at] if wide == 1 else np.array(numbers[at:at + wide])
                         at += wide
+                    state = State(time.monotonic(), said)
+                    self._heard(state)
                     with self._came:
-                        self.latest = State(time.monotonic(), said)
+                        self.latest = state
                         self._came.notify_all()
         except (OSError, struct.error, ValueError) as e:
             with self._came:

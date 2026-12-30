@@ -397,6 +397,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="keep nothing of what its cameras see. By default a try that you stop and give Y or N, or that you "
                         "show it by hand, is kept on this computer alone, in ~/<policy>-tries, to train on with your recordings")
 
+    p = sub.add_parser("record", description="The first recordings of a job, for a Universal Robots arm with a Robotiq "
+                                             "gripper: run it on the computer the cameras are plugged into. You lead the "
+                                             "arm through the job by hand 5 times, and it does the job alone from there on "
+                                             "and records it. It is let go of, and moves, only once you press Enter.")
+    p.add_argument("name", metavar="policy", help="what to call the policy that will learn from them")
+    p.add_argument("--many", type=int, default=100, help="how many it records by itself (default: 100)")
+
     p = sub.add_parser("train", description="Train a folder's @sequence_ai.policy on this machine, by the loss and the "
                                             "optimizer its class has: @sequence_ai.loss(steps=, batch_size=) on the "
                                             "method that returns a batch's loss, @sequence_ai.optimizer on the one "

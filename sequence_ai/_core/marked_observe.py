@@ -773,8 +773,8 @@ def backlog_words(conn: Any, waits: int, most_s: float) -> Optional[str]:
     observe() raises Unavailable with, refusing the observation it was handed, where what waits to go up - `waits` bytes
     not on the robot's stream yet, and those on their way - would take past `most_s` (waits.FRESH_S) at what its line
     was seen to carry, or, with that not measured, where none of it was answered for as long (VideoLine.backlog_words) -
-    or past less, as its robot says (DirectConnection.held_to). None where it would not, or the connection has no line -
-    no camera."""
+    or past less, of a robot held to that (DirectConnection.held_to). None where it would not, or the connection has no
+    line - no camera."""
     marks = conn.__dict__.get("_marked")
     if marks is None or marks.line is None:
         return None

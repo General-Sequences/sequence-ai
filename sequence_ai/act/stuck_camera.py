@@ -117,10 +117,8 @@ class _Camera:
         self.last.append((at, nth, rows))
         self._same_from_here()
 
-    def same(self, at: float, picture: Any, numbers: Any, another: bool) -> bool:
+    def same(self, at: float, picture: Any, numbers: Any, another: bool, np: Any) -> bool:
         """The same rows again: whether it is stuck."""
-        import numpy as np
-
         self.times += 1
         self.others += another
         if _alike(numbers, self.numbers):
@@ -137,7 +135,7 @@ class _Camera:
         if min(self.times, self.others) < _TIMES or still < max(STILL_S, 3 * self._every()) or not self._robot_goes_on():
             return False
         if self.real is None:
-            self.real = self._as_a_real_one()
+            self.real = self._as_a_real_one(np)
         if not self.real:
             return False
         if picture.tobytes() != self.whole:
@@ -160,13 +158,11 @@ class _Camera:
         away = self.reach > min(_STEPS_AWAY, 0.6 * self.times) * self.way / self.times
         return bool(away.any() and (self.reach >= self.moved).all())
 
-    def _as_a_real_one(self) -> bool:
+    def _as_a_real_one(self, np: Any) -> bool:
         """Whether its last new pictures came as a camera's do, one soon after the other, each other than the one before
         nearly everywhere: by its sensor's noise, where nothing moved. A simulator's camera that stands still shows the
         same around what moves, one that comes to rest the same nearly everywhere in the end. What is one plain value -
         a bar beside the picture, a lens with a cap on it - shows nothing either way."""
-        import numpy as np
-
         if len(self.last) < _LAST:
             return False
         (first, from_nth, _), (until, to_nth, _) = self.last[0], self.last[-1]
@@ -194,26 +190,26 @@ class Cameras:
 
     def seen(self, observation: Any, at: float) -> "list[str]":
         """One observation, made at `at` (seconds of a clock that only goes on): what is to be said of its cameras."""
-        if "numpy" not in sys.modules:
+        np = sys.modules.get("numpy")
+
+        if np is None or "nan_to_num" not in vars(np):
             return []
         try:
-            return self._seen(observation, at)
+            return self._seen(observation, at, np)
         except Exception:
             _log.debug("an observation's cameras were not looked at", exc_info=True)
             return []
 
-    def _seen(self, observation: Any, at: float) -> "list[str]":
-        import numpy as np
-
+    def _seen(self, observation: Any, at: float, np: Any) -> "list[str]":
         pictures: dict = {}
         each: list = []
         _apart(observation, (), pictures, each)
         if len(pictures) < 2:
             return []
         with self._lock, np.errstate(all="ignore"):
-            return self._told(pictures, np.nan_to_num(np.array(each, dtype=float)), at)
+            return self._told(pictures, np.nan_to_num(np.array(each, dtype=float)), at, np)
 
-    def _told(self, pictures: dict, numbers: Any, at: float) -> "list[str]":
+    def _told(self, pictures: dict, numbers: Any, at: float, np: Any) -> "list[str]":
         self._nth += 1
         if len(self._cameras) > _CAMERAS_MOST:
             self._cameras = {path: camera for path, camera in self._cameras.items() if path in pictures}
@@ -233,7 +229,7 @@ class Cameras:
                 camera.done = True
                 said.append(f"camera {_name(path)} hands over new pictures again, after {at - since:.0f} s of the same one")
         for path, picture, camera in still:
-            if camera.said_after is None and camera.same(at, picture, numbers, bool(new)):
+            if camera.said_after is None and camera.same(at, picture, numbers, bool(new), np):
                 others = ", ".join(_name(p) for p in new) or "another"
                 said.append(
                     f"camera {_name(path)} has handed over the same picture, byte for byte, for {camera.said_after:.0f} s, "

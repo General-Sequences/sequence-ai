@@ -44,6 +44,7 @@ CTRL_C = "\x03"
 LINE = "a line"
 _NO_LETTER = re.compile(r"\x1b(?:\[[0-9;?]*[A-Za-z~]|O[A-Za-z])?")
 _INTERACTIVE = 0x21
+_AGAIN_S, _SLEPT_S = 0.05, 1.0
 _WIDEST = 120
 _PASTED = re.compile(r"(?: {4}){1,2}(?! )")
 _BESIDE = re.compile(r" *(?:[^ :](?:[^:]{0,14}?[^ :])? {2,})?")
@@ -322,6 +323,30 @@ class _Log(io.TextIOBase):
 
     def fileno(self) -> int:
         return 2
+
+
+def drift() -> float:
+    """How far this computer's clock is ahead of time.monotonic(), which stands still while it sleeps."""
+    return time.time() - time.monotonic()
+
+
+def counts_down(keys: Keys, screen: Screen, seconds: float, says: Callable[[int], str], rings: bool = False) -> Optional[str]:
+    """`seconds` counted on the screen, which `says` what it is with so many left, and rung where it is to be: for who
+    pressed a key to get from the keys to the arm, or out of its reach, before it moves. "" once they are over; the keys that
+    ended it before; None where this computer slept meanwhile: who pressed that key is long elsewhere."""
+    until, clocks, told = time.monotonic() + seconds, drift(), None
+    while drift() - clocks <= _SLEPT_S:
+        if (left := until - time.monotonic()) <= 0:
+            return ""
+        if int(left) != told:
+            told = int(left)
+            if rings:
+                screen.ring()
+            screen.live(says(told + 1))
+        if came := keys.came():
+            return came
+        time.sleep(_AGAIN_S)
+    return None
 
 
 def fold(line: str, width: int) -> List[str]:

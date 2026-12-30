@@ -12,7 +12,7 @@ from __future__ import annotations
 import sys
 import time
 from pathlib import Path
-from typing import Any, List, NamedTuple, Optional
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -40,25 +40,32 @@ def of(at: Path, needs: Needs, arm: Any, most: int = 60, seconds: float = 12.0) 
         return None
 
 
-def _read(at: Path, needs: Needs, arm: Any, most: int, until: float) -> Places:
+def episodes(at: Path, needs: Needs, arm: Any, most: int = 60) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """The newest `most` recordings of the LeRobot folder `at`, the newest first: where the joints of `arm` were, and where its motors
+    were told to go, a row each frame, in its own order and units. WHY both: a gripper reads as far open as what it holds is wide, and
+    holds that by being told to shut further. Raises whatever keeps them from being read."""
     import pyarrow.parquet as pq
 
     columns = [needs.said[lane].get("feature") or feature
                for lane, feature in (("state", "observation.state"), ("action", "action"))]
-    seen: List[Any] = []
+    seen: List[Tuple[np.ndarray, np.ndarray]] = []
     for file in sorted((at / "data").glob("*/*.parquet"), reverse=True):
         held = pq.read_table(file, columns=[*columns, "episode_index"])
         numbers = needs.joints(*(_numbers(held[column]) for column in columns), arm.names)
         which = np.asarray(held["episode_index"]).reshape(-1)
-        seen += [[each[which == e] for each in numbers] for e in np.unique(which)[::-1]]
+        seen += [(numbers[0][which == e], numbers[1][which == e]) for e in np.unique(which)[::-1]]
         if len(seen) >= most:
             break
+    return seen[:most]
+
+
+def _read(at: Path, needs: Needs, arm: Any, most: int, until: float) -> Places:
     action = needs.action
     order = [action.names.index(name) for name in arm.names]
     low, high = action.low[order], action.high[order]
     places: List[List[np.ndarray]] = []
     times: List[int] = []
-    for state, goal in seen[:most]:
+    for state, goal in episodes(at, needs, arm, most):
         watch = alone.Watch(arm.names, low, high, getattr(arm, "HELD", alone.HELD), arm.points)
         places = places or [[] for _ in watch.places_seen()]
         times.append(0)

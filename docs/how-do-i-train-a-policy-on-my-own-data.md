@@ -115,6 +115,13 @@ sequence train my_act_user --dataset ./demos
 sequence serve my_act_user --weights my_act_user-trained
 ```
 
+These two start from a model that has learned from many robots, and learn yours: they read its joints, cameras and
+frame rate from your recordings, and answer in the same units. Each episode needs its task in words.
+
+- [pi05-base](https://generalsequences.com/templates/pi05-base/): Physical Intelligence's π0.5, for recordings of up to
+  32 numbers a step, with one to three cameras
+- [gr00t-base](https://generalsequences.com/templates/gr00t-base/): NVIDIA's GR00T N1.7, for up to 132 numbers a step
+
 These larger templates learn from recordings of the robots listed below. Each README gives its training command and
 the cameras and control units it reads.
 
@@ -122,6 +129,8 @@ the cameras and control units it reads.
 - [molmoact2-droid](https://generalsequences.com/templates/molmoact2-droid/): Ai2's MolmoAct2, for a Franka Panda with
   DROID's cameras
 - [molmoact2-yam](https://generalsequences.com/templates/molmoact2-yam/): Ai2's MolmoAct2, for two YAM arms
+- [flex-pi-yam](https://generalsequences.com/templates/flex-pi-yam/): the University of Washington's Flex-π, for two YAM
+  arms
 - [flux-3-action-so101](https://generalsequences.com/templates/flux-3-action-so101/): Black Forest Labs' FLUX 3 Action,
   for an SO-101
 - [flux-3-action-droid](https://generalsequences.com/templates/flux-3-action-droid/): Black Forest Labs' FLUX 3 Action,
@@ -141,8 +150,9 @@ sequence train my_molmoact2_user --dataset ./demos --arm ./my_molmoact2_user/arm
 sequence serve my_molmoact2_user --weights my_molmoact2_user-trained
 ```
 
-Install what the template's image installs. The MolmoAct2 example uses its arm to read the recording. The two FLUX
-templates and Praxis-1 DROID read their required dataset columns directly, so their training commands omit `--arm`.
+Install what the template's image installs. The MolmoAct2 example uses its arm to read the recording. The two bases, the
+two FLUX templates, Praxis-1 DROID and Flex-π read their dataset's columns directly, so their training commands omit
+`--arm`.
 
 ## The loss
 

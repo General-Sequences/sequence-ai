@@ -348,8 +348,13 @@ class Table:
 
     def find(self, frame: np.ndarray) -> list[np.ndarray] | None:
         """What is left to pick up, from left to right, each its cells; None: not sure, leave the picture as it is."""
-        got = self._sort(even(cells(frame))) if self.sure else None
-        return sorted(got.left + got.half, key=lambda one: one[:, 1].mean()) if got and not got.other else None
+        if not self.sure:
+            return None
+        now = even(cells(frame))
+        if now.shape != self.bare.shape:
+            return None
+        got = self._sort(now)
+        return sorted(got.left + got.half, key=lambda one: one[:, 1].mean()) if not got.other else None
 
 
 class Cover:

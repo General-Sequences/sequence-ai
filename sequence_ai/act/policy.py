@@ -80,6 +80,7 @@ from .waits import (FRESH_S, RUN_WAIT_NAMED, RUN_WAIT_S, Interrupted, _about, _R
                     _gpu_said, _network)
 from .chained import _Chained, _Overdue
 from .cost import ModelCallsCost
+from . import first_look
 from .episodes import _NAMES_KEPT, _Episodes
 from .gate import _Moving
 from .oldest import _Oldest
@@ -331,6 +332,7 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
 
         self._chain_init()
         self._cameras = Cameras()
+        self._cameras_shown = False
         self._closed = False
 
 
@@ -453,23 +455,24 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
         is out waits, and goes up once it is back, every one in order, where the observe function is handed each: 5 s of
         them, or as many as its server keeps of an episode, 960 of them or 60 MB, where that is more, past which this
         raises Unavailable (details.reason "backlog") and the observation takes no number. On a connection that carries
-        fewer than the robot makes it raises so past 5 s of them; with connect(max_observation_age_s=), a robot that
-        goes on observing after that, as its acts wait, is held to fewer from then on, so that its acts are answered
-        within that number. With connect(catch_up=False) none of them goes up nor is refused once its network was out:
-        its policy begins a new episode from the newest. Another worker in place of its own is handed those of the last
-        half a second, or of the last 5 s where they come to 64 KB or less - and each one of an episode no act of which
-        was answered yet, up to as many as its server keeps. An act is never answered from an observation that such a
-        wait, or its first connect's, left more than 5 s old: it raises Unavailable (details.reason "waited") until the
-        episode's next observation is sent. The one that waited for its first connect still goes to the observe
-        function, ahead of that next one. With connect(arm=), what the arm's
+        fewer than the robot makes it raises so past 5 s of them, or past 2.5 s until its first act is answered; a robot
+        that goes on observing after that, as its acts wait, is held to 1 s of them from then on, or fewer with
+        connect(max_observation_age_s=), so that its acts are answered. With connect(catch_up=False) none of them goes
+        up nor is refused once its network was out: its policy begins a new episode from the newest. Another worker in
+        place of its own is handed those of the last half a second, or of the last 5 s where they come to 64 KB or less
+        - and each one of an episode no act of which was answered yet, up to as many as its server keeps. An act is
+        never answered from an observation that such a wait, or its first connect's, left more than 5 s old: it raises
+        Unavailable (details.reason "waited") until the episode's next observation is sent. The one that waited for its
+        first connect still goes to the observe function, ahead of that next one. With connect(arm=), what the arm's
         observation() raises is raised here as it raised it, and the episode's acts raise until its next observation is
         sent.
 
         One that cannot be sent is refused (InvalidRequest) and takes no number: a key that starts with "seq.", a value
         that is no plain value, bytes, numpy array or PIL image (its policy reads the array of its pixels), or - on the
         platform - a dict key that is not a string ({0: 0.1}: write {"0": 0.1}). After it, or one not sent for another
-        reason, act() raises until the episode's next one is sent or the episode ends; after one its server refuses,
-        until end_episode(). An act is never answered from an observation older than the newest your robot made.
+        reason, act() raises until the episode's next one is sent - of a robot held to 1 s of them (above) it waits for
+        that one, 5 s at most - or the episode ends; after one its server refuses, until end_episode(). An act is never
+        answered from an observation older than the newest your robot made.
 
         `episode_id`: a name of the robot's own for its episode, of 1 to 243 characters, else this handle's current one
         - opened by the first observe() or act() after none was, or after end_episode() - which the next act() goes
@@ -504,6 +507,9 @@ class Policy(_Waits, _Chained, _Oldest, _Moving, _Episodes, _Ready):
                 while len(self._raw) > _NAMES_KEPT:
                     self._raw.popitem(last=False)
         self._t.check(inputs, episode)
+        if not self._cameras_shown:
+            self._cameras_shown = True
+            first_look.show(self._model, inputs)
         first = getattr(self._t, "contract", None) is None
 
         waited_s, more = 0.0, {} if self._oldest_s is None else {"handed": handed}
