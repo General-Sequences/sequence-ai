@@ -165,6 +165,51 @@ def test_two_folders_arm_py_are_two_modules(tmp_path):
     assert (first.__seq_arm__.name, second.__seq_arm__.name) == ("a-user", "b-user")
 
 
+# A package in an arm's folder, as an author lays out a driver: its modules import each other, and a file beside arm.py,
+# by the names Python run in the folder finds them by
+PACKAGE_PY = """import seq
+from driver_user import units
+
+
+@seq.arm(name="package-user")
+class Package_user:
+    def observation(self, raw):
+        return {"state_user": units.scaled(raw)}
+
+    def action(self, native, state):
+        from driver_user.late import GAIN
+        return native, GAIN
+"""
+DRIVER = {"__init__.py": "", "constants.py": "TWO = 2\n",
+          "units.py": "from config import GAIN\nfrom driver_user.constants import TWO\n\n\n"
+                      "def scaled(v):\n    return GAIN, TWO * v\n",
+          "late.py": "from config import GAIN\n"}
+
+
+@pytest.mark.parametrize("robots_own", [False, True])
+def test_the_modules_of_a_package_of_the_folder_import_the_folders_files(tmp_path, monkeypatch, robots_own):
+    """Each finds the arm's config.py and the package it is in, whether or not the robot has a `config` and a
+    `driver_user` of its own, which stay the robot's."""
+    import sys
+    from types import SimpleNamespace
+
+    folder = write_arm(tmp_path / "package", "package-user", arm_py=PACKAGE_PY)
+    (folder / "config.py").write_text("GAIN = 'the arm'\n")
+    (folder / "driver_user").mkdir()
+    for name, text in DRIVER.items():
+        (folder / "driver_user" / name).write_text(text)
+    for name in ("config", "driver_user"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+        if robots_own:
+            monkeypatch.setitem(sys.modules, name, SimpleNamespace(GAIN="the robot"))
+    assert check(folder).name == "package-user"
+    arm = arm_class(folder)()
+    assert arm.observation(3) == {"state_user": ("the arm", 6)}
+    assert arm.action("go", None) == ("go", "the arm")
+    assert [getattr(sys.modules.get(name), "GAIN", None) for name in ("config", "driver_user")] == \
+        ["the robot" if robots_own else None] * 2
+
+
 @pytest.mark.parametrize("name", ["crx-5ia", "franka-fr3", "kuka-iiwa7", "rizon4"])
 def test_real_robots_files_pass_as_they_are(name):
     """Four real arms' URDFs, their links and joints alone: each passes the four checks, whatever its names."""
