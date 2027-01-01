@@ -25,6 +25,8 @@ from __future__ import annotations
 import ast
 import builtins
 import hashlib
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import math
 import os
@@ -45,6 +47,8 @@ __all__ = ["ENTRY", "NOT_RUN", "RAN", "arm_class", "check", "check_urdf", "check
 
 # The file an arm's folder is entered by: the one its @seq.arm class is named in.
 ENTRY = "arm.py"
+# What the name of an arm's own module begins with: arm.py's, and before a dot, each of its folder's.
+_OWN = "_seq_arm_"
 # What the report says of running the arm: once on its sample(), or not, and how to have it run.
 RAN = "observation(raw) and action(native, raw) ran once on sample()"
 NOT_RUN = ("not run: its class has no sample() - give it one that returns (raw, native) and the check runs "
@@ -183,11 +187,12 @@ class _Beside:
                 return self._load(head, f"{head}.py", None)
             if (self.root / head / "__init__.py").is_file():
                 top = self._load(head, f"{head}/__init__.py", [str(self.root / head)])
-                if not rest:
-                    return top
-                # a module of a package of its folder: the package's own path, under the arm's name
-                sub = importlib.import_module(f"{self.prefix}.{name}")
-                return sub if fromlist else top
+                # a module of a package of its folder: the package's own path, under the arm's name (_Packages)
+                if fromlist:
+                    return builtins.__import__(f"{self.prefix}.{name}", None, None, fromlist)
+                if rest:
+                    importlib.import_module(f"{self.prefix}.{name}")
+                return top
         return builtins.__import__(name, globals, locals, fromlist, level)
 
     def _load(self, head: str, rel: str, search: Optional[List[str]]) -> Any:
@@ -210,6 +215,33 @@ class _Beside:
         return module
 
 
+class _Inside(importlib.machinery.SourceFileLoader):
+    """Loads a module inside a package of an arm's folder, whose imports are then its arm.py's (_Beside)."""
+
+    def exec_module(self, module: Any) -> None:
+        arm = sys.modules[module.__name__.partition(".")[0]]
+        module.__dict__["__builtins__"] = arm.__dict__["__builtins__"]
+        super().exec_module(module)
+
+
+class _Packages(importlib.abc.MetaPathFinder):
+    """On sys.meta_path once an arm is imported: finds the modules inside the packages of an arm's folder, by the arm's
+    own name, for _Inside; any other import is the next finder's.
+    WHY: Python finds these too, and gives each its own `__import__`: `from config import LIMITS` in one did not find
+    the arm's config.py, and was handed the robot's `config` where the robot had one."""
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+        if not fullname.startswith(_OWN) or path is None:
+            return None
+        spec = importlib.machinery.PathFinder.find_spec(fullname, path)
+        if spec is not None and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            spec.loader = _Inside(spec.loader.name, spec.loader.path)
+        return spec
+
+
+_PACKAGES = _Packages()
+
+
 def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     """(arm_class's class, the modules of the folder's other .py files arm.py imported as it ran, by file name - each
     under a name of the arm's own, _Beside). sys.path is left as it is.
@@ -222,7 +254,7 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     entry = root / ENTRY
     if not entry.is_file():
         raise SeqAuthoringError(f"{root} has no {ENTRY}: an arm's folder names its @arm class in {ENTRY}")
-    name = f"_seq_arm_{hashlib.sha256(str(root).encode()).hexdigest()[:16]}"
+    name = f"{_OWN}{hashlib.sha256(str(root).encode()).hexdigest()[:16]}"
     spec = importlib.util.spec_from_file_location(name, entry)
     if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a loader
         raise SeqAuthoringError(f"{entry} cannot be imported")
@@ -230,6 +262,8 @@ def _imported(folder: PathLike) -> Tuple[type, Dict[str, Any]]:
     beside = _Beside(root, name)
     module.__dict__["__builtins__"] = beside.builtins
     sys.modules[name] = module
+    if _PACKAGES not in sys.meta_path:
+        sys.meta_path.insert(0, _PACKAGES)
     from .handed_out import mended
     from .shared import quiet
 
